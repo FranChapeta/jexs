@@ -42,6 +42,13 @@ test("jexs bundle boots the page with every third-party browser package's nodes"
   const chunks = [...page.matchAll(/from"\.\/(chunks\/[A-Z0-9]+\.js)"/g)].map(m => m[1]);
   const loaded = [page, ...await Promise.all(chunks.map(c => fs.readFile(path.join(out, c), "utf8")))].join("");
   assert.match(loaded, /fake-nodes-loaded/);
+
+  // The workers sit beside the entries, so a script URL resolved in a chunk
+  // would point into chunks/, where nothing is.
+  for (const chunk of await fs.readdir(path.join(out, "chunks"))) {
+    const code = await fs.readFile(path.join(out, "chunks", chunk), "utf8");
+    assert.doesNotMatch(code, /new URL\("\.\/[\w-]+\.js",import\.meta\.url\)/, `${chunk} resolves a script beside itself`);
+  }
   assert.equal(existsSync(path.join(project, ".jexs")), false, "nothing is written beside the project's sources");
   assert.equal(existsSync(path.join(out, "client.js.br")), false, "no compressed copies unless asked for");
 });

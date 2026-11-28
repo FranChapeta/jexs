@@ -45,13 +45,18 @@ function missingPackage(pkg: string, needed: string): (err: unknown) => never {
  * Both take the resolver to register into, and each loader is handed it again
  * when it fires, so the nodes it builds land in the resolver that asked for them
  * rather than in whichever one happens to be around at load time.
+ *
+ * Both also take `base`, the calling entry's `import.meta.url`, which the scripts
+ * loaded by URL (the physics worker) resolve against: the bundle emits them
+ * beside its entries, while this module may land in a shared chunk under
+ * `chunks/`, where its own URL would point beside the chunk.
  */
 
 /** Registers the physics nodes in a resolver, once: the physics ops load them,
  *  and so does `glInit`, whose canvas keeps its entities in an EntityNode store.
  *  The check runs after the import, so two loads under way at once register
  *  one EntityNode, and with it one set of stores. */
-function loadPhysics(r: Resolver): Promise<void> {
+function loadPhysics(r: Resolver, base: string | URL): Promise<void> {
   return import("@jexs/physics").catch(
     missingPackage("@jexs/physics", "entity, physics, collision, joint and mesh ops"),
   ).then(({ EntityNode, PhysicsNode, CollisionNode, JointNode, MeshNode }) => {
@@ -60,7 +65,7 @@ function loadPhysics(r: Resolver): Promise<void> {
     // Off-thread physics when shared:true: the node gets the env worker
     // constructor. The worker bundle (./physicsWorker) is only FETCHED when the
     // first shared world registers — the URL here is resolved, not loaded.
-    r.registerNode(new PhysicsNode(makeModuleWorker(new URL("./physicsWorker.js", import.meta.url))));
+    r.registerNode(new PhysicsNode(makeModuleWorker(new URL("./physicsWorker.js", base))));
     r.registerNode(new CollisionNode());
     r.registerNode(new JointNode());
     r.registerNode(new MeshNode());
@@ -69,7 +74,7 @@ function loadPhysics(r: Resolver): Promise<void> {
 
 /** Worker-safe groups: physics + entity math. Safe to register in a
  *  worker (no DOM/GPU/storage). */
-export function registerComputeLazy(resolver: Resolver): void {
+export function registerComputeLazy(resolver: Resolver, base: string | URL): void {
   resolver.registerLazy(
     ["entityInit", "entityAdd", "entityRemove", "entityMove", "entityUpdate",
      "entityClear", "entityList", "entityNearest", "entityGet",
@@ -78,13 +83,13 @@ export function registerComputeLazy(resolver: Resolver): void {
      "collisionOn", "collisionOff",
      "jointAdd", "jointRemove",
      "parseGLB", "parseGLTF", "meshRegister"],
-    loadPhysics,
+    (r) => loadPhysics(r, base),
   );
 }
 
 /** DOM/main-thread-only groups: ws, push, rtc, gamepad, permission, devices, gl. A worker must not call this
  *  (no `document`/canvas/`localStorage` there). */
-export function registerDomLazy(resolver: Resolver): void {
+export function registerDomLazy(resolver: Resolver, base: string | URL): void {
   resolver.registerLazy(
     ["wsConnect", "wsSend", "wsClose", "wsStatus"],
     (r) => import("./nodes/Ws.js").then(({ WsNode }) => {
@@ -132,7 +137,7 @@ export function registerDomLazy(resolver: Resolver): void {
      "glText", "glFont", "glShader", "glBlur", "glTransition", "glTween", "glSsao",
      "glRegisterMesh", "glAtlas", "glFrame", "glTilemap", "glTilemapSet",
      "glTrail", "glTrailRemove", "glRaycast", "glParticle"],
-    (r) => Promise.all([import("@jexs/gl").catch(missingPackage("@jexs/gl", "gl ops")), loadPhysics(r)])
+    (r) => Promise.all([import("@jexs/gl").catch(missingPackage("@jexs/gl", "gl ops")), loadPhysics(r, base)])
       .then(([{ GlNode }]) => {
         r.registerNode(new GlNode());
       }),

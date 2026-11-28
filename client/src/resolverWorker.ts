@@ -13,7 +13,7 @@ import { createResolver, coreNodes, collectTransferables } from "@jexs/core";
 import { registerComputeLazy } from "./registerNodes.js";
 
 const resolver = createResolver(coreNodes());
-registerComputeLazy(resolver);
+registerComputeLazy(resolver, import.meta.url);
 
 interface ThreadRequest { rid: number; steps: unknown; params: Record<string, unknown> }
 

@@ -15,9 +15,9 @@ type NodeClass = { name: string; schema: Record<string, unknown> } & (abstract n
 
 /** Every op a lazily loaded node declares must be a lazy key, or the first call to
  *  it finds no handler: the module only loads once one of its keys is seen. */
-function assertLazy(register: (r: ReturnType<typeof createResolver>) => void, classes: NodeClass[]): void {
+function assertLazy(register: (r: ReturnType<typeof createResolver>, base: string) => void, classes: NodeClass[]): void {
   const resolver = createResolver([]);
-  register(resolver);
+  register(resolver, import.meta.url);
   for (const cls of classes) {
     const missing = Object.keys(cls.schema).filter(k => !resolver.keys.has(k));
     assert.deepEqual(missing, [], `${cls.name} ops missing from the lazy keys`);

@@ -67,7 +67,7 @@ const settle = () => new Promise(r => setImmediate(r));
 // hydrated: the handler below is bound for an event nothing bridges yet.
 const context: Record<string, unknown> = {};
 const resolver = createResolver(coreNodes(), { context });
-registerDomLazy(resolver);
+registerDomLazy(resolver, import.meta.url);
 after(() => resolver.destroy());
 
 const watcher = new FakeElement();

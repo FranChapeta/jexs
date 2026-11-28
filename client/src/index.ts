@@ -128,9 +128,10 @@ export function boot({ nodes = [], root = document, global = true, serviceWorker
 
   // Lazy node groups (loaded on first use). Compute groups are worker-safe; DOM
   // groups need the main thread. The resolver worker reuses registerComputeLazy
-  // (the same blocks), so there are no duplicated node lists.
-  registerComputeLazy(resolver);
-  registerDomLazy(resolver);
+  // (the same blocks), so there are no duplicated node lists. Their scripts
+  // resolve beside this module, which is the page's entry.
+  registerComputeLazy(resolver, import.meta.url);
+  registerDomLazy(resolver, import.meta.url);
   // The page's own bridged events (service worker messages, controllers),
   // declared before it hydrates.
   registerBridges();
