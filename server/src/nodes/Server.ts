@@ -40,7 +40,9 @@ import { isProduction } from "../env.js";
 //
 // Deliberately its own list rather than the extensions `typeOfName` knows:
 // deriving one from the other would change what is reachable. `.json` has a
-// type but is not servable from disk.
+// type but is not servable from disk. Audio is here for `$fetch` to decode;
+// video is not, as a file is sent whole, without the byte ranges a <video>
+// seeks with (and Safari plays only with).
 const STATIC_EXTENSIONS = new Set([
   ".css",
   ".js",
@@ -49,6 +51,8 @@ const STATIC_EXTENSIONS = new Set([
   ".jpg",
   ".jpeg",
   ".gif",
+  ".webp",
+  ".avif",
   ".svg",
   ".ico",
   ".woff",
@@ -56,6 +60,11 @@ const STATIC_EXTENSIONS = new Set([
   ".glb",
   ".gltf",
   ".bin",
+  ".wav",
+  ".mp3",
+  ".ogg",
+  ".flac",
+  ".m4a",
 ]);
 
 // Host facts fixed for the process lifetime — snapshot once instead of calling

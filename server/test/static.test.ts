@@ -28,6 +28,8 @@ before(async () => {
   await fs.writeFile(path.join(root, "public", "app.css.map"), '{"version":3}');
   await fs.writeFile(path.join(root, "public", "sw.js"), "// worker");
   await fs.writeFile(path.join(root, "public", "chunks", "AB12.js"), "//hashed");
+  await fs.writeFile(path.join(root, "public", "kick.wav"), "RIFF....WAVE");
+  await fs.writeFile(path.join(root, "public", "clip.mp4"), "....ftyp");
 
   // `client: true` registers a static dir at /jexs for this, which is the only
   // way to reach the prefix branch of the lookup.
@@ -208,6 +210,19 @@ test("a miss under a static prefix still falls through to public/", async () => 
   const res = await fetch(`${base}/jexs/extra.css`);
   assert.equal(res.status, 200);
   assert.equal(await res.text(), "em{}");
+});
+
+// What a page's `$fetch` of a sound reads: its bytes, not the page's routes.
+test("an audio file is served, typed by its extension", async () => {
+  const res = await fetch(`${base}/kick.wav`);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("content-type"), "audio/wav");
+  assert.equal(await res.text(), "RIFF....WAVE");
+});
+
+// Sent whole, a video couldn't be seeked, and Safari wouldn't play it at all.
+test("a video file is left to the routes", async () => {
+  assert.equal(await (await fetch(`${base}/clip.mp4`)).text(), "routed");
 });
 
 test("a body is sent with its length rather than chunked", async () => {
