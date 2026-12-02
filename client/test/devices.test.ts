@@ -179,7 +179,7 @@ test("a kind hidden behind placeholders is asked for alone, its tracks stopped, 
   assert.equal(asked.length, 1, "once allowed, it lists without asking");
 });
 
-test("speakers are asked for with the mic, cameras with the camera, and true asks for both", async () => {
+test("speakers are asked for with the mic, cameras with the camera, and a list asks for what of it is hidden", async () => {
   reset();
   const outputs = await read({ $devices: "audiooutput" });
   assert.deepEqual(asked, [{ audio: true, video: false }]);
@@ -191,9 +191,13 @@ test("speakers are asked for with the mic, cameras with the camera, and true ask
 
   reset();
   allowed.audio = true;
-  const all = await read({ $devices: true });
+  const all = await read({ $devices: ["audioinput", "audiooutput", "videoinput"] });
   assert.deepEqual(asked, [{ audio: false, video: true }], "only what is still hidden");
   assert.equal((all as unknown[]).length, 4);
+
+  reset();
+  await read({ $devices: ["audiooutput", "audioinput"] });
+  assert.deepEqual(asked, [{ audio: true, video: false }], "the mic once, for both");
 });
 
 test("speakers hidden with the mic allowed are left hidden, without asking", async () => {
@@ -209,7 +213,7 @@ test("a refusal throws, saying where to allow it, in a browser and in Electron",
   reset();
   refuseWith = "NotAllowedError";
   await assert.rejects(read({ $devices: "audioinput" }), /\$devices: access to the microphone was refused\. Allow it in the site's settings/);
-  await assert.rejects(read({ $devices: true }), /access to the microphone and camera was refused/);
+  await assert.rejects(read({ $devices: ["audioinput", "videoinput"] }), /access to the microphone and camera was refused/);
 
   const agent = (navigator as unknown as { userAgent: string });
   try {
@@ -227,8 +231,10 @@ test("a refusal throws, saying where to allow it, in a browser and in Electron",
 
 test("a kind it doesn't know, and a page without media devices, throw", async () => {
   reset();
-  await assert.rejects(read({ $devices: "speakers" }), /\$devices takes true or a kind of device, "audioinput", "audiooutput" or "videoinput", not "speakers"/);
-  await assert.rejects(read({ $devices: false }), /not false/);
+  await assert.rejects(read({ $devices: "speakers" }), /\$devices takes a kind of device or a list of them, each "audioinput", "audiooutput", "videoinput" or "midiinput", not "speakers"/);
+  await assert.rejects(read({ $devices: true }), /not true/);
+  await assert.rejects(read({ $devices: ["audioinput", "mic"] }), /not "mic"/);
+  assert.equal(asked.length, 0, "a bad kind in a list asks for none of it");
 
   Object.defineProperty(globalThis, "navigator", { value: {}, configurable: true });
   Object.defineProperty(globalThis, "isSecureContext", { value: false, configurable: true });

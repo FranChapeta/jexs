@@ -165,6 +165,15 @@ const startGamepadEvents: BridgeStart = (send, type) => {
   );
 };
 
+const MIDI_EVENTS = ["midinoteon", "midinoteoff", "midicontrol", "midipitchbend"];
+
+const startMidiEvents: BridgeStart = (send, type) => {
+  import("./midi.js").then(
+    ({ receiveMidiEvents }) => receiveMidiEvents(send, type),
+    (err: unknown) => console.error("[Jexs] the MIDI events failed to load:", err),
+  );
+};
+
 const startDeviceChanges: BridgeStart = (send) => {
   import("./nodes/Devices.js").then(
     ({ receiveDeviceChanges }) => receiveDeviceChanges(send),
@@ -174,13 +183,14 @@ const startDeviceChanges: BridgeStart = (send) => {
 
 /**
  * The page's own bridged events, declared before it hydrates. Each one's source
- * starts once an element handles it, and the gamepad events and `devicechange`
- * load their bridge only then, so a page that handles none pays for none. Bridging a type again
+ * starts once an element handles it, and the gamepad events, the MIDI events and
+ * `devicechange` load their bridge only then, so a page that handles none pays for none. Bridging a type again
  * with the same start changes nothing, so a second app on the page can call this
  * too. A worker must not: it has no elements to send to.
  */
 export function registerBridges(): void {
   bridgeEvent("sw-message", receiveServiceWorkerMessages);
   for (const type of GAMEPAD_EVENTS) bridgeEvent(type, startGamepadEvents);
+  for (const type of MIDI_EVENTS) bridgeEvent(type, startMidiEvents);
   bridgeEvent("devicechange", startDeviceChanges);
 }

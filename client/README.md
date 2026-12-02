@@ -35,7 +35,7 @@ The ops that write markup (`setProp` with `innerHTML` or `outerHTML`, and `inser
 | `WebRTCNode` | `rtc`, `rtcConnect`, `rtcSignal`, `rtcSend`, `rtcBroadcast`, `rtcClose`, `rtcStatus` | WebRTC peers, in named meshes |
 | `GamepadNode` | `gamepad`, `gamepadRumble` | Controller state and vibration (see [Controllers](#controllers)) |
 | `PermissionNode` | `permission` | Permission states, and their changes (see [Permissions](#permissions)) |
-| `DevicesNode` | `devices` | Microphones, speakers and cameras, and their changes (see [Devices](#devices)) |
+| `DevicesNode` | `devices` | Microphones, speakers, cameras and MIDI inputs, and their changes (see [Devices](#devices) and [MIDI](#midi)) |
 | from `@jexs/gl` | `glInit`, `glCamera`, `glTexture`, ... | WebGL rendering |
 | from `@jexs/physics` | `entityAdd`, `physicsInit`, `collisionOn`, `jointAdd`, `parseGLB`, ... | Entities, physics and collision |
 
@@ -244,7 +244,7 @@ Firefox and Safari may read `"prompt"` for a grant that lasts only the session, 
 
 ## Devices
 
-`$devices` lists the microphones (`"audioinput"`), speakers (`"audiooutput"`) or cameras (`"videoinput"`), each as `{ kind, deviceId, groupId, label }`, to build a device picker. `deviceId` stays the same for the site across visits, so a choice can be stored.
+`$devices` lists the microphones (`"audioinput"`), speakers (`"audiooutput"`), cameras (`"videoinput"`) or MIDI inputs (`"midiinput"`, see [MIDI](#midi)), or the kinds in a list, each device as `{ kind, deviceId, groupId, label }`, to build a device picker. `deviceId` stays the same for the site across visits, so a choice can be stored.
 
 ```json
 { "$tag": "button", "content": "Choose a microphone", "events": { "click": { "do": [
@@ -252,7 +252,7 @@ Firefox and Safari may read `"prompt"` for a grant that lasts only the session, 
 ] } } }
 ```
 
-Browsers name no device to a page that may not use one yet: they list a placeholder per kind instead, with an empty `deviceId` and `label`. So when the devices asked for are hidden, `$devices` asks for the microphone or the camera first, closes it at once, and lists them named. Once allowed, it lists without asking. Run it from a click, since it may prompt, and pass a kind: `true` asks for the camera too. A refusal throws, saying where to allow it.
+Each kind asks only for what it needs, so list just the kinds the picker shows. Browsers name no media device to a page that may not use one yet: they list a placeholder per kind instead, with an empty `deviceId` and `label`. So when the devices asked for are hidden, `$devices` asks for the microphone or the camera first, closes it at once, and lists them named. Once allowed, it lists without asking. Run it from a click, since it may prompt. A refusal throws, saying where to allow it.
 
 Speakers are listed once the microphone is allowed, in Chromium. Firefox lists only the speakers the user has picked, and Safari lists none.
 
@@ -269,6 +269,28 @@ When a device is plugged in or out, the elements handling `devicechange` receive
 ```
 
 The browser fires it only when the list it shows changes: rarely before a device is allowed, and while the page is hidden, only once it shows again.
+
+## MIDI
+
+`$devices` with `"midiinput"` lists the MIDI keyboards and controllers plugged in, asking for MIDI access the first time (so run it from a click). Once the page has access, what they play reaches the elements handling these events, from every input:
+
+| Event | `value` |
+|---|---|
+| `midinoteon` | `{ note, velocity, channel, device, time }`: the key (0 to 127, 60 being middle C), how hard it was struck (0 to 1), the channel (1 to 16), the input's `deviceId`, and when it arrived, in Unix milliseconds (as `$dateNow: "ms"`) |
+| `midinoteoff` | The same, `velocity` being how fast it was let go. A note-on at velocity 0, which many keyboards send for a release, arrives as this |
+| `midicontrol` | `{ controller, value, channel, device, time }`: a knob, fader, wheel or pedal (a control change), its number (0 to 127) and its position (0 to 1). Some numbers are agreed: 1 the mod wheel, 7 volume, 64 the sustain pedal (down from 0.5) |
+| `midipitchbend` | `{ value, channel, device, time }`: the pitch wheel, -1 to 1, 0 at rest |
+
+```json
+{ "$tag": "body", "events": {
+  "midinoteon": { "do": [{ "$setVars": { "lastNote": { "$var": "value.note" } }, "$bubble": true }] },
+  "midicontrol": { "do": [
+    { "$if": { "$eq": [{ "$var": "value.controller" }, 64] }, "then": { "$setVars": { "sustain": { "$gte": [{ "$var": "value.value" }, 0.5] } }, "$bubble": true } }
+  ] }
+} }
+```
+
+The events never ask: they start once the page has access, from `$devices` or from a grant on an earlier visit, which opens without a prompt. Aftertouch, program changes and system messages aren't sent. An input plugged in or out is sent with `devicechange`, among the other devices. Chrome, Edge and Firefox have Web MIDI; Safari has none, so a listing with `"midiinput"` throws there.
 
 ## Usage from JS
 
