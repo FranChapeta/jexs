@@ -62,6 +62,11 @@ export function midiAccessQuietly(): void {
   );
 }
 
+/** Whether the page has MIDI access open, so its inputs are seen. */
+export function hasMidiAccess(): boolean {
+  return access !== undefined;
+}
+
 /** The connected MIDI inputs, as devices. */
 export function midiInputs(): MidiInputDevice[] {
   if (!access) return [];
@@ -70,7 +75,8 @@ export function midiInputs(): MidiInputDevice[] {
     .map(port => ({ kind: "midiinput", deviceId: port.id, groupId: "", label: port.name ?? "" }));
 }
 
-/** Run `fn` whenever a MIDI input is connected or disconnected. */
+/** Run `fn` whenever the MIDI inputs the page sees change: once access opens,
+ *  then each time an input is connected or disconnected. */
 export function watchMidiInputs(fn: () => void): void {
   changeWatchers.add(fn);
 }
@@ -87,6 +93,7 @@ function opened(a: MIDIAccess): void {
     reported = now;
     for (const fn of changeWatchers) fn();
   });
+  for (const fn of changeWatchers) fn();
 }
 
 function listen(input: MIDIInput): void {

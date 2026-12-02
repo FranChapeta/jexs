@@ -35,7 +35,7 @@ The ops that write markup (`setProp` with `innerHTML` or `outerHTML`, and `inser
 | `WebRTCNode` | `rtc`, `rtcConnect`, `rtcSignal`, `rtcSend`, `rtcBroadcast`, `rtcClose`, `rtcStatus` | WebRTC peers, in named meshes |
 | `GamepadNode` | `gamepad`, `gamepadRumble` | Controller state and vibration (see [Controllers](#controllers)) |
 | `PermissionNode` | `permission` | Permission states, and their changes (see [Permissions](#permissions)) |
-| `DevicesNode` | `devices` | Microphones, speakers, cameras and MIDI inputs, and their changes (see [Devices](#devices) and [MIDI](#midi)) |
+| `DevicesNode` | `devices` | Microphones, speakers, cameras, MIDI inputs and gamepads, and their changes (see [Devices](#devices) and [MIDI](#midi)) |
 | from `@jexs/gl` | `glInit`, `glCamera`, `glTexture`, ... | WebGL rendering |
 | from `@jexs/physics` | `entityAdd`, `physicsInit`, `collisionOn`, `jointAdd`, `parseGLB`, ... | Entities, physics and collision |
 
@@ -215,7 +215,7 @@ The pad is read by path (`pad.buttons.0.pressed`). `$keys`, `$entries`, `$merge`
 
 `throttle` reports at most once every that many milliseconds, whatever the frame rate, with everything that changed since the last report merged. A button pressed and released between two reports has not changed, so send presses that must arrive from `gamepadbuttondown`. Each pad's last report is kept in one place, so read a pad's changes from one step: two would each see part of them.
 
-`{ "$gamepadRumble": 0, "duration": 300, "strong": 1, "weak": 0.5 }` vibrates a pad that can. Browsers show a page no controller until a button is pressed on it while the page is open.
+`{ "$gamepadRumble": 0, "duration": 300, "strong": 1, "weak": 0.5 }` vibrates a pad that can. Browsers show a page no controller until a button is pressed on it while the page is open. `$devices` with `"gamepad"` lists the pads shown so far, for a picker (see [Devices](#devices)).
 
 ## Permissions
 
@@ -244,7 +244,7 @@ Firefox and Safari may read `"prompt"` for a grant that lasts only the session, 
 
 ## Devices
 
-`$devices` lists the microphones (`"audioinput"`), speakers (`"audiooutput"`), cameras (`"videoinput"`) or MIDI inputs (`"midiinput"`, see [MIDI](#midi)), or the kinds in a list, each device as `{ kind, deviceId, groupId, label }`, to build a device picker. `deviceId` stays the same for the site across visits, so a choice can be stored.
+`$devices` lists the microphones (`"audioinput"`), speakers (`"audiooutput"`), cameras (`"videoinput"`), MIDI inputs (`"midiinput"`, see [MIDI](#midi)) or gamepads (`"gamepad"`), or the kinds in a list, each device as `{ kind, deviceId, groupId, label }`, to build a device picker. `deviceId` stays the same for the site across visits, so a choice can be stored. A gamepad's is its index instead, the number `$gamepad` takes, held only while it stays connected.
 
 ```json
 { "$tag": "button", "content": "Choose a microphone", "events": { "click": { "do": [
@@ -254,21 +254,24 @@ Firefox and Safari may read `"prompt"` for a grant that lasts only the session, 
 
 Each kind asks only for what it needs, so list just the kinds the picker shows. Browsers name no media device to a page that may not use one yet: they list a placeholder per kind instead, with an empty `deviceId` and `label`. So when the devices asked for are hidden, `$devices` asks for the microphone or the camera first, closes it at once, and lists them named. Once allowed, it lists without asking. Run it from a click, since it may prompt. A refusal throws, saying where to allow it.
 
-Speakers are listed once the microphone is allowed, in Chromium. Firefox lists only the speakers the user has picked, and Safari lists none.
+Speakers are listed once the microphone is allowed, in Chromium. Firefox lists only the speakers the user has picked, and Safari lists none. Gamepads ask for nothing, but a pad is listed only once a button has been pressed on it while the page is open.
 
-When a device is plugged in or out, the elements handling `devicechange` receive the list as the page sees it, read without asking:
+When a device is plugged in or out, the elements handling `devicechange` hear of it, read without asking:
 
 | Event | `value` |
 |---|---|
-| `devicechange` | The devices, as `$devices` gives them, of every kind |
+| `devicechange` | `{ kind, deviceId, groupId, label, connected }`: the device, as `$devices` gives it, and whether it came or went. A headset sends two, its microphone and its earphones, with the same `groupId` |
+
+To keep a picker current, list the device's kind again. That never asks: the event comes only for kinds the page already sees. Listing another kind could ask, without a click, if the browser still hides it.
 
 ```json
 { "$tag": "body", "events": { "devicechange": { "do": [
-  { "$setVars": { "mics": { "$filter": { "$var": "value" }, "item": "d", "do": { "$eq": [{ "$var": "d.kind" }, "audioinput"] } } }, "$bubble": true }
+  { "$if": { "$eq": [{ "$var": "value.kind" }, "audioinput"] }, "then": { "$devices": "audioinput", "$as": "mics", "$bubble": true } },
+  { "$setProp": ["#status", "textContent", { "$concat": [{ "$var": "value.label" }, { "$if": { "$var": "value.connected" }, "then": " connected", "else": " disconnected" }] }] }
 ] } } }
 ```
 
-The browser fires it only when the list it shows changes: rarely before a device is allowed, and while the page is hidden, only once it shows again.
+It comes rarely before a device is allowed, and for a media device plugged in while the page is hidden, only once it shows again. A device the page only starts seeing isn't sent: the microphones named once the microphone is allowed, or the MIDI inputs listed once MIDI access opens, were there all along.
 
 ## MIDI
 
@@ -290,7 +293,7 @@ The browser fires it only when the list it shows changes: rarely before a device
 } }
 ```
 
-The events never ask: they start once the page has access, from `$devices` or from a grant on an earlier visit, which opens without a prompt. Aftertouch, program changes and system messages aren't sent. An input plugged in or out is sent with `devicechange`, among the other devices. Chrome, Edge and Firefox have Web MIDI; Safari has none, so a listing with `"midiinput"` throws there.
+The events never ask: they start once the page has access, from `$devices` or from a grant on an earlier visit, which opens without a prompt. Aftertouch, program changes and system messages aren't sent. An input plugged in or out is sent with `devicechange`. Chrome, Edge and Firefox have Web MIDI; Safari has none, so a listing with `"midiinput"` throws there.
 
 ## Usage from JS
 

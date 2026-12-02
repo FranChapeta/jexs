@@ -53,8 +53,11 @@ const asked: MediaStreamConstraints[] = [];
 let stopped = 0;
 let hardware = HARDWARE;
 
+/** Kinds listed named without permission, as Firefox does the speakers the user picked. */
+const shownAnyway = new Set<string>();
+
 function isAllowed(kind: string): boolean {
-  return kind === "videoinput" ? allowed.video : allowed.audio;
+  return shownAnyway.has(kind) || (kind === "videoinput" ? allowed.video : allowed.audio);
 }
 
 class FakeMediaDevices extends EventTarget {
@@ -98,6 +101,7 @@ class FakeMediaDevices extends EventTarget {
 const mediaDevices = new FakeMediaDevices();
 const g = globalThis as unknown as Record<string, unknown>;
 g.document = fakeDocument;
+g.window = new EventTarget();
 Object.defineProperty(globalThis, "navigator", { value: { mediaDevices, userAgent: "Mozilla/5.0 Chrome/131.0" }, configurable: true });
 
 const settle = () => new Promise(r => setImmediate(r));
@@ -120,9 +124,13 @@ function reset(): void {
   asked.length = 0;
   stopped = 0;
   hardware = HARDWARE;
+  shownAnyway.clear();
 }
 
-test("devicechange listens at nothing until an element handles it, then sends the list as value, without asking", async () => {
+/** Each device devicechange sent, as `[deviceId, connected]`. */
+const sent = () => (context.changes as { deviceId: unknown; connected: boolean }[]).map(d => [d.deviceId, d.connected]);
+
+test("devicechange listens at nothing until an element handles it, then sends each device that came or went, without asking", async () => {
   reset();
   hydrate(fakeDocument as unknown as Document, context);
   await settle();
@@ -130,8 +138,9 @@ test("devicechange listens at nothing until an element handles it, then sends th
 
   const watcher = new FakeElement();
   watcher.setAttribute("data-jexs-events", JSON.stringify([
-    { type: "devicechange", do: [{ $setVars: { changed: { $var: "value" } }, $bubble: true }] },
+    { type: "devicechange", do: [{ $push: [{ $var: "changes" }, { $var: "value" }] }] },
   ]));
+  context.changes = [];
   connected = [watcher];
   hydrate(fakeDocument as unknown as Document, context);
   await settle();
@@ -142,25 +151,26 @@ test("devicechange listens at nothing until an element handles it, then sends th
   allowed.audio = true;
   mediaDevices.dispatchEvent(new Event("devicechange"));
   await settle();
-  assert.deepEqual(context.changed, [
-    { kind: "audioinput", deviceId: "mic1", groupId: "g1", label: "Headset Microphone" },
-    { kind: "audioinput", deviceId: "mic2", groupId: "g2", label: "USB Microphone" },
-    { kind: "audiooutput", deviceId: "out1", groupId: "g1", label: "Headset Earphones" },
-    { kind: "videoinput", deviceId: "", groupId: "", label: "" },
-  ]);
+  assert.deepEqual(context.changes, [], "devices named once allowed were there all along");
+
+  const desk = { kind: "audioinput", deviceId: "mic3", groupId: "g4", label: "Desk Microphone" };
+  hardware = [...HARDWARE, desk];
+  mediaDevices.dispatchEvent(new Event("devicechange"));
+  await settle();
+  assert.deepEqual(context.changes, [{ ...desk, connected: true }]);
   assert.equal(asked.length, 0, "a change never asks");
 
-  // Two changes close together send only the list the last one read, even
-  // when the first listing comes back after it.
+  // Two changes close together count only what the last one read, even when
+  // the first listing comes back after it.
+  context.changes = [];
   hardware = HARDWARE.slice(0, 1);
   mediaDevices.slowNext = true;
   mediaDevices.dispatchEvent(new Event("devicechange"));
   hardware = HARDWARE.slice(0, 2);
   mediaDevices.dispatchEvent(new Event("devicechange"));
-  context.changed = undefined;
   await settle();
   await settle();
-  assert.deepEqual((context.changed as { deviceId: string }[]).map(d => d.deviceId), ["mic1", "mic2"]);
+  assert.deepEqual(sent(), [["out1", false], ["mic3", false]], "the camera's placeholder not counted");
   connected = [];
 });
 
@@ -209,6 +219,14 @@ test("speakers hidden with the mic allowed are left hidden, without asking", asy
   assert.deepEqual(outputs, [{ kind: "audiooutput", deviceId: "", groupId: "", label: "" }]);
 });
 
+test("speakers shown with the mic still hidden are listed without asking for it", async () => {
+  reset();
+  shownAnyway.add("audiooutput");
+  const outputs = await read({ $devices: "audiooutput" });
+  assert.equal(asked.length, 0);
+  assert.deepEqual(outputs, [{ kind: "audiooutput", deviceId: "out1", groupId: "g1", label: "Headset Earphones" }]);
+});
+
 test("a refusal throws, saying where to allow it, in a browser and in Electron", async () => {
   reset();
   refuseWith = "NotAllowedError";
@@ -229,9 +247,75 @@ test("a refusal throws, saying where to allow it, in a browser and in Electron",
   await assert.rejects(read({ $devices: "audioinput" }), /the microphone couldn't be opened: another app may be using it/);
 });
 
+test("a headset comes and goes as its microphone and its earphones; a camera named once allowed, or hidden again, is not sent", async () => {
+  reset();
+  mediaDevices.dispatchEvent(new Event("devicechange"));
+  await settle();
+  context.changes = [];
+  allowed.audio = true;
+  allowed.video = true;
+  hardware = HARDWARE.filter(d => d.groupId !== "g1");
+  mediaDevices.dispatchEvent(new Event("devicechange"));
+  await settle();
+  assert.deepEqual(context.changes, [], "named once allowed: there all along");
+
+  hardware = HARDWARE;
+  mediaDevices.dispatchEvent(new Event("devicechange"));
+  await settle();
+  assert.deepEqual(sent(), [["mic1", true], ["out1", true]]);
+
+  context.changes = [];
+  hardware = HARDWARE.filter(d => d.groupId !== "g1");
+  mediaDevices.dispatchEvent(new Event("devicechange"));
+  await settle();
+  assert.deepEqual(context.changes, [
+    { kind: "audioinput", deviceId: "mic1", groupId: "g1", label: "Headset Microphone", connected: false },
+    { kind: "audiooutput", deviceId: "out1", groupId: "g1", label: "Headset Earphones", connected: false },
+  ]);
+
+  context.changes = [];
+  allowed.video = false;
+  mediaDevices.dispatchEvent(new Event("devicechange"));
+  await settle();
+  assert.deepEqual(context.changes, [], "a camera hidden again didn't go");
+});
+
+test("gamepads are listed without asking, after the media devices, and come and go with devicechange", async () => {
+  reset();
+  allowed.audio = true;
+  const nav = navigator as unknown as Record<string, unknown>;
+  let pads: ({ index: number; id: string; connected: boolean } | null)[] = [];
+  nav.getGamepads = () => pads;
+  try {
+    assert.deepEqual(await read({ $devices: "gamepad" }), [], "none until a button is pressed on one");
+
+    pads = [null, { index: 1, id: "Wireless Controller", connected: true }];
+    const listed = await read({ $devices: ["gamepad", "audioinput"] }) as { kind: string }[];
+    assert.deepEqual(listed.map(d => d.kind), ["audioinput", "audioinput", "gamepad"]);
+    assert.deepEqual(listed[2], { kind: "gamepad", deviceId: 1, groupId: "", label: "Wireless Controller" });
+    assert.equal(asked.length, 0);
+
+    // The media devices changed since the last read too; only the pads matter here.
+    const padsSent = () => (context.changes as { kind: string }[]).filter(d => d.kind === "gamepad");
+
+    context.changes = [];
+    (g.window as EventTarget).dispatchEvent(new Event("gamepadconnected"));
+    await settle();
+    assert.deepEqual(padsSent(), [{ kind: "gamepad", deviceId: 1, groupId: "", label: "Wireless Controller", connected: true }]);
+
+    context.changes = [];
+    pads = [null, null];
+    (g.window as EventTarget).dispatchEvent(new Event("gamepaddisconnected"));
+    await settle();
+    assert.deepEqual(padsSent(), [{ kind: "gamepad", deviceId: 1, groupId: "", label: "Wireless Controller", connected: false }]);
+  } finally {
+    Reflect.deleteProperty(nav, "getGamepads");
+  }
+});
+
 test("a kind it doesn't know, and a page without media devices, throw", async () => {
   reset();
-  await assert.rejects(read({ $devices: "speakers" }), /\$devices takes a kind of device or a list of them, each "audioinput", "audiooutput", "videoinput" or "midiinput", not "speakers"/);
+  await assert.rejects(read({ $devices: "speakers" }), /\$devices takes a kind of device or a list of them, each "audioinput", "audiooutput", "videoinput", "midiinput" or "gamepad", not "speakers"/);
   await assert.rejects(read({ $devices: true }), /not true/);
   await assert.rejects(read({ $devices: ["audioinput", "mic"] }), /not "mic"/);
   assert.equal(asked.length, 0, "a bad kind in a list asks for none of it");
@@ -240,8 +324,10 @@ test("a kind it doesn't know, and a page without media devices, throw", async ()
   Object.defineProperty(globalThis, "isSecureContext", { value: false, configurable: true });
   try {
     await assert.rejects(read({ $devices: "audioinput" }), /only from a secure page, served over https or from localhost/);
+    await assert.rejects(read({ $devices: "gamepad" }), /\$devices: gamepads are reachable only from a secure page/);
     Object.defineProperty(globalThis, "isSecureContext", { value: true, configurable: true });
     await assert.rejects(read({ $devices: "audioinput" }), /this browser has no media devices API/);
+    await assert.rejects(read({ $devices: "gamepad" }), /\$devices: this browser has no Gamepad API/);
   } finally {
     Object.defineProperty(globalThis, "navigator", { value: { mediaDevices, userAgent: "Mozilla/5.0 Chrome/131.0" }, configurable: true });
     Reflect.deleteProperty(globalThis, "isSecureContext");

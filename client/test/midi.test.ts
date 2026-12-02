@@ -161,6 +161,7 @@ test("access granted on an earlier visit opens without asking, and what an input
   for (let i = 0; i < 4; i++) await settle();
   assert.equal(requests, 1);
   assert.equal(prompts, 0);
+  assert.deepEqual(context.changes, [], "an input the page only starts seeing, as access opens, was there all along");
 
   const before = Date.now();
   keystation.play(0x90, 60, 127);
@@ -180,20 +181,15 @@ test("access granted on an earlier visit opens without asking, and what an input
   assert.equal(requests, 1, "listing keeps the access it has");
 });
 
-test("an input plugged in is listened to and sent with devicechange; one unplugged leaves it, and a port only opened changes nothing", async () => {
+test("an input plugged in is listened to and sent with devicechange, and one unplugged; a port only opened changes nothing", async () => {
   context.changes = [];
   const pads = new FakePort("p1", "Pad Controller");
   access.inputs.set(pads.id, pads);
   access.dispatchEvent(new Event("statechange"));
   await settle();
   await settle();
-  const changes = context.changes as unknown[][];
-  assert.equal(changes.length, 1);
-  assert.deepEqual(changes[0], [
-    { kind: "audioinput", deviceId: "mic1", groupId: "g1", label: "USB Microphone" },
-    { kind: "midiinput", deviceId: "k1", groupId: "", label: "Keystation 49" },
-    { kind: "midiinput", deviceId: "p1", groupId: "", label: "Pad Controller" },
-  ]);
+  const changes = context.changes as unknown[];
+  assert.deepEqual(changes, [{ kind: "midiinput", deviceId: "p1", groupId: "", label: "Pad Controller", connected: true }]);
 
   pads.play(0x99, 36, 90);
   await settle();
@@ -208,6 +204,7 @@ test("an input plugged in is listened to and sent with devicechange; one unplugg
   access.dispatchEvent(new Event("statechange"));
   await settle();
   await settle();
-  assert.deepEqual((changes[1] as { deviceId: string }[]).map(d => d.deviceId), ["mic1", "k1"]);
+  assert.deepEqual(changes[1], { kind: "midiinput", deviceId: "p1", groupId: "", label: "Pad Controller", connected: false });
+  assert.equal(changes.length, 2);
   connected = [];
 });
