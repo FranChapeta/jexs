@@ -319,7 +319,14 @@ export class DomNode extends Node {
       ],
       output: { $ref: "#/$defs/_element" },
       outputDescription: RETURNS_TARGET,
-      markdownDescription: "Toggles a CSS class on an element. Pass `[selectorOrElement, className]`.",
+      markdownDescription: "Toggles a CSS class on an element. Pass `[selectorOrElement, className]`. With `force`, sets it to match a state instead: on when `force` is true, off when it is false.",
+      examples: [
+        "{ \"$toggleClass\": [\"#menu\", \"open\"] }",
+        "{ \"$toggleClass\": [\"#play\", \"active\"], \"force\": { \"$var\": \"playing\" } }",
+      ],
+      siblings: {
+        force: { $ref: "#/$defs/boolOrExpr", description: "Add the class when true and remove it when false, whatever it was, rather than flipping it." },
+      },
     },
     setAttr: {
       tuple: 3,
@@ -652,10 +659,11 @@ export class DomNode extends Node {
     });
   }
   toggleClass(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$toggleClass, context, args => {
+    return resolveAll([def.$toggleClass, def.force], context, ([args, force]) => {
       const [ref, name] = operands("toggleClass", args, 2);
       const el = getElement(ref, "toggleClass");
-      el.classList.toggle(String(name));
+      if (force === undefined) el.classList.toggle(String(name));
+      else el.classList.toggle(String(name), this.toBoolean(force));
       return el;
     });
   }

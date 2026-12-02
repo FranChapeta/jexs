@@ -49,6 +49,13 @@ test("class ops add, remove and toggle a class", async () => {
   assert.ok(!$("#box").classList.contains("open"));
 });
 
+test("toggleClass with force sets the class to match it, whatever it was", async () => {
+  for (const [force, on] of [[true, true], [true, true], [false, false], [false, false]] as const) {
+    await run({ $toggleClass: ["#box", "lit"], force });
+    assert.equal($("#box").classList.contains("lit"), on);
+  }
+});
+
 test("attributes and properties, dot-paths included", async () => {
   await run({ $setAttr: ["#box", "data-x", 5] });
   assert.equal(await run({ $getAttr: ["#box", "data-x"] }), "5");
