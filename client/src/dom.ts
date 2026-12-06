@@ -26,13 +26,29 @@ export type Placement = "before" | "after" | "prepend" | "append" | number;
 export const POSITIONS = ["before", "after", "prepend", "append"] as const;
 
 /**
- * Parse markup into nodes to insert. A `<template>` parses it inert: no script
- * runs and no image loads until the nodes are placed in the page.
+ * Parse markup into nodes to insert into `parent`. A `<template>` parses it
+ * inert: no script runs and no image loads until the nodes are placed in the
+ * page. It parses as HTML, so markup going into an `<svg>` or `<math>` is
+ * parsed inside one of its own, which makes its elements SVG or MathML, as the
+ * browser does for `innerHTML` set on such an element.
  */
-export function parseHtml(html: string): ChildNode[] {
+export function parseHtml(html: string, parent?: Element | null): ChildNode[] {
   const tpl = document.createElement("template");
-  tpl.innerHTML = html;
-  return Array.from(tpl.content.childNodes);
+  const root = foreignRoot(parent);
+  tpl.innerHTML = root ? `<${root}>${html}</${root}>` : html;
+  const holder = root ? tpl.content.firstElementChild : tpl.content;
+  return Array.from(holder?.childNodes ?? []);
+}
+
+const SVG = "http://www.w3.org/2000/svg";
+const MATHML = "http://www.w3.org/1998/Math/MathML";
+
+/** The element markup parsed for `parent` goes inside, when its children are
+ *  SVG or MathML rather than HTML: a `foreignObject` holds HTML again. */
+function foreignRoot(parent: Element | null | undefined): "svg" | "math" | undefined {
+  if (parent?.namespaceURI === SVG && parent.localName !== "foreignObject") return "svg";
+  if (parent?.namespaceURI === MATHML) return "math";
+  return undefined;
 }
 
 /**

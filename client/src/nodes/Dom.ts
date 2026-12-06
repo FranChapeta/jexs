@@ -122,13 +122,14 @@ function urlFor(op: string, el: Element, name: string, value: unknown): unknown 
 }
 
 /**
- * Parse `html` as content renders it (`Html` as markup, a string as text), let
- * `put` place the nodes, then wire up events on the elements among them, which it
- * returns: markup written by any op works like rendered markup does, and data
- * stays text, so a stored string cannot add elements or handlers to the page.
+ * Parse `html` as content renders it (`Html` as markup, a string as text), for
+ * the element `parent` they go into, let `put` place the nodes, then wire up
+ * events on the elements among them, which it returns: markup written by any op
+ * works like rendered markup does, and data stays text, so a stored string
+ * cannot add elements or handlers to the page.
  */
-function insertMarkup(html: unknown, context: Context, put: (nodes: ChildNode[]) => void): Element[] {
-  const nodes = parseHtml(markupOf(html));
+function insertMarkup(html: unknown, parent: Element | null, context: Context, put: (nodes: ChildNode[]) => void): Element[] {
+  const nodes = parseHtml(markupOf(html), parent);
   put(nodes);
   const added = nodes.filter((n): n is Element => n instanceof Element);
   for (const el of added) hydrate(el, context);
@@ -698,7 +699,7 @@ export class DomNode extends Node {
       const [ref, name, value] = operands("setProp", args, 3);
       const el = getElement(ref, "setProp");
       const prop = String(name);
-      if (prop === "outerHTML") return insertMarkup(value, context, nodes => el.replaceWith(...nodes))[0] ?? null;
+      if (prop === "outerHTML") return insertMarkup(value, el.parentElement, context, nodes => el.replaceWith(...nodes))[0] ?? null;
       if (prop === "innerHTML") {
         el.innerHTML = markupOf(value);
         hydrate(el, context);
@@ -860,7 +861,8 @@ export class DomNode extends Node {
       const [ref, html] = operands("insertHtml", args, 2);
       const target = getElement(ref, "insertHtml");
       const where = placementOf("insertHtml", index, position);
-      return insertMarkup(html, context, nodes => place(target, nodes, where))[0] ?? null;
+      const parent = where === "before" || where === "after" ? target.parentElement : target;
+      return insertMarkup(html, parent, context, nodes => place(target, nodes, where))[0] ?? null;
     });
   }
   moveElement(def: Record<string, unknown>, context: Context): NodeValue {

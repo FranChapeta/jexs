@@ -86,6 +86,19 @@ test("values, text, html and disabled through the props", async () => {
   assert.equal($("#box").innerHTML, "<b>bold</b><i>more</i>");
 });
 
+// happy-dom parses `<math>` as HTML, so MathML, made the same way, is left to a browser.
+test("markup inserted into an svg element is made as SVG, and into HTML as HTML", async () => {
+  const SVG = "http://www.w3.org/2000/svg";
+  document.body.innerHTML = '<div id="html"></div><svg id="chart"><g id="g"></g><foreignObject id="fo"></foreignObject></svg>';
+  const ns = (el: unknown) => (el as Element).namespaceURI;
+  assert.equal(ns(await run({ $insertHtml: ["#chart", { $tag: "path", d: "M0 0" }] })), SVG);
+  assert.equal(ns(await run({ $insertHtml: ["#g", { $tag: "circle", r: 1 }], position: "after" })), SVG, "beside an svg's child, its sibling is SVG");
+  assert.equal(ns(await run({ $insertHtml: ["#fo", { $tag: "p", content: "text" }] })), "http://www.w3.org/1999/xhtml", "a foreignObject holds HTML");
+  assert.equal(ns(await run({ $insertHtml: ["#chart", { $tag: "p" }], position: "before" })), "http://www.w3.org/1999/xhtml", "beside the svg itself is HTML");
+  assert.equal(ns(await run({ $setProp: ["#g", "outerHTML", { $tag: "rect", width: 2 }] })), SVG, "a replacement is made for where it goes");
+  assert.equal(ns(await run({ $insertHtml: ["#html", { $tag: "path" }] })), "http://www.w3.org/1999/xhtml");
+});
+
 test("a URL attribute or property refuses a script URL from data, and srcdoc takes a string as text", async () => {
   const warnings: string[] = [];
   const quiet = createResolver([...coreNodes(), new DomNode()], { logger: { info: () => {}, warn: m => warnings.push(m), error: () => {} } });
