@@ -314,7 +314,7 @@ export function toBooleanValue(value: unknown): boolean {
   if (typeof value === "string") {
     return value !== "" && value !== "0" && value.toLowerCase() !== "false";
   }
-  if (Array.isArray(value)) return value.length > 0;
+  if (Array.isArray(value) || isNumberArray(value)) return value.length > 0;
   if (isObject(value)) {
     const proto = Object.getPrototypeOf(value);
     return (proto !== Object.prototype && proto !== null) || hasAnyKey(value);
@@ -322,10 +322,24 @@ export function toBooleanValue(value: unknown): boolean {
   return value !== null && value !== undefined;
 }
 
-/** Coerce to array. Wraps a lone value; null/undefined become empty. */
+/** A typed array of numbers, such as a clip's samples, an image's pixels or
+ *  bytes: held as the platform gives it, not as an array of numbers. */
+export type NumberArray =
+  | Int8Array | Uint8Array | Uint8ClampedArray | Int16Array | Uint16Array
+  | Int32Array | Uint32Array | Float32Array | Float64Array;
+
+export function isNumberArray(value: unknown): value is NumberArray {
+  return ArrayBuffer.isView(value) && !(value instanceof DataView)
+    && !(value instanceof BigInt64Array) && !(value instanceof BigUint64Array);
+}
+
+/** Coerce to array. Wraps a lone value; null/undefined become empty. A typed
+ *  array is its numbers, copied out: the ops that read one in place check for
+ *  it first. */
 export function toArrayValue(value: unknown): unknown[] {
   if (Array.isArray(value)) return value;
   if (value === null || value === undefined) return [];
+  if (isNumberArray(value)) return Array.from(value);
   return [value];
 }
 

@@ -41,6 +41,12 @@ function parsed(op: string, input: string, n: number): number {
   return n;
 }
 
+function sum(nums: ArrayLike<number>): number {
+  let total = 0;
+  for (let i = 0; i < nums.length; i++) total += nums[i];
+  return total;
+}
+
 // English ordinal suffixes keyed by Intl.PluralRules ordinal category. The
 // plural category is locale-aware; the suffix strings themselves are English.
 const ORDINAL_SUFFIX: Record<string, string> = {
@@ -539,17 +545,14 @@ export class MathNode extends Node {
   }
 
   avg(def: Record<string, unknown>, c: Context) {
-    return resolve(def.$avg, c, arr => {
-      const items = this.toArray(arr);
-      if (items.length === 0) return undefined;
-      return items.reduce((s: number, v) => s + this.toNumber(v), 0) / items.length;
+    return resolve(def.$avg, c, values => {
+      const nums = this.toNumbers(values);
+      return nums.length === 0 ? undefined : sum(nums) / nums.length;
     });
   }
 
   add(def: Record<string, unknown>, c: Context) {
-    return resolve(def.$add, c, values =>
-      this.toArray(values).reduce((sum: number, v) => sum + this.toNumber(v), 0)
-    );
+    return resolve(def.$add, c, values => sum(this.toNumbers(values)));
   }
 
   subtract(def: Record<string, unknown>, c: Context) {
@@ -592,17 +595,25 @@ export class MathNode extends Node {
     });
   }
 
+  // A loop rather than `Math.min(...nums)`: spreading an array of a few hundred
+  // thousand overflows the call stack, and copies it first.
   min(def: Record<string, unknown>, c: Context) {
     return resolve(def.$min, c, values => {
-      const nums = this.toArray(values).map(v => this.toNumber(v));
-      return nums.length > 0 ? Math.min(...nums) : undefined;
+      const nums = this.toNumbers(values);
+      if (nums.length === 0) return undefined;
+      let min = nums[0];
+      for (let i = 1; i < nums.length; i++) min = Math.min(min, nums[i]);
+      return min;
     });
   }
 
   max(def: Record<string, unknown>, c: Context) {
     return resolve(def.$max, c, values => {
-      const nums = this.toArray(values).map(v => this.toNumber(v));
-      return nums.length > 0 ? Math.max(...nums) : undefined;
+      const nums = this.toNumbers(values);
+      if (nums.length === 0) return undefined;
+      let max = nums[0];
+      for (let i = 1; i < nums.length; i++) max = Math.max(max, nums[i]);
+      return max;
     });
   }
 

@@ -1,6 +1,6 @@
 import { Node, Context } from "./Node.js";
 import { resolve, resolveAll } from "../Resolver.js";
-import { getNestedValue } from "../helpers.js";
+import { getNestedValue, isNumberArray, type NumberArray } from "../helpers.js";
 import { nextRandom } from "./Math.js";
 import type { JexsNodeSchema, JexsPropertySchema } from "../schema.js";
 
@@ -322,27 +322,28 @@ export class ArrayNode extends Node {
   };
 
   first(def: Record<string, unknown>, c: Context) {
-    return resolve(def.$first, c, v => this.toArray(v)[0]);
+    return resolve(def.$first, c, v => (isNumberArray(v) ? v : this.toArray(v))[0]);
   }
 
   last(def: Record<string, unknown>, c: Context) {
-    return resolve(def.$last, c, v => { const a = this.toArray(v); return a[a.length - 1]; });
+    return resolve(def.$last, c, v => { const a = isNumberArray(v) ? v : this.toArray(v); return a[a.length - 1]; });
   }
 
   count(def: Record<string, unknown>, c: Context) {
     return resolve(def.$count, c, value => {
-      if (Array.isArray(value)) return value.length;
+      if (Array.isArray(value) || isNumberArray(value)) return value.length;
       throw new Error("count takes an array: use `length` for a string, and count the `keys` of an object");
     });
   }
 
   reverse(def: Record<string, unknown>, c: Context) {
-    return resolveAll([def.$reverse, def.clone], c, ([v, cl]) => mutArr(v, this.toBoolean(cl), "reverse").reverse());
+    return resolveAll([def.$reverse, def.clone], c, ([v, cl]) => reorderable(v, this.toBoolean(cl), "reverse").reverse());
   }
 
   unique(def: Record<string, unknown>, c: Context) {
     return resolveAll([def.$unique, def.clone], c, ([v, cl]) => {
       const clone = this.toBoolean(cl);
+      if (isNumberArray(v) && !clone) refuseTyped("unique");
       const u = [...new Set(this.toArray(v))];
       if (clone || !Array.isArray(v)) return u;
       editable(v, "unique").splice(0, v.length, ...u);
@@ -355,6 +356,7 @@ export class ArrayNode extends Node {
       const clone = this.toBoolean(cl);
       const depth = depthRaw == null ? Infinity : this.toNumber(depthRaw);
       if (!(depth >= 0)) throw new Error(`flatten depth must be a number of levels, not ${JSON.stringify(depthRaw)}`);
+      if (isNumberArray(v) && !clone) refuseTyped("flatten");
       const f = this.toArray(v).flat(depth);
       if (clone || !Array.isArray(v)) return f;
       editable(v, "flatten").splice(0, v.length, ...f);
@@ -365,21 +367,24 @@ export class ArrayNode extends Node {
   sort(def: Record<string, unknown>, c: Context) {
     return resolveAll([def.$sort, def.clone, def.order], c, ([v, cl, order]) => {
       const direction = this.getOption(order, ORDERS, "sort order") === "desc" ? -1 : 1;
-      return mutArr(v, this.toBoolean(cl), "sort").sort((a, b) => compareValues(a, b) * direction);
+      const list = reorderable(v, this.toBoolean(cl), "sort");
+      const by = (a: unknown, b: unknown) => compareValues(a, b) * direction;
+      return isNumberArray(list) ? list.sort(by) : list.sort(by);
     });
   }
 
   shuffle(def: Record<string, unknown>, c: Context) {
-    return resolveAll([def.$shuffle, def.clone], c, ([v, cl]) => shuffleInPlace(mutArr(v, this.toBoolean(cl), "shuffle"), c));
+    return resolveAll([def.$shuffle, def.clone], c, ([v, cl]) => shuffleInPlace(reorderable(v, this.toBoolean(cl), "shuffle"), c));
   }
 
   sortBy(def: Record<string, unknown>, c: Context) {
     return resolveAll([def.$sortBy, def.clone, def.order], c, ([args, cl, order]) => {
       const a = this.toArray(args);
-      const arr = mutArr(a[0], this.toBoolean(cl), "sortBy");
+      const list = reorderable(a[0], this.toBoolean(cl), "sortBy");
       const key = this.toString(a[1]);
       const direction = this.getOption(order, ORDERS, "sort order") === "desc" ? -1 : 1;
-      return arr.sort((x, y) => compareValues(getNestedValue(x, key), getNestedValue(y, key)) * direction);
+      const by = (x: unknown, y: unknown) => compareValues(getNestedValue(x, key), getNestedValue(y, key)) * direction;
+      return isNumberArray(list) ? list.sort(by) : list.sort(by);
     });
   }
 
@@ -395,10 +400,10 @@ export class ArrayNode extends Node {
   slice(def: Record<string, unknown>, c: Context) {
     return resolve(def.$slice, c, args => {
       const a = this.toArray(args);
-      const arr = this.toArray(a[0]);
       const start = this.toNumber(a[1]);
       const end = a.length > 2 ? this.toNumber(a[2]) : undefined;
-      return arr.slice(start, end);
+      if (isNumberArray(a[0])) return copySlice.call(a[0], start, end);
+      return this.toArray(a[0]).slice(start, end);
     });
   }
 
@@ -407,7 +412,7 @@ export class ArrayNode extends Node {
       const clone = this.toBoolean(cl);
       const a = this.toArray(args);
       const item = a.length > 1 ? a[1] : undefined;
-      if (!Array.isArray(a[0])) return [item];
+      if (!Array.isArray(a[0]) && !isNumberArray(a[0])) return [item];
       const arr = mutArr(a[0], clone, "push");
       arr.push(item);
       return arr;
@@ -419,7 +424,7 @@ export class ArrayNode extends Node {
       const clone = this.toBoolean(cl);
       const a = this.toArray(args);
       const item = a.length > 1 ? a[1] : undefined;
-      if (!Array.isArray(a[0])) return [item];
+      if (!Array.isArray(a[0]) && !isNumberArray(a[0])) return [item];
       const arr = mutArr(a[0], clone, "unshift");
       arr.unshift(item);
       return arr;
@@ -429,6 +434,7 @@ export class ArrayNode extends Node {
   pop(def: Record<string, unknown>, c: Context) {
     return resolveAll([def.$pop, def.clone], c, ([v, cl]) => {
       const clone = this.toBoolean(cl);
+      if (isNumberArray(v)) return clone ? v[v.length - 1] : refuseTyped("pop");
       if (!Array.isArray(v)) return undefined;
       return clone ? v[v.length - 1] : editable(v, "pop").pop();
     });
@@ -437,6 +443,7 @@ export class ArrayNode extends Node {
   shift(def: Record<string, unknown>, c: Context) {
     return resolveAll([def.$shift, def.clone], c, ([v, cl]) => {
       const clone = this.toBoolean(cl);
+      if (isNumberArray(v)) return clone ? v[0] : refuseTyped("shift");
       if (!Array.isArray(v)) return undefined;
       return clone ? v[0] : editable(v, "shift").shift();
     });
@@ -447,10 +454,11 @@ export class ArrayNode extends Node {
       const clone = this.toBoolean(cl);
       const a = this.toArray(args);
       const arr = a[0];
-      if (!Array.isArray(arr)) return undefined;
+      if (isNumberArray(arr) && !clone) refuseTyped("remove");
+      if (!Array.isArray(arr) && !isNumberArray(arr)) return undefined;
       const i = this.toNumber(a[1]);
       if (i < 0 || i >= arr.length) return undefined;
-      return clone ? arr[i] : editable(arr, "remove").splice(i, 1)[0];
+      return Array.isArray(arr) && !clone ? editable(arr, "remove").splice(i, 1)[0] : arr[i];
     });
   }
 
@@ -458,7 +466,7 @@ export class ArrayNode extends Node {
     return resolveAll([def.$insert, def.clone], c, ([args, cl]) => {
       const clone = this.toBoolean(cl);
       const a = this.toArray(args);
-      if (!Array.isArray(a[0])) return a[0];
+      if (!Array.isArray(a[0]) && !isNumberArray(a[0])) return a[0];
       const arr = mutArr(a[0], clone, "insert");
       const i = Math.max(0, Math.min(this.toNumber(a[1]), arr.length));
       arr.splice(i, 0, a[2]);
@@ -470,14 +478,22 @@ export class ArrayNode extends Node {
     return resolveAll([def.$move, def.clone], c, ([args, cl]) => {
       const clone = this.toBoolean(cl);
       const a = this.toArray(args);
-      if (!Array.isArray(a[0])) return a[0];
-      const arr = mutArr(a[0], clone, "move");
-      const from = this.toNumber(a[1]);
-      if (from < 0 || from >= arr.length) return arr;
-      const to = Math.max(0, Math.min(this.toNumber(a[2]), arr.length - 1));
-      const [item] = arr.splice(from, 1);
-      arr.splice(to, 0, item);
-      return arr;
+      if (!Array.isArray(a[0]) && !isNumberArray(a[0])) return a[0];
+      const list = reorderable(a[0], clone, "move");
+      const from = Math.trunc(this.toNumber(a[1]));
+      if (from < 0 || from >= list.length) return list;
+      const to = Math.trunc(Math.max(0, Math.min(this.toNumber(a[2]), list.length - 1)));
+      if (isNumberArray(list)) {
+        // The numbers between shift over by one, the length staying as it is.
+        const item = list[from];
+        if (from < to) list.copyWithin(from, from + 1, to + 1);
+        else list.copyWithin(to + 1, to, from);
+        list[to] = item;
+        return list;
+      }
+      const [item] = list.splice(from, 1);
+      list.splice(to, 0, item);
+      return list;
     });
   }
 
@@ -498,7 +514,7 @@ export class ArrayNode extends Node {
   index(def: Record<string, unknown>, c: Context) {
     return resolve(def.$index, c, args => {
       const a = this.toArray(args);
-      return this.toArray(a[0]).at(this.toNumber(a[1]));
+      return Array.prototype.at.call(isNumberArray(a[0]) ? a[0] : this.toArray(a[0]), this.toNumber(a[1]));
     });
   }
 
@@ -533,11 +549,29 @@ export class ArrayNode extends Node {
   }
 }
 
+// %TypedArray%.prototype.slice, which always copies: a Node Buffer's own
+// `slice` gives a view of the same memory.
+const copySlice: (this: NumberArray, start?: number, end?: number) => NumberArray = Object.getPrototypeOf(Int8Array.prototype).slice;
+
 /** The array to edit in place — the source itself, or a shallow copy when
- *  `clone`. A non-array is wrapped into a fresh array (nothing to mutate). */
+ *  `clone`. A non-array is wrapped into a fresh array (nothing to mutate). A
+ *  typed array's length is fixed, so one is lengthened or shortened only as a
+ *  copy, an array of its numbers. */
 function mutArr(value: unknown, clone: boolean, op: string): unknown[] {
+  if (isNumberArray(value)) return clone ? Array.from(value) : refuseTyped(op);
   if (!Array.isArray(value)) return value != null ? [value] : [];
   return clone ? [...value] : editable(value, op);
+}
+
+/** The list to reorder: as `mutArr`, but a typed array, whose numbers can move
+ *  though its length can't change, is reordered itself, or a typed copy of it. */
+function reorderable(value: unknown, clone: boolean, op: string): unknown[] | NumberArray {
+  if (isNumberArray(value)) return clone ? copySlice.call(value) : value;
+  return mutArr(value, clone, op);
+}
+
+function refuseTyped(op: string): never {
+  throw new Error(`$${op}: a typed array (such as a clip's samples) has a fixed length; pass \`clone: true\` to change a copy, an array of its numbers`);
 }
 
 /** `arr`, which `op` edits in place, unless it is read-only data (frozen, as
@@ -554,7 +588,7 @@ function compareValues(a: unknown, b: unknown): number {
 }
 
 /** Fisher-Yates shuffle in place, drawing from this resolver's (seedable) RNG. */
-function shuffleInPlace(arr: unknown[], context: Context): unknown[] {
+function shuffleInPlace<T extends unknown[] | NumberArray>(arr: T, context: Context): T {
   for (let i = arr.length - 1; i > 0; i--) {
     const j = Math.floor(nextRandom(context) * (i + 1));
     [arr[i], arr[j]] = [arr[j], arr[i]];

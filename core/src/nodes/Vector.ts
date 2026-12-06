@@ -1,10 +1,11 @@
 import { Node, Context, NodeValue } from "./Node.js";
 import { resolveAll } from "../Resolver.js";
-import { operands } from "../helpers.js";
+import { operands, isNumberArray, type NumberArray } from "../helpers.js";
 import type { JexsNodeSchema, JexsPropertySchema } from "../schema.js";
 
-/** A vector: `[x, y]` or `[x, y, z]` in space, or one of any length, such as an embedding. */
-export type Vec = number[];
+/** A vector: `[x, y]` or `[x, y, z]` in space, or one of any length, such as an
+ *  embedding, or a typed array, such as a clip's samples, read in place. */
+export type Vec = number[] | NumberArray;
 
 /** The lengths a vector may have: one length, or a list of them. */
 export type VecDims = number | readonly number[];
@@ -20,7 +21,8 @@ function describeDims(dims: VecDims | undefined): string {
 
 /** `value` as a vector, of one of the lengths in `dims` when given. */
 export function toVec(value: unknown, dims?: VecDims): Vec {
-  if (Array.isArray(value) && value.length > 0 && value.every(n => typeof n === "number")) {
+  const isVec = isNumberArray(value) || (Array.isArray(value) && value.every(n => typeof n === "number"));
+  if (isVec && value.length > 0) {
     if (dims === undefined || (typeof dims === "number" ? value.length === dims : dims.includes(value.length))) return value;
     throw new Error(`Expected ${describeDims(dims)}, got one of ${value.length}`);
   }
@@ -33,9 +35,18 @@ function at(v: Vec, i: number): number {
   return v[i] ?? 0;
 }
 
+/** A vector `n` long to fill, made from `from`: an array of numbers from arrays,
+ *  a typed array from any typed one: a Float32Array when each is one, as a
+ *  clip's samples are, else a Float64Array, so nothing is rounded to whole numbers. */
+function blank(n: number, ...from: Vec[]): Vec {
+  const typed = from.filter(isNumberArray);
+  if (typed.length === 0) return new Array<number>(n);
+  return typed.every(v => v instanceof Float32Array) ? new Float32Array(n) : new Float64Array(n);
+}
+
 /** A vector as long as the longer of `a` and `b`, each component from `f`. */
 function each(a: Vec, b: Vec, f: (i: number) => number): Vec {
-  const out = new Array<number>(Math.max(a.length, b.length));
+  const out = blank(Math.max(a.length, b.length), a, b);
   for (let i = 0; i < out.length; i++) out[i] = f(i);
   return out;
 }
@@ -61,7 +72,9 @@ function normalize(v: Vec): Vec {
   let sum = 0;
   for (let i = 0; i < v.length; i++) sum += v[i] * v[i];
   const len = Math.sqrt(sum);
-  return v.map(c => len === 0 ? 0 : c / len);
+  const out = blank(v.length, v);
+  for (let i = 0; i < v.length; i++) out[i] = len === 0 ? 0 : v[i] / len;
+  return out;
 }
 
 /** A resolved `dims` sibling, checked: undefined when the step gives none. */
@@ -224,7 +237,10 @@ export class VectorNode extends Node {
     return resolveAll([def.$vectorScale, def.dims], context, ([args, dims]) => {
       const a = operands("vectorScale", args, 2);
       const s = this.toNumber(a[1]);
-      return toVec(a[0], dimsOf(dims)).map(c => c * s);
+      const v = toVec(a[0], dimsOf(dims));
+      const out = blank(v.length, v);
+      for (let i = 0; i < v.length; i++) out[i] = v[i] * s;
+      return out;
     });
   }
 

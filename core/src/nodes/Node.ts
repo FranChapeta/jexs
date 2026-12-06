@@ -9,7 +9,7 @@
 import type { JexsNodeSchema, JexsPropertySchema } from "../schema.js";
 import {
   splitPath, isObject, isPrototypeKey,
-  toStringValue, toNumberValue, toBooleanValue, toArrayValue,
+  toStringValue, toNumberValue, toBooleanValue, toArrayValue, isNumberArray,
 } from "../helpers.js";
 import { isStream } from "../streams.js";
 
@@ -211,6 +211,12 @@ export abstract class Node {
   protected toArray(value: unknown): unknown[] {
     if (isStream(value)) throw new Error("A stream is read with $foreach, $map, $filter, $find or $reduce, not as an array");
     return toArrayValue(value);
+  }
+
+  /** Helper: the numbers in `value`: a typed array as it is, read in place, or
+   *  each item of a list as a number. */
+  protected toNumbers(value: unknown): ArrayLike<number> {
+    return isNumberArray(value) ? value : this.toArray(value).map(toNumberValue);
   }
 
   /**

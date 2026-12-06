@@ -35,6 +35,13 @@ test("$avg, $min and $max of nothing give undefined, not 0", () => {
   assert.equal(resolve({ $max: [] }, {}), undefined);
 });
 
+test("$min and $max take an array of any length, as the engine's argument limit doesn't apply", () => {
+  const many = Array.from({ length: 1_000_000 }, (_, i) => (i * 7919) % 1_000_003);
+  many[500_000] = -5;
+  many[600_000] = 2_000_000;
+  assert.equal(resolve({ $min: { $var: "many" } }, { many }), -5);
+  assert.equal(resolve({ $max: { $var: "many" } }, { many }), 2_000_000);});
+
 test("$error refuses a status that is not one, and a missing one is 500", async () => {
   const status = (code: unknown) => resolve({ $error: code, $catch: [{ $var: "error.status" }] }, {});
   assert.equal(status({ $var: "missing" }), 500);
