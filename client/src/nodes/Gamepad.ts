@@ -1,6 +1,7 @@
 import { Node, Context, NodeValue, resolveAll } from "@jexs/core";
 import type { JexsNodeSchema } from "@jexs/core";
 import type { BridgeSend } from "../events.js";
+import { checkOptionalNumber } from "../values.js";
 
 /** A pad's buttons and axes as its last `changes` read saw them. Copied out of
  *  the pad, which a browser may update in place or hand over afresh each read. */
@@ -28,16 +29,10 @@ function padAt(index: number): Gamepad | undefined {
   return navigator.getGamepads()[index] ?? undefined;
 }
 
-/** A number sibling, `fallback` when absent. Anything else must pass `valid`:
- *  a value quietly clamped or ignored would rumble other than asked. */
-function numberOption(op: string, name: string, value: unknown, fallback: number, valid: (n: number) => boolean, expected: string): number {
-  if (value === null || value === undefined) return fallback;
-  if (typeof value !== "number" || !valid(value)) throw new Error(`$${op}: \`${name}\` is ${expected}, not ${JSON.stringify(value)}`);
-  return value;
-}
-
-const isFraction = (n: number) => n >= 0 && n <= 1;
-const isDuration = (n: number) => n >= 0 && Number.isFinite(n);
+// A value out of range throws rather than being clamped or ignored, which
+// would rumble other than asked.
+const FRACTION = { min: 0, max: 1 };
+const MILLISECONDS = { min: 0 };
 
 /**
  * What changed on `pad` since the last read of it in `last` that reported,
@@ -192,7 +187,7 @@ export class GamepadNode extends Node {
       const index = padIndex("gamepad", indexRaw);
       const pad = padAt(index);
       const changes = this.toBoolean(changesRaw);
-      const throttle = numberOption("gamepad", "throttle", throttleRaw, 0, isDuration, "a number of milliseconds from 0");
+      const throttle = checkOptionalNumber("gamepad", "throttle", throttleRaw, MILLISECONDS) ?? 0;
       if (throttle > 0 && !changes) throw new Error("$gamepad: `throttle` paces `changes` reads, so it needs `changes: true`");
       if (!changes) return pad;
       if (!pad) {
@@ -206,9 +201,9 @@ export class GamepadNode extends Node {
 
   gamepadRumble(def: Record<string, unknown>, context: Context): NodeValue {
     return resolveAll([def.$gamepadRumble, def.duration, def.strong, def.weak], context, ([index, durationRaw, strongRaw, weakRaw]) => {
-      const duration = numberOption("gamepadRumble", "duration", durationRaw, 200, isDuration, "a number of milliseconds from 0");
-      const strongMagnitude = numberOption("gamepadRumble", "strong", strongRaw, 1, isFraction, "a number from 0 to 1");
-      const weakMagnitude = numberOption("gamepadRumble", "weak", weakRaw, 1, isFraction, "a number from 0 to 1");
+      const duration = checkOptionalNumber("gamepadRumble", "duration", durationRaw, MILLISECONDS) ?? 200;
+      const strongMagnitude = checkOptionalNumber("gamepadRumble", "strong", strongRaw, FRACTION) ?? 1;
+      const weakMagnitude = checkOptionalNumber("gamepadRumble", "weak", weakRaw, FRACTION) ?? 1;
       const actuator: unknown = padAt(padIndex("gamepadRumble", index))?.vibrationActuator;
       const playEffect: unknown = actuator && Reflect.get(actuator, "playEffect");
       // Where the browser lists the effects a pad has, one without this has no motors.
