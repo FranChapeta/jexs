@@ -568,8 +568,8 @@ const cases: Case[] = [
     expr: { "$cacheConnect": "redis", host: "h", tls: "banana" } },
   { label: "storage value-mode keys (valid)", schemaRef: "$defs/exprFlat", expectValid: true,
     expr: { $storage: "keys" } },
-  { label: "storage value-mode clear + session sibling (valid)", schemaRef: "$defs/exprFlat", expectValid: true,
-    expr: { $storage: "clear", session: true } },
+  { label: "storage value-mode delete + session sibling (valid)", schemaRef: "$defs/exprFlat", expectValid: true,
+    expr: { $storage: "delete", session: true } },
   // Sibling/handler-key collision: `session` is both a sibling (StorageNode) and a
   // handler key (SessionNode). Dispatch is gated by primary key.
   { label: "session sibling on storageGet (gated, valid)", schemaRef: "$defs/exprFlat", expectValid: true,
@@ -580,8 +580,8 @@ const cases: Case[] = [
     expr: { $storage: "nuke" } },
   { label: "array-slot accepts storage keys (array-output) (PASS)", schemaRef: "$defs/exprFlat", expectValid: true,
     expr: { $concat: { $storage: "keys" } } },
-  { label: "array-slot rejects storage clear (boolean-output) (FAIL)", schemaRef: "$defs/exprFlat", expectValid: false,
-    expr: { $concat: { $storage: "clear" } } },
+  { label: "array-slot rejects storage delete (null-output) (FAIL)", schemaRef: "$defs/exprFlat", expectValid: false,
+    expr: { $concat: { $storage: "delete" } } },
 
   // ElementNode per-tag attribute variants (value-mode, permissive: custom tags
   // and unknown attrs still pass; known attrs are type/enum-checked).

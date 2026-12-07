@@ -23,6 +23,7 @@
     "@tailwindcss/node": "^4.3.3",
     "@types/node": "^24.0.0",
     "esbuild": "^0.28.1",
+    "fake-indexeddb": "^6.2.9",
     "happy-dom": "^21.0.4",
     "prettier": "^3.8.1",
     "tailwindcss": "^4.3.3",
