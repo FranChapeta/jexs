@@ -15,7 +15,7 @@ import * as esbuild from "esbuild";
 import { walkJexsPackages } from "./discover.js";
 import { contributesNodes } from "./manifest.js";
 
-/** A worker script @jexs/client exports (`sw`, `resolver-worker`, `physics-worker`), as a path for esbuild. */
+/** A worker script @jexs/client exports (`sw`, `resolver-worker`, `physics-worker`, `capture-processor`), as a path for esbuild. */
 function clientFile(subpath: string): string {
   return fileURLToPath(import.meta.resolve(`@jexs/client/${subpath}`));
 }
@@ -128,6 +128,7 @@ export async function bundleClient(
     client: "jexs:page",
     "sw-runtime": clientFile("sw"),
     resolverWorker: clientFile("resolver-worker"),
+    captureProcessor: clientFile("capture-processor"),
   };
   // The physics worker STATICALLY imports @jexs/physics, so unlike the lazy
   // registrations it cannot be rescued by a `.catch()` — listing it as an entry

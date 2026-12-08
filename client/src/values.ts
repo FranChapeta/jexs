@@ -17,6 +17,11 @@ export interface NumberRange {
   integer?: boolean;
 }
 
+/** The sample rates an audio context takes, as every browser allows. */
+export const SAMPLE_RATES: NumberRange = { min: 3000, max: 768000 };
+/** How many channels audio may have, as every browser allows. */
+export const CHANNELS: NumberRange = { min: 1, max: 32, integer: true };
+
 /** "a number from 0 to 1", "a whole number above 0 and up to 180", ... */
 function rangeText({ min, max, above, integer }: NumberRange): string {
   const low = above !== undefined ? `above ${above}` : min !== undefined ? `from ${min}` : "";
@@ -52,4 +57,14 @@ export function checkOptionalNumber(op: string, name: string, value: unknown, ra
 export function checkFlag(op: string, name: string, value: unknown): boolean {
   if (typeof value !== "boolean") throw new Error(`$${op}: \`${name}\` is true or false, not ${describe(value)}`);
   return value;
+}
+
+/** Refuse a sibling `$op` doesn't take, naming those it does. `what` is what
+ *  takes them, such as "a `filter` node". */
+export function checkSiblings(op: string, what: string, given: Record<string, unknown>, allowed: readonly string[]): void {
+  for (const name of Object.keys(given)) {
+    if (!allowed.includes(name)) {
+      throw new Error(`$${op}: \`${name}\` isn't a setting of ${what}; it takes ${allowed.map(n => `\`${n}\``).join(", ")}`);
+    }
+  }
 }

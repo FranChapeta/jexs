@@ -10,6 +10,7 @@ import { WebRTCNode } from "../src/nodes/WebRTC.js";
 import { GamepadNode } from "../src/nodes/Gamepad.js";
 import { PermissionNode } from "../src/nodes/Permission.js";
 import { DevicesNode } from "../src/nodes/Devices.js";
+import { MediaNode } from "../src/nodes/Media.js";
 
 type NodeClass = { name: string; schema: Record<string, unknown> } & (abstract new (...args: never[]) => Node);
 
@@ -29,5 +30,5 @@ test("every op of a worker-safe lazy node is a lazy key", () => {
 });
 
 test("every op of a DOM lazy node is a lazy key", () => {
-  assertLazy(registerDomLazy, [WsNode, PushNode, WebRTCNode, GamepadNode, PermissionNode, DevicesNode, GlNode]);
+  assertLazy(registerDomLazy, [WsNode, PushNode, WebRTCNode, GamepadNode, PermissionNode, DevicesNode, MediaNode, GlNode]);
 });

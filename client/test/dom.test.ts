@@ -333,6 +333,7 @@ test("a Blob given for a link's href becomes a URL, and a replaced one is let go
 });
 
 test("a link saves a Blob that would run script rather than open it", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const { made } = mockObjectUrls(t);
   document.body.insertAdjacentHTML("beforeend", `<a id="open">Open</a>`);
   const types = ["text/html", "image/svg+xml", "application/xhtml+xml", "text/xml", "", "image/png", "application/pdf"];
@@ -345,6 +346,7 @@ test("a link saves a Blob that would run script rather than open it", async (t) 
 });
 
 test("media take any Blob, a frame only one that can't run script, and nothing else takes one", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const { made } = mockObjectUrls(t);
   document.body.insertAdjacentHTML("beforeend", `<img id="pic"><video id="clip"></video><iframe id="frame"></iframe><script id="code"></script><div id="plain"></div>`);
   const svg = new Blob(["<svg/>"], { type: "image/svg+xml" });
@@ -380,6 +382,28 @@ test("setAttr takes a Blob as setProp does, sharing its URL, and an SVG image's 
   assert.equal($("#art").getAttribute("href"), `blob:test/${made.length}`);
   await assert.rejects(async () => run({ $setProp: ["#art", "href", { $var: "file" }] }, { file }), /an SVG <image>'s `href` is set as an attribute, with \$setAttr/);
   await assert.rejects(async () => run({ $setAttr: ["#dl", "title", { $var: "file" }] }, { file }), /\$setAttr: `title` of <a> doesn't take a Blob/);
+});
+
+test("srcObject takes a stream as it is, and wraps a camera's or mic's track in one", async (t) => {
+  class FakeTrack {}
+  // A media element takes only its window's own streams.
+  class FakeStream extends (window.MediaStream as unknown as new () => object) {
+    constructor(public tracks: unknown[] = []) { super(); }
+  }
+  const g = globalThis as Record<string, unknown>;
+  t.after(() => { delete g.MediaStreamTrack; delete g.MediaStream; });
+  Object.assign(g, { MediaStreamTrack: FakeTrack, MediaStream: FakeStream });
+  document.body.insertAdjacentHTML("beforeend", `<video id="preview"></video>`);
+
+  const cam = new FakeTrack();
+  await run({ $setProp: ["#preview", "srcObject", { $var: "cam" }] }, { cam });
+  const wrapped = Reflect.get($("#preview"), "srcObject");
+  assert.ok(wrapped instanceof FakeStream);
+  assert.deepEqual(wrapped.tracks, [cam]);
+
+  const stream = new FakeStream([cam]);
+  await run({ $setProp: ["#preview", "srcObject", { $var: "stream" }] }, { stream });
+  assert.equal(Reflect.get($("#preview"), "srcObject"), stream);
 });
 
 test("a Blob in a $tag attribute throws, pointing to $setProp", async () => {

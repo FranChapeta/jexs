@@ -447,8 +447,8 @@ const cases: Case[] = [
     expr: { "$wsClose": true, name: "feed" } },
   { label: "storageSet needs a value (FAIL)", schemaRef: "$defs/exprFlat", expectValid: false,
     expr: { "$storageSet": "prefs" } },
-  { label: "audioVolume takes [name, level] (FAIL)", schemaRef: "$defs/exprFlat", expectValid: false,
-    expr: { "$audioVolume": "music", volume: 0.3 } },
+  { label: "setProp takes [element, prop, value], not a sibling (FAIL)", schemaRef: "$defs/exprFlat", expectValid: false,
+    expr: { "$setProp": "#status", value: "Saved" } },
 
   // WebRTCNode: signalling is a seam, so `listen` carries the sink and the
   // handshake ops it replaced are gone.
@@ -475,11 +475,20 @@ const cases: Case[] = [
   { label: "string-slot rejects pointerLocked (boolean-output) (FAIL)", schemaRef: "$defs/exprFlat", expectValid: false,
     expr: { $foreach: [1], item: { $pointerLocked: true }, do: "y" } },
 
-  // AudioNode: restart, and bytes handed in instead of a url.
-  { label: "audioPlay with restart (valid)", schemaRef: "$defs/exprFlat", expectValid: true,
-    expr: { "$audioPlay": "music", loop: true, restart: true } },
-  { label: "audioLoad from content (valid)", schemaRef: "$defs/exprFlat", expectValid: true,
-    expr: { "$audioLoad": "theme", content: { $var: "bytes" } } },
+  // WebAudioNode: a kind's settings are its value-mode variant's siblings, and
+  // a clip, given as the value, takes the siblings every node takes.
+  { label: "audio filter with its settings (valid)", schemaRef: "$defs/exprFlat", expectValid: true,
+    expr: { "$audio": "filter", type: "highpass", frequency: 90, sources: [{ $var: "mic" }] } },
+  { label: "audio gain refuses a filter's frequency (FAIL)", schemaRef: "$defs/exprFlat", expectValid: false,
+    expr: { "$audio": "gain", frequency: 90 } },
+  { label: "audio unknown kind (FAIL)", schemaRef: "$defs/exprFlat", expectValid: false,
+    expr: { "$audio": "reverb" } },
+  { label: "audio clip source from an expression (valid)", schemaRef: "$defs/exprFlat", expectValid: true,
+    expr: { "$audio": { $var: "kick" }, loop: true, volume: 0.6 } },
+  { label: "audioDecode of fetched bytes (valid)", schemaRef: "$defs/exprFlat", expectValid: true,
+    expr: { "$audioDecode": { "$fetch": "/sounds/kick.wav" } } },
+  { label: "audioRender without do (FAIL)", schemaRef: "$defs/exprFlat", expectValid: false,
+    expr: { "$audioRender": 30 } },
 
   // Keyless ops folded into the bare `cache`/`storage` key (value-mode).
   { label: "cache value-mode stats (valid)", schemaRef: "$defs/exprFlat", expectValid: true,

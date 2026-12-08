@@ -21,7 +21,7 @@ npm install @jexs/client @jexs/core
 | Node | Keys | Purpose |
 |---|---|---|
 | `DomNode` | `getProp`, `setProp`, `addClass`, `toggleClass`, `setAttr`, `querySelector`, `insertHtml`, `moveElement`, `removeElement`, ... | Read and mutate the DOM |
-| `AudioNode` | `audioLoad`, `audioPlay`, `audioStop`, `audioVolume`, `audioMaster`, ... | Web Audio playback |
+| `WebAudioNode` | `audio`, `audioOutput`, `audioDecode`, `audioEncode`, `audioRender` | Web Audio graphs: clips, effects, synthesis, mixing, rendering (see [Audio](#audio)) |
 | `StorageNode` | `storageGet`, `storageSet`, `storageDelete`, `storageHas`, `storage` | `localStorage` / `sessionStorage`, which keep data as JSON, or with `store` a named store that keeps Blobs and files as they are (recordings, imports, a project's audio); `$storage` selects by key `prefix` or a query on the values' fields (`{ "project": "song-1", "saved": { "min": t } }`), a page at a time. Named as `cacheGet` and the rest name the server's cache |
 
 The ops that write markup (`setProp` with `innerHTML` or `outerHTML`, and `insertHtml`) take a value as element content does: HTML from `$tag` or `$html` is markup and gets its `events` wired up, and a string is text, so a stored or fetched value cannot add elements or handlers to the page. A fragment fetched from your own server is a string too; trust it with `{ "$html": { "$fetch": "/fragment" } }`.
@@ -36,6 +36,7 @@ The ops that write markup (`setProp` with `innerHTML` or `outerHTML`, and `inser
 | `GamepadNode` | `gamepad`, `gamepadRumble` | Controller state and vibration (see [Controllers](#controllers)) |
 | `PermissionNode` | `permission` | Permission states, and their changes (see [Permissions](#permissions)) |
 | `DevicesNode` | `devices` | Microphones, speakers, cameras, MIDI inputs and gamepads, and their changes (see [Devices](#devices) and [MIDI](#midi)) |
+| `MediaNode` | `mediaCapture`, `mediaRecord`, `mediaStop` | Capturing microphones and cameras, and recording any media (see [Media](#media)) |
 | from `@jexs/gl` | `glInit`, `glCamera`, `glTexture`, ... | WebGL rendering |
 | from `@jexs/physics` | `entityAdd`, `physicsInit`, `collisionOn`, `jointAdd`, `parseGLB`, ... | Entities, physics and collision |
 
@@ -170,6 +171,204 @@ A link's click saves what its `href` names already, since its handlers run after
 
 A Blob is your page's own, so one opened as a page would run as yours. A link saves an HTML, SVG, XML or untyped Blob rather than open it. An `<iframe>` or `<embed>` shows only a PDF, text, image or media Blob: show HTML through a sandboxed `srcdoc` instead. A `$tag` attribute takes no Blob, since markup has no element yet to hold its URL; set it with `$setProp` once the element is on the page.
 
+## Audio
+
+Audio is built the way Web Audio is, and written the way the rest of Jexs is: a node is an expression of what feeds it. `$audio` makes one, its `sources` are the nodes, tracks and streams it takes in, and `$audioOutput`, the speakers, takes `sources` the same way and plays them. A node is a value, kept with `$as` and read and set by path, so a mixer, a synth or a channel strip is a handful of steps.
+
+### Clips
+
+A clip is decoded audio. `$audioDecode` turns a file's bytes into one, giving the clip to `$audio` plays it, and the output's `sources` make it heard:
+
+```json
+{
+  "$tag": "button",
+  "content": "Kick",
+  "events": {
+    "mount": [{ "$audioDecode": { "$fetch": "/sounds/kick.wav" }, "$as": "kick", "$bubble": true }],
+    "click": [{ "$audioOutput": true, "sources": [{ "$audio": { "$var": "kick" } }] }]
+  }
+}
+```
+
+- **Decoding needs no gesture,** so it runs on `mount`. `$bubble` keeps the clip where the other handlers read it.
+- **Playing does.** A browser starts audio only after a gesture, such as this click.
+- **Each step is a new play,** so a sound fired twice overlaps. `sources` on `$audioOutput` add to what it plays, as the speakers are shared. A clip is released when it ends, and leaves the `sources` it is in.
+
+A clip node also takes `loop` (with `loopStart` and `loopEnd` to loop a section, settable while it plays), `at` (seconds from now) or `time` (a moment on the graph's clock, as the output's `time` reads it), `offset`, `duration`, `playbackRate` and `detune`. Keep the handle to stop it; `music.playing` reads `undefined` before the first play:
+
+```json
+{
+  "$if": { "$var": "music.playing" },
+  "then": { "$mediaStop": { "$var": "music" } },
+  "else": [
+    { "$audio": { "$var": "song" }, "loop": true, "volume": 0.6, "$as": "music", "$bubble": true },
+    { "$audioOutput": true, "sources": [{ "$var": "music" }] }
+  ]
+}
+```
+
+Stop a looping clip before replacing its handle, or the old one keeps playing with nothing left to stop it. A stopped handle doesn't play again: playing again is a new `$audio` step from the same clip, which plays any number of times.
+
+A clip is held whole, as float32 samples: a 4-minute stereo song is about 90 MB decoded. Clips suit effects, loops and takes. A long track plays through an `<audio>` element, which streams, in a `sources`: `{ "$audioOutput": true, "sources": [{ "$querySelector": "#music" }] }`. The browser routes an element into a graph once and for good, so from then on it is heard only through the graph. To pause and resume it, pause and play the element itself, which keeps it connected.
+
+Every browser decodes WAV, MP3, AAC (M4A) and FLAC. Opus and Vorbis decode in Chrome and Firefox, and in Safari only in recent versions: MP3 or AAC plays everywhere, Opus gives the best quality per byte. `$audioEncode` writes a clip as WAV, 16-bit, which a `$fetch` body uploads as `audio/wav`.
+
+A clip's `channels` are its samples, from -1 to 1, a list per channel, so a clip is analysed a block at a time: `$slice` takes a block, `$min` and `$max` its peaks, and `$vectorDot` of a block with itself, over its length, its mean square, whose `$sqrt` is its loudness (RMS). A waveform, a pair of peaks per block of `size` samples:
+
+```json
+{
+  "$map": { "$range": [0, { "$subtract": [{ "$divide": [{ "$var": "clip.length" }, { "$var": "size" }] }, 1] }] },
+  "item": "b",
+  "do": [
+    { "$slice": [{ "$var": "clip.channels.0" }, { "$multiply": [{ "$var": "b" }, { "$var": "size" }] }, { "$multiply": [{ "$add": [{ "$var": "b" }, 1] }, { "$var": "size" }] }], "$as": "block" },
+    { "$merge": [{ "lo": { "$min": { "$var": "block" } }, "hi": { "$max": { "$var": "block" } } }] }
+  ]
+}
+```
+
+Each op passes over its block once, so the cost is per block more than per sample: a 4-minute stereo song takes about a quarter of a second at 50 blocks a second, so compute a clip's peaks once and keep them.
+
+### Nodes
+
+`$audio` makes a node: a kind as its value, with the kind's settings as siblings, or a clip given as the value itself.
+
+| Kind | Settings (AudioParams in italics) |
+|---|---|
+| `gain` | *`gain`* |
+| `oscillator` | `type` (`sine`, `square`, `sawtooth`, `triangle`, `custom` with `real` and `imag`), *`frequency`*, *`detune`*, `at`, `duration` |
+| `constant` | *`offset`*, `at`, `duration`: a steady value driving params |
+| `filter` | `type` (`lowpass`, `highpass`, `bandpass`, `lowshelf`, `highshelf`, `peaking`, `notch`, `allpass`), *`frequency`*, *`Q`*, *`gain`*, *`detune`* |
+| `iir` | `feedforward`, `feedback` |
+| `compressor` | *`threshold`*, *`knee`*, *`ratio`*, *`attack`*, *`release`*; the handle reads `reduction` |
+| `delay` | *`delayTime`*, `maxDelay` |
+| `convolver` | `clip` (the impulse response, resampled to the graph's rate when it has another), `normalize` |
+| `shaper` | `curve`, `oversample` |
+| `pan` | *`pan`* |
+| `panner` | *`positionX/Y/Z`*, *`orientationX/Y/Z`*, `panningModel`, `distanceModel`, and the distance and cone settings |
+| `split` | `channels`; `split.outputs.N` is channel N, a source for another node |
+| `merge` | `channels`; entry N of its `sources` feeds channel N |
+
+Every node also takes `volume` (its output level), `muted`, and `bins` (how many `bands` it reads). `gain` is always a kind's own param, never the output level.
+
+**`sources`** is what feeds a node:
+- other nodes, a split's channel, an output (its whole mix), a mic or camera track, a stream, an `<audio>`/`<video>` element, or a node of another graph, one or a list, which mix;
+- **`params`** feeds a param the same way: `"params": { "gain": [{ "$var": "lfo" }] }` adds the LFO's signal to `gain`'s value;
+- nothing is heard unless it reaches an output's `sources`, so a mic only metered, recorded or sent is simply left out of them.
+
+A nested `$audio` in `sources` is made first, and its `$as` names it beside the outer step, so a chain reads from the output in, as any Jexs expression does. A node feeding two others is a step of its own, given to each by `$var`:
+
+```json
+[
+  {
+    "$audio": "compressor", "$as": "comp", "threshold": -18, "ratio": 4,
+    "sources": [{ "$audio": "filter", "$as": "hp", "type": "highpass", "frequency": 90, "sources": [{ "$var": "mic" }] }]
+  },
+  {
+    "$audioOutput": true,
+    "sources": [{
+      "$audio": "gain", "$as": "master", "gain": 0.5,
+      "params": { "gain": [{ "$audio": "gain", "gain": 0.5, "sources": [{ "$audio": "oscillator", "$as": "lfo", "frequency": 5 }] }] },
+      "sources": [
+        { "$var": "comp" },
+        { "$audio": "convolver", "clip": { "$var": "hall" }, "sources": [{ "$audio": "gain", "$as": "send", "gain": 0.3, "sources": [{ "$var": "comp" }] }] }
+      ]
+    }]
+  }
+]
+```
+
+That is a channel strip: the mic through a highpass and a compressor, dry into the master and 30% through a reverb, with an LFO swinging the master's gain between 0 and 1 five times a second. It plays the mic back live, so use headphones.
+
+### Handles
+
+A node's settings are fields of its handle:
+- **Reading and writing:** `{ "$var": "hp.frequency" }` reads one, and `{ "$setVars": { "hp.frequency": 120 } }` sets it.
+- **Gliding:** a param set live glides there over about 5 ms, so a dragged slider doesn't crackle. A slider's text value is taken as the number it spells.
+- **Sliders:** no node is visual, so a control is an HTML input:
+
+  ```json
+  { "$tag": "input", "type": "range", "min": 20, "max": 20000,
+    "events": { "input": [{ "$setVars": { "hp.frequency": { "$var": "value" } } }] } }
+  ```
+- **Automation:** a param, or `volume`, also takes a list of points to reach on the graph's clock, as a sibling or by `$setVars`. It jumps to the first point and goes from each to the next, along a straight line (`"curve": "linear"`, the default), an even-sounding curve for volume and frequency (`"exponential"`, between values of one sign, neither 0), or at once (`"step"`). Times are the graph's, as a clip's `time` is, so a fade lines up with its clip to the sample; in `$audioRender` they count from its start. A fade on a clip:
+
+  ```json
+  { "$audio": { "$var": "pad" }, "time": 10, "duration": 4,
+    "volume": [{ "time": 10, "value": 0 }, { "time": 10.5, "value": 1 }, { "time": 13.5, "value": 1 }, { "time": 14, "value": 0 }] }
+  ```
+
+  Setting points again drops what was scheduled from their first point's time on, holding the value reached there, so a timeline sets a strip's automation again from a moment just ahead when it seeks. The first point may leave out its `value`, to start from where the param is at its time, by what was scheduled for then, so a note's release fades from wherever its envelope got to: `{ "$setVars": { "note.volume": [{ "time": { "$var": "at" } }, { "time": { "$add": [{ "$var": "at" }, 0.3] }, "value": 0.0001, "curve": "exponential" }] } }`. Setting a number drops the points from now on and glides there, so a control moved live overrides them. Read, a param gives the value last set, or while points drive it, its value as it plays. Muting leaves `volume`'s points be.
+- **Rewiring:** `sources` and `params.<name>` are live lists. `$push` adds a source, `$remove` takes one out, and `$setVars` replaces them, each connecting and disconnecting to match, and a source that ends leaves the list by itself. Switching microphones is `{ "$setVars": { "hp.sources": [{ "$var": "newMic" }] } }`, and a feedback loop is a later node pushed onto an earlier one's: `{ "$push": [{ "$var": "echo.sources" }, { "$var": "feedback" }] }`.
+
+Every handle also reads, without making anything until first read:
+- **`level`:** its output now, the RMS of the latest frame (about 43 ms), 0 to 1, linear in dB, with -60 dBFS reading 0. For a meter in `glInit`'s `onFrame`.
+- **`peak`:** the sample peak of the same frame, on the same scale, so 1 is full scale or clipping. A meter shows `level` as its bar and holds `peak`. Reads in one tick of the clock share one frame, so reading both costs one.
+- **`levels` and `peaks`:** `level` and `peak` of each side, left then right, for a stereo meter: `{ "$var": "strip.levels.0" }` is the left. A mono node reads the same on both.
+- **`bands`:** `bins` log-spaced bands, low to high.
+- **`stream`:** a `MediaStream` of its output, the same one each read, for what outside Jexs takes a stream. Jexs's own take the node itself: `$mediaRecord`, an element's `srcObject`, and `sources` in another graph.
+
+A clip ends at its end, and an oscillator or constant at its `duration`, and each leaves the `sources` it is in. Other nodes never end by themselves: a track that ends (stopped, unplugged, or a peer gone) leaves the `sources` it is in, and the node goes on, for the next one. One made with `"once": true` is for one use: it goes once the sources it was fed have all ended, so a note's own filter ends with its oscillators: `{ "$audio": "filter", "once": true, "frequency": [...], "sources": [{ "$audio": "oscillator", ... }] }`. A stopped node reads `ended`, as a stopped recording does, and its taps read `undefined`. `{ "$mediaStop": { "$var": "comp" }, "recursive": true }` also stops what the step nested in its `sources` and `params`, leaving the nodes it reached through `$var`. `$mediaStop` also takes a list, skipping what is missing in it, such as a node's own `sources`: `{ "$mediaStop": { "$var": "drums.sources" } }` stops every clip playing into the drums.
+
+### Timelines
+
+A timeline keeps two layers apart, as every Web Audio DAW does. Each track's strip (its gain, filters and sends) is made once and stays. Its clips are made each time play starts, since a clip plays once, and pushed onto the strip's `sources`: from position `pos`, every region still ahead starts at its place, the one under the playhead partway in. The clock is read once, as `t0`, and every clip starts by `time` from it, so they stay together to the sample however long the steps making them take; the tenth of a second ahead is time to make them all. With each region `{ clip, start, length, track }`, `track` being the first node of its strip, fed only clips:
+
+```json
+[
+  { "$add": [{ "$var": "out.time" }, 0.1], "$as": "t0" },
+  {
+    "$foreach": { "$var": "song.regions" },
+    "item": "r",
+    "do": {
+      "$if": { "$gt": [{ "$add": [{ "$var": "r.start" }, { "$var": "r.length" }] }, { "$var": "pos" }] },
+      "then": {
+        "$push": [{ "$var": "r.track.sources" }, {
+          "$audio": { "$var": "r.clip" },
+          "time": { "$add": [{ "$var": "t0" }, { "$max": [0, { "$subtract": [{ "$var": "r.start" }, { "$var": "pos" }] }] }] },
+          "offset": { "$max": [0, { "$subtract": [{ "$var": "pos" }, { "$var": "r.start" }] }] },
+          "duration": { "$min": [{ "$var": "r.length" }, { "$subtract": [{ "$add": [{ "$var": "r.start" }, { "$var": "r.length" }] }, { "$var": "pos" }] }] }
+        }]
+      }
+    }
+  }
+]
+```
+
+To seek, stop what plays into each strip and play again from the new position: `{ "$foreach": { "$var": "song.tracks" }, "item": "t", "do": { "$mediaStop": { "$var": "t.sources" } } }`. A clip that played out has left its strip's `sources` already. The playhead is `pos` plus the graph's `time` since `t0`, read in `onFrame` to draw it.
+
+An edit while it plays needn't stop the song. Pick a moment just ahead, `t1`, where the playhead will be at `p1`; stop what plays at that moment, and start the regions again from `p1` at `t1`, as above with `t1` for `t0`. Each clip hands over to its replacement at the same sample, so an unchanged one plays on without a seam: `{ "$mediaStop": { "$var": "t.sources" }, "time": { "$var": "t1" } }`. The same steps inside `$audioRender` export the song.
+
+### Outputs
+
+An output is the speakers of one Web Audio graph. `{ "$audioOutput": true }` is the default output, whose graph every node goes into unless told otherwise. Its `sources` is a live list as a node's is, so with the output kept by `{ "$audioOutput": true, "$as": "out" }`, `{ "$setVars": { "out.sources": [] } }` silences everything, and its `volume`, `muted`, `level`, `peak`, `bands` and `stream` are the whole mix's. It also reads `time`, `sampleRate`, `latency` (seconds from a sample's `time` to its being heard: the browser's processing and the device's output, 0 in a render), and `listener` for `panner` nodes.
+
+With options it makes another output, a graph of its own with its own `sampleRate`, `latencyHint` or `sink` (an output device, in Chromium). Graphs are islands, each with its own clock: a node of another graph in `sources` crosses in as what it outputs, so a cue mix goes to headphones as it is:
+
+```json
+{ "$audioOutput": true, "sink": { "$var": "headphones.deviceId" }, "sources": [{ "$var": "cue" }], "$as": "monitor" }
+```
+
+`graph` on the outermost `$audio` takes an output and puts the node, and everything nested in it, in its graph: `{ "$audio": "gain", "graph": { "$var": "monitor" }, "sources": [{ "$var": "mix" }] }`. Without one, a node joins the graph of the nodes it is fed from.
+
+### Rendering
+
+`$audioRender` renders steps into a clip, faster than realtime. Its value is the length in seconds, and `do` holds the steps. Their `$audio` steps go into the render's own graph, and `{ "$audioOutput": true }` there is the render's output, whose `sources` are what the clip holds, so the same stored steps that play live also export:
+
+```json
+{ "$audioEncode": { "$audioRender": 30, "do": { "$runVar": "song" } } }
+```
+
+That gives a WAV Blob, which a link saves (see [Files](#files)): a button renders and encodes, gives the link the file, and clicks it:
+
+```json
+{ "$tag": "button", "content": "Export", "events": { "click": { "do": [
+  { "$setProp": ["#export", "href", { "$audioEncode": { "$audioRender": 30, "do": { "$runVar": "song" } } }] },
+  { "$click": "#export" }
+] } } }
+```
+
+Inside a render, `at` counts from its start and params are set exactly. It has no live input, so a track, stream or element in `sources` throws there. A render's graph is done once it renders, so to export again after an edit, render again.
+
 ## Controllers
 
 A controller works like the keyboard. A press is an event on an element, as `keydown` is, and its `value` says which pad and which button:
@@ -295,6 +494,45 @@ It comes rarely before a device is allowed, and for a media device plugged in wh
 
 The events never ask: they start once the page has access, from `$devices` or from a grant on an earlier visit, which opens without a prompt. Aftertouch, program changes and system messages aren't sent. An input plugged in or out is sent with `devicechange`. Chrome, Edge and Firefox have Web MIDI; Safari has none, so a listing with `"midiinput"` throws there.
 
+## Media
+
+`$mediaCapture` opens a microphone (`"audio"`) or a camera (`"video"`) and gives its track. The first capture asks the user, so run it from a click; `device` picks one from `$devices`. The track goes where media goes: into a node's `sources` to hear, meter or process it, into `$mediaRecord`, into rtc, or into an element's `srcObject` to show a camera.
+
+```json
+{ "$tag": "button", "content": "Start the camera", "events": { "click": { "do": [
+  { "$mediaCapture": "video", "width": 1280, "height": 720, "$as": "cam", "$bubble": true },
+  { "$setProp": ["#preview", "srcObject", { "$var": "cam" }] }
+] } } }
+```
+
+A microphone's voice processing (`echoCancellation`, `noiseSuppression`, `autoGainControl`) is on by default, and generally gives mono; turn it off for music or several channels with `channelCount`. A track's `enabled` set to false mutes it, and its `settings` are what the device is set to now, read fresh each time: `{ "$var": "mic.settings.latency" }` is how late its sound arrives, where the browser tells it. `$mediaStop` ends it, turning the device's light off and taking it out of every node's `sources`, so stopping the track is all it takes. Stopping a node it feeds leaves the track running, as rtc or a recording may still use it. `onEnd` runs when it ends by itself: unplugged, or its permission revoked.
+
+`$mediaRecord` records a track, a stream, an audio node, or a list of them together, and `$mediaStop` ends the recording and gives what it recorded. By default that is an encoded file, in the browser's own format: WebM with Opus (and VP8 or VP9 for video) in Chrome and Firefox, MP4 with AAC (and H.264) in Safari. `mimeType` asks for another, and one the browser can't record throws, listing those it can.
+
+```json
+[{ "$mediaRecord": [{ "$var": "cam" }, { "$var": "mic" }], "$as": "rec", "$bubble": true }]
+```
+
+```json
+[{ "$mediaStop": { "$var": "rec" }, "$as": "file" },
+ { "$mediaStop": [{ "$var": "cam" }, { "$var": "mic" }] },
+ { "$setProp": ["#review", "src", { "$var": "file" }] }]
+```
+
+With `raw: true` it records the samples themselves rather than a file: a lossless take, which `$mediaStop` gives as a clip, at `sampleRate` with `channels` (1 by default, mixed down). A raw recording takes one audio source, so record a mix through the node that mixes it:
+
+```json
+{ "$mediaRecord": { "$var": "vocal" }, "raw": true, "$as": "take", "$bubble": true }
+```
+
+With `onChunk`, what it records goes to those steps as it comes, `chunk` holding it, every `interval` ms (250 by default), and nothing is kept, so `$mediaStop` gives `null`. An encoded chunk is a Blob, and only the first carries the file's header, so a server joins them in order. A raw chunk is 16-bit PCM, an `Int16Array`, which is what a speech-to-text service takes:
+
+```json
+{ "$mediaRecord": { "$var": "mic" }, "raw": true, "sampleRate": 16000, "onChunk": { "$wsSend": { "$var": "chunk" } } }
+```
+
+`$audioRender` makes a clip of steps; `$mediaRecord` records what is happening. A raw recording runs a small audio worklet of Jexs's own, `captureProcessor.js`, which `jexs bundle` writes beside the page's bundle and the page loads from there.
+
 ## Usage from JS
 
 Importing `@jexs/client` starts nothing on its own. Boot the app with any nodes of your own; they are registered before the page hydrates, so a `mount` handler can use them:
@@ -332,7 +570,7 @@ bridgeEvent("screenorientation", (send) => {
 
 A type can be bridged at any time, from a node loaded on first use too: the elements already bound to a handler for it receive it from then on. An element taken off the page stops receiving; put back from your own code, it receives again once `app.hydrate(el)` runs on it, as the client's own insertions do. To load a bridge's code only when it is needed, bridge the type early and import the code from `start`, as the client does for the gamepad events.
 
-Each firing of a handler runs in a scope of its own on top of the page's context, holding `event`, `target` (the element the handler is on, or with a `target` selector the matching element the event happened in, plus its `index` and pointer `side`), `value`, and the `params` of the nearest element around it that has them. A value from an earlier event never lingers into the next, and two handlers awaiting at once each keep their own. A handler reads page state as it is at that moment, including what another handler changed while it was awaiting; a write meant as page state, for later handlers to read, takes `$bubble`, which writes it in the page's context (or in a scope between, if one has the variable as its own):
+Each firing of a handler runs in a scope of its own on top of the page's context, holding `event`, `target` (the element the handler is on, or with a `target` selector the matching element the event happened in, plus its `index` and pointer `side`), `value`, and the `params` of the elements around it, the nearest element's winning where two name the same variable. A value from an earlier event never lingers into the next, and two handlers awaiting at once each keep their own. A handler reads page state as it is at that moment, including what another handler changed while it was awaiting; a write meant as page state, for later handlers to read, takes `$bubble`, which writes it in the page's context (or in a scope between, if one has the variable as its own):
 
 ```json
 { "$setVars": { "count": { "$add": [{ "$var": "count" }, 1] } }, "$bubble": true }

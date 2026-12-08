@@ -107,7 +107,7 @@ export class DevicesNode extends Node {
       description: "A microphone, speaker, camera, MIDI input or gamepad, as plain data.",
       properties: {
         kind: { type: "string", enum: [...KINDS], description: "`\"audioinput\"` for a microphone, `\"audiooutput\"` for a speaker or headphones, `\"videoinput\"` for a camera, `\"midiinput\"` for a MIDI keyboard or controller (its `deviceId` is the `device` of the MIDI events it sends, and its `groupId` empty), `\"gamepad\"` for a game controller (its `groupId` empty)." },
-        deviceId: { type: ["string", "number"], description: "The device's id for this site, kept across visits: `$mediaCapture`'s `device` for an input, `$audioGraph`'s `sink` for an output. Empty for a placeholder. A gamepad's is its index instead, a number: what `$gamepad` takes and the gamepad events carry as `gamepad`, kept only while it stays connected." },
+        deviceId: { type: ["string", "number"], description: "The device's id for this site, kept across visits: `$mediaCapture`'s `device` for an input, `$audioOutput`'s `sink` for an output. Empty for a placeholder. A gamepad's is its index instead, a number: what `$gamepad` takes and the gamepad events carry as `gamepad`, kept only while it stays connected." },
         groupId: { type: "string", description: "Shared by the devices of one piece of hardware, such as a headset's microphone and earphones." },
         label: { type: "string", description: "The device's name, such as \"USB Microphone\". Empty for a placeholder." },
       },

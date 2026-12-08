@@ -3,7 +3,7 @@ import {
   coreNodes, Node, type Context, type Resolver, type StepFields,
 } from "@jexs/core";
 import { DomNode } from "./nodes/Dom.js";
-import { AudioNode } from "./nodes/Audio.js";
+import { WebAudioNode } from "./nodes/WebAudio.js";
 import { StorageNode } from "./nodes/Storage.js";
 import { registerBridges, registerComputeLazy, registerDomLazy } from "./registerNodes.js";
 import { makeModuleWorker } from "./makeWorker.js";
@@ -58,7 +58,7 @@ export interface JexsHost {
 export function clientNodes(): Node[] {
   return [
     new DomNode(),
-    new AudioNode(),
+    new WebAudioNode(),
     new StorageNode(),
   ];
 }
@@ -69,13 +69,15 @@ export { bridgeEvent, type BridgeSend, type BridgeStart } from "./events.js";
 // Every node class, for wiring a resolver by hand rather than through `boot()`,
 // which registers the eager three itself and loads the rest on first use. A
 // bundle drops the ones it does not import, so the page pays nothing for these.
-export { DomNode, AudioNode, StorageNode };
+export { DomNode, WebAudioNode, StorageNode };
 export { WsNode } from "./nodes/Ws.js";
 export { PushNode } from "./nodes/Push.js";
 export { WebRTCNode } from "./nodes/WebRTC.js";
 export { GamepadNode } from "./nodes/Gamepad.js";
 export { PermissionNode } from "./nodes/Permission.js";
 export { DevicesNode } from "./nodes/Devices.js";
+export { MediaNode } from "./nodes/Media.js";
+export { MediaRecording } from "./media.js";
 export { ServiceWorkerNode } from "./nodes/ServiceWorker.js";
 
 /** A booted app: its resolver, the context its handlers share, and the

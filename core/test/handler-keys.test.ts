@@ -12,8 +12,8 @@ import { Node } from "../src/index.js";
  * `handlerKeys` discovers ops by scraping the class prototype, so any method
  * declared in a node's body becomes a live dispatch key. TypeScript's `private`
  * is erased and gives no protection: a private helper silently claims an op
- * name, and can shadow a real op owned by another node (`pause` belongs to
- * AudioNode, so a private `pause()` on any other node would fight it). That is
+ * name, and can shadow a real op owned by another node (`audio` belongs to
+ * WebAudioNode, so a private `audio()` on any other node would fight it). That is
  * why node helpers live at module scope and take the instance as a parameter.
  *
  * This runs over `dist/nodes` rather than the sources because it is the built

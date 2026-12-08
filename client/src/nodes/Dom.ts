@@ -3,6 +3,7 @@ import { isPrototypeKey, loggerFor, markupOf, operands, resolve, resolveAll, saf
 import type { JexsNodeSchema } from "@jexs/core";
 import { hydrate } from "../events.js";
 import { getElement, isHtmlOrSvg, parseHtml, place, POSITIONS, type Placement } from "../dom.js";
+import { toStream } from "../audio/graph.js";
 
 /** Call `name` on `target` for `op`; a target without it is an error naming both,
  *  rather than a step that quietly does nothing. */
@@ -48,16 +49,19 @@ const BLOB_TARGETS: Record<string, { prop: string; kinds: "any" | "link" | "iner
   object: { prop: "data", kinds: "inert" },
 };
 
+/** A MIME type without its parameters, lowercased: `text/html;charset=utf-8` is `text/html`. */
+const baseType = (type: string) => type.split(";")[0].trim().toLowerCase();
+
 /** A type a browser may render as a document that runs script, an untyped
  *  Blob included, which it may sniff as one. */
 function runsScript(type: string): boolean {
-  const t = type.split(";")[0].trim().toLowerCase();
+  const t = baseType(type);
   return t === "" || t === "text/html" || t === "text/xml" || t === "application/xml" || t.endsWith("+xml");
 }
 
 /** A type that shows as it is, never as a document that runs script. */
 function isInert(type: string): boolean {
-  const t = type.split(";")[0].trim().toLowerCase();
+  const t = baseType(type);
   return t === "application/pdf" || t === "text/plain" || /^(audio|video)\//.test(t) || (t.startsWith("image/") && !t.endsWith("+xml"));
 }
 
@@ -164,7 +168,7 @@ function queryRoot(def: Record<string, unknown>, scope: unknown): ParentNode | n
 const WRITABLE_PROPS = [
   "value", "textContent", "innerHTML", "outerHTML", "disabled",
   "scrollTop", "scrollLeft", "selectedIndex", "currentTime", "volume", "playbackRate",
-  "checked", "indeterminate", "muted",
+  "checked", "indeterminate", "muted", "srcObject",
 ];
 const READONLY_METRICS = [
   "scrollHeight", "scrollWidth", "clientHeight", "clientWidth",
@@ -707,6 +711,12 @@ export class DomNode extends Node {
       }
       // Reached through a path, it would take a string as markup and skip the events.
       if (/\.(innerHTML|outerHTML)$/.test(prop)) throw new Error(`$setProp: write "${prop.slice(prop.lastIndexOf(".") + 1)}" on the element it belongs to, not through "${prop}"`);
+      // An element plays only a stream, so any media is made one: a track, an
+      // audio node, or a list, such as a camera with its mic. Null clears it.
+      if (prop === "srcObject" && value !== null && value !== undefined) {
+        Reflect.set(el, "srcObject", toStream("setProp", value));
+        return el;
+      }
       setPropPath(el, prop, urlFor("setProp", el, prop, safeAttr(prop, value, message => loggerFor(context).warn(`$setProp: ${message}`))));
       return el;
     });

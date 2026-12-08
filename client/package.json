@@ -13,6 +13,7 @@
     "ui",
     "websocket",
     "gamepad",
+    "webaudio",
     "fetch"
   ],
   "repository": {
@@ -33,7 +34,8 @@
     },
     "./sw": "./dist/sw.js",
     "./resolver-worker": "./dist/resolverWorker.js",
-    "./physics-worker": "./dist/physicsWorker.js"
+    "./physics-worker": "./dist/physicsWorker.js",
+    "./capture-processor": "./dist/captureProcessor.js"
   },
   "files": [
     "dist",

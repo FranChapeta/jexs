@@ -47,9 +47,9 @@ function missingPackage(pkg: string, needed: string): (err: unknown) => never {
  * rather than in whichever one happens to be around at load time.
  *
  * Both also take `base`, the calling entry's `import.meta.url`, which the scripts
- * loaded by URL (the physics worker) resolve against: the bundle emits them
- * beside its entries, while this module may land in a shared chunk under
- * `chunks/`, where its own URL would point beside the chunk.
+ * loaded by URL (the physics worker, the capture processor) resolve against: the
+ * bundle emits them beside its entries, while this module may land in a shared
+ * chunk under `chunks/`, where its own URL would point beside the chunk.
  */
 
 /** Registers the physics nodes in a resolver, once: the physics ops load them,
@@ -87,7 +87,7 @@ export function registerComputeLazy(resolver: Resolver, base: string | URL): voi
   );
 }
 
-/** DOM/main-thread-only groups: ws, push, rtc, gamepad, permission, devices, gl. A worker must not call this
+/** DOM/main-thread-only groups: ws, push, rtc, gamepad, permission, media, devices, gl. A worker must not call this
  *  (no `document`/canvas/`localStorage` there). */
 export function registerDomLazy(resolver: Resolver, base: string | URL): void {
   resolver.registerLazy(
@@ -122,6 +122,14 @@ export function registerDomLazy(resolver: Resolver, base: string | URL): void {
     ["permission"],
     (r) => import("./nodes/Permission.js").then(({ PermissionNode }) => {
       r.registerNode(new PermissionNode());
+    }),
+  );
+
+  resolver.registerLazy(
+    ["mediaCapture", "mediaRecord", "mediaStop"],
+    // The audio thread fetches the processor only for a raw recording.
+    (r) => import("./nodes/Media.js").then(({ MediaNode }) => {
+      r.registerNode(new MediaNode(new URL("./captureProcessor.js", base)));
     }),
   );
 

@@ -32,7 +32,7 @@ test("jexs bundle boots the page with every third-party browser package's nodes"
 
   // The page and the workers it references, found through @jexs/client's subpath exports.
   const out = path.join(project, "dist", "browser");
-  for (const file of ["client.js", "sw-runtime.js", "resolverWorker.js"]) {
+  for (const file of ["client.js", "sw-runtime.js", "resolverWorker.js", "captureProcessor.js"]) {
     assert.ok(existsSync(path.join(out, file)), file);
   }
 
@@ -43,8 +43,8 @@ test("jexs bundle boots the page with every third-party browser package's nodes"
   const loaded = [page, ...await Promise.all(chunks.map(c => fs.readFile(path.join(out, c), "utf8")))].join("");
   assert.match(loaded, /fake-nodes-loaded/);
 
-  // The workers sit beside the entries, so a script URL resolved in a chunk
-  // would point into chunks/, where nothing is.
+  // The workers and the capture processor sit beside the entries, so a script
+  // URL resolved in a chunk would point into chunks/, where nothing is.
   for (const chunk of await fs.readdir(path.join(out, "chunks"))) {
     const code = await fs.readFile(path.join(out, "chunks", chunk), "utf8");
     assert.doesNotMatch(code, /new URL\("\.\/[\w-]+\.js",import\.meta\.url\)/, `${chunk} resolves a script beside itself`);
