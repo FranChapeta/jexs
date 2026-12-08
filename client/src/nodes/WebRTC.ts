@@ -1,6 +1,8 @@
 import { Node, Context, NodeValue, childContext, runStepsDetached } from "@jexs/core";
 import { resolve, resolveAll, isObject } from "@jexs/core";
 import type { JexsNodeSchema, JexsPropertySchema } from "@jexs/core";
+import { toTracks } from "../audio/graph.js";
+import { stopTrack } from "../media.js";
 
 const FAST_BUFFERED_AMOUNT_LIMIT = 128 * 1024;
 const FAST_COALESCE_FLUSH_MS = 16;
@@ -39,6 +41,20 @@ interface Peer {
   opened: boolean;
   /** Whether the peer dialed us, for `inbound`. */
   inbound: boolean;
+  /** Its media slots both sides have, by name, as they were when it connected. */
+  slots: Map<string, RTCRtpTransceiver>;
+  /** What it sends us, by slot, known once it opens. */
+  remote?: { stream: MediaStream; tracks: Record<string, MediaStreamTrack> };
+}
+
+const SLOT_KINDS = ["audio", "video"] as const;
+type SlotKind = typeof SLOT_KINDS[number];
+
+/** A media slot: its kind, and what it sends now, as given and as the track it is. */
+interface Slot {
+  kind: SlotKind;
+  given: unknown;
+  track: MediaStreamTrack | null;
 }
 
 /**
@@ -56,6 +72,10 @@ interface Mesh {
   /** How fast-channel messages coalesce: not at all, per peer, or per peer and
    *  the value of the named field. */
   coalesce: boolean | string;
+  /** The media slots each connection carries, in order, by name: none for data alone. */
+  slots: Map<string, Slot>;
+  /** The mesh as a value, which `listen` gives, made by the first. */
+  handle?: Record<string, unknown>;
   peers: Map<string, Peer>;
   /** Candidates that arrived before the peer or its remote description did,
    *  by peer id: one can come before the peer exists at all. */
@@ -88,6 +108,13 @@ const RTC_CHANNEL = {
 };
 
 export class WebRTCNode extends Node {
+  static schemaDefs = {
+    _rtcMesh: {
+      type: "object",
+      description: "A mesh's media slots, as `$rtc` \"listen\" gives them: a field per slot `media` declares, what it sends to every peer, read and set by path. `call.camera` set to a camera track turns it on mid-call for everyone, and `null` sends nothing. A slot it doesn't declare can't be set.",
+    },
+  };
+
   static commonSiblings: Record<string, JexsPropertySchema> = {
     mesh: {
       type: "string",
@@ -106,13 +133,23 @@ export class WebRTCNode extends Node {
       ],
       variants: {
         listen: {
-          output: "null",
-          markdownDescription: "Sets up the mesh: registers its signalling sink and peer handlers, and configures its ICE. Run by **both** sides: the answering peer never calls `rtcConnect`, so this is its only chance to supply them.\nCreates no peer by itself. A second `listen` on the same mesh replaces its handlers and settings; its peers stay.",
+          output: { $ref: "#/$defs/_rtcMesh" },
+          outputDescription: "The mesh's slots, each set by path to what it sends to every peer: `{ \"$setVars\": { \"call.camera\": { \"$var\": \"cam\" } } }`. The same value for every `listen` on the mesh.",
+          markdownDescription: "Sets up the mesh: registers its signalling sink and peer handlers, and configures its ICE and media. Run by **both** sides: the answering peer never calls `rtcConnect`, so this is its only chance to supply them.\nCreates no peer by itself. A second `listen` on the same mesh replaces its handlers and settings; its peers stay, with the slots they connected with.",
           examples: [
             "{ \"$rtc\": \"listen\", \"onSignal\": { \"$wsSend\": { \"type\": \"peer-signal\", \"to\": { \"$var\": \"peer\" }, \"sig\": { \"$var\": \"signal\" } } } }",
             "{ \"$rtc\": \"listen\", \"mesh\": \"voice\", \"iceServers\": [{ \"urls\": \"turn:turn.example.com:3478\", \"username\": \"u\", \"credential\": \"c\" }], \"onSignal\": { \"$wsSend\": { \"mesh\": \"voice\", \"to\": { \"$var\": \"peer\" }, \"sig\": { \"$var\": \"signal\" } } } }",
+            "{ \"$rtc\": \"listen\", \"mesh\": \"call\", \"$as\": \"call\", \"$bubble\": true, \"media\": { \"voice\": \"audio\", \"camera\": \"video\" }, \"send\": { \"voice\": { \"$var\": \"mic\" } }, \"onSignal\": { \"$wsSend\": { \"to\": { \"$var\": \"peer\" }, \"sig\": { \"$var\": \"signal\" } } } }",
           ],
           siblings: {
+            media: {
+              type: "object",
+              markdownDescription: "The media slots every connection in the mesh carries, each named and `\"audio\"` or `\"video\"`: `{ \"voice\": \"audio\", \"camera\": \"video\" }`. Both sides give the same, in the same order, which pairs them: names don't travel, positions do. A slot is there from the start whether or not anything is sent in it, so a camera turned on mid-call needs no renegotiation; one sending nothing sends no packets. They are fixed per connection: a slot not declared can't be added mid-call. Without `media` a mesh carries data only, and refuses what it is offered.",
+            },
+            send: {
+              type: "object",
+              markdownDescription: "What each slot sends to begin with, by name: a microphone or camera track, an audio node (what it outputs), an output (its whole mix), or a stream with one track of the slot's kind. A slot left out, or `null`, sends nothing. A slot changes later through what `listen` gives, kept with `$as`, for every peer at once: `{ \"$setVars\": { \"call.camera\": { \"$var\": \"cam\" } } }`, and `null` stops sending.",
+            },
             iceServers: {
               type: "array",
               markdownDescription: "ICE servers to gather candidates from. Defaults to a public STUN server, which is **not** enough for peers behind a symmetric NAT: those need a TURN entry with credentials.",
@@ -150,7 +187,7 @@ export class WebRTCNode extends Node {
             },
             onOpen: {
               steps: true,
-              markdownDescription: "Steps run when a peer's channels are open and `send` is safe, with `peer` and `inbound` (whether the peer dialed us) in scope. Fires for peers arriving from either direction, which makes it the answering side's only way to learn this.",
+              markdownDescription: "Steps run when a peer's channels are open and `send` is safe, with `peer` and `inbound` (whether the peer dialed us) in scope. Fires for peers arriving from either direction, which makes it the answering side's only way to learn this.\nWith `media`, what the peer sends is in scope too: `tracks`, a track per slot by name (`tracks.voice`), each a node's source, or an element's `srcObject`, and `stream`, all of them in one, for a `<video>` that plays a peer's camera and voice. A slot's track is there while the peer sends nothing in it, silent or black, and carries what it sends when it does. Store either with `$as` and `$bubble` to use it later. When the peer goes, its tracks end, and leave every `sources` they are in.",
             },
             onMessage: {
               steps: true,
@@ -255,12 +292,13 @@ export class WebRTCNode extends Node {
       const name = meshRaw == null ? DEFAULT_MESH : this.toString(meshRaw);
       switch (this.getOption(raw, RTC_OPS, "rtc operation")) {
         case "listen":
-          return resolveAll([def.iceServers, def.timeout, def.trickle, def.coalesce ?? null], context, ([ice, ms, trickle, coalesce]) =>
+          return resolveAll([def.iceServers, def.timeout, def.trickle, def.coalesce ?? null, def.media, def.send], context, ([ice, ms, trickle, coalesce, media, send]) =>
             doListen(this, name, def, context, {
               iceServers: iceServersFrom(ice),
               timeout: ms == null ? DEFAULT_TIMEOUT_MS : this.toNumber(ms),
               trickle: trickle == null ? true : this.toBoolean(trickle),
               coalesce: coalesceFrom(coalesce),
+              slots: slotsFrom(media, send),
             }));
 
         case "closeAll": {
@@ -396,8 +434,8 @@ function doListen(
   name: string,
   def: Record<string, unknown>,
   context: Context,
-  config: { iceServers: readonly RTCIceServer[]; timeout: number; trickle: boolean; coalesce: boolean | string },
-): null {
+  config: { iceServers: readonly RTCIceServer[]; timeout: number; trickle: boolean; coalesce: boolean | string; slots: Map<string, Slot> },
+): Record<string, unknown> {
   const handlers = new Map<HandlerKey, Handler>();
   for (const key of HANDLER_KEYS) {
     const body = def[key];
@@ -415,8 +453,11 @@ function doListen(
   mesh.timeout = config.timeout;
   mesh.trickle = config.trickle;
   mesh.coalesce = config.coalesce;
+  mesh.slots = config.slots;
   node.meshes.set(name, mesh);
-  return null;
+  // Its peers' slots of the same names now carry what this `listen` sends.
+  for (const slot of mesh.slots.keys()) sendSlot(mesh, slot);
+  return mesh.handle ??= meshHandle(mesh);
 }
 
 function newMesh(name: string): Mesh {
@@ -427,12 +468,92 @@ function newMesh(name: string): Mesh {
     timeout: DEFAULT_TIMEOUT_MS,
     trickle: true,
     coalesce: false,
+    slots: new Map(),
     peers: new Map(),
     pendingIce: new Map(),
     pendingFastCoalescedByKey: new Map(),
     fastCoalesceFlushScheduled: false,
     fastCoalesceProcessing: false,
   };
+}
+
+/**
+ * The mesh as a value: its slots by name, each read and set by path, a set
+ * sending to every peer at once. Only the slots, so the mesh's handlers and
+ * peers stay out of reach of `$var`, and a slot can be named anything. Read
+ * from the mesh as it is, so a later `listen`'s slots are its own.
+ */
+function meshHandle(mesh: Mesh): Record<string, unknown> {
+  const given = (name: string | symbol): unknown => typeof name === "string" ? mesh.slots.get(name)?.given : undefined;
+  const slots: Record<string, unknown> = {};
+  return new Proxy(slots, {
+    get: (_target, name) => given(name),
+    set: (_target, name, value) => {
+      if (typeof name !== "string") return false;
+      fillSlot(mesh.slots, name, value);
+      sendSlot(mesh, name);
+      return true;
+    },
+    ownKeys: () => [...mesh.slots.keys()],
+    getOwnPropertyDescriptor: (_target, name) =>
+      typeof name === "string" && mesh.slots.has(name) ? { value: given(name), writable: true, enumerable: true, configurable: true } : undefined,
+  });
+}
+
+/** Read `media` and `send` into a mesh's slots, in `media`'s order. */
+function slotsFrom(media: unknown, send: unknown): Map<string, Slot> {
+  const slots = new Map<string, Slot>();
+  if (media == null) {
+    if (send != null) throw new Error('rtc "listen": `send` fills the slots `media` declares, so it needs `media`');
+    return slots;
+  }
+  if (!isObject(media)) {
+    throw new Error('rtc "listen": `media` names each slot with its kind, such as { "voice": "audio", "camera": "video" }');
+  }
+  for (const [name, kind] of Object.entries(media)) {
+    if (kind !== "audio" && kind !== "video") {
+      throw new Error(`rtc "listen": the "${name}" slot is "audio" or "video", not ${JSON.stringify(kind)}`);
+    }
+    slots.set(name, { kind, given: null, track: null });
+  }
+  if (send == null) return slots;
+  if (!isObject(send)) throw new Error('rtc "listen": `send` is an object of what each slot sends, by name');
+  for (const [name, value] of Object.entries(send)) fillSlot(slots, name, value);
+  return slots;
+}
+
+/** Put `value` in the slot `name`. */
+function fillSlot(slots: Map<string, Slot>, name: string, value: unknown): void {
+  const slot = slotNamed(slots, name);
+  slot.track = slotTrack(name, slot.kind, value);
+  slot.given = value ?? null;
+}
+
+function slotNamed(slots: Map<string, Slot>, name: string): Slot {
+  const slot = slots.get(name);
+  if (slot) return slot;
+  const names = [...slots.keys()].map(n => `"${n}"`).join(", ");
+  throw new Error(`rtc: the mesh has no "${name}" slot; ${names ? `its media declares ${names}` : "it declares no media"}`);
+}
+
+/** What the slot `name` sends: the one track of `kind` that `value` is or
+ *  holds, or null for nothing. */
+function slotTrack(name: string, kind: SlotKind, value: unknown): MediaStreamTrack | null {
+  if (value == null) return null;
+  const tracks = toTracks("rtc", value).filter(track => track.kind === kind);
+  if (tracks.length !== 1) {
+    throw new Error(`rtc: the "${name}" slot carries one ${kind} track, and what it was given has ${tracks.length}`);
+  }
+  return tracks[0];
+}
+
+/** Send what the slot `name` holds to every peer that has it. */
+function sendSlot(mesh: Mesh, name: string): void {
+  const track = mesh.slots.get(name)?.track ?? null;
+  for (const peer of mesh.peers.values()) {
+    peer.slots.get(name)?.sender.replaceTrack(track)
+      .catch((e: unknown) => console.error(`[Jexs WebRTC] the "${name}" slot to "${peer.id}" couldn't change:`, e));
+  }
 }
 
 /** Run a registered handler, handing back its result for the callers that read
@@ -472,7 +593,7 @@ function createPeer(mesh: Mesh, peerId: string, inbound: boolean): Peer {
     if (pc.connectionState === "failed" || pc.connectionState === "closed") closePeer(mesh, peerId);
   };
 
-  const peer: Peer = { id: peerId, pc, opened: false, inbound };
+  const peer: Peer = { id: peerId, pc, opened: false, inbound, slots: new Map() };
   mesh.peers.set(peerId, peer);
   return peer;
 }
@@ -517,6 +638,12 @@ async function doConnect(mesh: Mesh, peerId: string, timeout: number): Promise<s
   peer.fast = peer.pc.createDataChannel("fast", { ordered: false, maxRetransmits: 0 });
   setupChannel(mesh, peer, peer.fast, "fast");
 
+  // A transceiver per slot, whether or not it sends yet, so a track put in
+  // later needs no renegotiation; the answer pairs them with its own by order.
+  for (const [name, slot] of mesh.slots) {
+    peer.slots.set(name, peer.pc.addTransceiver(slot.track ?? slot.kind, { direction: "sendrecv" }));
+  }
+
   try {
     const offer = await peer.pc.createOffer();
     emitSignal(mesh, peerId, await describeLocal(mesh, peer.pc, offer));
@@ -558,7 +685,13 @@ function channelOpened(mesh: Mesh, peer: Peer): void {
     peer.pending = undefined;
     pending.settle(peer.id);
   }
-  fireHandler(mesh, "onOpen", { peer: peer.id, inbound: peer.inbound });
+  // Negotiation ends before a channel can open, so the slots the answer
+  // refused are known: dropped, and said.
+  const refused = [...peer.slots].filter(([, t]) => t.currentDirection === "inactive").map(([name]) => name);
+  for (const name of refused) peer.slots.delete(name);
+  if (refused.length > 0) warnUnpaired(peer, refused);
+  const remote = peer.remote = remoteMedia(peer);
+  fireHandler(mesh, "onOpen", { peer: peer.id, inbound: peer.inbound, stream: remote?.stream, tracks: remote && { ...remote.tracks } });
 }
 
 /** One of the two native signalling shapes. A description carries `type`; a
@@ -642,9 +775,46 @@ async function acceptOffer(mesh: Mesh, from: string, description: RTCSessionDesc
   };
 
   await peer.pc.setRemoteDescription(description);
+  await answerMedia(mesh, peer);
   flushIceCandidates(mesh, peer);
   const answer = await peer.pc.createAnswer();
   emitSignal(mesh, from, await describeLocal(mesh, peer.pc, answer));
+}
+
+/**
+ * Pair the slots the dialer offered with this side's, by order: a pair of one
+ * kind carries both ways, and anything else is refused, all of it on a mesh
+ * without `media`.
+ */
+async function answerMedia(mesh: Mesh, peer: Peer): Promise<void> {
+  const ours = [...mesh.slots];
+  for (const [i, transceiver] of peer.pc.getTransceivers().entries()) {
+    const pair = ours[i];
+    if (!pair || pair[1].kind !== transceiver.receiver.track.kind) {
+      transceiver.direction = "inactive";
+      continue;
+    }
+    const [name, slot] = pair;
+    transceiver.direction = "sendrecv";
+    await transceiver.sender.replaceTrack(slot.track);
+    peer.slots.set(name, transceiver);
+  }
+  const unpaired = ours.map(([name]) => name).filter(name => !peer.slots.has(name));
+  if (unpaired.length > 0) warnUnpaired(peer, unpaired);
+}
+
+function warnUnpaired(peer: Peer, names: string[]): void {
+  console.warn(`[Jexs WebRTC] "${peer.id}" connected with other media slots than this mesh's, so ${names.map(n => `"${n}"`).join(", ")} carry nothing to or from it: both sides give the same media, in the same order`);
+}
+
+/** What a peer sends, a track per slot that receives, or undefined with none. */
+function remoteMedia(peer: Peer): Peer["remote"] {
+  const tracks: Record<string, MediaStreamTrack> = {};
+  for (const [name, t] of peer.slots) {
+    if (t.currentDirection === "sendrecv" || t.currentDirection === "recvonly") tracks[name] = t.receiver.track;
+  }
+  const all = Object.values(tracks);
+  return all.length === 0 ? undefined : { stream: new MediaStream(all), tracks };
 }
 
 function flushIceCandidates(mesh: Mesh, peer: Peer): void {
@@ -829,6 +999,8 @@ function closePeer(mesh: Mesh, peerId: string): void {
   }
   peer.data?.close();
   peer.fast?.close();
+  // Ended as `$mediaStop` ends a track, so they leave the `sources` they are in.
+  for (const track of Object.values(peer.remote?.tracks ?? {})) stopTrack(track);
   peer.pc.close();
 
   // Only a peer that actually opened is announced, so a refused offer or a dial

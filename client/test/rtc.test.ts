@@ -1,6 +1,6 @@
 ﻿import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { createResolver, coreNodes } from "@jexs/core";
+import { createResolver, coreNodes, isObject } from "@jexs/core";
 import { WebRTCNode } from "../src/nodes/WebRTC.js";
 
 /**
@@ -37,6 +37,31 @@ class FakeChannel {
 
 interface Description { type: string; sdp: string }
 
+class FakeTrack {
+  readyState = "live";
+  constructor(readonly kind: string) {}
+  stop(): void { this.readyState = "ended"; }
+}
+
+class FakeStream {
+  constructor(readonly tracks: FakeTrack[] = []) {}
+  getTracks(): FakeTrack[] { return [...this.tracks]; }
+}
+
+/** A media slot: what it sends, and what it receives, which the browser makes with it. */
+class FakeTransceiver {
+  currentDirection: string | null = null;
+  readonly receiver: { track: FakeTrack };
+  readonly sender: { track: FakeTrack | null; replaceTrack(track: FakeTrack): Promise<void> };
+  constructor(kind: string, public direction: string, track: FakeTrack | null = null) {
+    this.receiver = { track: new FakeTrack(kind) };
+    this.sender = {
+      track,
+      replaceTrack(next) { this.track = next; return Promise.resolve(); },
+    };
+  }
+}
+
 class FakePeer {
   static live: FakePeer[] = [];
 
@@ -45,6 +70,7 @@ class FakePeer {
   localDescription: Description | null = null;
   remoteDescription: Description | null = null;
   channels: FakeChannel[] = [];
+  transceivers: FakeTransceiver[] = [];
   added: Record<string, unknown>[] = [];
   closed = false;
   onicecandidate: ((e: { candidate: { toJSON(): Record<string, unknown> } | null }) => void) | null = null;
@@ -62,7 +88,24 @@ class FakePeer {
   createOffer(): Promise<Description> { return Promise.resolve({ type: "offer", sdp: "v=0 offer" }); }
   createAnswer(): Promise<Description> { return Promise.resolve({ type: "answer", sdp: "v=0 answer" }); }
   setLocalDescription(d: Description): Promise<void> { this.localDescription = { ...d }; return Promise.resolve(); }
-  setRemoteDescription(d: Description): Promise<void> { this.remoteDescription = { ...d }; return Promise.resolve(); }
+  /** An offer's `m=audio` and `m=video` lines each make a slot that receives, as the browser's do. */
+  setRemoteDescription(d: Description): Promise<void> {
+    this.remoteDescription = { ...d };
+    if (d.type === "offer") {
+      for (const [, kind] of d.sdp.matchAll(/^m=(audio|video)/gm)) this.transceivers.push(new FakeTransceiver(kind, "recvonly"));
+    }
+    return Promise.resolve();
+  }
+  addTransceiver(what: FakeTrack | string, init: { direction: string }): FakeTransceiver {
+    const transceiver = typeof what === "string" ? new FakeTransceiver(what, init.direction) : new FakeTransceiver(what.kind, init.direction, what);
+    this.transceivers.push(transceiver);
+    return transceiver;
+  }
+  getTransceivers(): FakeTransceiver[] { return [...this.transceivers]; }
+  /** Negotiation done: each slot's direction as both sides agreed, its own unless given. */
+  negotiated(directions: string[] = []): void {
+    this.transceivers.forEach((t, i) => { t.currentDirection = directions[i] ?? t.direction; });
+  }
   addIceCandidate(c: Record<string, unknown>): Promise<void> { this.added.push(c); return Promise.resolve(); }
   close(): void { this.closed = true; }
   addEventListener(type: string, fn: () => void): void {
@@ -112,6 +155,8 @@ globals.RTCPeerConnection = FakePeer;
 globals.RTCIceCandidate = class {
   constructor(init: Record<string, unknown>) { Object.assign(this, init); }
 };
+globals.MediaStreamTrack = FakeTrack;
+globals.MediaStream = FakeStream;
 
 const rtcNode = new WebRTCNode();
 const resolve = createResolver([...coreNodes(), rtcNode]);
@@ -576,4 +621,202 @@ test("two nodes negotiate end to end with nothing between them", async () => {
 
   a.dispose();
   b.dispose();
+});
+
+// ---- Media ----
+
+/** Dial a peer and leave the dial pending: the tests drive the slots, not the channels. */
+async function dial(ctx: Ctx, id = "B"): Promise<FakePeer> {
+  const dialing = resolve({ "$rtcConnect": id, timeout: 40 }, ctx) as Promise<unknown>;
+  dialing.catch(() => { /* left to time out */ });
+  await tick();
+  return FakePeer.last();
+}
+
+const offerOf = (...kinds: string[]): Description => ({ type: "offer", sdp: ["v=0", ...kinds.map(k => `m=${k} 9 UDP/TLS/RTP/SAVPF 111`)].join("\n") });
+
+
+const MEDIA = { voice: "audio", camera: "video" };
+
+/** What each of a peer's slots sends, in order. */
+const sending = (peer: FakePeer): unknown[] => peer.transceivers.map(t => t.sender.track);
+
+test("a dialer makes a slot per media entry, in order, each sending what send holds or nothing yet", async () => {
+  const mic = new FakeTrack("audio");
+  const ctx = { ...base(), mic };
+  await listen(ctx, { media: MEDIA, send: { voice: { $var: "mic" } } });
+
+  const peer = await dial(ctx);
+  assert.deepEqual(peer.transceivers.map(t => [t.receiver.track.kind, t.direction, t.sender.track]), [["audio", "sendrecv", mic], ["video", "sendrecv", null]]);
+});
+
+test("listen gives the mesh's slots, each set by path for every peer", async () => {
+  const mic = new FakeTrack("audio");
+  const cam = new FakeTrack("video");
+  const ctx = { ...base(), mic, cam };
+  await listen(ctx, { mesh: "call", media: MEDIA, send: { voice: { $var: "mic" } }, $as: "call" });
+  assert.ok(isObject(ctx.call));
+  assert.deepEqual(Object.keys(ctx.call), ["voice", "camera"]);
+  assert.equal(await resolve({ $var: "call.voice" }, ctx), mic);
+  assert.equal(await resolve({ $var: "call.camera" }, ctx), null);
+
+  const dialTo = async (id: string): Promise<FakePeer> => {
+    const dialing = resolve({ "$rtcConnect": id, mesh: "call", timeout: 40 }, ctx) as Promise<unknown>;
+    dialing.catch(() => { /* left to time out */ });
+    await tick();
+    return FakePeer.last();
+  };
+  const b = await dialTo("B");
+  const c = await dialTo("C");
+
+  await resolve({ $setVars: { "call.camera": { $var: "cam" } } }, ctx);
+  assert.deepEqual([sending(b), sending(c)], [[mic, cam], [mic, cam]], "the camera turned on for both");
+  assert.equal(await resolve({ $var: "call.camera" }, ctx), cam);
+
+  await resolve({ $setVars: { "call.voice": null } }, ctx);
+  assert.deepEqual([sending(b), sending(c)], [[null, cam], [null, cam]], "muted, sending nothing");
+
+  const d = await dialTo("D");
+  assert.deepEqual(sending(d), [null, cam], "a peer joining later gets what is sent now");
+});
+
+test("a slot takes the one track of its kind of a stream", async () => {
+  const voice = new FakeTrack("audio");
+  const both = new FakeStream([voice, new FakeTrack("video")]);
+  const ctx = { ...base(), both };
+  await listen(ctx, { media: MEDIA, send: { voice: { $var: "both" } } });
+  assert.deepEqual(sending(await dial(ctx)), [voice, null]);
+});
+
+test("a slot refuses a name media doesn't declare and a track of the wrong kind, and send needs media", async () => {
+  const ctx = { ...base(), mic: new FakeTrack("audio"), cam: new FakeTrack("video") };
+  await listen(ctx, { media: MEDIA, send: { voice: { $var: "mic" } }, $as: "call" });
+  const peer = await dial(ctx);
+  await assert.rejects(
+    async () => { await resolve({ $setVars: { "call.screen": { $var: "cam" } } }, ctx); },
+    /the mesh has no "screen" slot; its media declares "voice", "camera"/,
+  );
+  await assert.rejects(
+    async () => { await resolve({ $setVars: { "call.voice": { $var: "cam" } } }, ctx); },
+    /the "voice" slot carries one audio track, and what it was given has 0/,
+  );
+  assert.equal(await resolve({ $var: "call.voice" }, ctx), ctx.mic, "a refused track leaves the slot as it was");
+  assert.deepEqual(sending(peer), [ctx.mic, null]);
+  await assert.rejects(
+    async () => { await listen(ctx, { send: { voice: { $var: "cam" } } }); },
+    /`send` fills the slots `media` declares, so it needs `media`/,
+  );
+  await assert.rejects(
+    async () => { await listen(ctx, { media: { voice: "sound" } }); },
+    /the "voice" slot is "audio" or "video", not "sound"/,
+  );
+});
+
+test("without media a dial carries data only, and what is offered is refused", async () => {
+  const ctx = base();
+  await listen(ctx);
+  const peer = await dial(ctx);
+  assert.equal(peer.transceivers.length, 0);
+
+  await resolve({ "$rtcSignal": "A", data: offerOf("audio", "video") }, ctx);
+  await tick();
+  assert.deepEqual(FakePeer.last().transceivers.map(t => t.direction), ["inactive", "inactive"]);
+});
+
+test("the answering side pairs the offered slots with its own by order, and a later send reaches it", async () => {
+  const ctx = { ...base(), mic: new FakeTrack("audio"), cam: new FakeTrack("video") };
+  await listen(ctx, { media: MEDIA, send: { voice: { $var: "mic" } }, $as: "call" });
+
+  await resolve({ "$rtcSignal": "A", data: offerOf("audio", "video") }, ctx);
+  await tick();
+  const peer = FakePeer.last();
+  assert.deepEqual(peer.transceivers.map(t => [t.direction, t.sender.track]), [["sendrecv", ctx.mic], ["sendrecv", null]]);
+  assert.deepEqual(ctx.sent, [{ type: "answer", sdp: "v=0 answer" }], "and answers once they are set");
+
+  await resolve({ $setVars: { "call.camera": { $var: "cam" } } }, ctx);
+  assert.deepEqual(sending(peer), [ctx.mic, ctx.cam]);
+});
+
+/** Catch console.warn while `run` runs. */
+async function warnings(run: () => Promise<void>): Promise<string[]> {
+  const warned: string[] = [];
+  const warn = console.warn;
+  console.warn = (...args: unknown[]) => { warned.push(args.join(" ")); };
+  try {
+    await run();
+  } finally {
+    console.warn = warn;
+  }
+  return warned;
+}
+
+test("slots the other side's media doesn't pair are refused, with a warning naming them", async () => {
+  const ctx = base();
+  const warned = await warnings(async () => {
+    await listen(ctx, { media: MEDIA });
+    await resolve({ "$rtcSignal": "A", data: offerOf("audio", "audio") }, ctx);
+    await tick();
+  });
+  assert.deepEqual(FakePeer.last().transceivers.map(t => t.direction), ["sendrecv", "inactive"]);
+  assert.equal(warned.length, 1);
+  assert.match(warned[0], /"A" connected with other media slots than this mesh's, so "camera" carry nothing/);
+});
+
+/** onOpen keeping what the peer sends where the test reads it. */
+const KEEP_MEDIA = [
+  { $var: "stream", $as: "gotStream", $bubble: true },
+  { $var: "tracks", $as: "gotTracks", $bubble: true },
+];
+
+/** Dial with onOpen keeping the media, settle the slots as given, and open. */
+async function openWithMedia(ctx: Ctx, siblings: Record<string, unknown>, directions?: string[]): Promise<FakePeer> {
+  await listen(ctx, { ...siblings, onOpen: KEEP_MEDIA });
+  const peer = await dial(ctx);
+  peer.negotiated(directions);
+  peer.openChannels();
+  await tick();
+  return peer;
+}
+
+test("onOpen has the peer's tracks by slot, and all of them in one stream, while it sends nothing yet", async () => {
+  const ctx: Ctx = base();
+  const peer = await openWithMedia(ctx, { media: MEDIA });
+  const [voice, camera] = peer.transceivers.map(t => t.receiver.track);
+  assert.deepEqual(ctx.gotTracks, { voice, camera });
+  assert.ok(ctx.gotStream instanceof FakeStream);
+  assert.deepEqual(ctx.gotStream.tracks, [voice, camera]);
+});
+
+test("a slot the answer refused is left out of onOpen, with a warning", async () => {
+  const ctx: Ctx = base();
+  let peer: FakePeer | undefined;
+  const warned = await warnings(async () => { peer = await openWithMedia(ctx, { media: MEDIA }, ["sendrecv", "inactive"]); });
+  assert.deepEqual(ctx.gotTracks, { voice: peer?.transceivers[0].receiver.track });
+  assert.match(warned.join("\n"), /"B" connected with other media slots than this mesh's, so "camera" carry nothing/);
+});
+
+test("onOpen's stream and tracks are undefined on a mesh without media", async () => {
+  const ctx: Ctx = { ...base(), gotStream: "unset", gotTracks: "unset" };
+  await openWithMedia(ctx, {});
+  assert.equal(ctx.gotStream, undefined);
+  assert.equal(ctx.gotTracks, undefined);
+});
+
+test("a peer's tracks end when it closes", async () => {
+  const ctx: Ctx = base();
+  await openWithMedia(ctx, { media: MEDIA });
+  const tracks = Object.values(ctx.gotTracks as Record<string, FakeTrack>);
+  assert.deepEqual(tracks.map(t => t.readyState), ["live", "live"]);
+
+  await resolve({ "$rtcClose": "B" }, ctx);
+  assert.deepEqual(tracks.map(t => t.readyState), ["ended", "ended"]);
+});
+
+test("a second listen sends what it gives to the peers already there, and gives the same mesh", async () => {
+  const ctx = { ...base(), first: new FakeTrack("audio"), second: new FakeTrack("audio") };
+  await listen(ctx, { media: MEDIA, send: { voice: { $var: "first" } }, $as: "a" });
+  const peer = await dial(ctx);
+  await listen(ctx, { media: MEDIA, send: { voice: { $var: "second" } }, $as: "b" });
+  assert.deepEqual(sending(peer), [ctx.second, null]);
+  assert.equal(ctx.a, ctx.b);
 });

@@ -853,7 +853,12 @@ export function inferGraph({ sources, params }: Fed): AudioGraph | undefined {
  * stream. So the user never reaches for a node's `stream` to hand it over.
  */
 export function toStream(op: string, value: unknown): MediaStream {
-  if (isStream(value)) return value;
+  return isStream(value) ? value : new MediaStream(toTracks(op, value));
+}
+
+/** The tracks of what `toStream` takes, in the order given, which a stream
+ *  doesn't promise to keep. */
+export function toTracks(op: string, value: unknown): MediaStreamTrack[] {
   const tracks: MediaStreamTrack[] = [];
   for (const item of Array.isArray(value) ? value : [value]) {
     if (item instanceof AudioHandle || item instanceof AudioGraph) {
@@ -865,5 +870,5 @@ export function toStream(op: string, value: unknown): MediaStream {
     else throw new Error(`$${op} takes a track, a stream, an audio node or output, or a list of them, not ${describe(item)}`);
   }
   if (tracks.length === 0) throw new Error(`$${op}: what it was given has no tracks`);
-  return new MediaStream(tracks);
+  return tracks;
 }

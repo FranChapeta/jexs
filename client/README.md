@@ -32,7 +32,7 @@ The ops that write markup (`setProp` with `innerHTML` or `outerHTML`, and `inser
 |---|---|---|
 | `WsNode` | `wsConnect`, `wsSend`, `wsClose`, `wsStatus` | WebSocket client, reconnecting on its own |
 | `PushNode` | `pushSubscribe`, `pushUnsubscribe` | Web Push subscription |
-| `WebRTCNode` | `rtc`, `rtcConnect`, `rtcSignal`, `rtcSend`, `rtcBroadcast`, `rtcClose`, `rtcStatus` | WebRTC peers, in named meshes |
+| `WebRTCNode` | `rtc`, `rtcConnect`, `rtcSignal`, `rtcSend`, `rtcBroadcast`, `rtcClose`, `rtcStatus` | WebRTC peers, in named meshes, sending data and media (see [Calls](#calls)) |
 | `GamepadNode` | `gamepad`, `gamepadRumble` | Controller state and vibration (see [Controllers](#controllers)) |
 | `PermissionNode` | `permission` | Permission states, and their changes (see [Permissions](#permissions)) |
 | `DevicesNode` | `devices` | Microphones, speakers, cameras, MIDI inputs and gamepads, and their changes (see [Devices](#devices) and [MIDI](#midi)) |
@@ -532,6 +532,50 @@ With `onChunk`, what it records goes to those steps as it comes, `chunk` holding
 ```
 
 `$audioRender` makes a clip of steps; `$mediaRecord` records what is happening. A raw recording runs a small audio worklet of Jexs's own, `captureProcessor.js`, which `jexs bundle` writes beside the page's bundle and the page loads from there.
+
+## Calls
+
+An rtc mesh carries media beside its data when its `listen` gives `media`: the slots every connection has, each named and `"audio"` or `"video"`. `send` says what each slot sends: a mic or camera track, an audio node (what it outputs), an output (its whole mix), or a stream with one track of the slot's kind. A slot is there from the start whether or not it sends anything, so what it sends changes at any time with no renegotiation: `listen` gives the slots, kept with `$as`, each set by path. A call, each peer heard through a node of its own and seen in a `<video>`:
+
+```json
+[
+  { "$mediaCapture": "audio", "$as": "mic", "$bubble": true },
+  {
+    "$rtc": "listen", "mesh": "call", "$as": "call", "$bubble": true,
+    "media": { "voice": "audio", "camera": "video" },
+    "send": { "voice": { "$var": "mic" } },
+    "onSignal": { "$wsSend": { "to": { "$var": "peer" }, "sig": { "$var": "signal" } } },
+    "onOpen": [
+      { "$audio": "gain", "sources": [{ "$var": "tracks.voice" }], "$as": { "$concat": ["peers.", { "$var": "peer" }] }, "$bubble": true },
+      { "$audioOutput": true, "sources": [{ "$var": { "$concat": ["peers.", { "$var": "peer" }] } }] },
+      { "$setProp": [{ "$concat": ["#video-", { "$var": "peer" }] }, "srcObject", { "$var": "tracks.camera" }] }
+    ],
+    "onClose": { "$mediaStop": { "$var": { "$concat": ["peers.", { "$var": "peer" }] } } }
+  }
+]
+```
+
+The camera, turned on mid-call and off again:
+
+```json
+[{ "$mediaCapture": "video", "$as": "cam", "$bubble": true },
+ { "$setVars": { "call.camera": { "$var": "cam" } } }]
+```
+
+```json
+[{ "$setVars": { "call.camera": null } },
+ { "$mediaStop": { "$var": "cam" } }]
+```
+
+- **Both sides give the same `media`,** in the same order, which they do when they run the same app: slots are paired by position, since names don't travel. A slot the other side's `media` doesn't pair carries nothing, with a warning. A mesh without `media` carries data only and refuses what it is offered.
+- **`onOpen` has what the peer sends,** beside `peer`: `tracks`, a track per slot by name, and `stream`, all of them in one. A slot's track is there while the peer sends nothing in it, silent or black, and carries what they send once they do, so a camera turned on later appears in the same `<video>`. Keep either with `$as` and `$bubble` for later.
+- **A slot set by path** (`call.camera`) changes for every peer at once, and a peer joining later gets what is sent now. A slot `media` doesn't declare can't be set. An empty slot sends no packets, so a declared camera nobody turns on costs nothing.
+- **Fixed per connection:** the slots are what `media` was when the peer connected. Declare every slot the app may use, such as `"screen": "video"`: one can't be added mid-call.
+- **When a peer goes,** its tracks end and leave every `sources` they are in; `onClose` stops the node made for them.
+- **Muting:** one peer, for you alone, is its node's `muted` (`{ "$setVars": { "peers.alice.muted": true } }`). Yourself is `{ "$setVars": { "call.voice": null } }`, which sends nothing at all, or the mic's `enabled` set to false, which sends silence and keeps the mic open, for a "you're muted" hint while you talk. The others can't tell either from the track, so say so over the data channel (`$rtcBroadcast`) for their UI. Muting someone else for everyone is asking them to.
+- **Echo:** a voice call played through speakers needs the mic's `echoCancellation`, which is on by default. If a peer heard through Web Audio still echoes in Chrome, play it through an `<audio>` element's `srcObject` instead, and give the stream to nodes only to meter or record it.
+- **Scale:** in a mesh every peer sends to every other, so past about four to six people a call needs a media server.
+- **Latency:** a peer is heard 50 to 150 ms late over the internet, which suits talking and loose playing, not tight timing.
 
 ## Usage from JS
 
