@@ -21,7 +21,7 @@ npm install @jexs/client @jexs/core
 | Node | Keys | Purpose |
 |---|---|---|
 | `DomNode` | `getProp`, `setProp`, `addClass`, `toggleClass`, `setAttr`, `querySelector`, `insertHtml`, `moveElement`, `removeElement`, ... | Read and mutate the DOM |
-| `WebAudioNode` | `audio`, `audioOutput`, `audioDecode`, `audioEncode`, `audioRender` | Web Audio graphs: clips, effects, synthesis, mixing, rendering (see [Audio](#audio)) |
+| `WebAudioNode` | `audio`, `audioOutput`, `audioDecode`, `audioEncode`, `audioFormats`, `audioRender` | Web Audio graphs: clips, effects, synthesis, mixing, rendering (see [Audio](#audio)) |
 | `StorageNode` | `storageGet`, `storageSet`, `storageDelete`, `storageHas`, `storage` | `localStorage` / `sessionStorage`, which keep data as JSON, or with `store` a named store that keeps Blobs and files as they are (recordings, imports, a project's audio); `$storage` selects by key `prefix` or a query on the values' fields (`{ "project": "song-1", "saved": { "min": t } }`), a page at a time. Named as `cacheGet` and the rest name the server's cache |
 
 The ops that write markup (`setProp` with `innerHTML` or `outerHTML`, and `insertHtml`) take a value as element content does: HTML from `$tag` or `$html` is markup and gets its `events` wired up, and a string is text, so a stored or fetched value cannot add elements or handlers to the page. A fragment fetched from your own server is a string too; trust it with `{ "$html": { "$fetch": "/fragment" } }`.
@@ -211,7 +211,17 @@ Stop a looping clip before replacing its handle, or the old one keeps playing wi
 
 A clip is held whole, as float32 samples: a 4-minute stereo song is about 90 MB decoded. Clips suit effects, loops and takes. A long track plays through an `<audio>` element, which streams, in a `sources`: `{ "$audioOutput": true, "sources": [{ "$querySelector": "#music" }] }`. The browser routes an element into a graph once and for good, so from then on it is heard only through the graph. To pause and resume it, pause and play the element itself, which keeps it connected.
 
-Every browser decodes WAV, MP3, AAC (M4A) and FLAC. Opus and Vorbis decode in Chrome and Firefox, and in Safari only in recent versions: MP3 or AAC plays everywhere, Opus gives the best quality per byte. `$audioEncode` writes a clip as WAV, 16-bit, which a `$fetch` body uploads as `audio/wav`.
+Every browser decodes WAV, MP3, AAC (M4A) and FLAC. Opus and Vorbis decode in Chrome and Firefox, and in Safari only in recent versions: MP3 or AAC plays everywhere, Opus gives the best quality per byte.
+
+`$audioEncode` writes a clip as a file, which a `$fetch` body uploads with its type or a link saves:
+
+| `format` | File | Settings | A stereo minute |
+|---|---|---|---|
+| `"wav"` (default) | WAV, `audio/wav` | `bits`: 16 (default), 24, or 32 for floats, the clip exactly | 10 MB at 16 bits |
+| `"opus"` | Ogg Opus, `audio/ogg; codecs=opus` | `bitrate` (default 128000 in stereo) | about 1 MB |
+| `"aac"` | M4A, `audio/mp4` | `bitrate` (default 192000 in stereo) | about 1.4 MB |
+
+Opus and AAC are encoded by the browser, faster than realtime, and give a promise of the file. Opus sounds best for its size and plays in current browsers; AAC plays on every player and phone. Each file is cut to the clip's length. Opus is made at 48 kHz, so a clip at another rate starts under a millisecond late in Chrome. Which of them a browser encodes is up to it, and AAC also depends on the system (Chrome on Linux has none), so `{ "$audioFormats": true }` lists those it can, for an export dialog to offer, and one it can't throws, naming those it can. Opus takes any `bitrate` from 6000 to 510000; an AAC encoder often takes only a few, such as Chrome's on Windows 96000, 128000, 160000 or 192000 in stereo. They take mono or stereo clips; MP3 isn't one, as browsers have no MP3 encoder.
 
 A clip's `channels` are its samples, from -1 to 1, a list per channel, so a clip is analysed a block at a time: `$slice` takes a block, `$min` and `$max` its peaks, and `$vectorDot` of a block with itself, over its length, its mean square, whose `$sqrt` is its loudness (RMS). A waveform, a pair of peaks per block of `size` samples:
 
@@ -358,7 +368,7 @@ With options it makes another output, a graph of its own with its own `sampleRat
 { "$audioEncode": { "$audioRender": 30, "do": { "$runVar": "song" } } }
 ```
 
-That gives a WAV Blob, which a link saves (see [Files](#files)): a button renders and encodes, gives the link the file, and clicks it:
+That gives a WAV Blob, or with `"format": "opus"` a much smaller file, which a link saves (see [Files](#files)): a button renders and encodes, gives the link the file, and clicks it:
 
 ```json
 { "$tag": "button", "content": "Export", "events": { "click": { "do": [

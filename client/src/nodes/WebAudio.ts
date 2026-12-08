@@ -8,6 +8,10 @@ import { paramSchema } from "../audio/automation.js";
 import { isRealtime } from "../audio/sources.js";
 import { CHANNELS, SAMPLE_RATES, describe, checkOptionalNumber } from "../values.js";
 import { encodeWav, WAV_BITS } from "../audio/wav.js";
+import { ENCODE_FORMATS, encodableFormats, encodeCompressed } from "../audio/encode.js";
+
+/** Bitrates an encoder is asked for: from a phone call's to well past transparent. */
+const BITRATES = { min: 6000, max: 512000, integer: true };
 
 const LATENCY_HINTS = ["interactive", "balanced", "playback"] as const;
 
@@ -236,15 +240,25 @@ export class WebAudioNode extends Node {
     },
     audioEncode: {
       output: "object",
-      markdownDescription: "Encodes a clip as a WAV file at the clip's own rate and channels, for an upload, storage, or `$audioDecode` again: 16-bit, about 10 MB per stereo minute, which every player takes; 24-bit, as studios deliver; or 32-bit float, the clip exactly as it is, which keeps a take or a mix to be worked on again without losing anything.",
-      outputDescription: "A `Blob` typed `audio/wav`, which a `$fetch` body sends with that Content-Type.",
+      markdownDescription: "Encodes a clip as a file at the clip's own rate and channels, for a download, an upload, storage, or `$audioDecode` again.\n\nBy default a WAV: 16-bit, about 10 MB per stereo minute, which every player takes; 24-bit, as studios deliver; or 32-bit float, the clip exactly as it is, which keeps a take or a mix to be worked on again without losing anything.\n\n`format` compresses it with the browser's own encoder, faster than realtime: `\"opus\"`, an Ogg Opus file, the best sound for its size, which current browsers play; or `\"aac\"`, an M4A, which every player and phone plays. A minute of stereo is about 1 MB as Opus at 128 kb/s, and 1.4 MB as AAC at 192 kb/s. Each is cut to the clip's length; Opus is made at 48 kHz, so a clip at another rate starts under a millisecond late in Chrome. Which formats this browser encodes is up to it, and its system for AAC: `$audioFormats` lists them, and one it can't encode throws, naming those it can. Compressed formats take mono or stereo.",
+      outputDescription: "A `Blob` typed `audio/wav`, `audio/ogg; codecs=opus` or `audio/mp4`, which a `$fetch` body sends with that Content-Type; for Opus and AAC, a promise of it.",
       examples: [
         "{ \"$audioEncode\": { \"$var\": \"take\" }, \"$as\": \"wav\" }",
         "{ \"$audioEncode\": { \"$var\": \"mix\" }, \"bits\": 24 }",
+        "{ \"$audioEncode\": { \"$var\": \"mix\" }, \"format\": \"opus\", \"bitrate\": 96000 }",
       ],
       siblings: {
-        bits: { type: "number", enum: [...WAV_BITS], default: 16, description: "Bits a sample: `16`, `24`, or `32` for floats, the clip exactly as it is." },
+        format: { type: "string", enum: [...ENCODE_FORMATS], default: "wav", description: "The file: `\"wav\"`, uncompressed; `\"opus\"`, Ogg Opus; or `\"aac\"`, M4A." },
+        bits: { type: "number", enum: [...WAV_BITS], default: 16, description: "For a WAV, bits a sample: `16`, `24`, or `32` for floats, the clip exactly as it is." },
+        bitrate: { type: "number", description: "For Opus and AAC, bits a second: by default 64000 a channel for Opus and 96000 for AAC, 128 and 192 kb/s in stereo, about the best either gets for music. Lower is smaller: Opus keeps speech clear at 32000. Opus takes any from 6000 to 510000; an AAC encoder often takes only a few, such as Chrome's on Windows 96000, 128000, 160000 or 192000 in stereo, and one it won't take throws." },
       },
+    },
+    audioFormats: {
+      type: "boolean",
+      output: { type: "array", items: { type: "string", enum: [...ENCODE_FORMATS] } },
+      markdownDescription: "The formats `$audioEncode` can write in this browser, asked of its encoders for a stereo clip at 48 kHz: `\"wav\"` always, and `\"opus\"` and `\"aac\"` where it encodes them, such as for an export dialog to offer only those. AAC depends on the system: Chrome on Linux has none.",
+      outputDescription: "A promise of the list, such as `[\"wav\", \"opus\", \"aac\"]`.",
+      examples: ["{ \"$audioFormats\": true, \"$as\": \"formats\" }"],
     },
     audioRender: {
       type: "number",
@@ -329,12 +343,23 @@ export class WebAudioNode extends Node {
   }
 
   audioEncode(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$audioEncode, def.bits], context, ([clip, bitsRaw]) => {
+    return resolveAll([def.$audioEncode, def.format, def.bits, def.bitrate], context, ([clip, formatRaw, bitsRaw, bitrateRaw]) => {
       if (!isClip(clip)) throw new Error(`$audioEncode takes a clip (from $audioDecode, $audioRender or a capture), not ${describe(clip)}`);
-      const bits = bitsRaw === undefined ? 16 : WAV_BITS.find(b => b === bitsRaw);
-      if (bits === undefined) throw new Error(`$audioEncode: \`bits\` is 16, 24 or 32, not ${describe(bitsRaw)}`);
-      return encodeWav(clip, bits);
+      const format = formatRaw === undefined ? "wav" : ENCODE_FORMATS.find(f => f === formatRaw);
+      if (format === undefined) throw new Error(`$audioEncode: \`format\` is ${ENCODE_FORMATS.map(f => `"${f}"`).join(", ")}, not ${describe(formatRaw)}`);
+      if (format === "wav") {
+        if (bitrateRaw !== undefined) throw new Error("$audioEncode: a WAV isn't compressed, so it takes `bits` rather than `bitrate`");
+        const bits = bitsRaw === undefined ? 16 : WAV_BITS.find(b => b === bitsRaw);
+        if (bits === undefined) throw new Error(`$audioEncode: \`bits\` is 16, 24 or 32, not ${describe(bitsRaw)}`);
+        return encodeWav(clip, bits);
+      }
+      if (bitsRaw !== undefined) throw new Error(`$audioEncode: ${format} is compressed, so it takes \`bitrate\` rather than \`bits\``);
+      return encodeCompressed(clip, format, checkOptionalNumber("audioEncode", "bitrate", bitrateRaw, BITRATES));
     });
+  }
+
+  audioFormats(def: Record<string, unknown>, context: Context): NodeValue {
+    return resolveAll([def.$audioFormats], context, () => encodableFormats());
   }
 
   audioRender(def: Record<string, unknown>, context: Context): NodeValue {

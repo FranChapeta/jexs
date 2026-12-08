@@ -364,6 +364,114 @@ test("audioEncode with bits writes 24-bit PCM, or 32-bit floats as the clip hold
   await assert.rejects(async () => createResolverRun({ "$audioEncode": { $var: "c" }, bits: 8 }, { c }), /`bits` is 16, 24 or 32, not 8/);
 });
 
+/**
+ * A WebCodecs audio encoder: says which codec and rate it takes, counts the
+ * frames fed to it, and on flush gives a packet per 20 ms (Opus) or 1024
+ * samples (AAC) of them, with the setup a container carries.
+ */
+class FakeEncoder {
+  static supported = new Set(["opus@48000", "opus@44100", "mp4a.40.2@48000", "mp4a.40.2@44100"]);
+  static configs: AudioEncoderConfig[] = [];
+  static fed = 0;
+  static isConfigSupported(config: AudioEncoderConfig): Promise<{ supported: boolean }> {
+    return Promise.resolve({ supported: FakeEncoder.supported.has(`${config.codec}@${config.sampleRate}`) && config.numberOfChannels <= 2 });
+  }
+  state = "unconfigured";
+  encodeQueueSize = 0;
+  config: AudioEncoderConfig | undefined;
+  constructor(private init: { output(chunk: unknown, meta?: unknown): void }) {}
+  configure(config: AudioEncoderConfig): void {
+    this.config = config;
+    FakeEncoder.configs.push(config);
+    this.state = "configured";
+  }
+  encode(data: { numberOfFrames: number }): void { FakeEncoder.fed += data.numberOfFrames; }
+  flush(): Promise<void> {
+    const config = this.config;
+    assert.ok(config);
+    const opus = config.codec === "opus";
+    const step = opus ? 20000 : Math.round(1024 * 1e6 / config.sampleRate);
+    const count = Math.ceil(FakeEncoder.fed / config.sampleRate * 1e6 / step) + 1;
+    const description = opus ? Uint8Array.from([..."OpusHead"].map(c => c.charCodeAt(0)).concat([1, 2, 0x38, 0x01, 0x80, 0xbb, 0, 0, 0, 0, 0])) : Uint8Array.of(0x11, 0x90);
+    for (let i = 0; i < count; i++) {
+      const bytes = new Uint8Array(30).fill(i & 0xff);
+      this.init.output({ byteLength: bytes.length, duration: step, copyTo: (to: Uint8Array) => to.set(bytes) }, i === 0 ? { decoderConfig: { description } } : undefined);
+    }
+    return Promise.resolve();
+  }
+  close(): void { this.state = "closed"; }
+  addEventListener(): void { /* never full */ }
+  removeEventListener(): void { /* never full */ }
+}
+
+class FakeAudioData {
+  numberOfFrames: number;
+  constructor(init: { numberOfFrames: number }) { this.numberOfFrames = init.numberOfFrames; }
+  close(): void { /* nothing held */ }
+}
+
+/** Run `body` with the encoder above as the browser's. */
+async function withEncoder(body: () => Promise<void>): Promise<void> {
+  Object.assign(globals, { AudioEncoder: FakeEncoder, AudioData: FakeAudioData });
+  FakeEncoder.configs = [];
+  FakeEncoder.fed = 0;
+  try {
+    await body();
+  } finally {
+    delete globals.AudioEncoder;
+    delete globals.AudioData;
+    FakeEncoder.supported = new Set(["opus@48000", "opus@44100", "mp4a.40.2@48000", "mp4a.40.2@44100"]);
+  }
+}
+
+test("audioEncode with format opus writes an Ogg Opus file through the browser's encoder", () => withEncoder(async () => {
+  const c = clip(2, 4800, 48000);
+  const blob = await createResolverRun({ "$audioEncode": { $var: "c" }, format: "opus" }, { c }) as Blob;
+  assert.equal(blob.type, "audio/ogg; codecs=opus");
+  assert.equal(new TextDecoder().decode(new Uint8Array(await blob.arrayBuffer()).subarray(0, 4)), "OggS");
+  assert.deepEqual(FakeEncoder.configs, [{ codec: "opus", sampleRate: 48000, numberOfChannels: 2, bitrate: 128000 }], "64 kb/s a channel");
+  assert.equal(FakeEncoder.fed, 4800 + 4800, "the clip, then a tenth of a second of silence for the encoder to finish on");
+}));
+
+test("audioEncode with format aac writes an M4A at the bitrate given", () => withEncoder(async () => {
+  const c = clip(1, 4410, 44100);
+  const blob = await createResolverRun({ "$audioEncode": { $var: "c" }, format: "aac", bitrate: 64000 }, { c }) as Blob;
+  assert.equal(blob.type, "audio/mp4");
+  assert.equal(new TextDecoder().decode(new Uint8Array(await blob.arrayBuffer()).subarray(4, 8)), "ftyp");
+  assert.deepEqual(FakeEncoder.configs, [{ codec: "mp4a.40.2", sampleRate: 44100, numberOfChannels: 1, bitrate: 64000 }]);
+}));
+
+test("audioEncode at a rate the Opus encoder won't take gives it the clip at 48 kHz", () => withEncoder(async () => {
+  const c = clip(2, 2205, 22050);
+  await createResolverRun({ "$audioEncode": { $var: "c" }, format: "opus" }, { c });
+  assert.equal(FakeEncoder.configs[0].sampleRate, 48000);
+  assert.equal(FakeEncoder.fed, 4800 + 4800, "resampled to the same length");
+}));
+
+test("audioEncode refuses a format it doesn't know, siblings of another format, and what the browser can't encode", () => withEncoder(async () => {
+  const c = clip(2, 100, 48000);
+  const run = (step: Record<string, unknown>) => createResolverRun({ "$audioEncode": { $var: "c" }, ...step }, { c });
+  await assert.rejects(async () => run({ format: "mp3" }), /`format` is "wav", "opus", "aac", not "mp3"/);
+  await assert.rejects(async () => run({ format: "opus", bits: 24 }), /opus is compressed, so it takes `bitrate` rather than `bits`/);
+  await assert.rejects(async () => run({ bitrate: 128000 }), /a WAV isn't compressed, so it takes `bits` rather than `bitrate`/);
+  await assert.rejects(async () => run({ format: "aac", bitrate: 1 }), /`bitrate`/);
+  await assert.rejects(
+    async () => createResolverRun({ "$audioEncode": { $var: "c" }, format: "opus" }, { c: clip(6, 100, 48000) }),
+    /opus takes a mono or stereo clip, not 6 channels/,
+  );
+  FakeEncoder.supported.delete("mp4a.40.2@48000");
+  await assert.rejects(async () => run({ format: "aac" }), /this browser can't encode aac stereo at 48000 Hz and 192000 bits a second; it encodes wav, opus$/);
+}));
+
+test("audioFormats lists what this browser encodes: WAV always, the others as its encoders say", async () => {
+  assert.deepEqual(await createResolverRun({ "$audioFormats": true }, {}), ["wav"], "no WebCodecs, WAV only");
+  await withEncoder(async () => {
+    assert.deepEqual(await createResolverRun({ "$audioFormats": true }, {}), ["wav", "opus", "aac"]);
+    FakeEncoder.supported.delete("mp4a.40.2@48000");
+    assert.deepEqual(await createResolverRun({ "$audioFormats": true }, {}), ["wav", "opus"]);
+  });
+});
+
 test("a clip plays at once, heard through an output, and each step is a new play", async () => {
   const { run, context } = setup();
   context.kick = clip();
