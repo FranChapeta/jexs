@@ -664,6 +664,38 @@ test("an oscillator starts at at, stops after duration, and is released when it 
   assert.equal((context.tone as AudioHandle).ended, true);
 });
 
+test("noise loops white noise its graph makes once, each node from a place of its own, and ends as an oscillator does", async () => {
+  const { run, context } = setup();
+  await run({ "$audio": "noise", at: 1, duration: 0.2, $as: "hiss" });
+  await run({ "$audio": "noise", at: 1 });
+  const [a, b] = [0, 1].map(n => nodeOf("bufferSource", n) as FakeBufferSource);
+  const buffer = a.buffer;
+  assert.ok(buffer instanceof FakeAudioBuffer);
+  assert.equal(b.buffer, buffer, "one noise for the graph");
+  assert.ok(a.loop && b.loop, "looped");
+  assert.deepEqual([buffer.numberOfChannels, buffer.length], [1, 2 * buffer.sampleRate], "two seconds, mono, at the graph's rate");
+  const samples = buffer.data[0];
+  const mean = samples.reduce((s, v) => s + v, 0) / samples.length;
+  const rms = Math.sqrt(samples.reduce((s, v) => s + v * v, 0) / samples.length);
+  assert.ok(samples.every(v => v >= -1 && v < 1) && Math.abs(mean) < 0.01 && Math.abs(rms - 1 / Math.sqrt(3)) < 0.01, "uniform from -1 to 1");
+  const [[when, offset, duration]] = a.starts;
+  assert.deepEqual([when, duration], [1, 0.2]);
+  assert.ok(offset >= 0 && offset < 2, "from somewhere in its loop");
+  assert.equal(b.starts[0].length, 2, "without a duration, until stopped");
+  a.end();
+  assert.equal((context.hiss as AudioHandle).ended, true);
+  await assert.rejects(async () => run({ "$audio": "noise", offset: 1 }), /`offset` isn't a setting of a `noise` node/);
+});
+
+test("a render's noise is the same each time", async () => {
+  const { run } = setup();
+  await run({ "$audioRender": 0.1, "do": { "$audioOutput": true, "sources": [{ "$audio": "noise" }] } });
+  await run({ "$audioRender": 0.1, "do": { "$audioOutput": true, "sources": [{ "$audio": "noise" }] } });
+  const [a, b] = [0, 1].map(n => (nodeOf("bufferSource", n) as FakeBufferSource).buffer as FakeAudioBuffer);
+  assert.notEqual(a, b, "each render's graph makes its own");
+  assert.deepEqual(Array.from(a.data[0].subarray(0, 64)), Array.from(b.data[0].subarray(0, 64)));
+});
+
 // A timeline reads the clock once and starts every clip from it, however long
 // making them takes; `at` counts from each one's own making.
 test("time starts a node on the graph's clock, and at counts from when it is made", async () => {
@@ -700,7 +732,7 @@ test("$mediaStop with time stops a clip or oscillator then, releasing it as it e
   source.end();
   assert.equal((context.old as AudioHandle).ended, true);
   assert.deepEqual([...(context.bus as AudioHandle).sources!], [], "and leaves the sources it was in as it ends");
-  await assert.rejects(async () => run({ "$mediaStop": { $var: "bus" }, time: 1 }), /only a clip, an oscillator or a constant stops at a `time`; a `gain` node stops at once/);
+  await assert.rejects(async () => run({ "$mediaStop": { $var: "bus" }, time: 1 }), /only a clip, an oscillator, a noise or a constant stops at a `time`; a `gain` node stops at once/);
   await assert.rejects(async () => run({ "$mediaStop": [{ $var: "tone" }, { $var: "bus" }], time: 20 }), /a `gain` node stops at once/);
   assert.deepEqual((nodeOf("oscillator") as FakeOscillator).stops, [12.5], "a list with a node that can't stop at a time stops none of them");
   await assert.rejects(async () => run({ "$mediaStop": { $var: "tone" }, time: 1, recursive: true }), /`time` or `recursive`, not both/);

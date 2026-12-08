@@ -25,7 +25,7 @@ function isParam(value: unknown): value is AudioParam {
   return typeof AudioParam !== "undefined" && value instanceof AudioParam;
 }
 
-/** A node that starts and stops on the graph clock: a clip, an oscillator, a constant. */
+/** A node that starts and stops on the graph clock: a clip, an oscillator, a noise, a constant. */
 function isScheduled(node: AudioNode | undefined): node is AudioScheduledSourceNode {
   return node !== undefined && typeof Reflect.get(node, "start") === "function";
 }
@@ -557,7 +557,7 @@ export class AudioHandle {
    *  The web's own word, as a track's `readyState` and an element's `ended` use it. */
   get ended(): boolean { return this.#released || this.graph.closed; }
 
-  /** Whether a clip, oscillator or constant is still playing; `undefined` for
+  /** Whether a clip, oscillator, noise or constant is still playing; `undefined` for
    *  any other node. */
   get playing(): boolean | undefined {
     return isScheduled(this.#node) ? !this.ended : undefined;
@@ -613,7 +613,7 @@ export class AudioHandle {
 
   /**
    * Disconnect this node, take it out of every list it is in, and let go of
-   * what it holds; a clip, oscillator or constant also stops. With
+   * what it holds; a clip, oscillator, noise or constant also stops. With
    * `recursive`, the nodes made nested in its inputs by the same step go too,
    * those reached through `$var` staying.
    */
@@ -639,14 +639,14 @@ export class AudioHandle {
   }
 
   /**
-   * Stop a clip, oscillator or constant at `time` on its graph's clock, as a
+   * Stop a clip, oscillator, noise or constant at `time` on its graph's clock, as a
    * clip started by `time` is, so one can hand over to the next without a gap.
    * It is released as it ends there; a time already past stops it at once.
    */
   stopAt(time: number): void {
     if (this.#released) return;
     if (!isScheduled(this.#node)) {
-      throw new Error(`$mediaStop: only a clip, an oscillator or a constant stops at a \`time\`; a \`${this.kind}\` node stops at once, without one`);
+      throw new Error(`$mediaStop: only a clip, an oscillator, a noise or a constant stops at a \`time\`; a \`${this.kind}\` node stops at once, without one`);
     }
     // A later stop replaces an earlier one, and one that has ended is past stopping.
     try { this.#node.stop(time); } catch { /* ended */ }
@@ -729,15 +729,17 @@ export interface Fed {
 /**
  * Make the node `what` describes in `graph`, a kind's node with its settings or
  * a clip's, fed what `fed` names. `given` holds its other siblings, `owned` the
- * handles its inputs made. A clip, oscillator or constant starts at `at` and is
+ * handles its inputs made. A clip, oscillator, noise or constant starts at `at` and is
  * released once it ends.
  */
 export function makeAudio(graph: AudioGraph, what: unknown, given: Record<string, unknown>, fed: Fed, owned: AudioHandle[]): AudioHandle {
   if (graph.closed) throw new Error("$audio: that graph was closed");
   const ctx = graph.context();
   let parts: Parts;
+  let startAt: ((node: AudioNode) => number) | undefined;
   if (typeof what === "string") {
     const kind = getKind(what);
+    startAt = kind.offset;
     checkSiblings("audio", `a \`${what}\` node`, given, [
       ...Object.keys(kind.settings), ...COMMON,
       ...(kind.scheduled ? ["at", "time", "duration"] : ["once"]),
@@ -786,7 +788,8 @@ export function makeAudio(graph: AudioGraph, what: unknown, given: Record<string
     const when = startTime(graph, given);
     const duration = checkOptionalNumber("audio", "duration", given.duration, SECONDS);
     if (isBufferSource(node)) {
-      const offset = checkOptionalNumber("audio", "offset", given.offset, SECONDS) ?? 0;
+      // A clip from its `offset`; a kind playing a buffer of its own (noise) from where it says.
+      const offset = startAt ? startAt(node) : checkOptionalNumber("audio", "offset", given.offset, SECONDS) ?? 0;
       if (duration === undefined) node.start(when, offset);
       else node.start(when, offset, duration);
     } else {
@@ -799,7 +802,7 @@ export function makeAudio(graph: AudioGraph, what: unknown, given: Record<string
 }
 
 /**
- * When a clip, oscillator or constant starts, on `graph`'s clock: at `time` on
+ * When a clip, oscillator, noise or constant starts, on `graph`'s clock: at `time` on
  * it, or `at` seconds after the node is made (a render's start, in a render),
  * or at once.
  */

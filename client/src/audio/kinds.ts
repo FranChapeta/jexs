@@ -34,6 +34,8 @@ export interface Kind {
   settings: Record<string, Setting>;
   /** Starts on the graph clock at `at` and stops after `duration` or when stopped. */
   scheduled?: true;
+  /** Where in its buffer a buffer-playing kind starts, in seconds. */
+  offset?: (node: AudioNode) => number;
   /** The side with a channel each: a merge's inputs, fed by position in its
    *  `sources`, or a split's `outputs`, each a source of its own. */
   ports?: "inputs" | "outputs";
@@ -129,6 +131,31 @@ function channelsOf(given: Record<string, unknown>): number {
 const OSCILLATOR_TYPES = ["sine", "square", "sawtooth", "triangle", "custom"] as const;
 const FILTER_TYPES = ["lowpass", "highpass", "bandpass", "lowshelf", "highshelf", "peaking", "notch", "allpass"] as const;
 
+/** Seconds of noise a `noise` node loops: long enough that the loop isn't heard. */
+const NOISE_SECONDS = 2;
+/** Each graph's noise, made once at its rate. */
+const noises = new WeakMap<BaseAudioContext, AudioBuffer>();
+
+/**
+ * `ctx`'s white noise: uniform samples from -1 to 1, from a seeded generator,
+ * so a render makes the same sound each time.
+ */
+function noiseBuffer(ctx: BaseAudioContext): AudioBuffer {
+  const made = noises.get(ctx);
+  if (made) return made;
+  const length = Math.round(NOISE_SECONDS * ctx.sampleRate);
+  const buffer = new AudioBuffer({ length, numberOfChannels: 1, sampleRate: ctx.sampleRate });
+  const samples = new Float32Array(length);
+  let seed = 0x2f6b3a1d;
+  for (let i = 0; i < length; i++) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    samples[i] = seed / 0x80000000 - 1;
+  }
+  buffer.copyToChannel(samples, 0);
+  noises.set(ctx, buffer);
+  return buffer;
+}
+
 /** The panner's AudioParams, three axes each of position and orientation. */
 const PANNER_PARAMS = Object.fromEntries(
   ["position", "orientation"].flatMap(what => ["X", "Y", "Z"].map(axis => [
@@ -174,6 +201,18 @@ const KINDS: Readonly<Record<string, Kind>> = {
       imag: { description: "A `custom` wave's sine terms, by harmonic, for `createPeriodicWave`.", fixed: true, schema: NUMBERS },
     },
     scheduled: true,
+  },
+  noise: {
+    markdownDescription: "White noise, from -1 to 1, every frequency at once: the hiss of a snare, a hat or a clap through a filter and a short envelope, wind, or a sweep's riser. Like an oscillator it starts at `at` and stops after `duration` or at `$mediaStop`, so each hit is a new node. It loops a few seconds of noise its graph makes once, each node from a place of its own, so two at once aren't the same sound.",
+    make(ctx) {
+      const node = ctx.createBufferSource();
+      node.buffer = noiseBuffer(ctx);
+      node.loop = true;
+      return node;
+    },
+    settings: {},
+    scheduled: true,
+    offset: () => Math.random() * NOISE_SECONDS,
   },
   constant: {
     markdownDescription: "A steady value, `offset`, as a signal: one node in the `params` of many, so one slider moves them all, each offset from its own value. It starts at `at` and stops after `duration` or at `$mediaStop`.",

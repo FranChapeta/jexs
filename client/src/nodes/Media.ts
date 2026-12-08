@@ -191,7 +191,7 @@ export class MediaNode extends Node {
       siblings: RECORD_SIBLINGS,
     },
     mediaStop: {
-      markdownDescription: "Ends what it's given, whatever plays or records media. A recording gives what it recorded: its file, a clip for a raw one, or `null` when `onChunk` took it. A track or stream stops capturing, turning the device's light off, and leaves every `sources` it is in. An audio node is disconnected and released (a clip, oscillator or constant stops playing), leaving the `sources` it is in, while the nodes it fed go on, for the next source; an output closes its graph, and every node in it with it. A list ends each of them, such as the clips a timeline started, and gives their results, and a missing value, in a list too, does nothing.",
+      markdownDescription: "Ends what it's given, whatever plays or records media. A recording gives what it recorded: its file, a clip for a raw one, or `null` when `onChunk` took it. A track or stream stops capturing, turning the device's light off, and leaves every `sources` it is in. An audio node is disconnected and released (a clip, oscillator, noise or constant stops playing), leaving the `sources` it is in, while the nodes it fed go on, for the next source; an output closes its graph, and every node in it with it. A list ends each of them, such as the clips a timeline started, and gives their results, and a missing value, in a list too, does nothing.",
       outputDescription: "What a recording recorded, `null` for anything else, or a list of these for a list.",
       examples: [
         "{ \"$mediaStop\": { \"$var\": \"rec\" }, \"$as\": \"file\" }",
@@ -203,7 +203,7 @@ export class MediaNode extends Node {
         recursive: { type: "boolean", description: "For an audio node: also stop the nodes made nested in its `sources` and `params` by the same step; nodes it reached through `$var` stay (default `false`)." },
         time: {
           type: "number",
-          markdownDescription: "For a clip, an oscillator or a constant: when it stops, on its graph's clock, as `time` on `$audio` starts one. A clip stopped at a `time` that another starts at hands over to it without a gap, as a timeline edited while it plays does. A time already past stops it at once. Not with `recursive`.",
+          markdownDescription: "For a clip, an oscillator, a noise or a constant: when it stops, on its graph's clock, as `time` on `$audio` starts one. A clip stopped at a `time` that another starts at hands over to it without a gap, as a timeline edited while it plays does. A time already past stops it at once. Not with `recursive`.",
         },
       },
     },
@@ -254,7 +254,7 @@ export class MediaNode extends Node {
         if (item === undefined || item === null) continue;
         if (time !== undefined) {
           if (item instanceof AudioHandle && item.playing !== undefined) continue;
-          throw new Error(`$mediaStop: only a clip, an oscillator or a constant stops at a \`time\`; ${item instanceof AudioHandle ? `a \`${item.kind}\` node stops at once, without one` : `not ${describe(item)}`}`);
+          throw new Error(`$mediaStop: only a clip, an oscillator, a noise or a constant stops at a \`time\`; ${item instanceof AudioHandle ? `a \`${item.kind}\` node stops at once, without one` : `not ${describe(item)}`}`);
         }
         if (item instanceof AudioHandle || item instanceof MediaRecording || item instanceof AudioGraph || isTrack(item) || isStream(item)) continue;
         throw new Error(`$mediaStop takes a recording, an audio node or output, a track, a stream, or a list of them, not ${describe(item)}`);

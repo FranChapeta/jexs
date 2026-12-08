@@ -246,6 +246,7 @@ Each op passes over its block once, so the cost is per block more than per sampl
 |---|---|
 | `gain` | *`gain`* |
 | `oscillator` | `type` (`sine`, `square`, `sawtooth`, `triangle`, `custom` with `real` and `imag`), *`frequency`*, *`detune`*, `at`, `duration` |
+| `noise` | `at`, `duration`: white noise, for a snare's or hat's hiss through a filter and an envelope |
 | `constant` | *`offset`*, `at`, `duration`: a steady value driving params |
 | `filter` | `type` (`lowpass`, `highpass`, `bandpass`, `lowshelf`, `highshelf`, `peaking`, `notch`, `allpass`), *`frequency`*, *`Q`*, *`gain`*, *`detune`* |
 | `iir` | `feedforward`, `feedback` |
@@ -317,7 +318,7 @@ Every handle also reads, without making anything until first read:
 - **`bands`:** `bins` log-spaced bands, low to high.
 - **`stream`:** a `MediaStream` of its output, the same one each read, for what outside Jexs takes a stream. Jexs's own take the node itself: `$mediaRecord`, an element's `srcObject`, and `sources` in another graph.
 
-A clip ends at its end, and an oscillator or constant at its `duration`, and each leaves the `sources` it is in. Other nodes never end by themselves: a track that ends (stopped, unplugged, or a peer gone) leaves the `sources` it is in, and the node goes on, for the next one. One made with `"once": true` is for one use: it goes once the sources it was fed have all ended, so a note's own filter ends with its oscillators: `{ "$audio": "filter", "once": true, "frequency": [...], "sources": [{ "$audio": "oscillator", ... }] }`. A stopped node reads `ended`, as a stopped recording does, and its taps read `undefined`. `{ "$mediaStop": { "$var": "comp" }, "recursive": true }` also stops what the step nested in its `sources` and `params`, leaving the nodes it reached through `$var`. `$mediaStop` also takes a list, skipping what is missing in it, such as a node's own `sources`: `{ "$mediaStop": { "$var": "drums.sources" } }` stops every clip playing into the drums.
+A clip ends at its end, and an oscillator, a noise or a constant at its `duration`, and each leaves the `sources` it is in. Other nodes never end by themselves: a track that ends (stopped, unplugged, or a peer gone) leaves the `sources` it is in, and the node goes on, for the next one. One made with `"once": true` is for one use: it goes once the sources it was fed have all ended, so a note's own filter ends with its oscillators: `{ "$audio": "filter", "once": true, "frequency": [...], "sources": [{ "$audio": "oscillator", ... }] }`. A stopped node reads `ended`, as a stopped recording does, and its taps read `undefined`. `{ "$mediaStop": { "$var": "comp" }, "recursive": true }` also stops what the step nested in its `sources` and `params`, leaving the nodes it reached through `$var`. `$mediaStop` also takes a list, skipping what is missing in it, such as a node's own `sources`: `{ "$mediaStop": { "$var": "drums.sources" } }` stops every clip playing into the drums.
 
 ### Timelines
 
