@@ -122,3 +122,21 @@ test("an electron project: a page for its window, and the scripts that bundle it
   assert.ok(existsSync(path.join(project, "input.css")));
   assertValid(index);
 });
+
+test("an electron project declares its permissions, none to begin with, and carries macOS's reasons and entitlements for the microphone and camera", () => {
+  const { project, pkg } = scaffold("studio", "--env", "electron");
+  assert.deepEqual(pkg.jexs, { permissions: [] });
+  const builder = readFileSync(path.join(project, "electron-builder.yml"), "utf8");
+  assert.match(builder, /^mac:\n  hardenedRuntime: true\n  entitlements: build\/entitlements\.mac\.plist\n/m);
+  assert.match(builder, /^    NSMicrophoneUsageDescription: studio uses the microphone/m);
+  assert.match(builder, /^    NSCameraUsageDescription: studio uses the camera/m);
+  const plist = readFileSync(path.join(project, "build", "entitlements.mac.plist"), "utf8");
+  for (const key of ["cs.allow-jit", "cs.allow-unsigned-executable-memory", "device.audio-input", "device.camera"]) {
+    assert.match(plist, new RegExp(`<key>com\\.apple\\.security\\.${key.replace(/\./g, "\\.")}</key>\\n  <true/>`), key);
+  }
+  assert.match(readFileSync(path.join(project, "CLAUDE.md"), "utf8"), /## Permissions/);
+});
+
+test("a project that isn't electron declares no permissions", () => {
+  assert.equal(scaffold("site", "--env", "server").pkg.jexs, undefined);
+});

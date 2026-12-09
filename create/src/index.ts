@@ -286,6 +286,12 @@ function buildClaudeMd(useServer: boolean, useTailwind: boolean, useElectron: bo
     lines.push(`- \`npm run build\`: bundles${useTailwind ? ` and compiles Tailwind` : ``}, then packages a distributable with electron-builder.`);
     lines.push(`- \`npm run format\`: Prettier sweep over the JSON templates.`);
     lines.push(``);
+    lines.push(`## Permissions`);
+    lines.push(``);
+    lines.push(`- A page gets only the permissions a browser would ask the user about that \`package.json\` declares, by the names \`$permission\` takes: \`"jexs": { "permissions": ["microphone", "camera", "notifications"] }\`. Anything else is denied, with a console line naming it. The microphone and camera also need the OS's consent, asked on macOS the first time they're used.`);
+    lines.push(`- Electron has no "prompt": \`$permission\` reads a declared permission as granted until the OS refuses it, and an undeclared one as denied.`);
+    lines.push(`- macOS needs a reason for the microphone and camera in the app (\`mac.extendInfo\` in \`electron-builder.yml\`, kept to what the app does) and their entitlements (\`build/entitlements.mac.plist\`).`);
+    lines.push(``);
   } else if (useServer) {
     lines.push(`## Scripts`);
     lines.push(``);
@@ -547,6 +553,8 @@ async function main(): Promise<void> {
       ...(Object.keys(scripts).length > 0 ? { scripts } : {}),
       dependencies: deps,
       devDependencies: devDeps,
+      // The permissions a page may use, which jexs-electron grants and denies the rest.
+      ...(useElectron ? { jexs: { permissions: [] } } : {}),
     }, null, 2) + "\n",
   );
 
@@ -675,14 +683,44 @@ async function main(): Promise<void> {
     );
 
     // electron-builder.yml — packaging config. Native modules (better-sqlite3,
-    // bcrypt from @jexs/server) must be unpacked from the asar to load.
+    // bcrypt from @jexs/server) must be unpacked from the asar to load. On macOS an
+    // app that touches the microphone or camera without saying why is killed, and a
+    // signed one needs their entitlements, so both are there for when a page uses
+    // them (declared in package.json's jexs.permissions).
     writeFileSync(
       join(dir, "electron-builder.yml"),
       `appId: com.example.${projectName.replace(/[^a-z0-9]/gi, "").toLowerCase() || "app"}\n` +
       `productName: ${projectName}\n` +
       `files:\n  - dist/browser/**\n  - src/**/*.json\n  - node_modules/**\n` +
       `asarUnpack:\n  - "**/*.node"\n` +
-      `directories:\n  output: release\n`,
+      `directories:\n  output: release\n` +
+      `mac:\n` +
+      `  hardenedRuntime: true\n` +
+      `  entitlements: build/entitlements.mac.plist\n` +
+      `  entitlementsInherit: build/entitlements.mac.plist\n` +
+      `  # What macOS shows when the app first asks: say what it uses them for.\n` +
+      `  extendInfo:\n` +
+      `    NSMicrophoneUsageDescription: ${projectName} uses the microphone when you record or call.\n` +
+      `    NSCameraUsageDescription: ${projectName} uses the camera when you record or call.\n`,
+    );
+
+    // build/entitlements.mac.plist — what the signed app may do under the hardened
+    // runtime: V8's JIT, native modules signed by others (better-sqlite3), and the
+    // microphone and camera.
+    mkdirSync(join(dir, "build"), { recursive: true });
+    writeFileSync(
+      join(dir, "build", "entitlements.mac.plist"),
+      `<?xml version="1.0" encoding="UTF-8"?>\n` +
+      `<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n` +
+      `<plist version="1.0">\n<dict>\n` +
+      [
+        "com.apple.security.cs.allow-jit",
+        "com.apple.security.cs.allow-unsigned-executable-memory",
+        "com.apple.security.cs.disable-library-validation",
+        "com.apple.security.device.audio-input",
+        "com.apple.security.device.camera",
+      ].map(key => `  <key>${key}</key>\n  <true/>\n`).join("") +
+      `</dict>\n</plist>\n`,
     );
   } else if (useServer) {
     // No JS bootstrap: `npm run dev` / `npm start` invoke `jexs run src/index.json src` (the
@@ -761,6 +799,7 @@ async function main(): Promise<void> {
   if (useElectron) {
     console.log(`  src/index.json`);
     console.log(`  electron-builder.yml`);
+    console.log(`  build/entitlements.mac.plist`);
   } else if (useServer) {
     console.log(`  src/index.json`);
     console.log(`  public/.gitkeep`);
