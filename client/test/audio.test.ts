@@ -198,7 +198,27 @@ class FakeOfflineAudioContext extends FakeBaseContext {
     structuredClone(bytes, { transfer: [bytes] });
     return header === "RIFF" ? Promise.resolve(new FakeAudioBuffer(1, 100, this.sampleRate)) : Promise.reject(new Error("bad header"));
   }
-  startRendering(): Promise<FakeAudioBuffer> { return Promise.resolve(new FakeAudioBuffer(this.channels, this.length, this.sampleRate)); }
+  /** Where the render is held (`suspend`), each released by `resume`, in order, as rendering reaches it. */
+  holds: { at: number; reached: () => void }[] = [];
+  private released?: () => void;
+  suspend(at: number): Promise<void> {
+    if (this.holds.some(h => h.at === at)) return Promise.reject(new Error("a suspend is already scheduled at that time"));
+    return new Promise(reached => this.holds.push({ at, reached }));
+  }
+  resume(): Promise<void> {
+    this.released?.();
+    return Promise.resolve();
+  }
+  async startRendering(): Promise<FakeAudioBuffer> {
+    for (const hold of [...this.holds].sort((a, b) => a.at - b.at)) {
+      this.currentTime = hold.at;
+      const released = new Promise<void>(resolve => { this.released = resolve; });
+      hold.reached();
+      await released;
+    }
+    this.currentTime = this.length / this.sampleRate;
+    return new FakeAudioBuffer(this.channels, this.length, this.sampleRate);
+  }
 }
 
 const globals = globalThis as unknown as Record<string, unknown>;
@@ -1348,6 +1368,41 @@ test("audioRender runs do against its own graph and gives the clip", async () =>
   assert.equal(drums.graph.isRender(), true);
   assert.equal(drums.ended, true, "the render's graph is finished once it renders");
   assert.equal(FakeAudioContext.made.length, 0, "no realtime graph was built");
+});
+
+test("audioRender runs onTick after do and then every `every` seconds of the render, the render waiting for it", async () => {
+  const { run, context } = setup();
+  context.kick = clip();
+  context.times = [];
+  await run({
+    "$audioRender": 2,
+    every: 0.5,
+    do: [{ "$audio": "gain", $as: "drums", $bubble: true }, { "$audioOutput": true, sources: [{ $var: "drums" }] }],
+    onTick: [
+      { "$push": [{ $var: "times" }, { $var: "time" }] },
+      { "$push": [{ $var: "drums.sources" }, { "$audio": { $var: "kick" }, at: { "$add": [{ $var: "time" }, 0.25] } }] },
+    ],
+  });
+  assert.deepEqual(context.times, [0, 0.5, 1, 1.5], "once after do, then every half second, `time` the render's clock");
+  const starts = made.filter(n => n.fake === "bufferSource").map(n => (n as FakeBufferSource).starts[0][0]);
+  assert.deepEqual(starts, [0.25, 0.75, 1.25, 1.75], "what each run makes goes into the render's graph");
+  context.seen = [];
+  await run({ "$audioRender": 1, every: 0.5, do: { "$setVars": { step: "set by do" } }, onTick: { "$push": [{ $var: "seen" }, { $var: "step" }] } });
+  assert.deepEqual(context.seen, ["set by do", "set by do"], "a run reads what do set in the render's scope");
+  assert.equal(context.step, undefined, "which stays the render's own");
+});
+
+test("audioRender onTick runs every second by default, a failing run lets the render end and then throws, and every needs onTick", async () => {
+  const { run, context } = setup();
+  context.count = 0;
+  await run({ "$audioRender": 3, do: [], onTick: { "$setVars": { count: { "$add": [{ $var: "count" }, 1] } }, $bubble: true } });
+  assert.equal(context.count, 3, "at 0, 1 and 2 s");
+  await assert.rejects(
+    async () => run({ "$audioRender": 2, do: [], every: 0.5, onTick: { "$if": { "$gte": [{ $var: "time" }, 1] }, then: { "$error": 500, message: "tick broke" } } }),
+    /tick broke/,
+  );
+  await assert.rejects(async () => run({ "$audioRender": 1, do: [], every: 0.5 }), /`every` is how often `onTick` runs, so it needs `onTick`/);
+  await assert.rejects(async () => run({ "$audioRender": 1, do: [], every: 0.001, onTick: [] }), /`every` is a number from 0.01/);
 });
 
 test("inside a render, params are exact, and live sources and realtime graphs are refused", async () => {

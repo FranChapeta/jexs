@@ -380,6 +380,22 @@ That gives a WAV Blob, or with `"format": "opus"` a much smaller file, which a l
 
 Inside a render, `at` counts from its start and params are set exactly. It has no live input, so a track, stream or element in `sources` throws there. A render's graph is done once it renders, so to export again after an edit, render again.
 
+Every node is processed from the moment it is made, sounding or not, so a song of hundreds of notes all made in `do`, before the render starts, renders slowly. Make them as it goes instead, the way live playback makes notes a little ahead: `onTick` runs once after `do` and then every `every` seconds of the render (default 1), the render waiting for it, with `time` the render's clock. Each run makes what plays over the next stretch, from a little after `time`:
+
+```json
+{
+  "$audioRender": 180,
+  "do": [{ "$runVar": "buildMix" }, { "$setVars": { "madeUpTo": 0 } }],
+  "every": 1,
+  "onTick": [
+    { "$runVar": "scheduleNotes", "params": { "from": { "$var": "madeUpTo" }, "to": { "$add": [{ "$var": "time" }, 2] } } },
+    { "$setVars": { "madeUpTo": { "$add": [{ "$var": "time" }, 2] } } }
+  ]
+}
+```
+
+A song of a few hundred notes renders several times faster this way. A run that throws doesn't stop the render, which can't be stopped once going; the render throws that error when it is done.
+
 ## Controllers
 
 A controller works like the keyboard. A press is an event on an element, as `keydown` is, and its `value` says which pad and which button:

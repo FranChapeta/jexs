@@ -263,14 +263,17 @@ export class WebAudioNode extends Node {
     audioRender: {
       type: "number",
       output: { $ref: "#/$defs/_audioClip" },
-      markdownDescription: "Renders `do` into a clip of this many seconds, faster than realtime: the steps run against a graph of the render's own, which their `$audio` steps go into without naming it, and what reaches `{ \"$audioOutput\": true }` there is what the clip holds. So the same stored steps that play live export with `{ \"$audioRender\": 30, \"do\": { \"$runVar\": \"song\" } }`.\n\nInside it `at` counts from the render's start and params are set exactly. A render has no live input, so a track, stream or element in `sources` throws there. Its graph is finished once it renders, so a handle made inside reads `ended` after.",
+      markdownDescription: "Renders `do` into a clip of this many seconds, faster than realtime: the steps run against a graph of the render's own, which their `$audio` steps go into without naming it, and what reaches `{ \"$audioOutput\": true }` there is what the clip holds. So the same stored steps that play live export with `{ \"$audioRender\": 30, \"do\": { \"$runVar\": \"song\" } }`.\n\nInside it `at` counts from the render's start and params are set exactly. A render has no live input, so a track, stream or element in `sources` throws there. Its graph is finished once it renders, so a handle made inside reads `ended` after.\n\nEvery node made is processed from the moment it is made, so a render of many notes made all at once, before it starts, is slow. With `onTick`, the render stops every `every` seconds to run those steps, which make just what plays soon, as live playback makes notes a little ahead: a song of hundreds of notes renders several times faster.",
       outputDescription: "The rendered clip.",
       examples: [
         "{ \"$audioRender\": 2, \"do\": { \"$audioOutput\": true, \"sources\": [{ \"$audio\": { \"$var\": \"kick\" }, \"at\": 0 }, { \"$audio\": { \"$var\": \"kick\" }, \"at\": 1 }] }, \"$as\": \"loop\" }",
         "{ \"$audioEncode\": { \"$audioRender\": 30, \"do\": { \"$runVar\": \"song\" } } }",
+        "{ \"$audioRender\": 180, \"do\": { \"$runVar\": \"setup\" }, \"every\": 1, \"onTick\": { \"$runVar\": \"scheduleNext2Seconds\" } }",
       ],
       siblings: {
         do: { steps: true, required: true, description: "The steps building what is rendered." },
+        onTick: { steps: true, description: "Steps run as the render goes: once after `do`, then every `every` seconds of it, the render waiting for them each time, `time` holding the render's clock. Make in them what plays from a little after `time`, up to the next run or beyond, rather than the whole render's worth in `do`. A run that throws doesn't stop the render, which throws that error once done." },
+        every: { type: "number", description: "Seconds of the render between runs of `onTick` (default `1`, at least `0.01`). Needs `onTick`." },
         sampleRate: { type: "number", description: "Samples per second (default `48000`, as graphs and decoded clips have, so the clip plays without resampling; `44100` for a CD-rate export)." },
         channels: { type: "number", description: "How many channels (default `2`)." },
       },
@@ -363,18 +366,45 @@ export class WebAudioNode extends Node {
   }
 
   audioRender(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$audioRender, def.sampleRate, def.channels], context, async ([lengthRaw, rateRaw, channelsRaw]) => {
+    return resolveAll([def.$audioRender, def.sampleRate, def.channels, def.every], context, async ([lengthRaw, rateRaw, channelsRaw, everyRaw]) => {
       // The op's own value, so it is named as one rather than as a sibling.
       const length = typeof lengthRaw === "number" || typeof lengthRaw === "string" ? Number(lengthRaw) : NaN;
       if (!(length > 0 && Number.isFinite(length))) throw new Error(`$audioRender takes a length in seconds, above 0, not ${describe(lengthRaw)}`);
       const sampleRate = checkOptionalNumber("audioRender", "sampleRate", rateRaw, SAMPLE_RATES) ?? 48000;
       const channels = checkOptionalNumber("audioRender", "channels", channelsRaw, CHANNELS) ?? 2;
       if (def.do === undefined) throw new Error("$audioRender needs `do`: the steps building what is rendered");
+      if (everyRaw !== undefined && def.onTick === undefined) throw new Error("$audioRender: `every` is how often `onTick` runs, so it needs `onTick`");
+      // At least 10 ms apart, so no two runs fall in the same block of samples, where the render can't be held twice.
+      const every = checkOptionalNumber("audioRender", "every", everyRaw, { min: 0.01 }) ?? 1;
       const ctx = new OfflineAudioContext(channels, Math.max(1, Math.round(length * sampleRate)), sampleRate);
       const graph = new AudioGraph(ctx);
+      const scope = childContext(context, { [AUDIO_GRAPH]: graph });
       try {
-        await runSteps(def.do, childContext(context, { [AUDIO_GRAPH]: graph }));
-        return withChannels(await ctx.startRendering());
+        await runSteps(def.do, scope);
+        // A render already going can't be stopped, so a run that fails lets the rest render, and the render throws its error once done.
+        let failure: { error: unknown } | undefined;
+        const tick = async (): Promise<void> => {
+          if (failure) return;
+          try {
+            await runSteps(def.onTick, childContext(scope, { time: ctx.currentTime }));
+          } catch (error) {
+            failure = { error };
+          }
+        };
+        if (def.onTick !== undefined) {
+          await tick();
+          for (let i = 1; i * every < length; i++) {
+            ctx.suspend(i * every)
+              .then(tick)
+              .then(() => ctx.resume())
+              .catch((error: unknown) => {
+                failure ??= { error };
+              });
+          }
+        }
+        const clip = withChannels(await ctx.startRendering());
+        if (failure) throw failure.error;
+        return clip;
       } finally {
         graph.close();
       }
