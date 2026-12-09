@@ -454,6 +454,8 @@ The ops that need a permission ask for it the first time they run, as `$pushSubs
 
 Its value is a name from the browser's Permissions API: `"microphone"`, `"camera"`, `"notifications"`, `"push"`, `"midi"`, `"geolocation"`, `"persistent-storage"`, or another the browser knows. A name it doesn't know throws. The result is the browser's `PermissionStatus`, the same one for a name every time, and its `state` (`"granted"`, `"denied"` or `"prompt"`) is live by path, so a stored status always reads the state as it is now.
 
+In Electron a page gets only the permissions the app declares in its `package.json` (`"jexs": { "permissions": ["microphone"] }`; see @jexs/electron's README), and there is no `"prompt"`: a declared one reads `"granted"` until the OS refuses it, and an undeclared one `"denied"`.
+
 Every name a step has read is reported when it changes, as a `permissionchange` event on the elements handling it:
 
 | Event | `value` |

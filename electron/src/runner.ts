@@ -15,6 +15,7 @@ import {
 import { BROWSER_DIR, MAIN_TEMPLATE, TEMPLATES_DIR } from "./paths.js";
 import { hasTray } from "./nodes/Tray.js";
 import { installBridge, rejectAll } from "./bridge.js";
+import { declaredPermissions, installPermissions } from "./permissions.js";
 
 const projectDir = process.cwd();
 /** `jexs-electron --dev`: devtools on every window, and reload on template edits. */
@@ -40,6 +41,9 @@ async function main(): Promise<void> {
   });
 
   await app.whenReady();
+
+  // Before any page loads: what the app declares, and the OS allows, is all a page may use.
+  await installPermissions(declaredPermissions(projectDir));
 
   // The resolver root anchors `/`-prefixed template paths. Pointing it at the
   // renderer templates rather than the project folder makes a leading slash mean

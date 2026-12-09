@@ -68,6 +68,20 @@ Your own menu, tray and shortcut handlers are unaffected, because they run in ma
 
 The list governs the IPC channel, so `app://` gets its own controls rather than relying on it. A page shares the `app://local` origin and the scheme is fetchable, but `protocol.handle` receives only a `Request` — there is no window to attribute it to, so the list cannot be consulted there. Asset requests are confined to `dist/browser`, which holds nothing the renderer was not already given. Page requests carry a per-window token that `windowOpen` mints and binds to one template, so a window can re-request its own document and nothing else — without it, any page could make main resolve any template under `src/` with full privileges.
 
+### Permissions
+
+Electron on its own grants a page every permission it asks for, and never asks the user. `jexs-electron` grants a page only what a browser would grant it, plus the permissions the app declares in `package.json`, by the names `$permission` takes:
+
+```json
+{ "jexs": { "permissions": ["microphone", "camera", "notifications", "midi"] } }
+```
+
+- **Declared:** granted. The microphone and camera also need the OS: one the user has refused the app in the system settings is denied, and on macOS the first use asks (the system's own prompt, with the reason the app gives; see [Packaging](#packaging)).
+- **Not declared, and a browser would ask** (`microphone`, `camera`, `notifications`, `midi`, `geolocation`, `clipboard-read`, `automatic-fullscreen`, ...): denied, with a console line naming it and where to declare it.
+- **What a browser grants without asking** (`fullscreen` from a click, writing the clipboard, `pointerLock`, `persistent-storage`, `screen-wake-lock`, choosing a speaker): granted.
+
+Only the app's own `app://` pages get anything. Electron has no "prompt": `$permission` reads a declared permission as `"granted"` until the OS refuses it, and an undeclared one as `"denied"`. A refusal from `$mediaCapture` names the system setting that blocks it.
+
 ## Nodes
 
 | Key | Purpose |
@@ -137,6 +151,20 @@ npm run dev          # jexs bundle && jexs-electron --dev
 ```yaml
 asarUnpack: "**/*.node"
 ```
+
+On macOS an app that uses the microphone or camera without a reason in its `Info.plist` is killed the moment it does, and a signed one under the hardened runtime also needs their entitlements. The scaffolder writes both, so a declared permission works once packaged:
+
+```yaml
+mac:
+  hardenedRuntime: true
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  extendInfo:
+    NSMicrophoneUsageDescription: my-app uses the microphone when you record or call.
+    NSCameraUsageDescription: my-app uses the camera when you record or call.
+```
+
+`build/entitlements.mac.plist` holds V8's (`cs.allow-jit`, `cs.allow-unsigned-executable-memory`), native modules signed by others (`cs.disable-library-validation`), and `device.audio-input` and `device.camera`. Say what your app really uses them for: macOS shows the reason when it asks.
 
 ## Gotchas
 
