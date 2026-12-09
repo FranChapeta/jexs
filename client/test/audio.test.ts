@@ -273,14 +273,14 @@ function nodeOf(type: string, nth = 0): FakeNode {
 
 type FakeGain = FakeNode & { gain: FakeParam };
 
-/** `volume`'s gain, which each handle has after its own node: the gain its own node connects to. */
+/** `volume`'s gain, which a handle has once its volume is given or set off 1, made first: the gain its own node connects to. */
 function volumeGainOf(node: FakeNode): FakeGain {
   const gain = node.edges[0]?.dest;
   assert.ok(gain instanceof FakeNode && gain.fake === "gain", "expected the node to feed its volume gain");
   return gain as FakeGain;
 }
 
-/** The output gain each handle has after its volume gain: `muted`'s, which other nodes are fed from. */
+/** `muted`'s gain, after the volume gain where a handle has both, which other nodes are then fed from. */
 function levelGainOf(node: FakeNode): FakeGain {
   const gain = volumeGainOf(node).edges[0]?.dest;
   assert.ok(gain instanceof FakeNode && gain.fake === "gain", "expected the volume gain to feed the output gain");
@@ -556,20 +556,18 @@ test("a clip ending leaves the sources it is in: the nodes it fed play the next 
   const tone = nodeOf("filter");
   await run({ "$push": [{ $var: "bus.sources" }, { "$audio": { $var: "kick" }, $as: "first" }] });
   const first = nodeOf("bufferSource") as FakeBufferSource;
-  const firstLevel = levelGainOf(first);
-  assert.deepEqual(firstLevel.targets(), [bus]);
+  assert.deepEqual(first.targets(), [bus]);
 
   first.end();
   assert.equal((context.first as AudioHandle).ended, true);
   assert.deepEqual(first.targets(), [], "the ended clip is disconnected");
-  assert.deepEqual(firstLevel.targets(), []);
   assert.deepEqual([...(context.bus as AudioHandle).sources!], [], "and left the bus's sources");
   assert.equal((context.bus as AudioHandle).ended, false);
   assert.equal((context.tone as AudioHandle).ended, false);
-  assert.deepEqual(levelGainOf(bus).targets(), [tone], "the bus still feeds the filter");
+  assert.deepEqual(bus.targets(), [tone], "the bus still feeds the filter");
 
   await run({ "$push": [{ $var: "bus.sources" }, { "$audio": { $var: "kick" }, $as: "second" }] });
-  assert.deepEqual(levelGainOf(nodeOf("bufferSource", 1)).targets(), [bus]);
+  assert.deepEqual(nodeOf("bufferSource", 1).targets(), [bus]);
   assert.equal((context.second as AudioHandle).playing, true);
 });
 
@@ -818,11 +816,11 @@ test("sources and params connect in, and nothing is heard until an output is fed
   await run({ "$audio": "gain", $as: "mix", sources: [{ $var: "bus" }], params: { gain: [{ $var: "macro" }] } });
   const mix = context.mix as AudioHandle;
   // Gains 0 and 1 are the graph's output's volume and level; then the bus's
-  // own, volume and level, the constant's volume and level, and the mix's own.
+  // own and the mix's own, as neither sets its volume or mutes.
   const busNode = nodeOf("gain", 2);
-  const mixNode = nodeOf("gain", 7) as FakeGain;
-  assert.deepEqual(levelGainOf(busNode).targets(), [mixNode]);
-  assert.deepEqual(levelGainOf(nodeOf("constant")).targets(), [mixNode.gain], "a param's source connects to the param");
+  const mixNode = nodeOf("gain", 3) as FakeGain;
+  assert.deepEqual(busNode.targets(), [mixNode]);
+  assert.deepEqual(nodeOf("constant").targets(), [mixNode.gain], "a param's source connects to the param");
   assert.deepEqual([...mix.sources!], [context.bus]);
   assert.deepEqual([...mix.params.gain], [context.macro]);
   assert.equal(heard(busNode), false);
@@ -878,7 +876,7 @@ test("the README's channel strip: the mic heard dry and through the reverb, the 
   assert.equal(heard(nodeOf("streamSource")), true);
   assert.equal(master.sources!.length, 2);
   assert.equal(master.params.gain.length, 1);
-  assert.equal(levelGainOf(nodeOf("compressor")).edges.length, 2, "the compressor feeds the master and the send");
+  assert.equal(nodeOf("compressor").edges.length, 2, "the compressor feeds the master and the send");
   assert.equal(heard(nodeOf("convolver")), true);
   for (const name of ["hp", "comp", "lfo", "send"]) assert.ok(context[name] instanceof AudioHandle, `${name} is named`);
 });
@@ -888,23 +886,23 @@ test("sources is a live list: $push, $remove and $setVars rewire, and a value tw
   await run({ "$audio": "oscillator", $as: "a" });
   await run({ "$audio": "oscillator", $as: "b" });
   await run({ "$audio": "gain", $as: "bus", sources: [{ $var: "a" }] });
-  // After the output's two gains and the oscillators' two each, the bus's own.
-  const busNode = nodeOf("gain", 6);
-  const aLevel = levelGainOf(nodeOf("oscillator", 0));
-  const bLevel = levelGainOf(nodeOf("oscillator", 1));
-  assert.deepEqual(aLevel.targets(), [busNode]);
+  // After the output's two gains, the bus's own: the oscillators have none.
+  const busNode = nodeOf("gain", 2);
+  const aNode = nodeOf("oscillator", 0);
+  const bNode = nodeOf("oscillator", 1);
+  assert.deepEqual(aNode.targets(), [busNode]);
 
   await run({ "$push": [{ $var: "bus.sources" }, { $var: "b" }] });
-  assert.deepEqual(bLevel.targets(), [busNode]);
+  assert.deepEqual(bNode.targets(), [busNode]);
   await run({ "$remove": [{ $var: "bus.sources" }, 0] });
-  assert.deepEqual(aLevel.targets(), []);
+  assert.deepEqual(aNode.targets(), []);
   assert.deepEqual([...(context.bus as AudioHandle).sources!], [context.b]);
 
   await run({ "$setVars": { "bus.sources": [{ $var: "a" }, { $var: "a" }] } });
-  assert.deepEqual(aLevel.targets(), [busNode], "connected once");
-  assert.deepEqual(bLevel.targets(), []);
+  assert.deepEqual(aNode.targets(), [busNode], "connected once");
+  assert.deepEqual(bNode.targets(), []);
   await run({ "$remove": [{ $var: "bus.sources" }, 0] });
-  assert.deepEqual(aLevel.targets(), [busNode], "still in it once");
+  assert.deepEqual(aNode.targets(), [busNode], "still in it once");
 
   await assert.rejects(async () => run({ "$push": [{ $var: "bus.sources" }, "nope"] }), /`sources` takes audio nodes/);
   assert.deepEqual([...(context.bus as AudioHandle).sources!], [context.a], "a bad entry changes nothing");
@@ -1106,6 +1104,35 @@ test("volume and muted set exactly as made, and glide when set live", async () =
   assert.deepEqual(volume.gain.glides.at(-1), [0.2, 0, 0.005]);
   await assert.rejects(async () => run({ "$setVars": { "tone.volume": -1 } }), /`volume` is a number from 0/);
   await assert.rejects(async () => run({ "$setVars": { "tone.muted": "yes" } }), /`muted` is true or false/);
+});
+
+test("volume and muted make their gains only once set off their defaults, and what the node fed is fed through them", async () => {
+  const { run } = setup();
+  await run({ "$audio": "oscillator", $as: "tone" });
+  await run({ "$audio": "gain", $as: "bus", sources: [{ $var: "tone" }] });
+  const osc = nodeOf("oscillator");
+  const busNode = nodeOf("gain", 2);
+  assert.deepEqual(osc.targets(), [busNode], "with neither, it feeds the bus straight from its own node");
+  await run({ "$setVars": { "tone.volume": 1, "tone.muted": false } });
+  assert.equal(made.filter(n => n.fake === "gain").length, 3, "their defaults make no gain");
+  await run({ $var: "tone.level" });
+  const analyser = made.find(n => n instanceof FakeAnalyser);
+  assert.deepEqual(osc.targets(), [busNode, analyser], "a tap reads its own node too");
+
+  await run({ "$setVars": { "tone.volume": 0.5 } });
+  const volume = volumeGainOf(osc);
+  assert.deepEqual(osc.targets(), [volume], "its node now feeds only the volume gain");
+  assert.deepEqual(new Set(volume.targets()), new Set([busNode, analyser]), "which feeds the bus and the tap in its place");
+  assert.deepEqual(volume.gain.glides.at(-1), [0.5, 0, 0.005], "gliding there from 1");
+
+  await run({ "$setVars": { "tone.muted": true } });
+  const level = levelGainOf(osc);
+  assert.deepEqual(volume.targets(), [level]);
+  assert.deepEqual(new Set(level.targets()), new Set([busNode, analyser]), "and then the muting gain, last");
+  assert.deepEqual(level.gain.glides.at(-1), [0, 0, 0.005]);
+
+  await run({ "$remove": [{ $var: "bus.sources" }, 0] });
+  assert.deepEqual(level.targets(), [analyser], "taken out of the bus from where it feeds it now");
 });
 
 // ── Automation ──────────────────────────────────────────────────────────────

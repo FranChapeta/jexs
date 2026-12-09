@@ -257,6 +257,15 @@ class Inputs {
     }
   }
 
+  /** Connect `handle` again, from the end of its chain, once a gain was made there. */
+  refeed(handle: AudioHandle): void {
+    this.#feeds = this.#feeds.map(feed => {
+      if (feed.handle !== handle) return feed;
+      feed.undo();
+      return this.#feed(feed.value, feed.slot);
+    });
+  }
+
   /** Disconnect everything, as the node is released. */
   clear(): void {
     this.#undo(this.#feeds, []);
@@ -397,9 +406,14 @@ function checkVolume(value: unknown, name = "volume"): number {
 /**
  * An audio node, as a value. Its kind's settings are fields, read and set by
  * path; `sources` and `params.<name>` are the live lists of what feeds it.
- * After its own node every node has two gains: `volume`'s, which points can
- * automate, then `muted`'s, which the taps (`level`, `peak`, `levels`, `peaks`, `bands`, `stream`) read
- * and other nodes are fed from. Muting leaves `volume`'s points be.
+ * `volume` and `muted` are each a gain after its own node, which points can
+ * automate (`volume`'s) and muting leaves be: made only once one is given or
+ * set off its default, as every node the audio thread runs costs time, so a
+ * node that keeps both (a filter, an LFO, most of a mix) outputs straight from
+ * its own node. A gain made later goes last, and what the node fed (other
+ * nodes, its taps) is fed from it instead. The taps (`level`, `peak`, `levels`,
+ * `peaks`, `bands`, `stream`) read the end of that chain. A graph's master and a
+ * split have both gains from the start, as what feeds them goes in through them.
  */
 export class AudioHandle {
   readonly kind: string;
@@ -409,11 +423,12 @@ export class AudioHandle {
   /** For one use: released once its sources have all ended, rather than going on for the next. */
   readonly once: boolean;
   readonly #node: AudioNode | undefined;
-  /** `volume`'s gain, before `#level`. */
-  readonly #fader: GainNode;
-  /** The output: `muted`'s gain, what the taps read and other nodes are fed from. */
-  readonly #level: GainNode;
-  readonly #out: AudioNode | null;
+  /** `volume`'s gain, once there is one. */
+  #fader: GainNode | undefined;
+  /** `muted`'s gain, once there is one. */
+  #level: GainNode | undefined;
+  /** The end of the chain: what the taps read and, but for a split, other nodes are fed from. */
+  #end: AudioNode;
   readonly #inputs: Inputs | null;
   readonly #modulators = new Map<string, Inputs>();
   readonly #owned: readonly AudioHandle[];
@@ -444,31 +459,28 @@ export class AudioHandle {
     this.#volume = parts.volume ?? 1;
     this.#muted = parts.muted ?? false;
     this.once = parts.once ?? false;
-    const fader = ctx.createGain();
-    fader.gain.value = this.#volume;
-    const level = ctx.createGain();
-    level.gain.value = this.#muted ? 0 : 1;
-    fader.connect(level);
-    this.#fader = fader;
-    this.#level = level;
 
     const node = parts.node;
     const onEmptied = this.once ? () => this.release() : undefined;
-    if (!node) {
-      // A graph's master: what feeds its gains goes to the speakers.
-      level.connect(ctx.destination);
-      this.#out = level;
-      this.#inputs = new Inputs(this, "sources", () => ({ node: fader, input: 0 }));
-    } else if (parts.ports === "outputs") {
-      // A split's channels are each a source, so its gains go before it,
-      // where `volume` and the taps read its whole input.
-      level.connect(node);
-      this.#out = null;
-      this.#inputs = new Inputs(this, "sources", () => ({ node: fader, input: 0 }), { onEmptied });
-      this.outputs = Array.from({ length: node.numberOfOutputs }, (_, i) => new AudioPortHandle(this, i, node));
+    if (!node || parts.ports === "outputs") {
+      // What feeds a graph's master or a split goes in through its gains: the
+      // master's on to the speakers, a split's on to it, its channels each a
+      // source, so `volume` and the taps read its whole input.
+      const fader = ctx.createGain();
+      fader.gain.value = this.#volume;
+      const level = ctx.createGain();
+      level.gain.value = this.#muted ? 0 : 1;
+      fader.connect(level);
+      level.connect(node ?? ctx.destination);
+      this.#fader = fader;
+      this.#level = level;
+      this.#end = level;
+      this.#inputs = new Inputs(this, "sources", () => ({ node: fader, input: 0 }), node ? { onEmptied } : {});
+      if (node) this.outputs = Array.from({ length: node.numberOfOutputs }, (_, i) => new AudioPortHandle(this, i, node));
     } else {
-      node.connect(fader);
-      this.#out = level;
+      this.#end = node;
+      if (this.#volume !== 1) this.#fader = this.#append(this.#volume ?? 1);
+      if (this.#muted) this.#level = this.#append(0);
       this.#inputs = node.numberOfInputs === 0 ? null : new Inputs(this, "sources", slot => ({ node, input: slot }), {
         channels: parts.ports === "inputs" ? node.numberOfInputs : undefined,
         onEmptied,
@@ -534,15 +546,18 @@ export class AudioHandle {
   }
 
   /** The volume last set, or while points drive it, the volume as it plays. */
-  get volume(): number { return this.#volume ?? this.#fader.gain.value; }
+  get volume(): number { return this.#volume ?? this.#fader?.gain.value ?? 1; }
   set volume(value: unknown) {
     this.#live();
     if (Array.isArray(value)) {
       this.#volume = undefined;
+      this.#fader ??= this.#append(1);
       automate(this.#fader.gain, "volume", value, this.graph.time, (name, v) => checkVolume(v, name));
       return;
     }
     this.#volume = checkVolume(value);
+    if (!this.#fader && this.#volume === 1) return;
+    this.#fader ??= this.#append(1);
     this.graph.setParam(this.#fader.gain, this.#volume);
   }
 
@@ -550,6 +565,8 @@ export class AudioHandle {
   set muted(value: unknown) {
     this.#live();
     this.#muted = checkFlag("audio", "muted", value);
+    if (!this.#level && !this.#muted) return;
+    this.#level ??= this.#append(1);
     this.graph.setParam(this.#level.gain, this.#muted ? 0 : 1);
   }
 
@@ -606,7 +623,7 @@ export class AudioHandle {
     if (!isRealtime(ctx)) throw new Error("$audio: a render has no streams; read `stream` from a node in a realtime graph");
     if (!this.#tap) {
       this.#tap = ctx.createMediaStreamDestination();
-      this.#level.connect(this.#tap);
+      this.#end.connect(this.#tap);
     }
     return this.#tap.stream;
   }
@@ -652,7 +669,24 @@ export class AudioHandle {
     try { this.#node.stop(time); } catch { /* ended */ }
   }
 
-  [OUTLET](): Outlet { return { handle: this, node: this.#out, output: 0 }; }
+  [OUTLET](): Outlet { return { handle: this, node: this.outputs ? null : this.#end, output: 0 }; }
+
+  /**
+   * A gain at `value` made last in the chain, for `volume` or `muted` set for
+   * the first time: what the chain's end fed (other nodes, its taps) it feeds
+   * instead, in the same turn, so nothing plays without it.
+   */
+  #append(value: number): GainNode {
+    const gain = this.graph.context().createGain();
+    gain.gain.value = value;
+    const end = this.#end;
+    end.disconnect();
+    end.connect(gain);
+    this.#end = gain;
+    for (const tap of [this.#analyser, this.#tap, this.#sides?.stereo]) if (tap) gain.connect(tap);
+    for (const inputs of consumers.get(this) ?? []) inputs.refeed(this);
+    return gain;
+  }
 
   /** The live list of what modulates param `name`, made on first use. */
   #modulation(name: string, param: AudioParam): Inputs {
@@ -688,7 +722,7 @@ export class AudioHandle {
       stereo.channelCountMode = "explicit";
       stereo.channelInterpretation = "speakers";
       const split = ctx.createChannelSplitter(2);
-      this.#level.connect(stereo);
+      this.#end.connect(stereo);
       stereo.connect(split);
       const analysers = [0, 1].map(side => {
         const analyser = ctx.createAnalyser();
@@ -711,7 +745,7 @@ export class AudioHandle {
     if (!this.#analyser) {
       this.#analyser = this.graph.context().createAnalyser();
       this.#analyser.fftSize = 2048;
-      this.#level.connect(this.#analyser);
+      this.#end.connect(this.#analyser);
     }
     return this.#analyser;
   }
