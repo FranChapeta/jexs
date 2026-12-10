@@ -130,9 +130,9 @@ export class MediaNode extends Node {
   /** What still runs, for `dispose` to stop: captured tracks and recordings. */
   readonly live = new Set<MediaStreamTrack | MediaRecording>();
 
-  /** `processor` is where `audioWorklet.js` is served, for raw recordings
-   *  to load on the audio thread; without it a raw recording throws. */
-  constructor(readonly processor?: URL | string) {
+  /** `worklet` is where `audioWorklet.js` is served, which a raw recording
+   *  runs on; without it a raw recording throws. */
+  constructor(readonly worklet?: URL | string) {
     super();
   }
 
@@ -357,8 +357,8 @@ function recordEncoded(what: unknown, given: Record<string, unknown>, interval: 
  * with it.
  */
 async function recordRaw(node: MediaNode, what: unknown, given: Record<string, unknown>, interval: number, onChunk: ((chunk: unknown) => void) | undefined): Promise<RawRecording> {
-  const processor = node.processor;
-  if (processor === undefined) throw new Error("$mediaRecord: raw recording needs the capture processor's URL, given as `new MediaNode(url)`");
+  const worklet = node.worklet;
+  if (worklet === undefined) throw new Error("$mediaRecord: a raw recording needs the audio worklet's URL, given as `new MediaNode(url)`; `boot()` gives it");
   if (Array.isArray(what)) throw new Error("$mediaRecord: a raw recording takes one audio source; mix several into one node to record them together");
   const channels = checkOptionalNumber("mediaRecord", "channels", given.channels, CHANNELS) ?? 1;
   const rate = checkOptionalNumber("mediaRecord", "sampleRate", given.sampleRate, SAMPLE_RATES);
@@ -407,14 +407,14 @@ async function recordRaw(node: MediaNode, what: unknown, given: Record<string, u
 
   try {
     return await RawRecording.start(ctx, feed, {
-      processor,
+      worklet,
       channels,
       sampleRate: rate ?? ctx.sampleRate,
       interval,
       onChunk,
     });
   } catch (err) {
-    // Such as the processor not served, or refused by the page's CSP.
+    // Such as the worklet not served, or refused by the page's CSP.
     own?.();
     throw err;
   }

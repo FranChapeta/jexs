@@ -205,7 +205,7 @@ const { WebAudioNode } = await import("../src/nodes/WebAudio.js");
 const settle = () => new Promise(r => setImmediate(r));
 
 /** Where the page serves the audio worklet module, which the audio thread loads. */
-const PROCESSOR = "https://app.test/audioWorklet.js";
+const WORKLET = "https://app.test/audioWorklet.js";
 
 const resolvers: { destroy(): void }[] = [];
 afterEach(() => {
@@ -220,7 +220,7 @@ afterEach(() => {
 });
 
 function setup() {
-  const media = new MediaNode(PROCESSOR);
+  const media = new MediaNode(WORKLET);
   const context: Record<string, unknown> = {};
   const resolve = createResolver([...coreNodes(), new WebAudioNode(), media], { context });
   resolvers.push(resolve);
@@ -385,11 +385,11 @@ test("the processor mixes down to mono or keeps channels, interleaved", async ()
   assert.deepEqual(pairs[0], [1, -1, 2, -2]);
 });
 
-test("a raw recording needs the processor's URL", async () => {
+test("a raw recording needs the audio worklet's URL", async () => {
   const context: Record<string, unknown> = { mic: new FakeTrack("audio") };
   const resolve = createResolver([...coreNodes(), new MediaNode()], { context });
   resolvers.push(resolve);
-  await assert.rejects(async () => resolve({ $mediaRecord: { $var: "mic" }, raw: true }, context), /raw recording needs the capture processor's URL, given as `new MediaNode\(url\)`/);
+  await assert.rejects(async () => resolve({ $mediaRecord: { $var: "mic" }, raw: true }, context), /a raw recording needs the audio worklet's URL, given as `new MediaNode\(url\)`; `boot\(\)` gives it/);
   assert.equal(FakeAudioContext.made.length, 0, "no context was opened for it");
 });
 
@@ -398,7 +398,7 @@ test("a raw recording of a track gives a clip at its rate, through a context of 
   context.mic = new FakeTrack("audio");
   await run({ $mediaRecord: { $var: "mic" }, raw: true, sampleRate: 16000, channels: 1, $as: "take" });
   const ctx = FakeAudioContext.made.at(-1)!;
-  assert.deepEqual(ctx.modules, [PROCESSOR], "the processor module is loaded from where it is served, once");
+  assert.deepEqual(ctx.modules, [WORKLET], "the worklet module is loaded from where it is served, once");
   const source = made.find(n => n.fake === "streamSource")!;
   assert.equal(source.edges[0] instanceof FakeAudioWorkletNode, true, "the track feeds the processor");
 

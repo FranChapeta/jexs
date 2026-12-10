@@ -10,7 +10,7 @@ import type { CaptureOptions } from "./worklet/processors/capture.js";
 
 export interface RawOptions {
   /** Where the audio worklet module is served, which the audio thread loads. */
-  processor: URL | string;
+  worklet: URL | string;
   channels: number;
   /** The rate to record at, which the processor resamples to. */
   sampleRate: number;
@@ -47,7 +47,7 @@ export class RawRecording extends MediaRecording {
   }
 
   static async start(ctx: AudioContext, feed: (node: AudioNode) => () => void, options: RawOptions): Promise<RawRecording> {
-    await loadWorklet(ctx, options.processor, "$mediaRecord: a raw recording");
+    await loadWorklet(ctx, options.worklet, "$mediaRecord: a raw recording");
     const processorOptions: CaptureOptions = {
       channels: options.channels,
       rate: options.sampleRate,
