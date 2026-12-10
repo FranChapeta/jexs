@@ -1,12 +1,12 @@
 // Raw recording: the samples of what an audio node, a track or a stream plays,
 // taken on the audio thread by a worklet of our own (`jexs-capture`, in
-// `audioWorklet.ts`), resampled there, and posted to the page in blocks.
+// `worklet/capture.ts`), resampled there, and posted to the page in blocks.
 
 import { toInt16 } from "./wav.js";
 import { withFields } from "./kinds.js";
-import { loadWorklet } from "./worklet.js";
+import { loadWorklet } from "./loadWorklet.js";
 import { MediaRecording } from "../media.js";
-import type { CaptureOptions } from "../audioWorklet.js";
+import type { CaptureOptions } from "./worklet/capture.js";
 
 export interface RawOptions {
   /** Where the audio worklet module is served, which the audio thread loads. */

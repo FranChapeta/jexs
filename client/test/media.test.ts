@@ -97,7 +97,7 @@ Object.assign(globalThis, {
   AudioWorkletProcessor: FakeWorkletProcessor,
   registerProcessor: (name: string, cls: new (options: unknown) => Processor) => { registered.set(name, cls); },
 });
-await import("../src/audioWorklet.js");
+await import("../src/audio/worklet/index.js");
 const Capture = registered.get("jexs-capture");
 assert.ok(Capture, "the module registers the capture processor");
 

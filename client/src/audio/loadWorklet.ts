@@ -1,5 +1,6 @@
-// Loading `audioWorklet.js`, the module of every processor Jexs runs on the
-// audio thread, into a context: once per context, whichever needs it first.
+// Loading `audioWorklet.js` (`worklet/index.ts`, bundled), the module of every
+// processor Jexs runs on the audio thread, into a context: once per context,
+// whichever needs it first.
 
 /** Each context's load of the module, which every later use waits on. */
 const loads = new WeakMap<BaseAudioContext, Promise<void>>();

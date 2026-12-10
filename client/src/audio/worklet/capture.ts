@@ -1,23 +1,11 @@
-// Every processor Jexs runs on the audio thread, in one module that
-// `audioWorklet.addModule` loads by URL, once a context, into a scope of its own:
-// `jexs-capture`, a raw recording. It imports only what it bundles, nothing of
-// the page.
-
-// The audio thread's globals, which TypeScript has no lib for.
-declare const sampleRate: number;
-/** The time on the context's clock of the first frame of the block being processed. */
-declare const currentTime: number;
-declare class AudioWorkletProcessor {
-  readonly port: MessagePort;
-}
-declare function registerProcessor(name: string, processor: new (options: { processorOptions: never }) => AudioWorkletProcessor): void;
-
 // The raw recording's processor. It mixes down to mono or keeps `channels` of
 // its input, resamples to `rate` by linear interpolation (keeping the fractional
 // position across blocks, so blocks join seamlessly), and posts interleaved
 // Float32 blocks of `blockFrames` frames, the last one shorter when it stops.
 // Before the first, it posts `{ start }`, the time on its context's clock of the
 // first sample it takes. It writes nothing to its output.
+
+import { Processor, now, rate } from "./scope.js";
 
 export interface CaptureOptions {
   channels: number;
@@ -27,7 +15,7 @@ export interface CaptureOptions {
   blockFrames: number;
 }
 
-class JexsCapture extends AudioWorkletProcessor {
+export class JexsCapture extends Processor {
   readonly channels: number;
   readonly step: number;
   /** Where the next output frame falls, in input frames from this block's
@@ -45,9 +33,9 @@ class JexsCapture extends AudioWorkletProcessor {
 
   constructor({ processorOptions }: { processorOptions: CaptureOptions }) {
     super();
-    const { channels, rate, blockFrames } = processorOptions;
+    const { channels, rate: to, blockFrames } = processorOptions;
     this.channels = channels;
-    this.step = sampleRate / rate;
+    this.step = rate() / to;
     this.last = new Float32Array(channels);
     this.blockFrames = blockFrames;
     this.block = new Float32Array(blockFrames * channels);
@@ -77,7 +65,7 @@ class JexsCapture extends AudioWorkletProcessor {
     if (this.paused) return true;
     if (!this.started) {
       this.started = true;
-      this.port.postMessage({ start: currentTime });
+      this.port.postMessage({ start: now() });
     }
     const input = inputs[0];
     const frames = input.length > 0 ? input[0].length : 128;
@@ -112,5 +100,3 @@ class JexsCapture extends AudioWorkletProcessor {
     return true;
   }
 }
-
-registerProcessor("jexs-capture", JexsCapture);
