@@ -81,12 +81,18 @@ class FakeAnalyser extends FakeNode {
   maxDecibels = -30;
   /** This analyser's samples, in place of the shared `sample`. */
   own: number | undefined;
+  /** This analyser's samples by their place in the frame, in place of both. */
+  wave: ((i: number) => number) | undefined;
   /** How many frames were read from it. */
   reads = 0;
   constructor() { super("analyser"); }
   get frequencyBinCount(): number { return this.fftSize / 2; }
   getFloatTimeDomainData(out: Float32Array): void {
     this.reads++;
+    if (this.wave) {
+      for (let i = 0; i < out.length; i++) out[i] = this.wave(i);
+      return;
+    }
     out.fill(this.own ?? FakeAnalyser.sample);
     if (FakeAnalyser.spike !== undefined) out[0] = FakeAnalyser.spike;
   }
@@ -1088,6 +1094,55 @@ test("levels and peaks read each side, through a gain mixing to two channels as 
   await run({ "$mediaStop": { $var: "mix" } });
   assert.equal(await run({ $var: "mix.peaks" }), undefined, "a stopped node reads undefined");
   assert.deepEqual(stereo.edges, [], "and lets go of its meter");
+});
+
+test("waveform is the frame level reads, from the same analyser", async () => {
+  const { run } = setup();
+  await run({ "$audio": "gain", $as: "mix" });
+  FakeAnalyser.sample = 0.25;
+  const wave = await run({ $var: "mix.waveform" }) as Float32Array;
+  assert.equal(wave.length, 2048);
+  assert.equal(wave[100], 0.25);
+  await run({ $var: "mix.level" });
+  const analyser = made.find(n => n.fake === "analyser") as FakeAnalyser;
+  assert.equal(made.filter(n => n.fake === "analyser").length, 1, "level and waveform share one analyser");
+  assert.equal(analyser.reads, 1, "and one tick's frame");
+  FakeAnalyser.sample = -0.5;
+  tick();
+  assert.equal(await run({ $var: "mix.waveform" }), wave, "the same array");
+  assert.equal(wave[0], -0.5, "refilled as the clock moves");
+  await run({ "$mediaStop": { $var: "mix" } });
+  assert.equal(await run({ $var: "mix.waveform" }), undefined);
+});
+
+test("pitch reads the note from an analyser of its own, long enough for a bass's low notes", async () => {
+  const { run } = setup();
+  await run({ "$audio": "gain", $as: "mix" });
+  await run({ "$audioOutput": true, $as: "out" });
+  await run({ $var: "mix.level" });
+  assert.equal(await run({ $var: "mix.pitch" }), undefined, "silence has no pitch");
+  const analysers = made.filter(n => n.fake === "analyser") as FakeAnalyser[];
+  assert.equal(analysers.length, 2, "one for the level, one for the pitch");
+  const pitcher = analysers.find(a => a.fftSize === 4096)!;
+  assert.ok(pitcher, "the pitch's reads 4096 samples");
+  // A low E on a bass, 3 cents sharp, at 48 kHz.
+  const hz = 41.2034 * 2 ** (3 / 1200);
+  pitcher.wave = i => 0.5 * Math.sin(2 * Math.PI * hz * i / 48000);
+  assert.equal(await run({ $var: "mix.pitch" }), undefined, "read once a tick");
+  tick();
+  const pitch = await run({ $var: "mix.pitch" }) as { frequency: number; note: number; name: string; cents: number; clarity: number };
+  assert.ok(Math.abs(pitch.frequency - hz) < 0.05, `${pitch.frequency} Hz`);
+  assert.equal(pitch.note, 28);
+  assert.equal(pitch.name, "E1");
+  assert.ok(Math.abs(pitch.cents - 3) < 0.5, `${pitch.cents} cents`);
+  assert.ok(pitch.clarity > 0.99);
+  assert.equal(await run({ $var: "mix.pitch.name" }), "E1", "by path");
+  assert.equal(pitcher.reads, 2, "one read a tick, however many fields");
+  assert.equal((await run({ $var: "out.pitch" }) as unknown), undefined, "an output reads its whole mix's, silent here");
+  await run({ "$mediaStop": { $var: "mix" } });
+  assert.equal(await run({ $var: "mix.pitch" }), undefined, "a stopped node reads undefined");
+  assert.deepEqual(pitcher.edges, [], "and lets go of its analyser");
+  assert.ok(!made.some(n => n.edges.some(e => e.dest === pitcher)), "which nothing feeds");
 });
 
 test("volume and muted set exactly as made, and glide when set live", async () => {

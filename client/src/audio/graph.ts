@@ -1,6 +1,7 @@
 import { CLIP_SETTINGS, isClip, getKind, type Kind, type Setting } from "./kinds.js";
 import { checkFlag, checkSiblings, describe, checkNumber, checkOptionalNumber } from "../values.js";
 import { measureBands, measureLevel, measurePeak } from "./level.js";
+import { detectPitch, type Pitch } from "./pitch.js";
 import { automate, cancelAutomation } from "./automation.js";
 import { isLive, isRealtime, makeSource } from "./sources.js";
 import { isStream, isTrack } from "../media.js";
@@ -80,6 +81,8 @@ export class AudioGraph {
   get levels(): number[] | undefined { return this.#master.levels; }
   get peaks(): number[] | undefined { return this.#master.peaks; }
   get bands(): number[] | undefined { return this.#master.bands; }
+  get waveform(): Float32Array | undefined { return this.#master.waveform; }
+  get pitch(): Pitch | undefined { return this.#master.pitch; }
   get stream(): MediaStream | undefined { return this.#master.stream; }
 
   /** An output as a source is its whole mix. */
@@ -412,7 +415,7 @@ function checkVolume(value: unknown, name = "volume"): number {
  * node that keeps both (a filter, an LFO, most of a mix) outputs straight from
  * its own node. A gain made later goes last, and what the node fed (other
  * nodes, its taps) is fed from it instead. The taps (`level`, `peak`, `levels`,
- * `peaks`, `bands`, `stream`) read the end of that chain. A graph's master and a
+ * `peaks`, `bands`, `waveform`, `pitch`, `stream`) read the end of that chain. A graph's master and a
  * split have both gains from the start, as what feeds them goes in through them.
  */
 export class AudioHandle {
@@ -448,6 +451,8 @@ export class AudioHandle {
   #spectrum: Float32Array<ArrayBuffer> | undefined;
   #sides: Sides | undefined;
   #tap: MediaStreamAudioDestinationNode | undefined;
+  /** `pitch`'s: an analyser of its own, with a frame long enough for a bass's lowest notes. */
+  #pitcher: { analyser: AnalyserNode; samples: Float32Array<ArrayBuffer>; at: number; pitch: Pitch | undefined } | undefined;
 
   constructor(graph: AudioGraph, parts: Parts) {
     const ctx = graph.context();
@@ -614,6 +619,34 @@ export class AudioHandle {
     return measureBands(this.#spectrum, this.#bins, this.graph.sampleRate, analyser.minDecibels, analyser.maxDecibels);
   }
 
+  /** The latest frame of what this node outputs, the one `level` reads (about
+   *  43 ms): its samples, -1 to 1, for drawing a waveform. The same array,
+   *  refilled as the clock moves. `undefined` once it was stopped. */
+  get waveform(): Float32Array | undefined {
+    return this.ended ? undefined : this.#frame();
+  }
+
+  /** The pitch of what this node outputs now, read from its latest 4096
+   *  samples: `{ frequency, note, name, cents, clarity }`, for a tuner. `undefined`
+   *  for silence and once it was stopped; noise reads a low `clarity`. */
+  get pitch(): Pitch | undefined {
+    if (this.ended) return undefined;
+    if (!this.#pitcher) {
+      const analyser = this.graph.context().createAnalyser();
+      analyser.fftSize = 4096;
+      this.#end.connect(analyser);
+      this.#pitcher = { analyser, samples: new Float32Array(analyser.fftSize), at: NaN, pitch: undefined };
+    }
+    const pitcher = this.#pitcher;
+    const now = this.graph.time;
+    if (pitcher.at !== now) {
+      pitcher.analyser.getFloatTimeDomainData(pitcher.samples);
+      pitcher.pitch = detectPitch(pitcher.samples, this.graph.sampleRate);
+      pitcher.at = now;
+    }
+    return pitcher.pitch;
+  }
+
   /** What this node outputs, as a `MediaStream`: the same stream on every
    *  read, for rtc, recording, an element's `srcObject` or another graph.
    *  `undefined` once it was stopped. */
@@ -648,7 +681,7 @@ export class AudioHandle {
       }
       consumers.delete(this);
       const sides = this.#sides ? [this.#sides.stereo, this.#sides.split] : [];
-      for (const node of [this.#node, this.#fader, this.#level, this.#analyser, this.#tap, ...sides]) {
+      for (const node of [this.#node, this.#fader, this.#level, this.#analyser, this.#tap, this.#pitcher?.analyser, ...sides]) {
         try { node?.disconnect(); } catch { /* disconnected already */ }
       }
     }
@@ -683,7 +716,7 @@ export class AudioHandle {
     end.disconnect();
     end.connect(gain);
     this.#end = gain;
-    for (const tap of [this.#analyser, this.#tap, this.#sides?.stereo]) if (tap) gain.connect(tap);
+    for (const tap of [this.#analyser, this.#tap, this.#sides?.stereo, this.#pitcher?.analyser]) if (tap) gain.connect(tap);
     for (const inputs of consumers.get(this) ?? []) inputs.refeed(this);
     return gain;
   }
