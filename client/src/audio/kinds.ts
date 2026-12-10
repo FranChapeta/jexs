@@ -2,6 +2,7 @@ import type { JexsMethodSchema, JexsPropertySchema } from "@jexs/core";
 import { CHANNELS, checkFlag, describe, checkNumber } from "../values.js";
 import { paramSchema } from "./automation.js";
 import { measureLoudness, type Loudness } from "./loudness.js";
+import { isStretchSource } from "./worklet/stretchSource.js";
 
 /**
  * A kind's setting, as a sibling when the node is made and as a field of its
@@ -340,8 +341,14 @@ export const CLIP_SETTINGS: Readonly<Record<string, Setting>> = {
   loop: flag("For a clip: play it over and over until stopped (default `false`)."),
   loopStart: plainNumber("For a clip: where its loop starts, in seconds into the clip (default `0`), to loop a section of it. Settable while it plays."),
   loopEnd: plainNumber("For a clip: where its loop ends and goes back to `loopStart`, in seconds into the clip (default `0`, the clip's end). Settable while it plays."),
-  playbackRate: param("For a clip: its speed, 1 as recorded (default `1`), shifting the pitch with it."),
-  detune: param("For a clip: its pitch, in cents (default `0`)."),
+  playbackRate: param("For a clip: its speed, 1 as recorded (default `1`), shifting the pitch with it unless `preservesPitch`."),
+  detune: param("For a clip: its pitch, in cents, 100 to a semitone (default `0`), shifting the speed with it unless `preservesPitch`."),
+  preservesPitch: {
+    description: "For a clip: keep its speed and pitch apart (default `false`), as an `<audio>` element's `preservesPitch` does: `playbackRate` changes only how fast it plays and `detune` only its pitch, so a loop fits a tempo and a phrase moves to another key. Read in overlapping grains on the audio thread, which costs more than a plain clip and blurs it slightly, most at large changes.",
+    fixed: true,
+    schema: { type: "boolean" },
+    get: node => isStretchSource(node),
+  },
 };
 
 /** A setting as the schema's sibling: a param takes a number, or points to reach. */

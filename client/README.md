@@ -209,6 +209,14 @@ A clip node also takes `loop` (with `loopStart` and `loopEnd` to loop a section,
 
 Stop a looping clip before replacing its handle, or the old one keeps playing with nothing left to stop it. A stopped handle doesn't play again: playing again is a new `$audio` step from the same clip, which plays any number of times.
 
+`playbackRate` and `detune` (in cents, 100 to a semitone) move the speed and the pitch together, as a tape does. With `"preservesPitch": true`, as on an `<audio>` element, they move apart: `playbackRate` changes only how fast it plays and `detune` only its pitch, so a loop recorded at 120 BPM fits a song at 100 and a phrase moves to another key at its own speed:
+
+```json
+{ "$audio": { "$var": "loop" }, "preservesPitch": true, "playbackRate": { "$divide": [100, 120] }, "detune": -200, "loop": true }
+```
+
+It is read in overlapping grains of about 43 ms on Jexs's audio worklet, each fitted to the one before so they join without a beat (WSOLA). At its own speed and pitch it plays the clip unchanged; the further from them, the more a held note blurs and a sharp attack softens, as with any time-stretch. Both settings take points and modulation as a clip's do, and it starts, loops and stops on the graph's clock the same, so a timeline hands one over without a gap. It costs a few percent of a core while it plays, more than a plain clip, so keep it to the clips that need it. `preservesPitch` is fixed when the node is made; the clip's samples go to the audio thread with its first such node in a graph and stay there for the rest.
+
 A clip is held whole, as float32 samples: a 4-minute stereo song is about 90 MB decoded. Clips suit effects, loops and takes. A long track plays through an `<audio>` element, which streams, in a `sources`: `{ "$audioOutput": true, "sources": [{ "$querySelector": "#music" }] }`. The browser routes an element into a graph once and for good, so from then on it is heard only through the graph. To pause and resume it, pause and play the element itself, which keeps it connected.
 
 Every browser decodes WAV, MP3, AAC (M4A) and FLAC. Opus and Vorbis decode in Chrome and Firefox, and in Safari only in recent versions: MP3 or AAC plays everywhere, Opus gives the best quality per byte.
@@ -564,7 +572,7 @@ With `onChunk`, what it records goes to those steps as it comes, `chunk` holding
 { "$mediaRecord": { "$var": "mic" }, "raw": true, "sampleRate": 16000, "onChunk": { "$wsSend": { "$var": "chunk" } } }
 ```
 
-`$audioRender` makes a clip of steps; `$mediaRecord` records what is happening. A raw recording runs on Jexs's own audio worklet, `audioWorklet.js`, which `jexs bundle` writes beside the page's bundle and the page loads from there, once a graph.
+`$audioRender` makes a clip of steps; `$mediaRecord` records what is happening. A raw recording runs on Jexs's own audio worklet, `audioWorklet.js` (as does a clip played with `preservesPitch`), which `jexs bundle` writes beside the page's bundle and the page loads from there, once a graph.
 
 ## Calls
 

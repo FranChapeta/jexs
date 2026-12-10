@@ -4,6 +4,7 @@ import { createResolver, coreNodes } from "@jexs/core";
 import { WebAudioNode } from "../src/nodes/WebAudio.js";
 import { MediaNode } from "../src/nodes/Media.js";
 import { AudioGraph, AudioHandle } from "../src/audio/graph.js";
+import { STRETCH_TIMES } from "../src/audio/worklet/processors/wsola.js";
 
 /**
  * Web Audio stand-ins: every node records where it connects and what started
@@ -151,6 +152,9 @@ class FakeBaseContext {
     upX: new FakeParam(), upY: new FakeParam(1), upZ: new FakeParam(),
   };
   constructor(public sampleRate = 48000) {}
+  /** The modules loaded onto its audio thread, by URL. */
+  modules: string[] = [];
+  audioWorklet = { addModule: async (url: string) => { this.modules.push(url); } };
   createGain() { return Object.assign(new FakeNode("gain"), { gain: new FakeParam(1) }); }
   createBufferSource() { return new FakeBufferSource(); }
   createOscillator() { return new FakeOscillator(); }
@@ -227,8 +231,31 @@ class FakeOfflineAudioContext extends FakeBaseContext {
   }
 }
 
+/** A processor's node: what it was made with, what it was told, and its params. */
+class FakeAudioWorkletNode extends FakeNode {
+  readonly posted: unknown[] = [];
+  readonly port = {
+    onmessage: null as ((e: { data: unknown }) => void) | null,
+    postMessage: (data: unknown) => { this.posted.push(data); },
+  };
+  readonly parameters = new Map<string, FakeParam>([
+    ["playbackRate", new FakeParam(1)], ["detune", new FakeParam(0)], ["loop", new FakeParam(0)],
+    ...STRETCH_TIMES.flatMap((name): [string, FakeParam][] => [[name, new FakeParam(-1)], [`${name}Fine`, new FakeParam(0)]]),
+  ]);
+  /** A time given through its pair of params, in seconds. */
+  time(name: string): number { return this.parameters.get(name)!.value + this.parameters.get(`${name}Fine`)!.value; }
+  constructor(public context: FakeBaseContext, public name: string, public options: { numberOfInputs?: number; numberOfOutputs?: number; outputChannelCount?: number[]; processorOptions?: { clip: number; channels?: Float32Array[]; rate: number } }) {
+    super("worklet", options.numberOfInputs ?? 1, options.numberOfOutputs ?? 1);
+    if (!context.modules.length) throw new Error(`no processor "${name}" is registered: the module isn't loaded`);
+    if (options.numberOfInputs === 0 && options.numberOfOutputs === 0) throw new Error("Number of inputs and number of outputs cannot be both zero");
+  }
+  /** As its processor posts, when it ends. */
+  hear(data: unknown): void { this.port.onmessage?.({ data }); }
+}
+
 const globals = globalThis as unknown as Record<string, unknown>;
 Object.assign(globals, {
+  AudioWorkletNode: FakeAudioWorkletNode,
   AudioContext: FakeAudioContext,
   OfflineAudioContext: FakeOfflineAudioContext,
   AudioParam: FakeParam,
@@ -250,8 +277,11 @@ afterEach(() => {
   FakeAnalyser.spike = undefined;
 });
 
-function setup() {
-  const node = new WebAudioNode();
+/** Where the page serves the audio worklet, for clips played with `preservesPitch`. */
+const WORKLET = "https://app.test/audioWorklet.js";
+
+function setup(worklet?: string) {
+  const node = new WebAudioNode(worklet);
   // `$mediaStop` stops audio nodes and graphs, as it does recordings and tracks.
   const resolve = createResolver([...coreNodes(), node, new MediaNode()]);
   resolvers.push(resolve);
@@ -1522,4 +1552,70 @@ test("inside a render, params are exact, and live sources and realtime graphs ar
   );
   await assert.rejects(async () => run({ "$audioRender": 1 }), /\$audioRender needs `do`/);
   await assert.rejects(async () => run({ "$audioRender": 0, do: [] }), /a length in seconds, above 0/);
+});
+
+const stretches = () => made.filter((n): n is FakeAudioWorkletNode => n instanceof FakeAudioWorkletNode && n.name === "jexs-stretch");
+
+test("a clip with preservesPitch plays on the audio worklet, loaded once a graph, with its samples given once", async () => {
+  const { run, context } = setup(WORKLET);
+  context.loop = clip(2, 4800);
+  await run({ "$audio": { $var: "loop" }, preservesPitch: true, playbackRate: 0.8, detune: 200, loop: true, time: 5, offset: 0.25, $as: "a" });
+  const ctx = FakeAudioContext.made[0];
+  assert.deepEqual(ctx.modules, [WORKLET]);
+  const [first] = stretches();
+  assert.deepEqual(first.options.outputChannelCount, [2], "as many channels as the clip");
+  assert.equal(first.options.processorOptions!.channels!.length, 2, "the clip's samples come with its first node");
+  assert.equal(first.parameters.get("playbackRate")!.value, 0.8);
+  assert.equal(first.parameters.get("detune")!.value, 200);
+  assert.equal(first.parameters.get("loop")!.value, 1);
+  assert.deepEqual([first.time("start"), first.time("offset"), first.time("duration"), first.time("stop")], [5, 0.25, -1, -1], "when it starts, from where and for how long, through its params, as a clip's buffer source is told");
+  assert.deepEqual(first.posted, [], "nothing by message, which a render would outrun");
+  assert.equal(await run({ $var: "a.preservesPitch" }), true);
+  assert.equal(await run({ $var: "a.playbackRate" }), 0.8, "its params read as a clip's do");
+
+  await run({ "$audio": { $var: "loop" }, preservesPitch: true });
+  const second = stretches()[1];
+  assert.equal(second.options.processorOptions!.channels, undefined, "a later node of the clip names it, as the audio thread holds it");
+  assert.equal(second.options.processorOptions!.clip, first.options.processorOptions!.clip);
+  assert.deepEqual(ctx.modules, [WORKLET], "the module loaded once");
+  assert.equal(made.filter(n => n instanceof FakeAudioWorkletNode && n.name === "jexs-clips").length, 1, "and one store of clips a graph");
+});
+
+test("a stretched clip stops at a time or at once, and is released when it ends", async () => {
+  const { run, context } = setup(WORKLET);
+  context.take = clip(1, 4800);
+  await run({ "$audio": { $var: "take" }, preservesPitch: true, $as: "a" });
+  const [node] = stretches();
+  await run({ "$mediaStop": { $var: "a" }, time: 9.5 });
+  assert.equal(node.time("stop"), 9.5, "handed over on the clock, as a clip is");
+  assert.deepEqual([node.parameters.get("stop")!.value, node.parameters.get("stopFine")!.value], [9, 0.5], "as its whole seconds and the rest");
+  assert.equal(await run({ $var: "a.playing" }), true);
+  node.hear("ended");
+  assert.equal(await run({ $var: "a.ended" }), true, "released once its processor says it has ended");
+  await run({ "$audio": { $var: "take" }, preservesPitch: true, $as: "b" });
+  await run({ "$mediaStop": { $var: "b" } });
+  assert.equal(stretches()[1].time("stop"), 0, "at once");
+});
+
+test("preservesPitch is false by default, fixed when the clip's node is made, and needs the worklet's URL", async () => {
+  const { run, context } = setup(WORKLET);
+  context.take = clip(1, 4800);
+  await run({ "$audio": { $var: "take" }, $as: "plain" });
+  assert.equal(await run({ $var: "plain.preservesPitch" }), false);
+  assert.equal(stretches().length, 0, "a plain clip is a buffer source");
+  await assert.rejects(async () => run({ $setVars: { "plain.preservesPitch": true } }), /`preservesPitch` is fixed when the node is made/);
+  await assert.rejects(async () => run({ "$audio": { $var: "take" }, preservesPitch: "yes" }), /preservesPitch/);
+  const bare = setup();
+  bare.context.take = clip(1, 4800);
+  await assert.rejects(async () => bare.run({ "$audio": { $var: "take" }, preservesPitch: true }), /needs the audio worklet's URL/);
+});
+
+test("in a render, the worklet loads into the render's own context", async () => {
+  const { run, context } = setup(WORKLET);
+  context.take = clip(1, 4800);
+  await run({ "$audioRender": 1, do: [{ "$audio": { $var: "take" }, preservesPitch: true }], $as: "out" });
+  const [node] = stretches();
+  assert.ok(node.context instanceof FakeOfflineAudioContext);
+  assert.deepEqual(node.context.modules, [WORKLET]);
+  assert.equal(node.options.processorOptions!.channels!.length, 1, "with the clip's samples, a context of its own");
 });

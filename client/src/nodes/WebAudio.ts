@@ -6,6 +6,7 @@ import {
 import { CLIP_SETTINGS, KIND_NAMES, isClip, kindVariants, settingSchema, withFields } from "../audio/kinds.js";
 import { paramSchema } from "../audio/automation.js";
 import { isRealtime } from "../audio/sources.js";
+import { loadWorklet } from "../audio/worklet/load.js";
 import { CHANNELS, SAMPLE_RATES, describe, checkOptionalNumber } from "../values.js";
 import { encodeWav, WAV_BITS } from "../audio/wav.js";
 import { ENCODE_FORMATS, encodableFormats, encodeCompressed } from "../audio/encode.js";
@@ -107,6 +108,12 @@ export class WebAudioNode extends Node {
 
   /** The default graph, built on first use and again after it is stopped. */
   defaultGraph: AudioGraph | null = null;
+
+  /** `worklet` is where `audioWorklet.js` is served, which a clip played with
+   *  `preservesPitch` runs on; without it such a clip throws. */
+  constructor(readonly worklet?: URL | string) {
+    super();
+  }
 
   static schemaDefs = {
     _audioClip: {
@@ -318,10 +325,16 @@ export class WebAudioNode extends Node {
       return resolveFed(def, context, graph, owned, fed => {
         const into = graph ?? inferGraph(fed) ?? getDefaultGraph(this);
         wake(into);
-        const handle = makeAudio(into, what, given, fed, owned);
-        const owner: unknown = Reflect.get(context, AUDIO_OWNER);
-        if (Array.isArray(owner)) owner.push(handle);
-        return handle;
+        const make = (): AudioHandle => {
+          const handle = makeAudio(into, what, given, fed, owned);
+          const owner: unknown = Reflect.get(context, AUDIO_OWNER);
+          if (Array.isArray(owner)) owner.push(handle);
+          return handle;
+        };
+        if (!isClip(what) || given.preservesPitch !== true) return make();
+        // A clip played with its speed and pitch apart runs on the audio worklet, loaded first.
+        if (this.worklet === undefined) throw new Error("$audio: a clip with `preservesPitch` needs the audio worklet's URL, given as `new WebAudioNode(url)`; `boot()` gives it");
+        return loadWorklet(into.context(), this.worklet, "$audio: a clip with `preservesPitch`").then(make);
       });
     });
   }

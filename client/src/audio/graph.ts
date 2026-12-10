@@ -2,6 +2,7 @@ import { CLIP_SETTINGS, isClip, getKind, type Kind, type Setting } from "./kinds
 import { checkFlag, checkSiblings, describe, checkNumber, checkOptionalNumber } from "../values.js";
 import { measureBands, measureLevel, measurePeak } from "./level.js";
 import { detectPitch, type Pitch } from "./pitch.js";
+import { makeStretchSource, type ClipSource } from "./worklet/stretchSource.js";
 import { automate, cancelAutomation } from "./automation.js";
 import { isLive, isRealtime, makeSource } from "./sources.js";
 import { isStream, isTrack } from "../media.js";
@@ -31,7 +32,8 @@ function isScheduled(node: AudioNode | undefined): node is AudioScheduledSourceN
   return node !== undefined && typeof Reflect.get(node, "start") === "function";
 }
 
-function isBufferSource(node: AudioNode): node is AudioBufferSourceNode {
+/** A node playing a buffer from an offset: a clip's (a buffer source, or a stretch source), or a noise's. */
+function isClipSource(node: AudioNode): node is AudioNode & ClipSource {
   return isScheduled(node) && "buffer" in node;
 }
 
@@ -518,10 +520,12 @@ export class AudioHandle {
           },
         });
       } else if (setting.fixed) {
+        // As the node says, where it can, or else as given.
+        const { get } = setting;
         const value = parts.given?.[name];
         Object.defineProperty(this, name, {
           enumerable: true,
-          get: () => value,
+          get: get && node ? () => get(node) : () => value,
           set: () => { throw new Error(`$audio: \`${name}\` is fixed when the node is made`); },
         });
       } else {
@@ -817,8 +821,15 @@ export function makeAudio(graph: AudioGraph, what: unknown, given: Record<string
     parts = { kind: what, node: kind.make(ctx, given), settings: kind.settings, extras: kind.extras, ports: kind.ports, given, owned };
   } else if (isClip(what)) {
     checkSiblings("audio", "a clip", given, [...Object.keys(CLIP_SETTINGS), "at", "time", "offset", "duration", ...COMMON]);
-    const node = ctx.createBufferSource();
-    node.buffer = what;
+    // Its speed and pitch apart, on the audio worklet `$audio` loaded first.
+    const preserves = given.preservesPitch !== undefined && checkFlag("audio", "preservesPitch", given.preservesPitch);
+    let node: AudioNode & ClipSource;
+    if (preserves) node = makeStretchSource(ctx, what);
+    else {
+      const source = ctx.createBufferSource();
+      source.buffer = what;
+      node = source;
+    }
     parts = { kind: "clip", node, settings: CLIP_SETTINGS, owned };
   } else {
     throw new Error(`$audio takes a kind of node or a clip, not ${describe(what)}; a track, a stream, an element or another graph's node goes in a node's \`sources\``);
@@ -854,7 +865,7 @@ export function makeAudio(graph: AudioGraph, what: unknown, given: Record<string
   if (isScheduled(node)) {
     const when = startTime(graph, given);
     const duration = checkOptionalNumber("audio", "duration", given.duration, SECONDS);
-    if (isBufferSource(node)) {
+    if (isClipSource(node)) {
       // A clip from its `offset`; a kind playing a buffer of its own (noise) from where it says.
       const offset = startAt ? startAt(node) : checkOptionalNumber("audio", "offset", given.offset, SECONDS) ?? 0;
       if (duration === undefined) node.start(when, offset);

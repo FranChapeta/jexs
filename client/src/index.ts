@@ -54,11 +54,13 @@ export interface JexsHost {
 }
 
 /** Eager client node set, combined with coreNodes to build the browser resolver.
- *  A factory for the same reason coreNodes is one: a resolver owns its instances. */
-export function clientNodes(): Node[] {
+ *  A factory for the same reason coreNodes is one: a resolver owns its instances.
+ *  `base` is the calling entry's `import.meta.url`, beside which the bundle's
+ *  `audioWorklet.js` is served, for clips played with `preservesPitch`. */
+export function clientNodes(base?: string | URL): Node[] {
   return [
     new DomNode(),
-    new WebAudioNode(),
+    new WebAudioNode(base === undefined ? undefined : new URL("./audioWorklet.js", base)),
     new StorageNode(),
   ];
 }
@@ -122,7 +124,7 @@ export function boot({ nodes = [], root = document, global = true, serviceWorker
   // any resolve returned, so it is attached up front rather than by the first
   // call. Every scope derived from it inherits.
   const context: Context = {};
-  const resolver = createResolver([...coreNodes(), ...clientNodes(), ...nodes], { context });
+  const resolver = createResolver([...coreNodes(), ...clientNodes(import.meta.url), ...nodes], { context });
   const app: App = { resolver, context, hydrate: (at = root) => hydrate(at, context) };
   // `window.jexs` is the page's app, for inspecting or seeding its state and for
   // markup the server streams in later (a `$defer` part) to bind its handlers.
