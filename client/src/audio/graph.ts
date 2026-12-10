@@ -3,6 +3,7 @@ import { checkFlag, checkSiblings, describe, checkNumber, checkOptionalNumber } 
 import { measureBands, measureLevel, measurePeak } from "./level.js";
 import { detectPitch, type Pitch } from "./pitch.js";
 import { makeStretchSource, type ClipSource } from "./worklet/stretchSource.js";
+import { LoudnessMeter, type LiveLoudness } from "./worklet/loudnessMeter.js";
 import { automate, cancelAutomation } from "./automation.js";
 import { isLive, isRealtime, makeSource } from "./sources.js";
 import { isStream, isTrack } from "../media.js";
@@ -56,6 +57,8 @@ interface Outlet {
  */
 export class AudioGraph {
   readonly listener: Record<string, number>;
+  /** Where `audioWorklet.js` is served, which a node's `loudness` runs on. */
+  readonly worklet: URL | string | undefined;
   readonly #ctx: BaseAudioContext;
   readonly #master: AudioHandle;
   #closed = false;
@@ -64,9 +67,10 @@ export class AudioGraph {
 
   /** `ctx` is realtime, or a render's offline one. `onClose` runs once it
    *  closes, for whatever keeps it to let it go. */
-  constructor(ctx: BaseAudioContext, onClose?: () => void) {
+  constructor(ctx: BaseAudioContext, { onClose, worklet }: { onClose?: () => void; worklet?: URL | string } = {}) {
     this.#ctx = ctx;
     this.#onClose = onClose;
+    this.worklet = worklet;
     this.#master = new AudioHandle(this, { kind: "output" });
     this.listener = makeListener(this);
   }
@@ -85,6 +89,8 @@ export class AudioGraph {
   get bands(): number[] | undefined { return this.#master.bands; }
   get waveform(): Float32Array | undefined { return this.#master.waveform; }
   get pitch(): Pitch | undefined { return this.#master.pitch; }
+  get loudness(): LiveLoudness | undefined { return this.#master.loudness; }
+  set loudness(value: unknown) { this.#master.loudness = value; }
   get stream(): MediaStream | undefined { return this.#master.stream; }
 
   /** An output as a source is its whole mix. */
@@ -417,7 +423,7 @@ function checkVolume(value: unknown, name = "volume"): number {
  * node that keeps both (a filter, an LFO, most of a mix) outputs straight from
  * its own node. A gain made later goes last, and what the node fed (other
  * nodes, its taps) is fed from it instead. The taps (`level`, `peak`, `levels`,
- * `peaks`, `bands`, `waveform`, `pitch`, `stream`) read the end of that chain. A graph's master and a
+ * `peaks`, `bands`, `waveform`, `pitch`, `loudness`, `stream`) read the end of that chain. A graph's master and a
  * split have both gains from the start, as what feeds them goes in through them.
  */
 export class AudioHandle {
@@ -455,6 +461,7 @@ export class AudioHandle {
   #tap: MediaStreamAudioDestinationNode | undefined;
   /** `pitch`'s: an analyser of its own, with a frame long enough for a bass's lowest notes. */
   #pitcher: { analyser: AnalyserNode; samples: Float32Array<ArrayBuffer>; at: number; pitch: Pitch | undefined } | undefined;
+  #meter: LoudnessMeter | undefined;
 
   constructor(graph: AudioGraph, parts: Parts) {
     const ctx = graph.context();
@@ -651,6 +658,27 @@ export class AudioHandle {
     return pitcher.pitch;
   }
 
+  /** The loudness of what this node outputs, as broadcast and streaming
+   *  measure it, from its first read on, every sample of it, on the audio
+   *  worklet: `momentary` and `shortTerm` now, and a clip's `loudness` figures
+   *  so far. Set to `null` to measure afresh from now. `undefined` once it was stopped. */
+  get loudness(): LiveLoudness | undefined {
+    if (this.ended) return undefined;
+    if (!this.#meter) {
+      const ctx = this.graph.context();
+      if (!isRealtime(ctx)) throw new Error("$audio: a render has no live `loudness`; read the rendered clip's `loudness`");
+      const worklet = this.graph.worklet;
+      if (worklet === undefined) throw new Error("$audio: `loudness` needs the audio worklet's URL, given as `new WebAudioNode(url)`; `boot()` gives it");
+      this.#meter = new LoudnessMeter(ctx, worklet);
+      this.#end.connect(this.#meter.input);
+    }
+    return this.#meter.loudness;
+  }
+  set loudness(value: unknown) {
+    if (value !== null) throw new Error(`$audio: \`loudness\` is measured, so it is set only to null, which measures afresh from now; not ${describe(value)}`);
+    this.#meter?.reset();
+  }
+
   /** What this node outputs, as a `MediaStream`: the same stream on every
    *  read, for rtc, recording, an element's `srcObject` or another graph.
    *  `undefined` once it was stopped. */
@@ -688,6 +716,7 @@ export class AudioHandle {
       for (const node of [this.#node, this.#fader, this.#level, this.#analyser, this.#tap, this.#pitcher?.analyser, ...sides]) {
         try { node?.disconnect(); } catch { /* disconnected already */ }
       }
+      this.#meter?.release();
     }
     if (recursive) for (const owned of this.#owned) owned.release(true);
   }
@@ -720,7 +749,7 @@ export class AudioHandle {
     end.disconnect();
     end.connect(gain);
     this.#end = gain;
-    for (const tap of [this.#analyser, this.#tap, this.#sides?.stereo, this.#pitcher?.analyser]) if (tap) gain.connect(tap);
+    for (const tap of [this.#analyser, this.#tap, this.#sides?.stereo, this.#pitcher?.analyser, this.#meter?.input]) if (tap) gain.connect(tap);
     for (const inputs of consumers.get(this) ?? []) inputs.refeed(this);
     return gain;
   }

@@ -1619,3 +1619,82 @@ test("in a render, the worklet loads into the render's own context", async () =>
   assert.deepEqual(node.context.modules, [WORKLET]);
   assert.equal(node.options.processorOptions!.channels!.length, 1, "with the clip's samples, a context of its own");
 });
+
+const meters = () => made.filter((n): n is FakeAudioWorkletNode => n instanceof FakeAudioWorkletNode && n.name === "jexs-loudness");
+/** The nodes feeding `node`. */
+const feeding = (node: unknown) => made.filter(n => n.targets().includes(node));
+/** A segment of 100 ms at 48 kHz, as the processor posts it, at `lufs` and a true peak of `peak`. */
+const segment = (lufs: number, peak = 0.1) => [10 ** ((lufs + 0.691) / 10) * 4800, 4800, peak];
+const settled = () => new Promise(done => setTimeout(done));
+
+test("a node's loudness is measured live on the audio worklet, from its first read", async () => {
+  const { run } = setup(WORKLET);
+  await run({ "$audio": "gain", $as: "bus" });
+  const first = await run({ $var: "bus.loudness" }) as Record<string, number>;
+  assert.equal(first.integrated, -Infinity, "silence, while the module loads");
+  await run({ $var: "bus.loudness" });
+  await settled();
+  assert.deepEqual(FakeAudioContext.made[0].modules, [WORKLET]);
+  const [meter] = meters();
+  assert.equal(meters().length, 1, "one meter a node, however often it is read");
+  const [input] = feeding(meter);
+  assert.equal(feeding(input).length, 1, "fed from the node");
+  assert.deepEqual(meter.targets(), [FakeAudioContext.made[0].destination], "and run, writing nothing");
+
+  for (let i = 0; i < 30; i++) meter.hear(segment(-23));
+  const live = await run({ $var: "bus.loudness" }) as Record<string, number>;
+  for (const key of ["momentary", "shortTerm", "integrated", "momentaryMax", "shortTermMax"]) {
+    assert.ok(Math.abs(live[key] + 23) < 1e-9, `${key}: ${live[key]}`);
+  }
+  assert.ok(Math.abs(live.truePeak + 20) < 1e-9, "the true peak, in dBTP");
+  assert.equal(await run({ $var: "bus.loudness.range" }), 0, "by path");
+
+  await run({ $setVars: { "bus.loudness": null } });
+  assert.equal(await run({ $var: "bus.loudness.integrated" }), -Infinity, "set to null, measured afresh");
+  await assert.rejects(async () => run({ $setVars: { "bus.loudness": 0 } }), /`loudness` is measured, so it is set only to null/);
+});
+
+test("a node's loudness follows a gain added after it, and stops with the node", async () => {
+  const { run } = setup(WORKLET);
+  await run({ "$audio": "gain", $as: "bus" });
+  await run({ $var: "bus.loudness" });
+  await settled();
+  const [meter] = meters();
+  const [input] = feeding(meter);
+  const before = feeding(input)[0];
+  await run({ $setVars: { "bus.volume": 0.5 } });
+  const [after] = feeding(input);
+  assert.equal(feeding(input).length, 1, "fed once");
+  assert.notEqual(after, before, "from the volume's gain, now the chain's end");
+
+  await run({ "$mediaStop": { $var: "bus" } });
+  assert.deepEqual(meter.posted, ["stop"], "its processor told to end");
+  assert.deepEqual(meter.targets(), [], "and disconnected");
+  assert.equal(await run({ $var: "bus.loudness" }), undefined, "undefined once stopped");
+});
+
+test("an output's loudness is its whole mix's", async () => {
+  const { run } = setup(WORKLET);
+  await run({ "$audioOutput": true, $as: "out" });
+  await run({ $var: "out.loudness" });
+  await settled();
+  const [meter] = meters();
+  meter.hear(segment(-14));
+  meter.hear(segment(-14));
+  meter.hear(segment(-14));
+  meter.hear(segment(-14));
+  assert.ok(Math.abs(await run({ $var: "out.loudness.momentary" }) as number + 14) < 1e-9);
+  await run({ $setVars: { "out.loudness": null } });
+  assert.equal(await run({ $var: "out.loudness.momentary" }), -Infinity);
+});
+
+test("loudness needs the worklet's URL, and a realtime graph", async () => {
+  const { run } = setup(WORKLET);
+  await assert.rejects(
+    async () => run({ "$audioRender": 1, do: [{ "$audio": "gain", $as: "g" }, { $var: "g.loudness" }] }),
+    /a render has no live `loudness`; read the rendered clip's `loudness`/,
+  );
+  const bare = setup();
+  await bare.run({ "$audio": "gain", $as: "bus" });
+  await assert.rejects(async () => bare.run({ $var: "bus.loudness" }), /`loudness` needs the audio worklet's URL/);
+});

@@ -110,7 +110,7 @@ export class WebAudioNode extends Node {
   defaultGraph: AudioGraph | null = null;
 
   /** `worklet` is where `audioWorklet.js` is served, which a clip played with
-   *  `preservesPitch` runs on; without it such a clip throws. */
+   *  `preservesPitch` and a node's `loudness` run on; without it they throw. */
   constructor(readonly worklet?: URL | string) {
     super();
   }
@@ -142,6 +142,19 @@ export class WebAudioNode extends Node {
         truePeak: { type: "number", description: "The highest the signal reaches, between samples as well as on them, in dBTP: above about -1, a lossy encoding (Opus, AAC, MP3) may clip." },
       },
     },
+    _audioLiveLoudness: {
+      type: "object",
+      description: "A node's loudness as it plays, by ITU-R BS.1770-4 and EBU R128: the figures a clip's `loudness` has, of what it has played since the first read or since set to `null`, and its loudness now. Each changes ten times a second. Nothing loud enough to count reads -Infinity.",
+      properties: {
+        momentary: { type: "number", description: "The last 400 ms, in LUFS: the fast meter." },
+        shortTerm: { type: "number", description: "The last 3 seconds, in LUFS: the steady meter mixes are judged by." },
+        integrated: { type: "number", description: "All of it so far, in LUFS, gated as a clip's is." },
+        momentaryMax: { type: "number", description: "The loudest 400 ms so far, in LUFS." },
+        shortTermMax: { type: "number", description: "The loudest 3 seconds so far, in LUFS." },
+        range: { type: "number", description: "How much the loudness has varied so far, in LU (EBU Tech 3342)." },
+        truePeak: { type: "number", description: "The highest it has reached so far, between samples as well as on them, in dBTP." },
+      },
+    },
     _audioOutput: {
       type: "object",
       description: "An output, from `$audioOutput`: the speakers of one Web Audio graph, with its own clock and device. Its fields are read by path; `sources`, `volume`, `muted` and the listener's are settable.",
@@ -156,6 +169,7 @@ export class WebAudioNode extends Node {
         bands: { type: "array", items: { type: "number" }, description: "The whole mix as bands, as a node's `bands`. `undefined` once stopped." },
         waveform: { type: "array", items: { type: "number" }, description: "The whole mix's latest frame of samples, as a node's `waveform`. `undefined` once stopped." },
         pitch: { $ref: "#/$defs/_audioPitch", description: "The whole mix's pitch now, as a node's `pitch`. `undefined` for silence and once stopped." },
+        loudness: { $ref: "#/$defs/_audioLiveLoudness", description: "The whole mix's loudness, live, as a node's `loudness`, settable to `null` to measure afresh. `undefined` once stopped." },
         stream: { $ref: "#/$defs/_mediaStream", description: "The whole mix as a `MediaStream`, as a node's `stream`. `undefined` once stopped." },
         listener: { type: "object", description: "Where the listener is, for `panner` nodes: `positionX/Y/Z`, `forwardX/Y/Z` and `upX/Y/Z`, each settable." },
         time: { type: "number", description: "The graph's clock, in seconds." },
@@ -183,6 +197,7 @@ export class WebAudioNode extends Node {
         bands: { type: "array", items: { type: "number" }, description: "Its output as `bins` log-spaced bands, low to high, each 0 to 1. `undefined` once stopped." },
         waveform: { type: "array", items: { type: "number" }, description: "Its output's latest frame, the one `level` reads (about 43 ms): its samples, -1 to 1, for drawing a waveform or an oscilloscope. The same array, refilled as the clock moves, so read it each frame rather than keeping it. `undefined` once stopped." },
         pitch: { $ref: "#/$defs/_audioPitch", description: "Its output's pitch now, from its latest 4096 samples (about 85 ms at 48 kHz), for a tuner: `pitch.name` and `pitch.cents`. One note at a time: a chord reads the period its notes share, a note below them (C, E and G read a C two octaves down), clearly, so a tuner tunes a string at a time. Noise reads a low `clarity`. `undefined` for silence and once stopped." },
+        loudness: { $ref: "#/$defs/_audioLiveLoudness", description: "Its output's loudness as broadcast and streaming measure it (EBU R128), live: `loudness.shortTerm` now and `loudness.integrated` so far, in LUFS, figured as a clip's are, so a song as it plays reads what its export does. Measured from the first read on, every sample, on the audio worklet, so the first read loads it and reads silence. Set it to `null` to measure afresh from now, as a song starts playing. Not in a render, whose clip has its own `loudness`. `undefined` once stopped." },
         stream: { $ref: "#/$defs/_mediaStream", description: "Its output as a `MediaStream`, the same one on every read, for what outside Jexs takes a stream. Jexs's own take the node itself: `$mediaRecord`, an element's `srcObject`, rtc, and `sources` in another graph. `undefined` once it has ended." },
         playing: { type: "boolean", description: "For a clip, an oscillator, a noise or a constant: whether it still plays. `undefined` for other nodes." },
         ended: { type: "boolean", description: "Whether it is done for good: stopped, ended by itself, or its graph closed. A recording reads `ended` too, and a track its `readyState` `\"ended\"`." },
@@ -480,9 +495,12 @@ function newOutput(node: WebAudioNode, options: AudioContextOptions, sink: unkno
 
 /** A realtime graph the node keeps until it closes, by `$mediaStop` or `dispose`. */
 function buildGraph(node: WebAudioNode, options?: AudioContextOptions): AudioGraph {
-  const graph = new AudioGraph(new AudioContext(options), () => {
-    node.graphs.delete(graph);
-    if (node.defaultGraph === graph) node.defaultGraph = null;
+  const graph = new AudioGraph(new AudioContext(options), {
+    worklet: node.worklet,
+    onClose: () => {
+      node.graphs.delete(graph);
+      if (node.defaultGraph === graph) node.defaultGraph = null;
+    },
   });
   node.graphs.add(graph);
   return graph;

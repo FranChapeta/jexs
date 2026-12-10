@@ -56,7 +56,8 @@ export interface JexsHost {
 /** Eager client node set, combined with coreNodes to build the browser resolver.
  *  A factory for the same reason coreNodes is one: a resolver owns its instances.
  *  `base` is the calling entry's `import.meta.url`, beside which the bundle's
- *  `audioWorklet.js` is served, for clips played with `preservesPitch`. */
+ *  `audioWorklet.js` is served, for clips played with `preservesPitch` and a
+ *  node's `loudness`. */
 export function clientNodes(base?: string | URL): Node[] {
   return [
     new DomNode(),
