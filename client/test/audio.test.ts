@@ -331,6 +331,22 @@ test("a clip's channels are its samples by path, which the number ops read in pl
   assert.equal(await run({ $count: { $var: "rendered.channels" } }), 2, "a render's clip has them too");
 });
 
+test("a clip's loudness is measured on the first read, and kept", async () => {
+  const { run, context } = setup();
+  context.bytes = new TextEncoder().encode("RIFFdata").buffer;
+  const decoded = await run({ "$audioDecode": { $var: "bytes" }, $as: "clip" }) as FakeAudioBuffer;
+  decoded.data[0].set([0.5, -0.5, 0.5, -0.5]);
+  const loudness = await run({ $var: "clip.loudness" }) as Record<string, number>;
+  assert.deepEqual(Object.keys(loudness), ["integrated", "momentaryMax", "shortTermMax", "range", "truePeak"]);
+  assert.equal(loudness.integrated, -Infinity, "four samples are too short to count");
+  assert.ok(loudness.truePeak > -6.1, "but its peak, between samples too, is read");
+  assert.equal(await run({ $var: "clip.loudness.integrated" }), -Infinity, "by path");
+  decoded.data[0].fill(0);
+  assert.equal(await run({ $var: "clip.loudness" }), loudness, "kept, as measured on the first read");
+  await run({ "$audioRender": 1, do: [], $as: "rendered" });
+  assert.equal(await run({ $var: "rendered.loudness.truePeak" }), -Infinity, "a render's silent clip has one too");
+});
+
 /** One-off run with its own context, for steps that read variables. */
 async function createResolverRun(step: unknown, context: Record<string, unknown>): Promise<unknown> {
   const resolve = createResolver([...coreNodes(), new WebAudioNode()]);

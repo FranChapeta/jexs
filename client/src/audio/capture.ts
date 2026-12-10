@@ -3,7 +3,7 @@
 // resampled there, and posted to the page in blocks.
 
 import { toInt16 } from "./wav.js";
-import { withChannels } from "./kinds.js";
+import { withFields } from "./kinds.js";
 import { MediaRecording } from "../media.js";
 import type { CaptureOptions } from "../captureProcessor.js";
 
@@ -162,6 +162,6 @@ export class RawRecording extends MediaRecording {
       clip.copyToChannel(out, c);
     }
     this.#blocks.length = 0;
-    return withChannels(clip);
+    return withFields(clip);
   }
 }

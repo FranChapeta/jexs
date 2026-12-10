@@ -238,6 +238,8 @@ A clip's `channels` are its samples, from -1 to 1, a list per channel, so a clip
 
 Each op passes over its block once, so the cost is per block more than per sample: a 4-minute stereo song takes about a quarter of a second at 50 blocks a second, so compute a clip's peaks once and keep them.
 
+A clip's `loudness` is how loud it is as streaming services and broadcasters measure it (ITU-R BS.1770-4 and EBU R128), the figures every loudness meter shows: `integrated`, the whole clip in LUFS, gated so silence and quiet passages don't pull it down; `momentaryMax` and `shortTermMax`, its loudest 400 ms and 3 s; `range`, how much it varies, in LU; and `truePeak`, the highest it reaches between samples as well as on them, in dBTP. An export shows `{ "$var": "mix.loudness.integrated" }` against a target (streaming services play songs at about -14 LUFS, broadcast at -23) and warns of a true peak above about -1 dBTP, which a lossy encoding may clip. It is measured on the first read, about half a second for a 3-minute stereo song, and kept, so samples written into the clip afterwards leave it as it was. A clip with nothing loud enough to count, silence or one under 400 ms, reads `-Infinity`.
+
 ### Nodes
 
 `$audio` makes a node: a kind as its value, with the kind's settings as siblings, or a clip given as the value itself.

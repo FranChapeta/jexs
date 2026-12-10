@@ -1,6 +1,7 @@
 import type { JexsMethodSchema, JexsPropertySchema } from "@jexs/core";
 import { CHANNELS, checkFlag, describe, checkNumber } from "../values.js";
 import { paramSchema } from "./automation.js";
+import { measureLoudness, type Loudness } from "./loudness.js";
 
 /**
  * A kind's setting, as a sibling when the node is made and as a field of its
@@ -356,12 +357,18 @@ export function isClip(value: unknown): value is AudioBuffer {
   return typeof AudioBuffer !== "undefined" && value instanceof AudioBuffer;
 }
 
-/** `clip`, given `channels`: each channel's samples, the Float32Array the clip
- *  holds rather than a copy, as a path reads properties, not methods. */
-export function withChannels(clip: AudioBuffer): AudioBuffer {
-  Object.defineProperty(clip, "channels", {
-    get: () => Array.from({ length: clip.numberOfChannels }, (_, c) => clip.getChannelData(c)),
-    configurable: true,
+/**
+ * `clip`, given the fields a path reads, as it reads properties, not methods:
+ * `channels`, each channel's samples, the Float32Array the clip holds rather
+ * than a copy; and `loudness` (`measureLoudness`), measured on the first read
+ * and kept, as it reads every sample.
+ */
+export function withFields(clip: AudioBuffer): AudioBuffer {
+  const channels = () => Array.from({ length: clip.numberOfChannels }, (_, c) => clip.getChannelData(c));
+  let loudness: Loudness | undefined;
+  Object.defineProperties(clip, {
+    channels: { get: channels, configurable: true },
+    loudness: { get: () => loudness ??= measureLoudness(channels(), clip.sampleRate), configurable: true },
   });
   return clip;
 }

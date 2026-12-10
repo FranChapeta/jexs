@@ -3,7 +3,7 @@ import type { Context, JexsNodeSchema, JexsPropertySchema, NodeValue } from "@je
 import {
   AUDIO_GRAPH, AUDIO_OWNER, AudioGraph, AudioHandle, inferGraph, makeAudio, type Fed,
 } from "../audio/graph.js";
-import { CLIP_SETTINGS, KIND_NAMES, isClip, kindVariants, settingSchema, withChannels } from "../audio/kinds.js";
+import { CLIP_SETTINGS, KIND_NAMES, isClip, kindVariants, settingSchema, withFields } from "../audio/kinds.js";
 import { paramSchema } from "../audio/automation.js";
 import { isRealtime } from "../audio/sources.js";
 import { CHANNELS, SAMPLE_RATES, describe, checkOptionalNumber } from "../values.js";
@@ -119,8 +119,20 @@ export class WebAudioNode extends Node {
         length: { type: "number", description: "Its length in samples." },
         channels: {
           type: "array",
-          description: "Each channel's samples, from -1 to 1: `clip.channels.0` is the first. A block of them is `$slice`, its peak `$max`, its loudness `$vectorDot` with itself. They are the clip's own, so writing a sample changes the clip.",
+          description: "Each channel's samples, from -1 to 1: `clip.channels.0` is the first. A block of them is `$slice`, its peak `$max`, its energy `$vectorDot` with itself. They are the clip's own, so writing a sample changes the clip.",
         },
+        loudness: { $ref: "#/$defs/_audioLoudness", description: "How loud it is, as broadcast and streaming measure it (EBU R128): `clip.loudness.integrated` in LUFS. Measured on the first read, which reads every sample (about half a second for a 3-minute stereo song), and kept, so samples written after it leave it as it was." },
+      },
+    },
+    _audioLoudness: {
+      type: "object",
+      description: "A clip's loudness, by ITU-R BS.1770-4 and EBU R128, as every loudness meter reports it. A clip with nothing loud enough to count (silence, or under 400 ms) reads -Infinity.",
+      properties: {
+        integrated: { type: "number", description: "The whole clip's loudness, in LUFS, gated so silence and quiet passages don't pull it down: what streaming services normalize to (about -14 LUFS) and broadcast to (-23)." },
+        momentaryMax: { type: "number", description: "The loudest 400 ms, in LUFS." },
+        shortTermMax: { type: "number", description: "The loudest 3 seconds, in LUFS." },
+        range: { type: "number", description: "How much the loudness varies over the clip, in LU (EBU Tech 3342): a few for a compressed pop song, 15 or more for film or classical. 0 for a clip under 3 seconds." },
+        truePeak: { type: "number", description: "The highest the signal reaches, between samples as well as on them, in dBTP: above about -1, a lossy encoding (Opus, AAC, MP3) may clip." },
       },
     },
     _audioOutput: {
@@ -353,7 +365,7 @@ export class WebAudioNode extends Node {
       const sampleRate = checkOptionalNumber("audioDecode", "sampleRate", rate, SAMPLE_RATES) ?? 48000;
       const bytes = await toArrayBuffer(value);
       try {
-        return withChannels(await new OfflineAudioContext(1, 1, sampleRate).decodeAudioData(bytes));
+        return withFields(await new OfflineAudioContext(1, 1, sampleRate).decodeAudioData(bytes));
       } catch (err) {
         throw new Error(`$audioDecode could not decode the bytes: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
       }
@@ -417,7 +429,7 @@ export class WebAudioNode extends Node {
               });
           }
         }
-        const clip = withChannels(await ctx.startRendering());
+        const clip = withFields(await ctx.startRendering());
         if (failure) throw failure.error;
         return clip;
       } finally {
