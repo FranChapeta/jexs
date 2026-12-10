@@ -1,4 +1,4 @@
-// Loading `audioWorklet.js` (`worklet/index.ts`, bundled), the module of every
+// Loading `audioWorklet.js` (`processors/index.ts`, bundled), the module of every
 // processor Jexs runs on the audio thread, into a context: once per context,
 // whichever needs it first.
 
