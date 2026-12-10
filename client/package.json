@@ -35,7 +35,7 @@
     "./sw": "./dist/sw.js",
     "./resolver-worker": "./dist/resolverWorker.js",
     "./physics-worker": "./dist/physicsWorker.js",
-    "./capture-processor": "./dist/captureProcessor.js"
+    "./audio-worklet": "./dist/audioWorklet.js"
   },
   "files": [
     "dist",

@@ -564,7 +564,7 @@ With `onChunk`, what it records goes to those steps as it comes, `chunk` holding
 { "$mediaRecord": { "$var": "mic" }, "raw": true, "sampleRate": 16000, "onChunk": { "$wsSend": { "$var": "chunk" } } }
 ```
 
-`$audioRender` makes a clip of steps; `$mediaRecord` records what is happening. A raw recording runs a small audio worklet of Jexs's own, `captureProcessor.js`, which `jexs bundle` writes beside the page's bundle and the page loads from there.
+`$audioRender` makes a clip of steps; `$mediaRecord` records what is happening. A raw recording runs on Jexs's own audio worklet, `audioWorklet.js`, which `jexs bundle` writes beside the page's bundle and the page loads from there, once a graph.
 
 ## Calls
 

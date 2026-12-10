@@ -1,11 +1,7 @@
-// The raw recording's processor, run on the audio thread: `audioWorklet.addModule`
-// loads this file by URL into a scope of its own, so it imports nothing. It mixes
-// down to mono or keeps `channels` of its input, resamples to `rate` by linear
-// interpolation (keeping the fractional position across blocks, so blocks join
-// seamlessly), and posts interleaved Float32 blocks of `blockFrames` frames, the
-// last one shorter when it stops. Before the first, it posts `{ start }`, the
-// time on its context's clock of the first sample it takes. It writes nothing
-// to its output.
+// Every processor Jexs runs on the audio thread, in one module that
+// `audioWorklet.addModule` loads by URL, once a context, into a scope of its own:
+// `jexs-capture`, a raw recording. It imports only what it bundles, nothing of
+// the page.
 
 // The audio thread's globals, which TypeScript has no lib for.
 declare const sampleRate: number;
@@ -14,7 +10,14 @@ declare const currentTime: number;
 declare class AudioWorkletProcessor {
   readonly port: MessagePort;
 }
-declare function registerProcessor(name: string, processor: new (options: { processorOptions: CaptureOptions }) => AudioWorkletProcessor): void;
+declare function registerProcessor(name: string, processor: new (options: { processorOptions: never }) => AudioWorkletProcessor): void;
+
+// The raw recording's processor. It mixes down to mono or keeps `channels` of
+// its input, resamples to `rate` by linear interpolation (keeping the fractional
+// position across blocks, so blocks join seamlessly), and posts interleaved
+// Float32 blocks of `blockFrames` frames, the last one shorter when it stops.
+// Before the first, it posts `{ start }`, the time on its context's clock of the
+// first sample it takes. It writes nothing to its output.
 
 export interface CaptureOptions {
   channels: number;

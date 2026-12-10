@@ -32,7 +32,7 @@ test("jexs bundle boots the page with every third-party browser package's nodes"
 
   // The page and the workers it references, found through @jexs/client's subpath exports.
   const out = path.join(project, "dist", "browser");
-  for (const file of ["client.js", "sw-runtime.js", "resolverWorker.js", "captureProcessor.js"]) {
+  for (const file of ["client.js", "sw-runtime.js", "resolverWorker.js", "audioWorklet.js"]) {
     assert.ok(existsSync(path.join(out, file)), file);
   }
 

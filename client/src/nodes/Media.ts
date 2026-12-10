@@ -130,7 +130,7 @@ export class MediaNode extends Node {
   /** What still runs, for `dispose` to stop: captured tracks and recordings. */
   readonly live = new Set<MediaStreamTrack | MediaRecording>();
 
-  /** `processor` is where `captureProcessor.js` is served, for raw recordings
+  /** `processor` is where `audioWorklet.js` is served, for raw recordings
    *  to load on the audio thread; without it a raw recording throws. */
   constructor(readonly processor?: URL | string) {
     super();

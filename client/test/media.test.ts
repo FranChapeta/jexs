@@ -92,14 +92,14 @@ class FakeWorkletProcessor {
   static nextPort: FakePort | undefined;
   port: FakePort = FakeWorkletProcessor.nextPort!;
 }
-let registered: (new (options: unknown) => Processor) | undefined;
+const registered = new Map<string, new (options: unknown) => Processor>();
 Object.assign(globalThis, {
   AudioWorkletProcessor: FakeWorkletProcessor,
-  registerProcessor: (_name: string, cls: new (options: unknown) => Processor) => { registered = cls; },
+  registerProcessor: (name: string, cls: new (options: unknown) => Processor) => { registered.set(name, cls); },
 });
-await import("../src/captureProcessor.js");
-assert.ok(registered, "the module registers its processor");
-const Capture = registered;
+await import("../src/audioWorklet.js");
+const Capture = registered.get("jexs-capture");
+assert.ok(Capture, "the module registers the capture processor");
 
 /** A processor on its own at `rate`, the audio thread's `sampleRate`, its
  *  port's other end given, for driving by hand. */
@@ -204,8 +204,8 @@ const { WebAudioNode } = await import("../src/nodes/WebAudio.js");
 
 const settle = () => new Promise(r => setImmediate(r));
 
-/** Where the page serves the processor module, which the audio thread loads. */
-const PROCESSOR = "https://app.test/captureProcessor.js";
+/** Where the page serves the audio worklet module, which the audio thread loads. */
+const PROCESSOR = "https://app.test/audioWorklet.js";
 
 const resolvers: { destroy(): void }[] = [];
 afterEach(() => {
@@ -527,7 +527,8 @@ test("a raw recording that can't load its processor closes the context it opened
   const { run, context } = setup();
   context.mic = new FakeTrack("audio");
   failModules = true;
-  await assert.rejects(async () => run({ $mediaRecord: { $var: "mic" }, raw: true }), /module not found/);
+  await assert.rejects(async () => run({ $mediaRecord: { $var: "mic" }, raw: true }), (err: Error) =>
+    /needs Jexs's audio worklet, which didn't load from https:\/\/app\.test\/audioWorklet\.js/.test(err.message) && /module not found/.test(String(err.cause)));
   assert.equal(FakeAudioContext.made.length, 1);
   assert.equal(FakeAudioContext.made[0].state, "closed");
 });

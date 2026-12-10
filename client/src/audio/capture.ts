@@ -1,28 +1,15 @@
 // Raw recording: the samples of what an audio node, a track or a stream plays,
-// taken on the audio thread by a worklet of our own (`captureProcessor.ts`),
-// resampled there, and posted to the page in blocks.
+// taken on the audio thread by a worklet of our own (`jexs-capture`, in
+// `audioWorklet.ts`), resampled there, and posted to the page in blocks.
 
 import { toInt16 } from "./wav.js";
 import { withFields } from "./kinds.js";
+import { loadWorklet } from "./worklet.js";
 import { MediaRecording } from "../media.js";
-import type { CaptureOptions } from "../captureProcessor.js";
-
-/** Each context's load of the processor, once. */
-const loads = new WeakMap<BaseAudioContext, Promise<void>>();
-
-function loadProcessor(ctx: AudioContext, url: URL | string): Promise<void> {
-  let load = loads.get(ctx);
-  if (!load) {
-    load = ctx.audioWorklet.addModule(String(url));
-    loads.set(ctx, load);
-    // A failed load is tried again by the next recording.
-    load.catch(() => loads.delete(ctx));
-  }
-  return load;
-}
+import type { CaptureOptions } from "../audioWorklet.js";
 
 export interface RawOptions {
-  /** Where the processor module is served, which the audio thread loads. */
+  /** Where the audio worklet module is served, which the audio thread loads. */
   processor: URL | string;
   channels: number;
   /** The rate to record at, which the processor resamples to. */
@@ -60,7 +47,7 @@ export class RawRecording extends MediaRecording {
   }
 
   static async start(ctx: AudioContext, feed: (node: AudioNode) => () => void, options: RawOptions): Promise<RawRecording> {
-    await loadProcessor(ctx, options.processor);
+    await loadWorklet(ctx, options.processor, "$mediaRecord: a raw recording");
     const processorOptions: CaptureOptions = {
       channels: options.channels,
       rate: options.sampleRate,

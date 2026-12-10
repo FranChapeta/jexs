@@ -127,9 +127,9 @@ export function registerDomLazy(resolver: Resolver, base: string | URL): void {
 
   resolver.registerLazy(
     ["mediaCapture", "mediaRecord", "mediaStop"],
-    // The audio thread fetches the processor only for a raw recording.
+    // The audio thread fetches the worklet only for a raw recording.
     (r) => import("./nodes/Media.js").then(({ MediaNode }) => {
-      r.registerNode(new MediaNode(new URL("./captureProcessor.js", base)));
+      r.registerNode(new MediaNode(new URL("./audioWorklet.js", base)));
     }),
   );
 
