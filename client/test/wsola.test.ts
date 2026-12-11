@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Stretcher, type StretchOptions } from "../src/audio/worklet/processors/wsola.js";
+import { Shifter, Stretcher, shiftDelay, type StretchOptions } from "../src/audio/worklet/processors/wsola.js";
 import { detectPitch } from "../src/audio/pitch.js";
 
 const RATE = 48000;
@@ -139,4 +139,68 @@ test("stereo plays each channel, and a mono clip into two channels plays on both
   const both = [new Float32Array(256), new Float32Array(256)];
   mono.render(both, 0, 256, 1, 1);
   assert.deepEqual(both[0], both[1]);
+});
+
+/** `input` through a shifter of `channels` at `step`, a block of 128 at a time as the audio thread gives it, and as long again as its delay after, so the end comes out. */
+function shift(input: Float32Array[], step: number, channels = input.length): Float32Array[] {
+  const shifter = new Shifter(channels, RATE);
+  const length = (input[0]?.length ?? RATE) + shifter.delay;
+  const out = Array.from({ length: channels }, () => new Float32Array(length));
+  for (let at = 0; at < length; at += 128) {
+    const frames = Math.min(128, length - at);
+    const block = input.map(channel => {
+      const part = new Float32Array(frames);
+      part.set(channel.subarray(at, at + frames));
+      return part;
+    });
+    const into = out.map(() => new Float32Array(frames));
+    shifter.process(block, into, frames, step);
+    into.forEach((part, c) => out[c].set(part, at));
+  }
+  return out;
+}
+
+test("a shifter at its own pitch plays its input as it came, sample for sample, a fixed delay late", () => {
+  const input = note(220, 1);
+  const [out] = shift([input], 1);
+  const delay = shiftDelay(RATE);
+  assert.ok(delay > 0 && delay / RATE < 0.04, `about 37 ms: ${(delay / RATE * 1000).toFixed(1)} ms`);
+  let worst = 0;
+  for (let i = 0; i < input.length; i++) worst = Math.max(worst, Math.abs(out[i + delay] - input[i]));
+  assert.ok(worst < 1e-6, `${worst}`);
+  assert.ok(out.subarray(0, delay).every(v => v === 0), "silence before the input reaches it");
+});
+
+test("a shifter moves its input's pitch, up an octave at most", () => {
+  const input = note(220, 1.5);
+  for (const [step, hz] of [[2 ** (700 / 1200), 329.6], [0.5, 110], [2, 440], [0.25, 55], [4, 440]]) {
+    const [out] = shift([input], step);
+    const heard = pitchAt(out, RATE / 2).frequency;
+    assert.ok(Math.abs(heard - hz) < hz * 0.004, `${step}: ${heard} Hz, not ${hz}`);
+  }
+});
+
+test("a shifted beep plays at its own moment, the shifter's delay late, whether moved up or down", () => {
+  const reach = 0.0107;
+  const delay = shiftDelay(RATE) / RATE;
+  const input = beeps(6, 0.25, 0.5);
+  for (const cents of [1200, 700, -1200, -2400]) {
+    const [out] = shift([input], 2 ** (cents / 1200));
+    const off = Array.from({ length: 6 }, (_, k) => {
+      const due = 0.35 + k * 0.5 + delay;
+      return centre(out, due - 0.25, due + 0.25) - due;
+    });
+    const worst = Math.max(...off.map(Math.abs));
+    assert.ok(worst < reach, `at ${cents} cents, a beep ${(worst * 1000).toFixed(1)} ms off its moment: ${off.map(t => (t * 1000).toFixed(1))}`);
+  }
+});
+
+test("a shifter keeps its channels apart, and a mono input feeds each", () => {
+  const [left, right] = shift([note(220, 0.5), note(330, 0.5)], 1);
+  const delay = shiftDelay(RATE);
+  assert.ok(Math.abs(pitchAt(left, delay + 8000).frequency - 220) < 0.5 && Math.abs(pitchAt(right, delay + 8000).frequency - 330) < 0.5);
+  const [a, b] = shift([note(220, 0.5)], 2, 2);
+  assert.deepEqual(a, b);
+  const [silent] = shift([], 2, 1);
+  assert.ok(silent.every(v => v === 0), "no input is silence");
 });

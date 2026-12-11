@@ -3,7 +3,7 @@ import type { Context, JexsNodeSchema, JexsPropertySchema, NodeValue } from "@je
 import {
   AUDIO_GRAPH, AUDIO_OWNER, AudioGraph, AudioHandle, inferGraph, makeAudio, type Fed,
 } from "../audio/graph.js";
-import { CLIP_SETTINGS, KIND_NAMES, isClip, kindVariants, settingSchema, withFields } from "../audio/kinds.js";
+import { CLIP_SETTINGS, KIND_NAMES, isClip, kindVariants, onWorklet, settingSchema, withFields } from "../audio/kinds.js";
 import { paramSchema } from "../audio/automation.js";
 import { isRealtime } from "../audio/sources.js";
 import { loadWorklet } from "../audio/worklet/load.js";
@@ -110,7 +110,8 @@ export class WebAudioNode extends Node {
   defaultGraph: AudioGraph | null = null;
 
   /** `worklet` is where `audioWorklet.js` is served, which a clip played with
-   *  `preservesPitch` and a node's `loudness` run on; without it they throw. */
+   *  `preservesPitch`, a `pitchShift` node and a node's `loudness` run on;
+   *  without it they throw. */
   constructor(readonly worklet?: URL | string) {
     super();
   }
@@ -346,10 +347,14 @@ export class WebAudioNode extends Node {
           if (Array.isArray(owner)) owner.push(handle);
           return handle;
         };
-        if (!isClip(what) || given.preservesPitch !== true) return make();
-        // A clip played with its speed and pitch apart runs on the audio worklet, loaded first.
-        if (this.worklet === undefined) throw new Error("$audio: a clip with `preservesPitch` needs the audio worklet's URL, given as `new WebAudioNode(url)`; `boot()` gives it");
-        return loadWorklet(into.context(), this.worklet, "$audio: a clip with `preservesPitch`").then(make);
+        // A clip played with its speed and pitch apart, and a kind such as
+        // `pitchShift`, run on the audio worklet, loaded first.
+        const use = isClip(what)
+          ? given.preservesPitch === true ? "a clip with `preservesPitch`" : undefined
+          : typeof what === "string" && onWorklet(what) ? `a \`${what}\` node` : undefined;
+        if (use === undefined) return make();
+        if (this.worklet === undefined) throw new Error(`$audio: ${use} needs the audio worklet's URL, given as \`new WebAudioNode(url)\`; \`boot()\` gives it`);
+        return loadWorklet(into.context(), this.worklet, `$audio: ${use}`).then(make);
       });
     });
   }

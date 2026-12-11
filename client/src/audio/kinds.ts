@@ -3,6 +3,7 @@ import { CHANNELS, checkFlag, describe, checkNumber } from "../values.js";
 import { paramSchema } from "./automation.js";
 import { measureLoudness, type Loudness } from "./loudness.js";
 import { isStretchSource } from "./worklet/stretchSource.js";
+import { makePitchShifter, shiftLatency } from "./worklet/pitchShifter.js";
 
 /**
  * A kind's setting, as a sibling when the node is made and as a field of its
@@ -43,6 +44,8 @@ export interface Kind {
   ports?: "inputs" | "outputs";
   /** Read-only fields beside the settings, such as a compressor's reduction. */
   extras?: Record<string, { description: string; get(node: AudioNode): unknown }>;
+  /** Runs on Jexs's audio worklet, which `$audio` loads before making it. */
+  worklet?: true;
 }
 
 function toNumbers(name: string, value: unknown): number[] {
@@ -263,6 +266,17 @@ const KINDS: Readonly<Record<string, Kind>> = {
       maxDelay: { description: "The longest `delayTime` can be, in seconds, up to 180 (default `1`).", fixed: true, schema: { type: "number" } },
     },
   },
+  pitchShift: {
+    markdownDescription: "Moves what it is fed up or down in pitch as it plays, at its own speed: a harmony beside a voice, a bass an octave below, a wobble from an LFO in its `params.detune`. Read in overlapping grains, as a clip's `preservesPitch` is, which blurs a sharp attack slightly, most at large shifts. It must hear a little ahead of what it plays to move it up, so it plays what it is fed `latency` seconds late, about 37 ms whatever `detune` is. Runs on Jexs's audio worklet, so it needs the worklet's URL, as a clip with `preservesPitch` does.",
+    make: ctx => makePitchShifter(ctx),
+    settings: {
+      detune: param("How far it moves the pitch, in cents, 100 to a semitone (default `0`): up to `1200`, an octave up, and down to `-2400`, two octaves down."),
+    },
+    extras: {
+      latency: { description: "How late it plays what it is fed, in seconds: the same whatever `detune` is, so a dry copy through a `delay` of as much lines up with it.", get: node => shiftLatency(node.context) },
+    },
+    worklet: true,
+  },
   convolver: {
     markdownDescription: "A convolution: reverb, a cabinet or a room, from the recording of one (an impulse response) as a clip.",
     make: ctx => ctx.createConvolver(),
@@ -334,6 +348,11 @@ export function getKind(name: string): Kind {
     throw new Error(`$audio: "${name}" is not a kind of audio node. The kinds are ${KIND_NAMES.join(", ")}; a clip is given as the value itself`);
   }
   return KINDS[name];
+}
+
+/** Whether `name` is a kind that runs on Jexs's audio worklet. */
+export function onWorklet(name: string): boolean {
+  return Object.hasOwn(KINDS, name) && KINDS[name].worklet === true;
 }
 
 /** A clip node's settings. */

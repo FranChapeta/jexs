@@ -187,3 +187,30 @@ test("its loop goes round the section, and follows the params as they change", (
   while (alive && blocks < 1000) { alive = block(node).alive; blocks++; }
   assert.equal(alive, false, "unlooped, it plays on to the clip's end");
 });
+
+test("the pitch shift processor moves what it is fed, as many channels as it is fed, and plays out what it holds once let go", async () => {
+  const { shiftDelay } = await import("../src/audio/worklet/processors/wsola.js");
+  const Shift = registered.get("jexs-pitch-shift")!;
+  const limits = Shift.parameterDescriptors!.find(d => d.name === "detune") as { minValue: number; maxValue: number };
+  assert.deepEqual([limits.minValue, limits.maxValue], [-2400, 1200], "two octaves down, one up");
+  const shifter = new Shift({});
+  const delay = shiftDelay(RATE);
+  const ramp = Float32Array.from({ length: 128 }, (_, i) => i / 128);
+  const run = (input: Float32Array[], channels: number, detune = 0) => {
+    const out = Array.from({ length: channels }, () => new Float32Array(128));
+    const alive = shifter.process([input], [out], { detune: new Float32Array([detune]) });
+    return { out, alive };
+  };
+  const heard: number[] = [];
+  let alive = true;
+  for (let b = 0; b * 128 < delay + 256; b++) {
+    const r = run([ramp, ramp], 2);
+    heard.push(...r.out[1]);
+    alive &&= r.alive;
+  }
+  assert.ok(alive, "fed, it lives");
+  assert.ok(Math.abs(heard[delay + 5] - ramp[5]) < 1e-6, "at its own pitch, its input a fixed delay late, on each channel");
+  let blocks = 0;
+  while (run([], 2).alive) blocks++;
+  assert.ok(blocks * 128 >= delay && blocks * 128 <= delay + 512, `let go, it plays on for its delay, then may go: ${blocks} blocks`);
+});

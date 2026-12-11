@@ -1620,6 +1620,38 @@ test("in a render, the worklet loads into the render's own context", async () =>
   assert.equal(node.options.processorOptions!.channels!.length, 1, "with the clip's samples, a context of its own");
 });
 
+const shifters = () => made.filter((n): n is FakeAudioWorkletNode => n instanceof FakeAudioWorkletNode && n.name === "jexs-pitch-shift");
+
+test("a pitchShift node runs on the audio worklet, loaded first, fed and modulated as any node is", async () => {
+  const { run, context } = setup(WORKLET);
+  context.take = clip(1, 4800);
+  await run({ "$audio": { $var: "take" }, $as: "voice" });
+  await run({ "$audio": "oscillator", frequency: 5, $as: "lfo" });
+  await run({ "$audio": "pitchShift", detune: 700, sources: [{ $var: "voice" }], params: { detune: [{ $var: "lfo" }] }, $as: "fifth" });
+  const [node] = shifters();
+  assert.deepEqual(FakeAudioContext.made[0].modules, [WORKLET], "the worklet loaded into its graph");
+  assert.deepEqual([node.options.numberOfInputs, node.options.numberOfOutputs], [1, 1]);
+  assert.equal(node.parameters.get("detune")!.value, 700);
+  assert.equal(await run({ $var: "fifth.detune" }), 700, "its param reads as a built-in node's do");
+  assert.equal(await run({ $var: "fifth.kind" }), "pitchShift");
+  assert.ok(made.some(n => n.targets().includes(node)), "fed by its sources");
+  assert.ok(made.some(n => n.targets().includes(node.parameters.get("detune"))), "and its detune by the LFO");
+  const latency = await run({ $var: "fifth.latency" });
+  assert.ok(typeof latency === "number" && latency > 0.03 && latency < 0.04, `about 37 ms late: ${String(latency)}`);
+  await run({ $setVars: { "fifth.detune": -1200 } });
+  assert.deepEqual(node.parameters.get("detune")!.glides, [[-1200, 0, 0.005]], "set live, it glides as any param");
+});
+
+test("a pitchShift node needs the worklet's URL, and in a render loads it into the render's context", async () => {
+  const bare = setup();
+  await assert.rejects(async () => bare.run({ "$audio": "pitchShift" }), /a `pitchShift` node needs the audio worklet's URL/);
+  const { run } = setup(WORKLET);
+  await run({ "$audioRender": 1, do: [{ "$audio": "pitchShift", detune: -1200 }], $as: "out" });
+  const [node] = shifters();
+  assert.ok(node.context instanceof FakeOfflineAudioContext);
+  assert.deepEqual(node.context.modules, [WORKLET]);
+});
+
 const meters = () => made.filter((n): n is FakeAudioWorkletNode => n instanceof FakeAudioWorkletNode && n.name === "jexs-loudness");
 /** The nodes feeding `node`. */
 const feeding = (node: unknown) => made.filter(n => n.targets().includes(node));

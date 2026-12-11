@@ -9,6 +9,7 @@ import { JexsCapture } from "./capture.js";
 import { JexsStretch } from "./stretch.js";
 import { JexsClips } from "./clips.js";
 import { JexsLoudness } from "./loudness.js";
+import { JexsPitchShift } from "./pitchShift.js";
 
 /** A raw recording (`$mediaRecord` with `raw`). */
 register("jexs-capture", JexsCapture);
@@ -18,3 +19,5 @@ register("jexs-stretch", JexsStretch);
 register("jexs-clips", JexsClips);
 /** A node's live `loudness`. */
 register("jexs-loudness", JexsLoudness);
+/** The `pitchShift` kind. */
+register("jexs-pitch-shift", JexsPitchShift);

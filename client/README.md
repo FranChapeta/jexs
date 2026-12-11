@@ -262,6 +262,7 @@ A clip's `loudness` is how loud it is as streaming services and broadcasters mea
 | `iir` | `feedforward`, `feedback` |
 | `compressor` | *`threshold`*, *`knee`*, *`ratio`*, *`attack`*, *`release`*; the handle reads `reduction` |
 | `delay` | *`delayTime`*, `maxDelay` |
+| `pitchShift` | *`detune`* (cents, from -2400 to 1200); the handle reads `latency` |
 | `convolver` | `clip` (the impulse response, resampled to the graph's rate when it has another), `normalize` |
 | `shaper` | `curve`, `oversample` |
 | `pan` | *`pan`* |
@@ -270,6 +271,16 @@ A clip's `loudness` is how loud it is as streaming services and broadcasters mea
 | `merge` | `channels`; entry N of its `sources` feeds channel N |
 
 Every node also takes `volume` (its output level), `muted`, and `bins` (how many `bands` it reads). `gain` is always a kind's own param, never the output level.
+
+`pitchShift` moves what it is fed up or down in pitch as it plays, at its own speed, as `preservesPitch` moves a clip: a harmony a fifth above a voice is `"detune": 700`, a bass an octave down `-1200`, and an LFO in its `params.detune` wobbles it. Live input can't be heard ahead of itself, so it plays what it is fed `latency` seconds late (about 37 ms, whatever `detune` is) and goes up an octave at most. Mixed with the dry sound, delay that by as much, so the two line up:
+
+```json
+[
+  { "$audio": "pitchShift", "detune": 700, "sources": [{ "$var": "voice" }], "$as": "fifth" },
+  { "$audio": "delay", "delayTime": { "$var": "fifth.latency" }, "sources": [{ "$var": "voice" }], "$as": "dry" },
+  { "$audio": "gain", "gain": 0.5, "sources": [{ "$var": "fifth" }, { "$var": "dry" }] }
+]
+```
 
 **`sources`** is what feeds a node:
 - other nodes, a split's channel, an output (its whole mix), a mic or camera track, a stream, an `<audio>`/`<video>` element, or a node of another graph, one or a list, which mix;
@@ -573,7 +584,7 @@ With `onChunk`, what it records goes to those steps as it comes, `chunk` holding
 { "$mediaRecord": { "$var": "mic" }, "raw": true, "sampleRate": 16000, "onChunk": { "$wsSend": { "$var": "chunk" } } }
 ```
 
-`$audioRender` makes a clip of steps; `$mediaRecord` records what is happening. A raw recording runs on Jexs's own audio worklet, `audioWorklet.js` (as do a clip played with `preservesPitch` and a node's `loudness`), which `jexs bundle` writes beside the page's bundle and the page loads from there, once a graph.
+`$audioRender` makes a clip of steps; `$mediaRecord` records what is happening. A raw recording runs on Jexs's own audio worklet, `audioWorklet.js` (as do a clip played with `preservesPitch`, a `pitchShift` node and a node's `loudness`), which `jexs bundle` writes beside the page's bundle and the page loads from there, once a graph.
 
 ## Calls
 
