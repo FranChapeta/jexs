@@ -422,7 +422,7 @@ async function recordRaw(node: MediaNode, what: unknown, given: Record<string, u
 
 function stopOne(node: MediaNode, item: unknown, recursive = false): Promise<unknown> | null {
   if (item instanceof AudioHandle) {
-    item.release(recursive);
+    AudioHandle.release(item, recursive);
     return null;
   }
   if (item instanceof AudioGraph) {

@@ -475,7 +475,7 @@ export class AudioHandle {
     this.once = parts.once ?? false;
 
     const node = parts.node;
-    const onEmptied = this.once ? () => this.release() : undefined;
+    const onEmptied = this.once ? () => this.#release(false) : undefined;
     if (!node || parts.ports === "outputs") {
       // What feeds a graph's master or a split goes in through its gains: the
       // master's on to the speakers, a split's on to it, its channels each a
@@ -694,12 +694,18 @@ export class AudioHandle {
   }
 
   /**
-   * Disconnect this node, take it out of every list it is in, and let go of
-   * what it holds; a clip, oscillator, noise or constant also stops. With
+   * Disconnect `handle`'s node, take it out of every list it is in, and let go
+   * of what it holds; a clip, oscillator, noise or constant also stops. With
    * `recursive`, the nodes made nested in its inputs by the same step go too,
-   * those reached through `$var` staying.
+   * those reached through `$var` staying. Static, as a kind's settings are
+   * the handle's own properties and one may be called `release` (a
+   * compressor's), which would hide a method of that name.
    */
-  release(recursive = false): void {
+  static release(handle: AudioHandle, recursive = false): void {
+    handle.#release(recursive);
+  }
+
+  #release(recursive: boolean): void {
     if (!this.#released) {
       this.#released = true;
       if (isScheduled(this.#node)) {
@@ -718,7 +724,7 @@ export class AudioHandle {
       }
       this.#meter?.release();
     }
-    if (recursive) for (const owned of this.#owned) owned.release(true);
+    if (recursive) for (const owned of this.#owned) owned.#release(true);
   }
 
   /**
@@ -886,7 +892,7 @@ export function makeAudio(graph: AudioGraph, what: unknown, given: Record<string
   try {
     feed(handle, fed);
   } catch (err) {
-    handle.release(true);
+    AudioHandle.release(handle, true);
     throw err;
   }
 
@@ -903,7 +909,7 @@ export function makeAudio(graph: AudioGraph, what: unknown, given: Record<string
       node.start(when);
       if (duration !== undefined) node.stop(when + duration);
     }
-    node.onended = () => handle.release();
+    node.onended = () => AudioHandle.release(handle);
   }
   return handle;
 }

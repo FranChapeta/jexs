@@ -846,6 +846,17 @@ test("a compressor's reduction reads from the node", async () => {
   assert.equal(await run({ $var: "comp.reduction" }), -3);
 });
 
+test("a compressor stops with $mediaStop, though a setting of its is called release", async () => {
+  const { run, context } = setup();
+  await run({ "$audio": "gain", $as: "bus" });
+  await run({ "$push": [{ $var: "bus.sources" }, { "$audio": "compressor", release: 0.4, $as: "comp" }] });
+  assert.equal(await run({ $var: "comp.release" }), 0.4, "its release setting reads as one");
+  await run({ "$mediaStop": { $var: "comp" } });
+  assert.equal((context.comp as AudioHandle).ended, true);
+  assert.deepEqual(nodeOf("compressor").targets(), [], "it is disconnected");
+  assert.deepEqual([...(context.bus as AudioHandle).sources!], [], "and left the sources it was in");
+});
+
 test("a compressor's latency is its 6 ms look-ahead in whole frames of its graph's rate", async () => {
   const { run } = setup();
   await run({ "$audio": "compressor", $as: "comp" });
