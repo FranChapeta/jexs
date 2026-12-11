@@ -1,4 +1,4 @@
-import { createResolver, coreNodes, isObject } from "@jexs/core";
+import { createResolver, coreNodes, isObject, matchesSegments, segmentsOf } from "@jexs/core";
 import { SW_EVENT, ServiceWorkerNode, swScope } from "./nodes/ServiceWorker.js";
 
 export interface ServiceWorkerOptions {
@@ -171,21 +171,6 @@ function compilePath(path: string, where: string): PathPattern {
   const rest = segments.indexOf("**");
   if (rest !== -1 && rest !== segments.length - 1) fail(`${where}: "**" takes the rest of the path, so it must come last in "${path}".`);
   return { origin, segments };
-}
-
-/** Path segments as the router splits them: empty ones dropped, so `/a/` is `/a`. */
-function segmentsOf(pathname: string): string[] {
-  return pathname.split("/").filter(Boolean);
-}
-
-/** The router's segment matching: a literal matches itself, `*` any one
- *  segment, `**` one or more. So `/**` does not match `/` itself. */
-function matchesSegments(pattern: string[], path: string[]): boolean {
-  for (let i = 0; i < pattern.length; i++) {
-    if (pattern[i] === "**") return path.length > i;
-    if (i >= path.length || (pattern[i] !== "*" && pattern[i] !== path[i])) return false;
-  }
-  return pattern.length === path.length;
 }
 
 /** Run a handler to completion, logging a failure and passing it on, so an

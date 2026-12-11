@@ -8,7 +8,7 @@ import zlib from "node:zlib";
 import { createHash } from "node:crypto";
 import { pipeline, type Duplex } from "node:stream";
 import { WebSocketServer } from "ws";
-import { CLIENT_SCRIPT, Context, Html, Node, NodeValue, OPEN_STREAMS, SW_SCRIPT, boundaryContext, createHttpError, isHttpError, isObject, isStep, loggerFor, resolve, resolveAll, resolveFields, runSteps, typeOfName } from "@jexs/core";
+import { CLIENT_SCRIPT, Context, Html, Node, NodeValue, OPEN_STREAMS, SW_SCRIPT, boundaryContext, createHttpError, isHttpError, isObject, isStep, loggerFor, matchesSegments, resolve, resolveAll, resolveFields, runSteps, segmentsOf, typeOfName } from "@jexs/core";
 import type { JexsNodeSchema } from "@jexs/core";
 import { COOKIES, DEFERRED, REQUEST_BODY, SESSION, SESSION_COOKIES, UPGRADE, type Deferred } from "../context.js";
 import { RequestBody, readRequestBody } from "../request/body.js";
@@ -110,6 +110,8 @@ interface Listener {
   /** Completes this listener's WebSocket upgrades; made on the first one. */
   wss: WebSocketServer | null;
   staticDirs: Map<string, string>;
+  /** The headers `staticHeaders` sets on static files, by path. */
+  staticHeaders: StaticRule[];
   /** The generated service worker: where it is served, its config as JSON, and
    *  the browser bundle it starts the runtime from. */
   sw: { path: string; config: string; dir: string } | null;
@@ -120,6 +122,46 @@ interface Listener {
   trustProxy: boolean;
   /** Whether each request's context gets the `system` block. */
   system: boolean;
+}
+
+/** A `staticHeaders` rule: the paths it covers, as segments, and the headers it sets. */
+interface StaticRule {
+  patterns: string[][];
+  headers: Record<string, string>;
+}
+
+/** Headers a static file's bytes decide, and its 304 check reads, which no rule sets. */
+const FILE_HEADERS = ["content-length", "content-encoding", "etag", "last-modified"];
+
+/**
+ * `$listen`'s `staticHeaders` as rules, checked: each a `path` in the router's
+ * segment syntax, or a list of them, and the `headers` it sets.
+ */
+function staticRules(raw: unknown): StaticRule[] {
+  if (raw === null) return [];
+  if (!Array.isArray(raw)) throw new Error(`$listen: staticHeaders ${JSON.stringify(raw)} is not a list of rules`);
+  return raw.map((rule, i) => {
+    const where = `$listen: staticHeaders[${i}]`;
+    if (!isObject(rule)) throw new Error(`${where} is not a rule: { "path": ..., "headers": {...} }`);
+    const paths: unknown[] = Array.isArray(rule.path) ? rule.path : [rule.path];
+    if (paths.length === 0 || !paths.every((p): p is string => typeof p === "string" && p.startsWith("/"))) {
+      throw new Error(`${where}: path ${JSON.stringify(rule.path)} is neither a path starting with "/" nor a list of them`);
+    }
+    const patterns = paths.map(p => {
+      const segments = segmentsOf(p);
+      const rest = segments.indexOf("**");
+      if (rest !== -1 && rest !== segments.length - 1) throw new Error(`${where}: "**" takes the rest of the path, so it must come last in "${p}"`);
+      return segments;
+    });
+    if (!isObject(rule.headers)) throw new Error(`${where}: headers ${JSON.stringify(rule.headers)} is not an object of header names and values`);
+    const headers: Record<string, string> = {};
+    for (const [name, value] of Object.entries(rule.headers)) {
+      if (FILE_HEADERS.includes(name.toLowerCase())) throw new Error(`${where}: ${name} is set from the file itself`);
+      if (typeof value !== "string" && typeof value !== "number") throw new Error(`${where}: header ${name} ${JSON.stringify(value)} is neither a string nor a number`);
+      headers[name] = String(value);
+    }
+    return { patterns, headers };
+  });
 }
 
 /**
@@ -532,7 +574,7 @@ async function tryServeStatic(
     // route may still answer.
     if (!stat.isFile()) continue;
 
-    await sendStaticFile(req, res, requestPath, filePath, ext, stat);
+    await sendStaticFile(req, res, requestPath, filePath, ext, stat, listener.staticHeaders);
     return true;
   }
 
@@ -580,7 +622,8 @@ function isMissingFile(err: unknown): boolean {
 /**
  * Send one static file, answering a conditional GET with 304 where the client's
  * copy is still good. The file is only read once that check has failed, so a
- * revalidation costs a stat and nothing more.
+ * revalidation costs a stat and nothing more. The first of `rules` whose path
+ * matches sets its headers over the defaults.
  */
 async function sendStaticFile(
   req: http.IncomingMessage,
@@ -589,6 +632,7 @@ async function sendStaticFile(
   filePath: string,
   ext: string,
   stat: fs.Stats,
+  rules: StaticRule[],
 ): Promise<void> {
   // Both the cache policy and the registration header turn on this one fact,
   // so establish it once rather than taking the basename apart twice.
@@ -597,20 +641,28 @@ async function sendStaticFile(
   const copy = compressible ? await compressedCopy(req, filePath, stat) : null;
   const etag = etagFor(stat, copy?.encoding);
   const headers: Record<string, string> = {
+    "Content-Type": typeOfName(ext) ?? "application/octet-stream",
     "Cache-Control": cacheControlFor(requestPath, isServiceWorker),
-    "Last-Modified": stat.mtime.toUTCString(),
-    ETag: etag,
   };
   if (isServiceWorker) headers["Service-Worker-Allowed"] = "/";
+  const segments = segmentsOf(requestPath);
+  const rule = rules.find(({ patterns }) => patterns.some(pattern => matchesSegments(pattern, segments)));
+  for (const [name, value] of Object.entries(rule?.headers ?? {})) {
+    const key = headerKey(headers, name.toLowerCase());
+    if (key !== undefined) delete headers[key];
+    headers[name] = value;
+  }
+  headers["Last-Modified"] = stat.mtime.toUTCString();
+  headers.ETag = etag;
   // On every response for such a file, whichever bytes it got: a cache that
   // stored the plain file must not hand it out for a brotli request, nor the
   // brotli copy to a client that cannot read it.
-  if (compressible) headers.Vary = "Accept-Encoding";
+  if (compressible) addVary(headers, "Accept-Encoding");
 
   if (isFresh(req.headers, etag, stat.mtime)) {
     // No body on a 304, so nothing describing one either: the client keeps the
     // bytes and the headers it already stored with them.
-    res.writeHead(304, headers);
+    res.writeHead(304, Object.fromEntries(Object.entries(headers).filter(([name]) => !/^content-/i.test(name))));
     res.end();
     return;
   }
@@ -620,11 +672,7 @@ async function sendStaticFile(
   // Length from the buffer in hand rather than from the stat, which is one
   // filesystem round trip out of date by now. Without it every asset goes out
   // chunked, which costs framing and denies the client a total to count against.
-  res.writeHead(200, {
-    ...headers,
-    "Content-Type": typeOfName(ext) ?? "application/octet-stream",
-    "Content-Length": String(content.length),
-  });
+  res.writeHead(200, { ...headers, "Content-Length": String(content.length) });
   res.end(content);
 }
 
@@ -880,18 +928,23 @@ function compressionFor(res: http.ServerResponse, status: number, headers: Recor
   if (headerKey(headers, "content-encoding") !== undefined || headerKey(headers, "content-length") !== undefined) return null;
   if (/\bno-transform\b/i.test(headers[headerKey(headers, "cache-control") ?? ""] ?? "")) return null;
 
-  const varyKey = headerKey(headers, "vary") ?? "Vary";
-  const vary = headers[varyKey];
-  if (vary === undefined) headers[varyKey] = "Accept-Encoding";
-  else if (!vary.split(",").some(field => ["*", "accept-encoding"].includes(field.trim().toLowerCase()))) {
-    headers[varyKey] = `${vary}, Accept-Encoding`;
-  }
+  addVary(headers, "Accept-Encoding");
   return acceptedEncodings(res.req.headers["accept-encoding"])[0] ?? null;
 }
 
 /** The key `headers` holds `name` under, in whatever case a response gave it. */
 function headerKey(headers: Record<string, string>, name: string): string | undefined {
   return Object.keys(headers).find(key => key.toLowerCase() === name);
+}
+
+/** Add `field` to the `Vary` in `headers`, unless it or `*` is there already. */
+function addVary(headers: Record<string, string>, field: string): void {
+  const key = headerKey(headers, "vary") ?? "Vary";
+  const vary = headers[key];
+  if (vary === undefined) headers[key] = field;
+  else if (!vary.split(",").some(name => ["*", field.toLowerCase()].includes(name.trim().toLowerCase()))) {
+    headers[key] = `${vary}, ${field}`;
+  }
 }
 
 /** How long an event stream may stay quiet before a comment keeps proxies from closing it. */
@@ -1069,6 +1122,7 @@ export class ServerNode extends Node {
       examples: [
         "{ \"$listen\": 3000, \"client\": true, \"do\": [{ \"$session\": \"load\" }, { \"$routes\": { \"$var\": \"routes\" } }] }",
         "{ \"response\": { \"id\": 7 }, \"responseStatus\": 201 }",
+        "{ \"$listen\": 3000, \"staticHeaders\": [{ \"path\": \"/fonts/**\", \"headers\": { \"Cache-Control\": \"public, max-age=31536000, immutable\", \"Access-Control-Allow-Origin\": \"*\" } }, { \"path\": [\"/img/**\", \"/favicon.ico\"], \"headers\": { \"Cache-Control\": \"public, max-age=86400\" } }], \"do\": [{ \"$routes\": { \"$var\": \"routes\" } }] }",
       ],
       siblings: {
         do: {
@@ -1097,6 +1151,26 @@ export class ServerNode extends Node {
           type: "boolean",
           default: true,
           description: "Compress what the steps yield, with brotli or gzip as the client's `Accept-Encoding` takes, when it is text of 1 KiB or more: HTML, JSON, plain text, and a page with deferred parts as each part goes out. Not a stream body, nor a response that sets its own `Content-Encoding` or `Content-Length` or has `Cache-Control: no-transform`. Static files are not compressed per request; `jexs bundle --compress` writes copies that are sent in their place either way. Set `false` when a proxy in front compresses.",
+        },
+        staticHeaders: {
+          type: "array",
+          description: "Headers for the static files served from `public/` and the client bundle, by path. The first rule whose `path` matches sets its `headers` over the defaults, replacing one of the same name in any case: `Cache-Control` is `no-cache` outside production and `public, max-age=3600` in it, a year and `immutable` under `/chunks/`, and `max-age=0, must-revalidate` for a `sw.js`. A file no rule matches keeps them. Rules apply in every environment; branch on `env.prod` to leave development alone. `Content-Length`, `Content-Encoding`, `ETag` and `Last-Modified` come from the file and are refused; `Content-Type` may be set. The service worker `sw` generates is not a static file and keeps its own.",
+          items: {
+            type: "object",
+            properties: {
+              path: {
+                type: ["string", "array"],
+                items: { type: "string" },
+                required: true,
+                description: "The paths the rule covers, in the router's segment syntax: `*` is one segment, `**` the rest (one or more). A list covers any of them.",
+              },
+              headers: {
+                type: "object",
+                required: true,
+                description: "The headers to send, by name, each a string or a number, e.g. `{ \"Cache-Control\": \"public, max-age=86400\" }`.",
+              },
+            },
+          },
         },
         host: {
           type: "string",
@@ -1233,8 +1307,8 @@ export class ServerNode extends Node {
     const steps = def.do;
     if (!Array.isArray(steps)) throw new Error('$listen needs "do": an array of the steps each request runs');
 
-    const options = [def.maxBodySize, def.maxMessageSize, def.trustedOrigins, def.host, def.trustProxy, def.system, def.client, def.requestTimeout, def.streamIdleTimeout, def.compress].map(o => o ?? null);
-    return resolveAll([def.$listen, ...options], context, async ([portRaw, maxBodyRaw, maxMessageRaw, originsRaw, hostRaw, trustProxy, system, client, timeoutRaw, idleRaw, compress]) => {
+    const options = [def.maxBodySize, def.maxMessageSize, def.trustedOrigins, def.host, def.trustProxy, def.system, def.client, def.requestTimeout, def.streamIdleTimeout, def.compress, def.staticHeaders].map(o => o ?? null);
+    return resolveAll([def.$listen, ...options], context, async ([portRaw, maxBodyRaw, maxMessageRaw, originsRaw, hostRaw, trustProxy, system, client, timeoutRaw, idleRaw, compress, staticHeadersRaw]) => {
       // `0` asks the OS for any free port; the step returns the one it got.
       const requested = portRaw == null || portRaw === "" ? 3000 : Number(portRaw);
       if (!Number.isInteger(requested) || requested < 0 || requested > 65535) {
@@ -1261,6 +1335,7 @@ export class ServerNode extends Node {
       if (compress !== null && typeof compress !== "boolean") {
         throw new Error(`$listen: compress ${JSON.stringify(compress)} is neither true nor false`);
       }
+      const staticHeaders = staticRules(staticHeadersRaw);
 
       const listener: Listener = {
         httpServer: null as unknown as http.Server, // assigned below
@@ -1273,6 +1348,7 @@ export class ServerNode extends Node {
         compress: compress !== false,
         wss: null,
         staticDirs: new Map(),
+        staticHeaders,
         sw: null,
         publicDir: path.resolve(process.cwd(), "public"),
         trustedOrigins: originsRaw ?? [],

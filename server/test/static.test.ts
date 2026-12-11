@@ -350,6 +350,78 @@ test("a compressed copy's tag revalidates only that encoding", async () => {
   assert.equal(other.headers.get("content-encoding"), "gzip");
 });
 
+// Each rule covers a part of the fixture: a file by name, a list, `*` one
+// segment, `**` the rest. `/jexs/client.js` and `/jexs/extra.css` match none.
+test("staticHeaders sets the first matching rule's headers over the defaults", async () => {
+  const other = createResolver([...coreNodes(), new ServerNode()]);
+  try {
+    const port = await other({
+      $listen: 0,
+      client: true,
+      staticHeaders: [
+        { path: "/app.css", headers: { "cache-control": "public, max-age=600", "X-Rule": "first", "Content-Type": "text/css; charset=utf-8" } },
+        { path: ["/kick.wav", "/jexs/big.js"], headers: { "Cache-Control": "public, max-age=86400", Vary: "Origin" } },
+        { path: "/chunks/**", headers: { "X-Rule": "chunks" } },
+        { path: "/*", headers: { "X-Rule": "later", "Access-Control-Max-Age": 600 } },
+      ],
+      do: [{ response: "routed" }],
+    }, {});
+    const at = (file: string, init?: RequestInit) => fetch(`http://127.0.0.1:${port}${file}`, init);
+
+    // Written in lower case, it takes the default's place rather than joining it.
+    const app = await at("/app.css");
+    assert.equal(app.headers.get("cache-control"), "public, max-age=600");
+    assert.equal(app.headers.get("x-rule"), "first");
+    assert.equal(app.headers.get("content-type"), "text/css; charset=utf-8");
+    assert.equal(await app.text(), "body { color: red }");
+
+    const fresh = await at("/app.css", { headers: { "If-None-Match": app.headers.get("etag") as string } });
+    assert.equal(fresh.status, 304);
+    assert.equal(fresh.headers.get("cache-control"), "public, max-age=600");
+    assert.equal(fresh.headers.get("x-rule"), "first");
+
+    assert.equal((await at("/kick.wav")).headers.get("cache-control"), "public, max-age=86400");
+    // The rule's Vary keeps the encoding the file's copies turn on.
+    const big = await at("/jexs/big.js", { headers: { "Accept-Encoding": "br" } });
+    assert.equal(big.headers.get("cache-control"), "public, max-age=86400");
+    assert.equal(big.headers.get("vary"), "Origin, Accept-Encoding");
+    assert.equal(big.headers.get("content-encoding"), "br");
+    assert.equal(await big.text(), BIG);
+
+    const chunk = await at("/chunks/AB12.js");
+    assert.equal(chunk.headers.get("cache-control"), "public, max-age=31536000, immutable");
+    assert.equal(chunk.headers.get("x-rule"), "chunks");
+
+    const worker = await at("/sw.js");
+    assert.equal(worker.headers.get("cache-control"), "public, max-age=0, must-revalidate");
+    assert.equal(worker.headers.get("x-rule"), "later");
+    assert.equal(worker.headers.get("access-control-max-age"), "600");
+
+    const unmatched = await at("/jexs/client.js");
+    assert.equal(unmatched.headers.get("cache-control"), "no-cache");
+    assert.equal(unmatched.headers.get("x-rule"), null);
+  } finally {
+    other.destroy();
+  }
+});
+
+test("listen refuses staticHeaders it cannot use", async () => {
+  const other = createResolver([...coreNodes(), new ServerNode()]);
+  try {
+    const refused = (staticHeaders: unknown, message: RegExp) =>
+      assert.rejects(async () => other({ $listen: 0, do: [], staticHeaders }, {}), message);
+    await refused({ path: "/a", headers: {} }, /staticHeaders \{.*\} is not a list of rules/);
+    await refused([{ path: "img/**", headers: {} }], /staticHeaders\[0\]: path "img\/\*\*" is neither a path starting with "\/" nor a list of them/);
+    await refused([{ path: [], headers: {} }], /staticHeaders\[0\]: path \[\] is neither/);
+    await refused([{ path: "/a/**/b", headers: {} }], /"\*\*" takes the rest of the path, so it must come last in "\/a\/\*\*\/b"/);
+    await refused([{ path: "/a", headers: "max-age=60" }], /headers "max-age=60" is not an object/);
+    await refused([{ path: "/a", headers: { ETag: "x" } }], /ETag is set from the file itself/);
+    await refused([{ path: "/a", headers: { "X-On": true } }], /header X-On true is neither a string nor a number/);
+  } finally {
+    other.destroy();
+  }
+});
+
 // `0` takes a free port and the step says which; a value that is no port is an
 // error rather than a silent fall back to 3000.
 test("listen returns the port it bound, and refuses a non-port", async () => {

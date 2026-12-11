@@ -68,6 +68,21 @@ export function setOwn(target: Record<string, unknown>, key: string, value: unkn
   else target[key] = value;
 }
 
+/** A URL path's segments as the router splits them: empty ones dropped, so `/a/` is `/a`. */
+export function segmentsOf(pathname: string): string[] {
+  return pathname.split("/").filter(Boolean);
+}
+
+/** The router's segment matching: a literal matches itself, `*` any one
+ *  segment, `**` one or more. So `/**` does not match `/` itself. */
+export function matchesSegments(pattern: string[], path: string[]): boolean {
+  for (let i = 0; i < pattern.length; i++) {
+    if (pattern[i] === "**") return path.length > i;
+    if (i >= path.length || (pattern[i] !== "*" && pattern[i] !== path[i])) return false;
+  }
+  return pattern.length === path.length;
+}
+
 /**
  * Deep get a value from an object using dot notation
  * e.g., getNestedValue(obj, 'user.profile.name')
