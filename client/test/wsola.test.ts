@@ -62,6 +62,40 @@ test("both at once", () => {
   assert.ok(Math.abs(pitchAt(out, out.length / 2).frequency - 261.6) < 1);
 });
 
+/** A clip of beeps: `count` of them, `every` seconds apart from `first`, each 0.2 s of a 440 Hz note. */
+function beeps(count: number, first: number, every: number): Float32Array {
+  const clip = new Float32Array(Math.round(RATE * (first + count * every)));
+  const tone = note(440, 0.2);
+  for (let k = 0; k < count; k++) clip.set(tone, Math.round(RATE * (first + k * every)));
+  return clip;
+}
+
+/** The middle of the sound in `out` between `from` and `to` seconds, by its energy: where a beep is heard, however its edges blur. */
+function centre(out: Float32Array, from: number, to: number): number {
+  let moment = 0;
+  let energy = 0;
+  for (let i = Math.round(from * RATE); i < Math.round(to * RATE); i++) {
+    moment += out[i] * out[i] * i;
+    energy += out[i] * out[i];
+  }
+  return moment / energy / RATE;
+}
+
+test("a beep plays at its own moment on the timeline, whatever the speed and the pitch step", () => {
+  // Off by up to the search's reach, half a hop (10.7 ms), as each grain moves to join the one before.
+  const reach = 0.0107;
+  const clip = beeps(6, 0.25, 0.5);
+  for (const [speed, cents] of [[1, 1200], [1, -1200], [0.8333, 1200], [1.25, -700], [0.8333, 0], [1, 300]]) {
+    const out = play([clip], speed, 2 ** (cents / 1200));
+    const off = Array.from({ length: 6 }, (_, k) => {
+      const due = (0.35 + k * 0.5) / speed;
+      return centre(out, due - 0.25 / speed, due + 0.25 / speed) - due;
+    });
+    const worst = Math.max(...off.map(Math.abs));
+    assert.ok(worst < reach, `at ${speed}x, ${cents} cents, a beep ${(worst * 1000).toFixed(1)} ms off its moment: ${off.map(t => (t * 1000).toFixed(1))}`);
+  }
+});
+
 test("it starts at its full level on its first frame, rather than fading in", () => {
   const clip = new Float32Array(RATE).fill(0.5);
   const out = play([clip], 0.7, 1.1);

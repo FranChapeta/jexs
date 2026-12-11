@@ -48,7 +48,7 @@ export class Stretcher {
   #readyAt: number;
   /** Where the last grain was read from. */
   #last: number | undefined;
-  /** Where the next grain belongs before its fit, moving at the speed whatever each fit did. */
+  /** The clip frame the timeline is at where the next grain starts, moving at the speed whatever each fit did. */
   #nominal = 0;
   /** Clip frames played, for the end and `duration`. */
   #played = 0;
@@ -116,7 +116,12 @@ export class Stretcher {
   }
 
   #next(speed: number, step: number): void {
-    const at = this.#fit(this.#nominal, this.#last! + this.#hop * step, step);
+    // A grain reaches its middle, where it is loudest, `hop * step` clip frames
+    // into its read while the timeline moves `hop * speed`, so it is read from that
+    // much earlier (or later) and its middle plays what is due there: a pitch step
+    // up doesn't play the clip ahead of its time, nor one down behind it.
+    const due = this.#nominal + this.#hop * (speed - step);
+    const at = this.#fit(due, this.#last! + this.#hop * step, step);
     this.#lay(at, step);
     for (let c = 0; c < this.#acc.length; c++) this.#ready[c].set(this.#acc[c].subarray(0, this.#hop));
     this.#readyAt = 0;
