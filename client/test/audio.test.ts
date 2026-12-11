@@ -167,6 +167,7 @@ class FakeBaseContext {
   createIIRFilter(feedforward: number[], feedback: number[]) { return Object.assign(new FakeNode("iir"), { feedforward, feedback }); }
   createDynamicsCompressor() {
     return Object.assign(new FakeNode("compressor"), {
+      context: this,
       threshold: new FakeParam(-24), knee: new FakeParam(30), ratio: new FakeParam(12),
       attack: new FakeParam(0.003), release: new FakeParam(0.25), reduction: -3,
     });
@@ -843,6 +844,14 @@ test("a compressor's reduction reads from the node", async () => {
   const { run } = setup();
   await run({ "$audio": "compressor", threshold: -18, ratio: 4, $as: "comp" });
   assert.equal(await run({ $var: "comp.reduction" }), -3);
+});
+
+test("a compressor's latency is its 6 ms look-ahead in whole frames of its graph's rate", async () => {
+  const { run } = setup();
+  await run({ "$audio": "compressor", $as: "comp" });
+  assert.equal(await run({ $var: "comp.latency" }), 288 / 48000);
+  await run({ "$audioOutput": true, sampleRate: 44100, sources: [{ "$audio": "compressor", $as: "slow" }] });
+  assert.equal(await run({ $var: "slow.latency" }), 264 / 44100, "264.6 frames round down");
 });
 
 test("a split's channels are sources, and a merge's sources feed its channels by position", async () => {

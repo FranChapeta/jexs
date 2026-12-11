@@ -136,6 +136,12 @@ function channelsOf(given: Record<string, unknown>): number {
 const OSCILLATOR_TYPES = ["sine", "square", "sawtooth", "triangle", "custom"] as const;
 const FILTER_TYPES = ["lowpass", "highpass", "bandpass", "lowshelf", "highshelf", "peaking", "notch", "allpass"] as const;
 
+/** How late a DynamicsCompressorNode plays what it is fed: the browsers'
+ *  compressor looks 6 ms ahead, in whole frames, rounded down. */
+function compressorLatency(rate: number): number {
+  return Math.floor(0.006 * rate) / rate;
+}
+
 /** Seconds of noise a `noise` node loops: long enough that the loop isn't heard. */
 const NOISE_SECONDS = 2;
 /** Each graph's noise, made once at its rate. */
@@ -245,7 +251,7 @@ const KINDS: Readonly<Record<string, Kind>> = {
     },
   },
   compressor: {
-    markdownDescription: "A compressor: evens out loudness, so what is louder than `threshold` comes out `ratio` times less so. Its handle's `reduction` reads how much it is taking off, in dB, for a meter.",
+    markdownDescription: "A compressor: evens out loudness, so what is louder than `threshold` comes out `ratio` times less so. Its handle's `reduction` reads how much it is taking off, in dB, for a meter. It hears 6 ms ahead of what it plays, so it can clamp down before a peak, and so plays what it is fed `latency` seconds late, whatever its settings.",
     make: ctx => ctx.createDynamicsCompressor(),
     settings: {
       threshold: param("Where compression starts, in dB (default `-24`)."),
@@ -256,6 +262,7 @@ const KINDS: Readonly<Record<string, Kind>> = {
     },
     extras: {
       reduction: { description: "How much it is reducing now, in dB (0 or less).", get: node => Reflect.get(node, "reduction") },
+      latency: { description: "How late it plays what it is fed, in seconds: its look-ahead, 6 ms in whole samples of its graph's rate (0.006 at 48 kHz, 264 samples at 44.1 kHz), so a dry copy through a `delay` of as much lines up with it.", get: node => compressorLatency(node.context.sampleRate) },
     },
   },
   delay: {

@@ -260,7 +260,7 @@ A clip's `loudness` is how loud it is as streaming services and broadcasters mea
 | `constant` | *`offset`*, `at`, `duration`: a steady value driving params |
 | `filter` | `type` (`lowpass`, `highpass`, `bandpass`, `lowshelf`, `highshelf`, `peaking`, `notch`, `allpass`), *`frequency`*, *`Q`*, *`gain`*, *`detune`* |
 | `iir` | `feedforward`, `feedback` |
-| `compressor` | *`threshold`*, *`knee`*, *`ratio`*, *`attack`*, *`release`*; the handle reads `reduction` |
+| `compressor` | *`threshold`*, *`knee`*, *`ratio`*, *`attack`*, *`release`*; the handle reads `reduction`, and `latency`, its 6 ms look-ahead |
 | `delay` | *`delayTime`*, `maxDelay` |
 | `pitchShift` | *`detune`* (cents, from -2400 to 1200); the handle reads `latency` |
 | `convolver` | `clip` (the impulse response, resampled to the graph's rate when it has another), `normalize` |
