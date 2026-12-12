@@ -1,6 +1,6 @@
 {
   "name": "@jexs/client",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "license": "MIT",
   "description": "Browser runtime for Jexs — DOM, fetch, audio, WebSocket, push, WebRTC, and gamepad nodes",
   "keywords": [
@@ -46,7 +46,7 @@
     "prepublishOnly": "tsc -b"
   },
   "peerDependencies": {
-    "@jexs/core": "^2.2.0",
+    "@jexs/core": "^2.3.0",
     "@jexs/physics": "^0.8.0",
     "@jexs/gl": "^0.8.0"
   },
