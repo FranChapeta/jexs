@@ -129,7 +129,20 @@ export class FetchNode extends Node {
       examples: [
         "{ \"$fetch\": \"/api/users\", \"method\": \"POST\", \"body\": { \"name\": { \"$var\": \"name\" } } }\n{ \"$fetch\": \"/api/me\", \"headers\": { \"Authorization\": { \"$concat\": [\"Bearer \", { \"$var\": \"token\" }] } } }\n{ \"$fetch\": \"/api/flaky\", \"timeout\": 5000, \"$catch\": [{ \"$concat\": [\"failed: \", { \"$var\": \"error.status\" }] }] }\n{ \"$fetch\": \"/models/Duck.glb\", \"$as\": \"buf\" }\n{ \"$fetch\": \"https://api.anthropic.com/v1/messages\", \"method\": \"POST\", \"headers\": { \"x-api-key\": { \"$var\": \"env.ANTHROPIC_API_KEY\" }, \"anthropic-version\": \"2023-06-01\" }, \"body\": { \"model\": \"claude-opus-5-5\", \"max_tokens\": 1024, \"stream\": true, \"messages\": [{ \"role\": \"user\", \"content\": { \"$var\": \"prompt\" } }] }, \"onMessage\": [{ \"$if\": { \"$eq\": [{ \"$var\": \"message.type\" }, \"content_block_delta\"] }, \"then\": { \"$socketSend\": { \"$var\": \"message.delta.text\" } } }] }",
       ],
+      // A sibling's value variants decide the output in the order the siblings
+      // are declared: `full` before everything, `method` (HEAD's `null`) before
+      // `raw`.
       siblings: {
+        full: {
+          type: "boolean",
+          markdownDescription: "Resolves to the whole response instead of the bare body: for a response header such as an `ETag`, to tell a `201` from a `200`, or to read a `redirect: \"manual\"` 3xx. Shape only: a non-2xx still throws, and `$catch` gets the response in the same shape as `response`. A Server-Sent Events stream also hands over whole events, `{ event, data, id }`, instead of their `data`.",
+          examples: [
+            "{ \"$fetch\": \"/api/thing\", \"full\": true, \"$as\": \"res\" }",
+          ],
+          variants: {
+            true: { output: { $ref: "#/$defs/_fetchResponse" }, outputDescription: "The whole response: `status`, `ok`, `headers`, the decoded `body` and the final `url`." },
+          },
+        },
         method: {
           type: "string",
           enum: METHODS,
@@ -139,6 +152,17 @@ export class FetchNode extends Node {
             HEAD: { output: "null", markdownDescription: "Fetches only the headers, so the step resolves to `null` (pass `full` to read them)." },
             // Every method the runtime sends a body with carries the `body` sibling.
             ...Object.fromEntries(METHODS.filter(m => !BODYLESS.has(m)).map(m => [m, { siblings: { body: BODY } }])),
+          },
+        },
+        raw: {
+          type: "boolean",
+          markdownDescription: "Gives the body as a blob, undecoded, with the media type the server sent as its `type`. The whole body is downloaded to make it; for one too large to hold, use `stream`, with which `raw` gives the body's bytes as they arrive instead. With `full`, the blob is the response's `body`.",
+          examples: [
+            "{ \"$file\": \"/downloads/report.pdf\", \"write\": { \"$fetch\": { \"$var\": \"url\" }, \"raw\": true } }",
+            "{ \"$parseJSON\": { \"$fetch\": \"https://example.com/feed\", \"raw\": true } }",
+          ],
+          variants: {
+            true: { output: "object", outputDescription: "The body as a blob; with `stream`, a `ReadableStream` of its bytes as they arrive." },
           },
         },
         headers: {
@@ -152,15 +176,11 @@ export class FetchNode extends Node {
           type: "number",
           markdownDescription: "Abort the request after this many milliseconds and throw a `408` HTTP error. `0` (the default) waits indefinitely. It bounds the whole exchange, so on a streamed body it is a limit on the entire stream, not on the wait for the first message or the gap between messages: leave it at `0` for a reply that may run long.",
         },
-        onMessage: {
-          steps: true,
-          markdownDescription: "Stream the response: run these steps once per message as it arrives, with `message` in scope, instead of waiting for the whole body. Each run finishes before the next message is read, so they run in order. The body splits into messages as `stream` splits it: by the response's Content-Type, or with `raw` into byte chunks.\n\nThe step resolves to `null` once the body ends (with `full`, the response with a `null` body); gather what the messages carry with `$setVars` as they come. A non-2xx status throws before any message runs, as without `onMessage`. An error in the steps stops the reading, cancels the rest of the body and reaches this step's `$catch`.",
-          examples: [
-            "{ \"$fetch\": \"/api/events\", \"onMessage\": [{ \"$push\": [{ \"$var\": \"events\" }, { \"$var\": \"message\" }] }] }",
-          ],
-        },
         stream: {
           type: "boolean",
+          variants: {
+            true: { output: "object", outputDescription: "A `ReadableStream` of the body's messages, as soon as the status is in (with `onMessage` as well, `onMessage` takes them and the step gives `null`)." },
+          },
           markdownDescription: "Streams the response instead of reading it whole: the step resolves to a `ReadableStream` of the body's messages as soon as the status is in, the body downloads only as fast as the stream is read, and cancelling the stream aborts the request.\n\nThe body splits into messages as the server's Content-Type says: `text/event-stream` as Server-Sent Events (each event's `data`, parsed as JSON when it parses, or with `full` the whole `{ event, data, id }`), `application/x-ndjson` (also `application/ndjson`, `application/jsonl`) as one JSON value per line, other text and JSON as UTF-8 text in chunks as they arrive, and anything else as byte chunks. With `raw`, it is byte chunks whatever the server says: give that to `$streamSplit` for a server that labels its stream wrongly, or to split it into `lines`, which no Content-Type names.\n\nTo relay the stream, send it as a response's `response`: a Jexs server writes each message as it arrives, and with `raw` passes the upstream bytes through untouched. A stream that is never sent, read or cancelled keeps its request open: on a Jexs server until the request that made it ends, which cancels it, and elsewhere until `timeout` or until it is garbage-collected.",
           examples: [
             "{ \"response\": { \"$fetch\": \"https://api.example.com/events\", \"stream\": true }, \"responseType\": \"sse\" }",
@@ -190,24 +210,23 @@ export class FetchNode extends Node {
         },
       },
       variants: {
-        full: {
-          type: "boolean",
-          output: { $ref: "#/$defs/_fetchResponse" },
-          markdownDescription: "Resolves to the whole response instead of the bare body: for a response header such as an `ETag`, to tell a `201` from a `200`, or to read a `redirect: \"manual\"` 3xx. Shape only: a non-2xx still throws, and `$catch` gets the response in the same shape as `response`. A Server-Sent Events stream also hands over whole events, `{ event, data, id }`, instead of their `data`.",
-          outputDescription: "The whole response: `status`, `ok`, `headers`, the decoded `body` and the final `url`.",
+        onMessage: {
+          steps: true,
+          output: "null",
+          outputDescription: "`null`, once the body ends; with `full`, the response with a `null` body.",
+          markdownDescription: "Stream the response: run these steps once per message as it arrives, with `message` in scope, instead of waiting for the whole body. Each run finishes before the next message is read, so they run in order. The body splits into messages as `stream` splits it: by the response's Content-Type, or with `raw` into byte chunks.\n\nThe step resolves to `null` once the body ends (with `full`, the response with a `null` body); gather what the messages carry with `$setVars` as they come. A non-2xx status throws before any message runs, as without `onMessage`. An error in the steps stops the reading, cancels the rest of the body and reaches this step's `$catch`.",
           examples: [
-            "{ \"$fetch\": \"/api/thing\", \"full\": true, \"$as\": \"res\" }",
+            "{ \"$fetch\": \"/api/events\", \"onMessage\": [{ \"$push\": [{ \"$var\": \"events\" }, { \"$var\": \"message\" }] }] }",
           ],
-        },
-        raw: {
-          type: "boolean",
-          output: "object",
-          markdownDescription: "Gives the body as a blob, undecoded, with the media type the server sent as its `type`. The whole body is downloaded to make it; for one too large to hold, use `stream`, with which `raw` gives the body's bytes as they arrive instead. With `full`, the blob is the response's `body`.",
-          outputDescription: "The body as a blob.",
-          examples: [
-            "{ \"$file\": \"/downloads/report.pdf\", \"write\": { \"$fetch\": { \"$var\": \"url\" }, \"raw\": true } }",
-            "{ \"$parseJSON\": { \"$fetch\": \"https://example.com/feed\", \"raw\": true } }",
-          ],
+          // Inside onMessage, as the messages take the body: full still gives the response, its body null.
+          siblings: {
+            full: {
+              type: "boolean",
+              variants: {
+                true: { output: { $ref: "#/$defs/_fetchResponse" }, outputDescription: "The response, its `body` `null` as the messages took it." },
+              },
+            },
+          },
         },
       },
     },

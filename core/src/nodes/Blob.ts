@@ -22,6 +22,7 @@ export class BlobNode extends Node {
     },
     blobBytes: {
       $ref: "#/$defs/_blob",
+      output: "object",
       markdownDescription: "Reads a blob's or file's bytes, all of them, into memory. For its text, give the blob to `$fromBytes`; to read a large one piece by piece, use `$blobStream`.",
       outputDescription: "The bytes, a `Uint8Array`.",
       examples: [
@@ -30,6 +31,7 @@ export class BlobNode extends Node {
     },
     blobStream: {
       $ref: "#/$defs/_blob",
+      output: "object",
       markdownDescription: "A blob's or file's bytes as a stream, read from it only as the stream is read, so one too large to hold is read piece by piece with `$foreach`, `$map` or `$reduce`.",
       outputDescription: "A stream of `Uint8Array` chunks.",
       examples: [

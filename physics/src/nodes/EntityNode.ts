@@ -341,15 +341,21 @@ export class EntityNode extends Node {
     entityGet: {
       type: "string",
       markdownDescription: "Gets a single property or the full object for an entity. Pass `id` as the value and `prop` for a single field.\r\nOmit `prop` to get the full entity object. Supports all data fields plus `worldX`, `worldY`, `worldZ`.",
+      output: "object",
+      outputDescription: "The full entity object: its data fields plus `worldX`, `worldY`, `worldZ`, or `null` for an id the store doesn't have.",
       examples: [
         "{ \"$entityGet\": \"player\", \"prop\": \"x\" }",
       ],
       siblings: {
+        store: STORE_SIBLING,
+      },
+      variants: {
         prop: {
           type: "string",
+          output: "any",
           description: "Property name to get (omit to return the full entity object).",
+          outputDescription: "That property's value.",
         },
-        store: STORE_SIBLING,
       },
     },
   };

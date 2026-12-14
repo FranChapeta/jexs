@@ -143,7 +143,6 @@ export class GamepadNode extends Node {
         changes: {
           type: "boolean",
           default: false,
-          variantBy: "value",
           description: "Give only what changed since the pad's last report (default `false`).",
           variants: {
             true: {

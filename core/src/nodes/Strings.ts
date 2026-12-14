@@ -26,7 +26,6 @@ const FLAGS: JexsPropertySchema = {
 const REGEX: JexsPropertySchema = {
   type: "boolean",
   default: false,
-  variantBy: "value",
   markdownDescription: "Read the pattern slot as a regular expression source (no surrounding slashes) instead of literal text. Without it the slot is always literal, so text from data never runs as a pattern.",
   variants: { true: { siblings: { flags: FLAGS } } },
 };
@@ -142,14 +141,19 @@ export class StringNode extends Node {
         encoding: {
           type: "string",
           default: "utf-8",
+          variantBy: "value",
           markdownDescription: "How to read the decoded bytes: a text encoding by its standard label (`\"utf-8\"`, `\"utf-16le\"`, `\"windows-1252\"`, `\"shift_jis\"`, ...), or `\"bytes\"` for the bytes as they are.",
+          variants: {
+            bytes: { output: "object", outputDescription: "The decoded bytes." },
+          },
         },
       },
     },
     parseJSON: {
       // Typed for the same reason as `fromBase64`: this reads text that already
-      // IS JSON rather than stringifying whatever arrives.
-      type: "string",
+      // IS JSON rather than stringifying whatever arrives. An object is the bytes,
+      // blob or file that text is in.
+      type: ["string", "object"],
       markdownDescription: "Parses JSON: a string, or the UTF-8 text that bytes, a blob or a file hold, so a file or a fetched body is parsed without reading it as text first. Text that is not valid JSON is an error, which `$catch` can handle.",
       outputDescription: "The parsed value, which can be any JSON type (object, array, number, string, boolean, or `null`).",
       examples: [
@@ -315,24 +319,36 @@ export class StringNode extends Node {
         "{ \"$match\": [{ \"$var\": \"path\" }, \"^/users/(\\\\d+)\"], \"capture\": 1 }",
         "{ \"$match\": [\"a1 b22\", \"\\\\d+\"], \"all\": true, \"capture\": 0 }",
       ],
-      siblings: { flags: FLAGS },
-      variants: {
+      siblings: {
+        // Both values have an output, so an `all` from an expression gives one of them.
         all: {
           type: "boolean",
-          output: { type: "array", items: { $ref: "#/$defs/_regexMatch" } },
           markdownDescription: "Return every match, as an array of match objects (`[]` when there are none).",
           variants: {
-            capture: {
-              type: ["number", "string"],
-              output: { type: "array", items: { type: ["string", "null"] } },
-              outputDescription: "The chosen group's text from every match, `null` where a match left it unset.",
-            },
+            true: { output: { type: "array", items: { $ref: "#/$defs/_regexMatch" } } },
+            false: { output: { $ref: "#/$defs/_regexMatch" } },
           },
         },
+        flags: FLAGS,
+      },
+      variants: {
         capture: {
           type: ["number", "string"],
           output: "string",
           markdownDescription: "Return one group's text instead of the match object: a number picks a numbered group (`0` is the whole match), a string a named group. `null` when nothing matches or the group took no part.",
+          // Checked before the root's `all`, so with `all: true` the texts of every match.
+          siblings: {
+            all: {
+              type: "boolean",
+              variants: {
+                true: {
+                  output: { type: "array", items: { type: ["string", "null"] } },
+                  outputDescription: "The chosen group's text from every match, `null` where a match left it unset.",
+                },
+                false: { output: "string" },
+              },
+            },
+          },
         },
       },
     },

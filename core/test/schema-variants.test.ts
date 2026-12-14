@@ -68,7 +68,8 @@ class FakeDefaultNode extends Node {
 }
 
 // A sibling's variants select by that sibling's VALUE, the way a primary key's do.
-// `kind` scopes siblings and refines the output; `on` is a boolean enum; `wrap` is
+// `kind` scopes siblings and refines the output; `on` is a boolean, which selects
+// by value as `enum: [true, false]` would, and `both` types both of its values; `wrap` is
 // a method variant (which beats every sibling refinement); `plainop` is a method
 // variant without an output, which therefore inherits the refinements.
 class FakeSibValueNode extends Node {
@@ -89,7 +90,8 @@ class FakeSibValueNode extends Node {
             },
           },
         },
-        on: { type: "boolean", enum: [true, false], variants: { true: { output: "array" } } },
+        on: { type: "boolean", variants: { true: { output: "array" } } },
+        both: { type: "boolean", variants: { true: { output: "array" }, false: { output: "boolean" } } },
         // No enum: presence-selected, and only alongside `mode` itself.
         mode: { type: "string", variants: { verbose: { type: "boolean", siblings: { level: { type: "number" } } } } },
         // Every enum value has a variant with an output, so the value is always one of them.
@@ -231,9 +233,30 @@ test("sibling value: a variant narrows the output, and an expression-valued sibl
   assert.equal(validAt("$defs/exprFlat", inItem({ $fakesv: "x", kind: { $var: "k" } })), true);
 });
 
-test("sibling value: a boolean enum key selects the boolean value", () => {
+test("sibling value: a boolean's key selects the boolean value, with no enum or variantBy", () => {
   assert.equal(validAt("$defs/exprFlat", inItem({ $fakesv: "x", on: true })), false);
   assert.equal(validAt("$defs/exprFlat", inItem({ $fakesv: "x", on: false })), true);
+});
+
+test("covered boolean: with both values typed, a boolean from an expression gives one of their outputs", () => {
+  assert.equal(validAt("$defs/exprFlat", inParallel({ $fakesv: "x", both: false })), true);
+  assert.equal(validAt("$defs/exprFlat", inParallel({ $fakesv: "x", both: true })), false);
+  assert.equal(validAt("$defs/exprFlat", inParallel({ $fakesv: "x", both: { $var: "b" } })), true);
+  assert.equal(validAt("$defs/exprFlat", inItem({ $fakesv: "x", both: { $var: "b" } })), false);
+});
+
+test("a boolean selects by another sibling's presence only with variantBy: \"sibling\"", () => {
+  const build = (variantBy?: "sibling") => {
+    class Cam extends Node {
+      static schema: JexsNodeSchema = {
+        cam: { type: "boolean", output: "null", variantBy, variants: { shake: { type: "number", output: "boolean" } } },
+      };
+      cam() { return null; }
+    }
+    return () => buildPackageSchema([Cam]);
+  };
+  assert.throws(build(), /variant "shake" of "\$cam" is not one of its values \(true, false\)\. .*variantBy: "sibling"/);
+  assert.doesNotThrow(build("sibling"));
 });
 
 test("covered enum: an expression-valued op still resolves to one of its ops' outputs", () => {

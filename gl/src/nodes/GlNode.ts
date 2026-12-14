@@ -227,6 +227,8 @@ export class GlNode extends Node {
     },
     glCamera: {
       type: "boolean",
+      // `shake` and `trauma` select by being present, not by the value.
+      variantBy: "sibling",
       output: "null",
       markdownDescription: "Controls the camera, and changes the scene settings `glInit` took. In 2D: `x`, `y`, `zoom`, `rotation`, `follow` (entity id).\nShake: `shake` (intensity), `shakeDuration`, `shakeDecay`. Trauma: `trauma` (0–1 accumulated).\nIn 3D: `z`, `fov`, `near`, `far`, `lookAt` ([x,y,z]), `up` ([x,y,z]), and `followMode` for first or third person.",
       examples: [

@@ -54,7 +54,6 @@ const RECORD_SIBLINGS: Record<string, JexsPropertySchema> = {
   raw: {
     type: "boolean",
     default: false,
-    variantBy: "value",
     description: "Record the samples, not an encoded file (default `false`).",
     variants: {
       true: {

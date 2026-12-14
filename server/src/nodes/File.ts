@@ -85,6 +85,9 @@ export class FileNode extends Node {
         raw: {
           type: "boolean",
           description: "Give the file itself, unread, as a file value: its `name`, `size` and `type`, its bytes read only when used.",
+          variants: {
+            true: { output: "object", outputDescription: "The file as a file value, `{ name, size, type }`, its bytes read only when used: `$fromBytes` reads its text, `$toBytes` its bytes." },
+          },
         },
         data: {
           type: "boolean",

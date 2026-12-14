@@ -1,22 +1,25 @@
 import { Node, Context, NodeValue } from "./Node.js";
 import { resolve, resolveAll } from "../Resolver.js";
 import { operands } from "../helpers.js";
-import type { JexsNodeSchema, JexsPropertySchema } from "../schema.js";
+import type { JexsMethodSchema, JexsNodeSchema, JexsPropertySchema } from "../schema.js";
 
-/** The output format the timestamp-producing ops share: `ms` stays a number, the
- *  others format it as a string. `fallback` is the op's own default, which the
- *  runtime applies when `format` is omitted. */
+/** The timestamp formats, by what each gives: `ms` stays a number, the others
+ *  format it as a string. */
+const FORMATS: Record<string, JexsMethodSchema> = {
+  ms: { output: "number", description: "Unix milliseconds." },
+  iso: { output: "string", description: "ISO-8601, e.g. `2026-07-01T12:00:00.000Z`." },
+  datetime: { output: "string", description: "`YYYY-MM-DD HH:MM:SS` in UTC." },
+};
+
+/** The output format the timestamp-producing ops share. `fallback` is the op's
+ *  own default, which the runtime applies when `format` is omitted. */
 function formatSibling(fallback: "ms" | "datetime"): JexsPropertySchema {
   return {
     type: "string",
-    enum: ["ms", "iso", "datetime"],
+    enum: Object.keys(FORMATS),
     default: fallback,
     description: `Output format (default \`"${fallback}"\`).`,
-    variants: {
-      ms: { output: "number", description: "Unix milliseconds." },
-      iso: { output: "string", description: "ISO-8601, e.g. `2026-07-01T12:00:00.000Z`." },
-      datetime: { output: "string", description: "`YYYY-MM-DD HH:MM:SS` in UTC." },
-    },
+    variants: FORMATS,
   };
 }
 
@@ -26,11 +29,8 @@ export class DateNode extends Node {
   static schema: JexsNodeSchema = {
     dateNow: {
       type: "string",
-      enum: [
-        "ms",
-        "iso",
-        "datetime",
-      ],
+      enum: Object.keys(FORMATS),
+      variants: FORMATS,
       markdownDescription: "Returns the current timestamp in the format given: `\"ms\"`, `\"iso\"` or `\"datetime\"`.",
       outputDescription: "A **number** (Unix milliseconds) for `ms`; otherwise a **string**: `iso` → ISO-8601, `datetime` → `YYYY-MM-DD HH:MM:SS` in UTC.",
       examples: [

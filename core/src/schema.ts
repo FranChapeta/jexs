@@ -98,11 +98,12 @@ export interface JexsPropertySchema {
    * Operations selected through THIS property. A variant belongs to the property
    * it discriminates on, the same way everywhere it appears:
    *
-   *   - value-mode (`enum` present, or `variantBy: "value"`): the variant key is a
-   *     value of this property. `{ "type": "light" }` selects the `light` variant
-   *     of a `type` sibling. A key is matched against the `enum` entry it spells,
-   *     so a boolean or number enum works (`"true"` selects `true`); with no
-   *     `enum`, a `boolean`/`number` type converts the key the same way.
+   *   - value-mode (`enum` present, `type: "boolean"`, or `variantBy: "value"`):
+   *     the variant key is a value of this property. `{ "type": "light" }` selects
+   *     the `light` variant of a `type` sibling. A key is matched against the value
+   *     it spells, so a boolean or number enum works (`"true"` selects `true`). A
+   *     boolean works as `enum: [true, false]` would, so `"true"` and `"false"` are
+   *     its only keys; with no `enum`, a `number` type converts the key the same way.
    *   - sibling-mode (otherwise): the variant key names a root sibling whose
    *     PRESENCE selects it. That sibling is the variant's own input, so the
    *     variant's property fields (`type`, `enum`, ...) type it, and its own
@@ -118,7 +119,9 @@ export interface JexsPropertySchema {
    * JexsMethodSchema for how outputs resolve).
    */
   variants?: Record<string, JexsMethodSchema>;
-  /** Override the inferred discriminator mode. Defaults: `enum` means "value", otherwise "sibling". */
+  /** Override the inferred discriminator mode. Defaults: an `enum` or a boolean means
+   *  "value", otherwise "sibling"; a boolean whose variants are other siblings'
+   *  presence says "sibling". */
   variantBy?: "sibling" | "value";
   /**
    * Presence-selected variants only: at least one of them must be given wherever

@@ -135,7 +135,13 @@ const CLAUSE: Record<string, JexsPropertySchema> = {
   data:         { $ref: "#/$defs/_queryRows", description: "Row data: an object, an array of rows, or an expression producing either." },
   orderBy:      { description: "ORDER BY: `{ column: 'asc' | 'desc' }`." },
   groupBy:      { description: "GROUP BY column name or array of names." },
-  first:        { type: "boolean", description: "Return a single row instead of an array." },
+  first: {
+    type: "boolean",
+    description: "Return a single row instead of an array.",
+    variants: {
+      true: { output: "object", outputDescription: "The first row that matches, or `null` when none does." },
+    },
+  },
   columns:      { $ref: "#/$defs/_selectColumns", description: "What to select: an array of columns by name (`[\"id\", \"users.name as author\"]`), or an object of expressions by the name each gives (`{ \"author\": \"users.name\", \"net\": { \"subtract\": [\"amount\", \"refunded\"] } }`). An expression is a column name, a number, `null`, or one operator over expressions: `add`, `subtract`, `multiply`, `divide`, `abs`, `floor`, `ceil`, `round` (`[value, digits]`), `upper`, `lower`, `coalesce`, and per group `sum`, `avg`, `min`, `max`, `count` (`[\"*\"]` counts rows; counts are always numbers), `sumDistinct`, `avgDistinct`, `countDistinct` and `join` (the group's values in one string, `[value, separator]`, the separator a string, `,` by default). A string from a step names a column and a number is a value, so a step can pick the columns. Dividing integer columns gives an integer on SQLite and PostgreSQL. On count with `distinct`, the array's first column is the one COUNT(DISTINCT) counts." },
   limit:        { type: "number", description: "LIMIT N." },
   offset:       { type: "number", description: "OFFSET N." },
@@ -153,15 +159,15 @@ const CLAUSE: Record<string, JexsPropertySchema> = {
 
 /**
  * A query op, valued by its table: its `output` and the clauses it accepts. An
- * op that changes existing rows (update, delete) requires `where`, and resolves
- * to a row count, or to the affected rows instead when `returning` is present,
- * so there `returning` is a presence variant.
+ * op that changes existing rows (update, delete) requires `where`. An op that
+ * takes `returning` resolves to the affected rows when it is present, whatever
+ * it gives without it, so there `returning` is a presence variant.
  */
 function op(output: JexsOutput, markdown: string, example: string, clauses: string[], changesRows = false): JexsMethodSchema {
-  const siblings: Record<string, JexsPropertySchema> = Object.fromEntries(clauses.map(k => [k, CLAUSE[k]]));
+  const siblings: Record<string, JexsPropertySchema> = Object.fromEntries(clauses.filter(k => k !== "returning").map(k => [k, CLAUSE[k]]));
   const schema: JexsMethodSchema = { type: "string", output, markdownDescription: markdown, examples: [example], siblings };
-  if (changesRows) {
-    siblings.where = { ...CLAUSE.where, required: true };
+  if (changesRows) siblings.where = { ...CLAUSE.where, required: true };
+  if (clauses.includes("returning")) {
     schema.variants = { returning: { ...CLAUSE.returning, output: "array", outputDescription: "The affected rows." } };
   }
   return schema;
@@ -203,7 +209,7 @@ export class DatabaseQueryNode extends Node {
   };
 
   static schema: JexsNodeSchema = {
-    querySelect: op("any", "Reads rows from the table the value names. Returns an array, or with `first` the single row (`null` when none matches).",
+    querySelect: op("array", "Reads rows from the table the value names. Returns an array, or with `first` the single row (`null` when none matches).",
       "{ \"$querySelect\": \"users\", \"where\": { \"id\": { \"$var\": \"id\" } }, \"first\": true }",
       ["where", "orderBy", "groupBy", "first", "columns", "limit", "offset", "distinct", "innerJoin", "leftJoin", "rightJoin"]),
     queryInsert: op("any", "Inserts `data` (a row or an array of rows) into the table the value names, checked against the table's registered document if it has one (see `$tableCreate`). Returns the new primary key (or keys), or the rows with `returning`.",
@@ -214,10 +220,10 @@ export class DatabaseQueryNode extends Node {
       ["data", "conflict", "merge", "returning"]),
     queryUpdate: op("number", "Updates the rows that match `where`, which it requires, in the table the value names, checked against the table's registered document if it has one. `where: {}` updates every row. `increment`/`decrement` apply atomic deltas. Returns the row count, or the rows with `returning`.",
       "{ \"$queryUpdate\": \"posts\", \"where\": { \"id\": 1 }, \"increment\": { \"views\": 1 } }",
-      ["where", "data", "increment", "decrement"], true),
+      ["where", "data", "increment", "decrement", "returning"], true),
     queryDelete: op("number", "Deletes the rows that match `where`, which it requires, from the table the value names. `where: {}` deletes every row. Returns the row count, or the rows with `returning`.",
       "{ \"$queryDelete\": \"sessions\", \"where\": { \"id\": { \"$var\": \"id\" } } }",
-      ["where"], true),
+      ["where", "returning"], true),
     queryCount: op("number", "Counts the rows that match `where` in the table the value names. Supports joins, and `distinct` with `columns` counts distinct values.",
       "{ \"$queryCount\": \"users\", \"where\": { \"active\": true } }",
       ["where", "distinct", "columns", "innerJoin", "leftJoin", "rightJoin"]),

@@ -153,6 +153,7 @@ const ENDIAN: JexsPropertySchema = {
 export class BytesNode extends Node {
   static schema: JexsNodeSchema = {
     toBytes: {
+      output: "object",
       markdownDescription: "Makes bytes: text as UTF-8, or an array of numbers each written as the number `type` says (`\"uint8\"` when omitted), such as an embedding as `\"float32\"` for a sqlite-vec blob or a compact index. A blob or file gives the bytes it holds, and bytes given (a `Buffer`, an `ArrayBuffer` such as a binary `$fetch` gives) come back as they are. An integer type takes whole numbers in its range only, and throws on any other rather than wrap it.\n\nGiven a stream of any of these, it reads the stream to its end and gives the bytes of all its values, joined. To keep a stream a stream, make each value's bytes as it arrives with a `$map` over it, which reads it only as it is read itself.\n\nBytes are what a `$file` `write`, a `$fetch` `body`, a socket send or a database binding takes; `$toBase64` makes text of them for JSON.",
       outputDescription: "The bytes, a `Uint8Array`.",
       examples: [

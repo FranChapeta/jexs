@@ -514,12 +514,19 @@ function childrenOf(scope: Scope): Scope[] {
   return [scope.variants, ...scope.siblingVariants.values()].flatMap(g => g.scopes);
 }
 
+/** The values a property can hold, where they can be listed: its `enum`, or
+ *  `true` and `false` for a boolean, which works as that enum would. */
+function knownValues(spec: JexsPropertySchema): readonly unknown[] | undefined {
+  return spec.enum ?? (spec.type === "boolean" ? [true, false] : undefined);
+}
+
 /**
- * The one place the discriminator mode is decided: `enum` means the variant keys
- * are values, otherwise they name siblings tested for presence.
+ * The one place the discriminator mode is decided: a property whose values can
+ * be listed (an `enum`, or a boolean) has variant keys that are values,
+ * otherwise they name siblings tested for presence.
  */
-function variantMode(spec: { variantBy?: JexsPropertySchema["variantBy"]; enum?: readonly unknown[] }): "sibling" | "value" {
-  return spec.variantBy ?? (spec.enum ? "value" : "sibling");
+function variantMode(spec: JexsPropertySchema): "sibling" | "value" {
+  return spec.variantBy ?? (knownValues(spec) ? "value" : "sibling");
 }
 
 function normalizeMethod(methodKey: string, method: JexsMethodSchema): Scope {
@@ -643,9 +650,10 @@ function childScopes(
   }
   const variants = Object.entries(owner.variants ?? {});
   const keys = new Set(variants.map(([key]) => key));
+  const values = knownValues(owner);
   const covers = mode === "value"
-    && owner.enum !== undefined
-    && owner.enum.every(e => keys.has(String(e)))
+    && values !== undefined
+    && values.every(e => keys.has(String(e)))
     && variants.every(([, v]) => v.output !== undefined);
   const scopes = variants.map(([key, variant]) => {
     let test: WhenTest = { key };
@@ -663,18 +671,20 @@ function childScopes(
   return { owner, subject, parent, scopes, covering: covers ? present : null };
 }
 
-/** The value a value-mode variant key stands for: the `enum` entry it spells, so
- *  a boolean or number enum matches its real value, or, with no `enum`, the key
- *  converted by the property's `type`. */
+/** The value a value-mode variant key stands for: the known value it spells (an
+ *  `enum` entry, or a boolean's `true` or `false`), so a boolean or number matches
+ *  its real value, or, where the values cannot be listed, the key converted by
+ *  the property's `type`. */
 function variantValue(owner: JexsPropertySchema, key: string, subject: string, methodKey: string): unknown {
-  if (owner.enum) {
-    const hit = owner.enum.find(e => String(e) === key);
+  const values = knownValues(owner);
+  if (values) {
+    const hit = values.find(e => String(e) === key);
     if (hit === undefined) {
-      throw new Error(`"${methodKey}": variant "${key}" of "${subject}" is not one of its enum values.`);
+      const which = owner.enum ? "enum values" : "values (true, false)";
+      throw new Error(`"${methodKey}": variant "${key}" of "${subject}" is not one of its ${which}. Variants selected by a sibling's presence need \`variantBy: "sibling"\` here.`);
     }
     return hit;
   }
-  if (owner.type === "boolean" && (key === "true" || key === "false")) return key === "true";
   if (owner.type === "number" && key.trim() !== "" && Number.isFinite(Number(key))) return Number(key);
   return key;
 }
