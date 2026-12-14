@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createResolver, coreNodes, childContext, type Context } from "@jexs/core";
-import { EntityNode, PhysicsNode, CollisionNode, JointNode, EntityStore, offloadWorld, type PhysicsConfig } from "../src/index.js";
+import { EntityNode, PhysicsNode, CollisionNode, JointNode, EntityStore, offloadWorld, buildMeshEntry, type PhysicsConfig } from "../src/index.js";
 
 const physicsResolver = () =>
   createResolver([...coreNodes(), new EntityNode(), new PhysicsNode(), new CollisionNode(), new JointNode()]);
@@ -115,6 +115,18 @@ test("an entity color given without alpha is opaque", async () => {
   } finally {
     r.destroy();
   }
+});
+
+test("a mesh written as arrays of numbers is held as the typed arrays GL uploads", () => {
+  const bounds = { min: [0, 0, 0], max: [1, 1, 0] };
+  const entry = buildMeshEntry({ bounds, positions: [0, 0, 0, 1, 0, 0, 0, 1, 0], uvs: [0, 0, 1, 0, 0, 1], indices: [0, 1, 2] });
+  assert.ok(entry?.positions instanceof Float32Array && entry.uvs instanceof Float32Array);
+  assert.ok(entry.indices instanceof Uint16Array);
+  assert.equal(entry.normals, undefined);
+  assert.ok(buildMeshEntry({ bounds, positions: [0, 0, 0], indices: [0, 70000, 2] })?.indices instanceof Uint32Array);
+  const parsed = new Float32Array([0, 0, 0]);
+  assert.equal(buildMeshEntry({ bounds, positions: parsed })?.positions, parsed);
+  assert.equal(buildMeshEntry({ bounds }), null);
 });
 
 /** A world on `#game` with one falling body, its context, and a reader for the body's height. */

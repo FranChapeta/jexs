@@ -276,7 +276,8 @@ export function expandProperty(prop: JexsPropertySchema, needs: Needs): EmittedS
   // value of: string values limit the strings, and `true` alone limits the
   // booleans to it, while a type with no value in it is left open.
   // A listed `object` or `array` has its contents checked: a data object's values
-  // and an array's items as values, and an object with a `$` key as the step it is.
+  // and an array's items as values (as `items` types them, when given), and an
+  // object with a `$` key as the step it is.
   if (Array.isArray(prop.type)) {
     const types = [...prop.type];
     if (prop.literal) {
@@ -299,7 +300,10 @@ export function expandProperty(prop: JexsPropertySchema, needs: Needs): EmittedS
     let out: EmittedSchema = scalars.length > 0
       ? { if: { type: scalars }, then: literalBranch, else: steps }
       : steps;
-    if (types.includes("array")) out = { if: { type: "array" }, then: { items: { ...REF.anyVal } }, else: out };
+    if (types.includes("array")) {
+      const items = prop.items ? expandNested(prop.items, "items", needs) : { ...REF.anyVal };
+      out = { if: { type: "array" }, then: { items }, else: out };
+    }
     if (types.includes("object")) out = { if: { type: "object", ...IS_DATA }, then: { ...REF.dataVal }, else: out };
     liftMetadata(prop, out);
     return out;
@@ -1517,7 +1521,9 @@ export function mergePackageSchemas(packages: PackageSchema[], opts: SchemaBuild
       if (d === false) refused.push(escapeRegex(key));
       else deps[key] = d;
     }
-    const override: EmittedSchema = {};
+    // A step has a `$` key. A slot that takes data objects sends them elsewhere
+    // before it gets here, so a data object here is in a slot that takes none.
+    const override: EmittedSchema = { not: IS_DATA };
     if (refused.length > 0) override.patternProperties = { [`^(?:${refused.join("|")})$`]: false };
     if (Object.keys(deps).length > 0) override.dependentSchemas = deps;
     return { allOf: [override, { $ref: `#/$defs/${base}` }] };

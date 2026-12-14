@@ -128,13 +128,24 @@ const AGGREGATE: Record<string, string> = {
   sumDistinct: "SUM(DISTINCT ", avgDistinct: "AVG(DISTINCT ", countDistinct: "COUNT(DISTINCT ",
 };
 
+const ROWS: JexsOutput = { type: "array", items: { type: "object" } };
+
+/** One join: the table, an alias for it, and the columns it matches on. */
+const JOIN: JexsPropertySchema = {
+  properties: {
+    table: { type: "string", required: true, description: "The table to join." },
+    as: { type: "string", description: "An alias for the joined table." },
+    on: { map: true, required: true, description: "The columns to match, `{ \"posts.author\": \"users.id\" }`." },
+  },
+};
+
 /** The clauses a query op takes as siblings, by name. Declared before the class
  *  so the static schema initializer can read them (a `const` is not hoisted). */
 const CLAUSE: Record<string, JexsPropertySchema> = {
   where:        { type: "object", description: "WHERE clause: `{ column: value }`, an operator object (`{ column: { gt: 1, lt: 5 } }`), and nested `or`/`and` lists of clauses. Every entry must hold, each operator on a column included. The operators are `eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `like`, `notLike`, `in`, `notIn`, `between` and `isNull` (`isNull: false` for NOT NULL)." },
   data:         { $ref: "#/$defs/_queryRows", description: "Row data: an object, an array of rows, or an expression producing either." },
   orderBy:      { map: true, description: "ORDER BY: `{ column: 'asc' | 'desc' }`." },
-  groupBy:      { type: ["string", "array"], description: "GROUP BY column name or array of names." },
+  groupBy:      { type: ["string", "array"], items: { type: "string" }, description: "GROUP BY column name or array of names." },
   first: {
     type: "boolean",
     description: "Return a single row instead of an array.",
@@ -146,13 +157,13 @@ const CLAUSE: Record<string, JexsPropertySchema> = {
   limit:        { type: "number", description: "LIMIT N." },
   offset:       { type: "number", description: "OFFSET N." },
   distinct:     { type: "boolean", description: "SELECT DISTINCT (with `columns`, COUNT(DISTINCT col) on count)." },
-  innerJoin:    { type: "array", description: "INNER JOIN clauses." },
-  leftJoin:     { type: "array", description: "LEFT JOIN clauses." },
-  rightJoin:    { type: "array", description: "RIGHT JOIN clauses." },
-  conflict:     { type: "array", description: "Conflict target columns (upsert)." },
-  merge:        { type: "array", description: "Columns to update on conflict (upsert); omit to merge all." },
+  innerJoin:    { type: "array", items: JOIN, description: "INNER JOIN clauses." },
+  leftJoin:     { type: "array", items: JOIN, description: "LEFT JOIN clauses." },
+  rightJoin:    { type: "array", items: JOIN, description: "RIGHT JOIN clauses." },
+  conflict:     { type: "array", items: { type: "string" }, description: "Conflict target columns (upsert)." },
+  merge:        { type: "array", items: { type: "string" }, description: "Columns to update on conflict (upsert); omit to merge all." },
   ignore:       { type: "boolean", description: "INSERT OR IGNORE on conflict (insert)." },
-  returning:    { type: "array", description: "Columns to RETURN (SQLite >=3.35 / Postgres)." },
+  returning:    { type: "array", items: { type: "string" }, description: "Columns to RETURN (SQLite >=3.35 / Postgres)." },
   increment:    { map: true, description: "Atomic increment `{ col: amount }` (update)." },
   decrement:    { map: true, description: "Atomic decrement `{ col: amount }` (update)." },
 };
@@ -168,7 +179,7 @@ function op(output: JexsOutput, markdown: string, example: string, clauses: stri
   const schema: JexsMethodSchema = { type: "string", output, markdownDescription: markdown, examples: [example], siblings };
   if (changesRows) siblings.where = { ...CLAUSE.where, required: true };
   if (clauses.includes("returning")) {
-    schema.variants = { returning: { ...CLAUSE.returning, output: "array", outputDescription: "The affected rows." } };
+    schema.variants = { returning: { ...CLAUSE.returning, output: ROWS, outputDescription: "The affected rows." } };
   }
   return schema;
 }
@@ -209,7 +220,7 @@ export class DatabaseQueryNode extends Node {
   };
 
   static schema: JexsNodeSchema = {
-    querySelect: op("array", "Reads rows from the table the value names. Returns an array, or with `first` the single row (`null` when none matches).",
+    querySelect: op(ROWS, "Reads rows from the table the value names. Returns an array, or with `first` the single row (`null` when none matches).",
       "{ \"$querySelect\": \"users\", \"where\": { \"id\": { \"$var\": \"id\" } }, \"first\": true }",
       ["where", "orderBy", "groupBy", "first", "columns", "limit", "offset", "distinct", "innerJoin", "leftJoin", "rightJoin"]),
     queryInsert: op("any", "Inserts `data` (a row or an array of rows) into the table the value names, checked against the table's registered document if it has one (see `$tableCreate`). Returns the new primary key (or keys), or the rows with `returning`.",

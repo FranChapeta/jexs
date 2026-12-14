@@ -139,6 +139,7 @@ export class WsNode extends Node {
         },
         protocols: {
           type: ["string", "array"],
+          items: { type: "string" },
           description: "Subprotocol names offered during the handshake.",
         },
         binaryType: {

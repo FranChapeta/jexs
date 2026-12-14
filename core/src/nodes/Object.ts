@@ -96,6 +96,7 @@ export class ObjectNode extends Node {
     },
     merge: {
       type: "array",
+      items: { type: "object" },
       output: "object",
       markdownDescription: "Shallow-merges objects into one (later keys win). For nested objects use `deepMerge`; to concatenate arrays, `flatten` them with `depth: 1`.",
       examples: [
@@ -104,6 +105,7 @@ export class ObjectNode extends Node {
     },
     deepMerge: {
       type: "array",
+      items: { type: "object" },
       output: "object",
       markdownDescription: "Recursively merges multiple objects (later keys win). Nested plain objects merge; arrays and primitive values are replaced. For a shallow merge use `merge`.",
       examples: [

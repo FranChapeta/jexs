@@ -311,7 +311,7 @@ export class EmailNode extends Node {
 
   static schema: JexsNodeSchema = {
     email: {
-      type: ["string", "array"],
+      type: ["string", "array"], items: { type: "string" },
       output: {
         type: "object",
         properties: {
@@ -348,15 +348,15 @@ export class EmailNode extends Node {
           description: "Sender address, overriding the `from` set on `emailConnect`.",
         },
         cc: {
-          type: ["string", "array"],
+          type: ["string", "array"], items: { type: "string" },
           markdownDescription: "Carbon copy: one address or a list.\n\nHow many recipients a message may carry across `to`, `cc` and `bcc` is the server's policy, not this node's: RFC 5321 guarantees only 100, and providers range from 50 (SES, Postmark) to 1000 (SendGrid). Past the cap the server answers `452` and the send throws, so a larger audience wants sending in batches.",
         },
         bcc: {
-          type: ["string", "array"],
+          type: ["string", "array"], items: { type: "string" },
           description: "Blind carbon copy: one address or a list, hidden from the other recipients.",
         },
         replyTo: {
-          type: ["string", "array"],
+          type: ["string", "array"], items: { type: "string" },
           description: "Where replies should go, when that is not the sender.",
         },
         priority: {
@@ -369,7 +369,7 @@ export class EmailNode extends Node {
           markdownDescription: "The message id this one answers, which is what makes a client file it under the existing conversation instead of starting a new one. It is the `messageId` a previous `email` step returned, so a ticket or comment thread stores that and passes it back here.",
         },
         references: {
-          type: ["string", "array"],
+          type: ["string", "array"], items: { type: "string" },
           markdownDescription: "Every message id already in the thread, oldest first, with the one in `inReplyTo` last. Most clients thread on this rather than on `inReplyTo` alone, so a long conversation needs the chain, not just the parent.",
         },
         list: {

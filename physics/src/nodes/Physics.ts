@@ -783,6 +783,7 @@ export class PhysicsNode extends Node {
         },
         mask: {
           type: "array",
+          items: { type: "string" },
           description: "Only hit entities in these collision groups. Omit to hit every entity.",
         },
       },

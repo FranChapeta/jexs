@@ -184,6 +184,7 @@ export class FileNode extends Node {
         },
         extension: {
           type: ["string", "array"],
+          items: { type: "string" },
           description: "Filter by file extension(s), e.g. `\"json\"`.",
         },
         subdirectories: {

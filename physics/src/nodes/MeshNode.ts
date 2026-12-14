@@ -728,20 +728,38 @@ export class MeshNode extends Node {
       if (idRaw == null) return null;
       const id = String(idRaw);
       if (store.meshes.has(id)) return id;
-      const positions = r["positions"] as Float32Array | undefined;
-      const bounds = r["bounds"] as Bounds | undefined;
-      if (!positions || !bounds) return null;
-      const entry: MeshEntry = {
-        bounds,
-        positions,
-        normals: r["normals"] as Float32Array | undefined,
-        uvs: r["uvs"] as Float32Array | undefined,
-        indices: r["indices"] as Uint16Array | Uint32Array | undefined,
-        material: r["material"] as MeshMaterial | undefined,
-      };
+      const entry = buildMeshEntry(r);
+      if (!entry) return null;
       store.meshes.set(id, entry);
       return id;
     });
   }
+}
+
+const floats = (v: unknown): Float32Array | undefined =>
+  v instanceof Float32Array ? v : Array.isArray(v) ? Float32Array.from(v, Number) : undefined;
+
+const indices = (v: unknown): Uint16Array | Uint32Array | undefined =>
+  v instanceof Uint16Array || v instanceof Uint32Array ? v
+    : Array.isArray(v) ? (v.some(i => Number(i) > 0xffff) ? Uint32Array.from(v, Number) : Uint16Array.from(v, Number))
+    : undefined;
+
+/**
+ * The mesh `meshRegister`'s resolved siblings describe, its vertex data in the
+ * typed arrays GL uploads, whether they came from a parser or were written as
+ * arrays of numbers; `null` without `positions` and `bounds`.
+ */
+export function buildMeshEntry(r: Record<string, unknown>): MeshEntry | null {
+  const positions = floats(r.positions);
+  const bounds = r.bounds as Bounds | undefined;
+  if (!positions || !bounds) return null;
+  return {
+    bounds,
+    positions,
+    normals: floats(r.normals),
+    uvs: floats(r.uvs),
+    indices: indices(r.indices),
+    material: r.material as MeshMaterial | undefined,
+  };
 }
 

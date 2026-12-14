@@ -311,8 +311,9 @@ export class EntityNode extends Node {
       siblings: { store: STORE_SIBLING },
     },
     entityList: {
-      type: "string",
-      output: "array",
+      type: ["string", "boolean"],
+      enum: [true],
+      output: { type: "array", items: { type: "object" } },
       markdownDescription: "Returns all entities in the store as an array of plain objects.\r\nPass a group name to filter, or `true` to return all groups.",
       examples: [
         "{ \"$entityList\": \"enemies\" }",

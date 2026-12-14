@@ -25,7 +25,7 @@ const GLOBAL: Record<string, A> = {
   translate: en(["yes", "no"], "`\"no\"` keeps this element's own text out of `$translate`: code samples, names, brands. An element inside it is translated unless it says `\"no\"` too. Rendered as the HTML attribute, which translation tools read too."),
   events:  { $ref: "#/$defs/_eventMap", description: "DOM event handlers, keyed by event name: `{ \"$tag\": \"button\", \"events\": { \"click\": { \"do\": [...] } } }`, or a step that resolves to such a map, read as data. Two names are not DOM events: `mount` runs once when the element is hydrated, and `sw-message` runs for each message the service worker posts (`$swPost`), with the message as `value`." },
   params:  { map: true, description: "Variables for the handlers of this element and of the elements inside it, read when an event fires: a row's `{ \"path\": ... }` is `{ \"$var\": \"path\" }` in them, the nearest element's `params` winning. Rendered as the `data-jexs-params` attribute, which `$setAttr` rewrites (with an object) when the row moves." },
-  class:   { type: ["string", "array", "object"], description: "Class list: a string, array, or `{ className: bool }` map." },
+  class:   { type: ["string", "array", "object"], items: { type: "string" }, description: "Class list: a string, array, or `{ className: bool }` map." },
   id:      str("Element id."),
   style:   { type: ["object", "string"], description: "Inline style: a camel/kebab-case object, or a string." },
   title:   str("Advisory title (tooltip)."),

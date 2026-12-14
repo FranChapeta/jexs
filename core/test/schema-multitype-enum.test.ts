@@ -16,10 +16,12 @@ class EnumNode extends Node {
     fakeSide: { type: ["boolean", "string"], enum: [true, "left", "right"] },
     fakeNamed: { type: ["boolean", "string"], enum: ["left", "right"] },
     fakeSized: { type: ["number", "string", "null"], enum: [1, 2, "auto"] },
+    fakeKinds: { type: ["string", "array"], enum: ["a", "b"], items: { type: "string", enum: ["a", "b"] } },
   };
   fakeSide() { return null; }
   fakeNamed() { return null; }
   fakeSized() { return null; }
+  fakeKinds() { return null; }
 }
 
 const combined = mergePackageSchemas([buildPackageSchema([...coreNodes(), new EnumNode()])]);
@@ -44,6 +46,13 @@ test("numbers among the values limit the numbers to them", () => {
   assert.equal(valid({ $fakeSized: 2 }), true);
   assert.equal(valid({ $fakeSized: 3 }), false);
   assert.equal(valid({ $fakeSized: "auto" }), true);
+});
+
+test("a slot of one value or a list types the list's items by `items`", () => {
+  assert.equal(valid({ $fakeKinds: "a" }), true);
+  assert.equal(valid({ $fakeKinds: ["a", "b", { $var: "kind" }] }), true);
+  assert.equal(valid({ $fakeKinds: ["a", "c"] }), false);
+  assert.equal(valid({ $fakeKinds: ["a", 1] }), false);
 });
 
 test("an expression in the slot is not held to the enum", () => {

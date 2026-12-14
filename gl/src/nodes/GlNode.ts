@@ -55,7 +55,7 @@ import {
   _frustum,
 } from "../gl/math.js";
 import { initEquirectSky, drawEquirectSky } from "../gl/skybox.js";
-import { raycastStore, EntityNode, STORE_SIBLING, MESH_SIBLINGS, type MeshEntry, type Bounds } from "@jexs/physics";
+import { raycastStore, EntityNode, STORE_SIBLING, MESH_SIBLINGS, buildMeshEntry, type MeshEntry, type Bounds } from "@jexs/physics";
 import type { GpuMesh } from "../gl/types.js";
 import { SPACE_DIMS, toVec, type JexsNodeSchema, type JexsPropertySchema } from "@jexs/core";
 
@@ -1224,17 +1224,9 @@ export class GlNode extends Node {
 
       // Auto-register in physics store if not yet present.
       if (!inst.store.meshes.has(id)) {
-        const positions = r["positions"] as Float32Array | undefined;
-        const bounds = r["bounds"] as Bounds | undefined;
-        if (!positions || !bounds) return null;
-        inst.store.meshes.set(id, {
-          bounds,
-          positions,
-          normals: r["normals"] as Float32Array | undefined,
-          uvs: r["uvs"] as Float32Array | undefined,
-          indices: r["indices"] as Uint16Array | Uint32Array | undefined,
-          material: r["material"] as MeshEntry["material"],
-        });
+        const entry = buildMeshEntry(r);
+        if (!entry) return null;
+        inst.store.meshes.set(id, entry);
       }
 
       const entry = inst.store.meshes.get(id)!;

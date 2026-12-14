@@ -157,6 +157,7 @@ export class WebRTCNode extends Node {
                 properties: {
                   urls: {
                     type: ["string", "array"],
+                    items: { type: "string" },
                     description: "One server URL, or several: `stun:host:port` or `turn:host:port`.",
                   },
                   username: { type: "string", description: "TURN username." },
