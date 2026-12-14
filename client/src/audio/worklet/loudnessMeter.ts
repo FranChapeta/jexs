@@ -2,7 +2,7 @@
 // outputs, and on the page, the segments it posts windowed and gated as a
 // clip's are, so a song as it plays reads what its export does.
 
-import { loadWorklet } from "./load.js";
+import { loadWorklet, type WorkletSource } from "./load.js";
 import { summarize, type Loudness } from "../loudness.js";
 import { lufs } from "./processors/bs1770.js";
 
@@ -32,7 +32,7 @@ export class LoudnessMeter {
   /** What a read gives until the next segment comes. */
   #measured: LiveLoudness | undefined;
 
-  constructor(ctx: BaseAudioContext, url: URL | string) {
+  constructor(ctx: BaseAudioContext, url: WorkletSource) {
     this.input = ctx.createGain();
     loadWorklet(ctx, url, "$audio: `loudness`").then(() => {
       if (this.#released) return;

@@ -74,14 +74,14 @@ A service worker is a config: what to precache, how to answer requests, and the 
 | `claim` | On activate, take control of pages no worker controls yet, so the first visit is served without a reload. |
 | `events` | Steps per event: `install`, `activate`, `push`, `notificationclick`, `notificationclose`, `message`, `sync`, ... |
 
-Use `cache-first` only for URLs whose content never changes under the same name, such as the bundle's hashed `/jexs/chunks/`; unhashed files belong under `network-first` or `stale-while-revalidate`.
+Use `cache-first` only for URLs whose content never changes under the same name, such as the files `jexs bundle` writes under `/jexs/`, each named by a hash of its content; unhashed files belong under `network-first` or `stale-while-revalidate`.
 
 With `@jexs/server`, `sw` on a `client` listener serves `/jexs/sw.js` and the client script registers it at scope `/`. Its settings are expressions like anything else, resolved once when the listener starts (`"precache": { "$var": "offlinePages" }`). A literal `events` map is left for the worker to resolve; `events` can also be a step that produces the map, as long as it hands the map over by reference (`$file` with `data: true`, or `$setVars` with `data: true`), so the server does not run the handlers' steps. The generated script embeds the config and a version hashed from it and the bundle, so changing either installs a new worker into a fresh cache and deletes the old one.
 
-On a static host, write `sw.js` beside the bundle yourself and bump `version` to ship a change:
+On a static host, write `sw.js` beside the bundle yourself, importing the runtime by the name `dist/browser/manifest.json` gives `sw-runtime`, and bump `version` to ship a change:
 
 ```js
-import { startServiceWorker } from "./sw-runtime.js";
+import { startServiceWorker } from "./sw-runtime-ABCD1234.js"; // the file manifest.json names "sw-runtime"
 startServiceWorker({ /* config */ }, { version: 2 });
 ```
 
@@ -584,7 +584,7 @@ With `onChunk`, what it records goes to those steps as it comes, `chunk` holding
 { "$mediaRecord": { "$var": "mic" }, "raw": true, "sampleRate": 16000, "onChunk": { "$wsSend": { "$var": "chunk" } } }
 ```
 
-`$audioRender` makes a clip of steps; `$mediaRecord` records what is happening. A raw recording runs on Jexs's own audio worklet, `audioWorklet.js` (as do a clip played with `preservesPitch`, a `pitchShift` node and a node's `loudness`), which `jexs bundle` writes beside the page's bundle and the page loads from there, once a graph.
+`$audioRender` makes a clip of steps; `$mediaRecord` records what is happening. A raw recording runs on Jexs's own audio worklet (as do a clip played with `preservesPitch`, a `pitchShift` node and a node's `loudness`), a module of the bundle that the page finds by importing it, as a bundler names it, and loads into the audio thread once a graph.
 
 ## Calls
 

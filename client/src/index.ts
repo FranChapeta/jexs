@@ -7,6 +7,7 @@ import { WebAudioNode } from "./nodes/WebAudio.js";
 import { StorageNode } from "./nodes/Storage.js";
 import { registerBridges, registerComputeLazy, registerDomLazy } from "./registerNodes.js";
 import { makeModuleWorker } from "./makeWorker.js";
+import { audioWorkletUrl } from "./audio/worklet/load.js";
 import { hydrate } from "./events.js";
 import { addCsrfField } from "./csrf.js";
 import { serializable } from "./serializable.js";
@@ -55,13 +56,12 @@ export interface JexsHost {
 
 /** Eager client node set, combined with coreNodes to build the browser resolver.
  *  A factory for the same reason coreNodes is one: a resolver owns its instances.
- *  `base` is the calling entry's `import.meta.url`, beside which the bundle's
- *  `audioWorklet.js` is served, for clips played with `preservesPitch`,
- *  `pitchShift` nodes and a node's `loudness`. */
-export function clientNodes(base?: string | URL): Node[] {
+ *  Its audio node finds Jexs's audio worklet itself (`audioWorkletUrl`), for clips
+ *  played with `preservesPitch`, `pitchShift` nodes and a node's `loudness`. */
+export function clientNodes(): Node[] {
   return [
     new DomNode(),
-    new WebAudioNode(base === undefined ? undefined : new URL("./audioWorklet.js", base)),
+    new WebAudioNode(audioWorkletUrl),
     new StorageNode(),
   ];
 }
@@ -125,7 +125,7 @@ export function boot({ nodes = [], root = document, global = true, serviceWorker
   // any resolve returned, so it is attached up front rather than by the first
   // call. Every scope derived from it inherits.
   const context: Context = {};
-  const resolver = createResolver([...coreNodes(), ...clientNodes(import.meta.url), ...nodes], { context });
+  const resolver = createResolver([...coreNodes(), ...clientNodes(), ...nodes], { context });
   const app: App = { resolver, context, hydrate: (at = root) => hydrate(at, context) };
   // `window.jexs` is the page's app, for inspecting or seeding its state and for
   // markup the server streams in later (a `$defer` part) to bind its handlers.
@@ -133,10 +133,9 @@ export function boot({ nodes = [], root = document, global = true, serviceWorker
 
   // Lazy node groups (loaded on first use). Compute groups are worker-safe; DOM
   // groups need the main thread. The resolver worker reuses registerComputeLazy
-  // (the same blocks), so there are no duplicated node lists. Their scripts
-  // resolve beside this module, which is the page's entry.
-  registerComputeLazy(resolver, import.meta.url);
-  registerDomLazy(resolver, import.meta.url);
+  // (the same blocks), so there are no duplicated node lists.
+  registerComputeLazy(resolver);
+  registerDomLazy(resolver);
   // The page's own bridged events (service worker messages, controllers),
   // declared before it hydrates.
   registerBridges();
@@ -144,9 +143,13 @@ export function boot({ nodes = [], root = document, global = true, serviceWorker
   // Captured on the document, so every form's submission gets the token.
   document.addEventListener("formdata", addCsrfField, true);
 
-  // `thread` node — runs `do` steps on a resolver Web Worker. The leaf bundle is
-  // only FETCHED when the first `thread` step runs (URL resolved, not loaded).
-  resolver.registerNode(new WorkerNode(makeModuleWorker(new URL("./resolverWorker.js", import.meta.url))));
+  // `thread` node — runs `do` steps on a resolver Web Worker. Registered on the
+  // first `thread` step, once `import()` has found the worker's module, which
+  // exports its URL (a bundler follows the `import()` and writes in the file's
+  // hashed name); the worker itself starts when a thread first needs it.
+  resolver.registerLazy(["thread"], (r) => import("./resolverWorker.js").then(({ url }) => {
+    r.registerNode(new WorkerNode(makeModuleWorker(url)));
+  }));
 
   // Auto-forward main-process node calls (query, file, dialog, window, …) to a
   // native host over its IPC bridge, so they can be authored directly in renderer

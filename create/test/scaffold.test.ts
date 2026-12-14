@@ -109,8 +109,11 @@ test("a client project and a both project bundle with jexs bundle", () => {
     // What its build script runs, from the project's directory.
     const run = spawnSync(process.execPath, [jexs, ...args], { cwd: project, encoding: "utf8", timeout: 120_000 });
     assert.equal(run.status, 0, run.stderr);
-    assert.ok(existsSync(path.join(project, "dist", "browser", "client.js")), env);
-    assert.equal(existsSync(path.join(project, "dist", "browser", "client.js.br")), env === "both", env);
+    // The page's entry is named by its content; the manifest says which file it is.
+    const out = path.join(project, "dist", "browser");
+    const client: unknown = JSON.parse(readFileSync(path.join(out, "manifest.json"), "utf8")).client;
+    assert.ok(typeof client === "string" && existsSync(path.join(out, client)), env);
+    assert.equal(existsSync(path.join(out, `${client}.br`)), env === "both", env);
   }
 });
 

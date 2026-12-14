@@ -12,10 +12,29 @@ import { bundleClient } from "../src/bundle.js";
 const repo = fileURLToPath(new URL("../../", import.meta.url));
 await fs.mkdir(path.join(repo, "scratch"), { recursive: true });
 const project = await fs.mkdtemp(path.join(repo, "scratch", "bundle-"));
+const out = path.join(project, "dist", "browser");
 
 after(async () => {
   await fs.rm(project, { recursive: true, force: true });
 });
+
+async function manifest(): Promise<Record<string, string>> {
+  return JSON.parse(await fs.readFile(path.join(out, "manifest.json"), "utf8"));
+}
+
+/** Every file `file` reaches through its imports, static and dynamic, itself included. */
+async function reachedFrom(file: string): Promise<Map<string, string>> {
+  const reached = new Map<string, string>();
+  const pending = [file];
+  while (pending.length > 0) {
+    const next = pending.pop()!;
+    if (reached.has(next)) continue;
+    const code = await fs.readFile(path.join(out, next), "utf8");
+    reached.set(next, code);
+    for (const m of code.matchAll(/["']\.\.?\/(?:chunks\/)?([A-Z0-9]+\.js)["']/g)) pending.push(`chunks/${m[1]}`);
+  }
+  return reached;
+}
 
 test("jexs bundle boots the page with every third-party browser package's nodes", async () => {
   const pkg = path.join(project, "node_modules", "fake-nodes");
@@ -30,39 +49,67 @@ test("jexs bundle boots the page with every third-party browser package's nodes"
 
   await bundleClient(project);
 
-  // The page and the workers it references, found through @jexs/client's subpath exports.
-  const out = path.join(project, "dist", "browser");
-  for (const file of ["client.js", "sw-runtime.js", "resolverWorker.js", "audioWorklet.js"]) {
-    assert.ok(existsSync(path.join(out, file)), file);
+  // The page and the service worker's runtime, each named by its content, as the
+  // manifest says; everything else is a chunk.
+  const files = await manifest();
+  assert.deepEqual(Object.keys(files).sort(), ["client", "sw-runtime"]);
+  for (const [name, file] of Object.entries(files)) {
+    assert.match(file, new RegExp(`^${name}-[A-Z0-9]{8}\\.js$`), name);
   }
+  assert.deepEqual((await fs.readdir(out)).sort(), ["chunks", "manifest.json", ...Object.values(files)].sort());
 
   // The page's entry, built in memory, took the package's nodes module's default
   // export, as discovery does, so its code is in what the page loads.
-  const page = await fs.readFile(path.join(out, "client.js"), "utf8");
-  const chunks = [...page.matchAll(/from"\.\/(chunks\/[A-Z0-9]+\.js)"/g)].map(m => m[1]);
-  const loaded = [page, ...await Promise.all(chunks.map(c => fs.readFile(path.join(out, c), "utf8")))].join("");
-  assert.match(loaded, /fake-nodes-loaded/);
+  assert.match([...(await reachedFrom(files.client)).values()].join(""), /fake-nodes-loaded/);
+  assert.equal(existsSync(path.join(project, ".jexs")), false, "nothing is written beside the project's sources");
+  assert.equal(existsSync(path.join(out, `${files.client}.br`)), false, "no compressed copies unless asked for");
+});
 
-  // The workers and the capture processor sit beside the entries, so a script
-  // URL resolved in a chunk would point into chunks/, where nothing is.
+test("the workers and the audio worklet are chunks the page imports", async () => {
+  // The client finds each by import()ing its module, which exports its URL, so
+  // esbuild names them as it names any chunk and writes the names in.
+  const page = [...(await reachedFrom((await manifest()).client)).values()].join("\n");
+  assert.ok(page.includes('"jexs-capture"'), "the audio worklet's processors");
+  assert.ok(page.includes("{rid:"), "the resolver worker");
+  // Nothing finds a script by a name beside itself, which esbuild would leave
+  // unhashed, and which would point into chunks/ from a chunk.
   for (const chunk of await fs.readdir(path.join(out, "chunks"))) {
     const code = await fs.readFile(path.join(out, "chunks", chunk), "utf8");
     assert.doesNotMatch(code, /new URL\("\.\/[\w-]+\.js",import\.meta\.url\)/, `${chunk} resolves a script beside itself`);
   }
-  assert.equal(existsSync(path.join(project, ".jexs")), false, "nothing is written beside the project's sources");
-  assert.equal(existsSync(path.join(out, "client.js.br")), false, "no compressed copies unless asked for");
+});
+
+test("the same sources build to the same file names", async () => {
+  const first = await manifest();
+  const chunks = (await fs.readdir(path.join(out, "chunks"))).sort();
+  await bundleClient(project);
+  assert.deepEqual(await manifest(), first);
+  assert.deepEqual((await fs.readdir(path.join(out, "chunks"))).sort(), chunks);
 });
 
 test("jexs bundle --compress writes a brotli and a gzip copy of each script", async () => {
   await bundleClient(project, { compress: true });
 
-  const out = path.join(project, "dist", "browser");
-  const page = await fs.readFile(path.join(out, "client.js"));
-  const chunks = [...page.toString().matchAll(/from"\.\/(chunks\/[A-Z0-9]+\.js)"/g)].map(m => m[1]);
-  for (const file of ["client.js", "resolverWorker.js", ...chunks]) {
+  const files = await manifest();
+  const reached = await reachedFrom(files.client);
+  for (const file of [files["sw-runtime"], ...reached.keys()]) {
     const content = await fs.readFile(path.join(out, file));
-    // Kept only where smaller; these are all large enough that both are.
+    // Kept only where smaller.
+    if (content.length < 1024) continue;
     assert.deepEqual(brotliDecompressSync(await fs.readFile(path.join(out, `${file}.br`))), content, `${file}.br`);
     assert.deepEqual(gunzipSync(await fs.readFile(path.join(out, `${file}.gz`))), content, `${file}.gz`);
+  }
+});
+
+test("jexs bundle --watch keeps plain entry names and a manifest that says so", async () => {
+  const ctx = await bundleClient(project, { watch: true });
+  assert.ok(ctx, "watching returns its build context");
+  try {
+    // A rebuild runs what each build runs, the manifest's rewrite included.
+    await ctx.rebuild();
+    assert.deepEqual(await manifest(), { client: "client.js", "sw-runtime": "sw-runtime.js" });
+    assert.ok(existsSync(path.join(out, "client.js")));
+  } finally {
+    await ctx.dispose();
   }
 });

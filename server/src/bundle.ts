@@ -6,16 +6,17 @@
 // bundle a listener with `client` serves; no prebuilt one ships.
 
 import { rmSync } from "node:fs";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { brotliCompress, constants, gzip } from "node:zlib";
 import path from "node:path";
 import * as esbuild from "esbuild";
+import { BUNDLE_MANIFEST } from "./bundleManifest.js";
 import { walkJexsPackages } from "./discover.js";
 import { contributesNodes } from "./manifest.js";
 
-/** A worker script @jexs/client exports (`sw`, `resolver-worker`, `physics-worker`, `audio-worklet`), as a path for esbuild. */
+/** A script @jexs/client exports by subpath (`sw`, the service worker's runtime), as a path for esbuild. */
 function clientFile(subpath: string): string {
   return fileURLToPath(import.meta.resolve(`@jexs/client/${subpath}`));
 }
@@ -65,9 +66,16 @@ async function precompress(files: string[]): Promise<void> {
  * Bundle the project's browser runtime into `dist/browser`. Generates an entry
  * that boots @jexs/client (which wires core/client/physics/gl) with the nodes of
  * every discovered `browser`/`both` third-party node package — @jexs/* packages
- * are skipped since @jexs/client already wires them. The workers and the service
- * worker are entries beside the page's, so their cross-references resolve in
- * the output dir.
+ * are skipped since @jexs/client already wires them. The service worker's runtime
+ * is an entry beside the page's, sharing its chunks.
+ *
+ * Every file is named by a hash of its content (`client-7QX2ABCD.js`,
+ * `chunks/LMN3OPQ4.js`), so a URL always means the same bytes and a page links
+ * exactly the bundle it was rendered with; `manifest.json` beside them names
+ * each entry's file for the server (`bundleFile`). The workers and the audio
+ * worklet are chunks like any other: @jexs/client finds each by `import()`ing
+ * its module, which exports its URL, and esbuild follows an `import()`. With
+ * `watch` the entries keep plain names (`client.js`).
  *
  * Emits only compiled output (no HTML): pages are JSON templates in `src/`,
  * resolved to HTML at runtime. The @jexs/server SSR path renders them directly,
@@ -112,31 +120,46 @@ export async function bundleClient(
     },
   };
 
-  // After each build, from the files the build says it wrote, so a rebuild
-  // compresses what it emitted and nothing older.
-  const precompressOutputs: esbuild.Plugin = {
-    name: "jexs-precompress",
-    setup(build) {
-      build.onEnd(async (result) => {
-        if (!result.metafile) return;
-        await precompress(Object.keys(result.metafile.outputs).map((file) => path.resolve(projectDir, file)));
-      });
-    },
-  };
-
   const entryPoints: Record<string, string> = {
     client: "jexs:page",
     "sw-runtime": clientFile("sw"),
-    resolverWorker: clientFile("resolver-worker"),
-    audioWorklet: clientFile("audio-worklet"),
   };
-  // The physics worker STATICALLY imports @jexs/physics, so unlike the lazy
-  // registrations it cannot be rescued by a `.catch()` — listing it as an entry
-  // in an app without physics fails the entire bundle. Nothing references the
-  // emitted file unless a physics op runs, which needs the package anyway.
-  if (isInstalled("@jexs/physics")) {
-    entryPoints.physicsWorker = clientFile("physics-worker");
-  }
+
+  /**
+   * Each entry's file, from what a build wrote: `{ client: "client-7QX2ABCD.js", ... }`.
+   * Found by the name `entryNames` gives it (`<key>-<hash>.js`, or `<key>.js`)
+   * rather than by the metafile's `entryPoint`, a path relative to the working
+   * directory that would have to be compared with another. Lazily imported
+   * modules are entry points too, but go to `chunks/` under a bare hash, which no
+   * key matches.
+   */
+  const entryFiles = (metafile: esbuild.Metafile): Record<string, string> => {
+    const files: Record<string, string> = {};
+    for (const [file, output] of Object.entries(metafile.outputs)) {
+      if (output.entryPoint === undefined) continue;
+      const base = path.basename(file);
+      const name = Object.keys(entryPoints).find((key) => base === `${key}.js` || new RegExp(`^${key}-[A-Z0-9]+\\.js$`).test(base));
+      if (name !== undefined) files[name] = base;
+    }
+    return files;
+  };
+
+  // After each build: the manifest, and the compressed copies of what it
+  // emitted and nothing older.
+  const afterBuild: esbuild.Plugin = {
+    name: "jexs-after-build",
+    setup(build) {
+      build.onEnd(async (result) => {
+        if (!result.metafile) return;
+        // Written beside and renamed into place, so a server reading it while
+        // a rebuild runs sees the old manifest or the new one, never part of one.
+        const manifest = path.join(out, BUNDLE_MANIFEST);
+        await writeFile(`${manifest}.tmp`, `${JSON.stringify(sortedByKey(entryFiles(result.metafile)), null, 2)}\n`);
+        await rename(`${manifest}.tmp`, manifest);
+        if (compress) await precompress(Object.keys(result.metafile.outputs).map((file) => path.resolve(projectDir, file)));
+      });
+    },
+  };
 
   const buildOptions: esbuild.BuildOptions = {
     entryPoints,
@@ -144,17 +167,25 @@ export async function bundleClient(
     format: "esm",
     splitting: true,
     outdir: out,
-    entryNames: "[name]",
+    entryNames: "[name]-[hash]",
     chunkNames: "chunks/[hash]",
     minify: true,
     target: "es2022",
     absWorkingDir: projectDir,
-    metafile: compress,
-    plugins: compress ? [pageEntry, precompressOutputs] : [pageEntry],
+    metafile: true,
+    // The physics worker imports @jexs/physics statically, which no `.catch()`
+    // can rescue, so without the package installed the import is left for the
+    // browser: nothing loads that chunk unless a physics op runs, which fails
+    // first, with the package's name, on its own `import()` of it.
+    external: isInstalled("@jexs/physics") ? [] : ["@jexs/physics"],
+    plugins: [pageEntry, afterBuild],
   };
 
+  // Watching is for development, where nothing is cached for long: the entries
+  // keep plain names, and the manifest says so, so one an earlier build left
+  // does not send the server to files this build no longer writes.
   if (watch) {
-    const ctx = await esbuild.context(buildOptions);
+    const ctx = await esbuild.context({ ...buildOptions, entryNames: "[name]" });
     await ctx.watch();
     console.error(`jexs bundle: watching → ${out}`);
     return ctx;
@@ -165,3 +196,6 @@ export async function bundleClient(
   console.error(`jexs bundle: ${pkgs.length} third-party browser package(s) → ${out}${compress ? " (with .br and .gz copies)" : ""}`);
 }
 
+function sortedByKey(files: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(Object.entries(files).sort(([a], [b]) => a.localeCompare(b)));
+}

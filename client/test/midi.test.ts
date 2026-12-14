@@ -82,7 +82,7 @@ const settle = () => new Promise(r => setImmediate(r));
 
 const context: Record<string, unknown> = { on: [], off: [], controls: [], bends: [] };
 const resolver = createResolver(coreNodes(), { context });
-registerDomLazy(resolver, import.meta.url);
+registerDomLazy(resolver);
 registerBridges();
 after(() => resolver.destroy());
 

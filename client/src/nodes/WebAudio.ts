@@ -6,7 +6,7 @@ import {
 import { CLIP_SETTINGS, KIND_NAMES, isClip, kindVariants, onWorklet, settingSchema, withFields } from "../audio/kinds.js";
 import { paramSchema } from "../audio/automation.js";
 import { isRealtime } from "../audio/sources.js";
-import { loadWorklet } from "../audio/worklet/load.js";
+import { loadWorklet, type WorkletSource } from "../audio/worklet/load.js";
 import { CHANNELS, SAMPLE_RATES, describe, checkOptionalNumber } from "../values.js";
 import { encodeWav, WAV_BITS } from "../audio/wav.js";
 import { ENCODE_FORMATS, encodableFormats, encodeCompressed } from "../audio/encode.js";
@@ -109,10 +109,11 @@ export class WebAudioNode extends Node {
   /** The default graph, built on first use and again after it is stopped. */
   defaultGraph: AudioGraph | null = null;
 
-  /** `worklet` is where `audioWorklet.js` is served, which a clip played with
+  /** `worklet` is where Jexs's audio worklet is served (or a function that finds
+   *  it, as `boot()`'s does), which a clip played with
    *  `preservesPitch`, a `pitchShift` node and a node's `loudness` run on;
    *  without it they throw. */
-  constructor(readonly worklet?: URL | string) {
+  constructor(readonly worklet?: WorkletSource) {
     super();
   }
 

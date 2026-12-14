@@ -4,13 +4,13 @@
 
 import { toInt16 } from "./wav.js";
 import { withFields } from "./kinds.js";
-import { loadWorklet } from "./worklet/load.js";
+import { loadWorklet, type WorkletSource } from "./worklet/load.js";
 import { MediaRecording } from "../media.js";
 import type { CaptureOptions } from "./worklet/processors/capture.js";
 
 export interface RawOptions {
   /** Where the audio worklet module is served, which the audio thread loads. */
-  worklet: URL | string;
+  worklet: WorkletSource;
   channels: number;
   /** The rate to record at, which the processor resamples to. */
   sampleRate: number;

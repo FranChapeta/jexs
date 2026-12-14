@@ -1,5 +1,6 @@
 import type { Resolver } from "@jexs/core";
 import { makeModuleWorker } from "./makeWorker.js";
+import { audioWorkletUrl } from "./audio/worklet/load.js";
 import { bridgeEvent, type BridgeSend, type BridgeStart } from "./events.js";
 
 /**
@@ -46,26 +47,28 @@ function missingPackage(pkg: string, needed: string): (err: unknown) => never {
  * when it fires, so the nodes it builds land in the resolver that asked for them
  * rather than in whichever one happens to be around at load time.
  *
- * Both also take `base`, the calling entry's `import.meta.url`, which the scripts
- * loaded by URL (the physics worker, the capture processor) resolve against: the
- * bundle emits them beside its entries, while this module may land in a shared
- * chunk under `chunks/`, where its own URL would point beside the chunk.
+ * The scripts started by URL (the physics worker, the audio worklet) are found
+ * by `import()`ing their modules, which export their own URLs, so they need no
+ * base URL.
  */
 
 /** Registers the physics nodes in a resolver, once: the physics ops load them,
  *  and so does `glInit`, whose canvas keeps its entities in an EntityNode store.
  *  The check runs after the import, so two loads under way at once register
  *  one EntityNode, and with it one set of stores. */
-function loadPhysics(r: Resolver, base: string | URL): Promise<void> {
+function loadPhysics(r: Resolver): Promise<void> {
   return import("@jexs/physics").catch(
     missingPackage("@jexs/physics", "entity, physics, collision, joint and mesh ops"),
-  ).then(({ EntityNode, PhysicsNode, CollisionNode, JointNode, MeshNode }) => {
+  ).then((physics) =>
+    // After the package's own import, so a missing package fails with the
+    // message above rather than on the worker module's import of it.
+    import("./physicsWorker.js").then(({ url }) => ({ ...physics, workerUrl: url })),
+  ).then(({ EntityNode, PhysicsNode, CollisionNode, JointNode, MeshNode, workerUrl }) => {
     if (r.nodeFor("entityInit")) return;
     r.registerNode(new EntityNode());
     // Off-thread physics when shared:true: the node gets the env worker
-    // constructor. The worker bundle (./physicsWorker) is only FETCHED when the
-    // first shared world registers — the URL here is resolved, not loaded.
-    r.registerNode(new PhysicsNode(makeModuleWorker(new URL("./physicsWorker.js", base))));
+    // constructor. The worker starts when the first shared world registers.
+    r.registerNode(new PhysicsNode(makeModuleWorker(workerUrl)));
     r.registerNode(new CollisionNode());
     r.registerNode(new JointNode());
     r.registerNode(new MeshNode());
@@ -74,7 +77,7 @@ function loadPhysics(r: Resolver, base: string | URL): Promise<void> {
 
 /** Worker-safe groups: physics + entity math. Safe to register in a
  *  worker (no DOM/GPU/storage). */
-export function registerComputeLazy(resolver: Resolver, base: string | URL): void {
+export function registerComputeLazy(resolver: Resolver): void {
   resolver.registerLazy(
     ["entityInit", "entityAdd", "entityRemove", "entityMove", "entityUpdate",
      "entityClear", "entityList", "entityNearest", "entityGet",
@@ -83,13 +86,13 @@ export function registerComputeLazy(resolver: Resolver, base: string | URL): voi
      "collisionOn", "collisionOff",
      "jointAdd", "jointRemove",
      "parseGLB", "parseGLTF", "meshRegister"],
-    (r) => loadPhysics(r, base),
+    (r) => loadPhysics(r),
   );
 }
 
 /** DOM/main-thread-only groups: ws, push, rtc, gamepad, permission, media, devices, gl. A worker must not call this
  *  (no `document`/canvas/`localStorage` there). */
-export function registerDomLazy(resolver: Resolver, base: string | URL): void {
+export function registerDomLazy(resolver: Resolver): void {
   resolver.registerLazy(
     ["wsConnect", "wsSend", "wsClose", "wsStatus"],
     (r) => import("./nodes/Ws.js").then(({ WsNode }) => {
@@ -129,7 +132,7 @@ export function registerDomLazy(resolver: Resolver, base: string | URL): void {
     ["mediaCapture", "mediaRecord", "mediaStop"],
     // The audio thread fetches the worklet only for a raw recording.
     (r) => import("./nodes/Media.js").then(({ MediaNode }) => {
-      r.registerNode(new MediaNode(new URL("./audioWorklet.js", base)));
+      r.registerNode(new MediaNode(audioWorkletUrl));
     }),
   );
 
@@ -145,7 +148,7 @@ export function registerDomLazy(resolver: Resolver, base: string | URL): void {
      "glText", "glFont", "glShader", "glBlur", "glTransition", "glTween", "glSsao",
      "glRegisterMesh", "glAtlas", "glFrame", "glTilemap", "glTilemapSet",
      "glTrail", "glTrailRemove", "glRaycast", "glParticle"],
-    (r) => Promise.all([import("@jexs/gl").catch(missingPackage("@jexs/gl", "gl ops")), loadPhysics(r, base)])
+    (r) => Promise.all([import("@jexs/gl").catch(missingPackage("@jexs/gl", "gl ops")), loadPhysics(r)])
       .then(([{ GlNode }]) => {
         r.registerNode(new GlNode());
       }),

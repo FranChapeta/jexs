@@ -16,6 +16,7 @@ import { DEFAULT_MAX_SIZE } from "../request/parts.js";
 import { safeRelative } from "./File.js";
 import { SAFE_METHODS, SESSION_COOKIE_NAMES, bindSession, type SessionState } from "./Session.js";
 import { serviceWorkerScript } from "../sw.js";
+import { bundleFile, isContentNamedEntry } from "../bundleManifest.js";
 import { isProduction } from "../env.js";
 
 /**
@@ -110,6 +111,9 @@ interface Listener {
   /** Completes this listener's WebSocket upgrades; made on the first one. */
   wss: WebSocketServer | null;
   staticDirs: Map<string, string>;
+  /** The browser bundle `client` serves (`dist/browser`), whose content-named
+   *  entries are cached for good; null without `client` or a bundle. */
+  bundleDir: string | null;
   /** The headers `staticHeaders` sets on static files, by path. */
   staticHeaders: StaticRule[];
   /** The generated service worker: where it is served, its config as JSON, and
@@ -574,7 +578,9 @@ async function tryServeStatic(
     // route may still answer.
     if (!stat.isFile()) continue;
 
-    await sendStaticFile(req, res, requestPath, filePath, ext, stat, listener.staticHeaders);
+    const contentNamed = listener.bundleDir !== null && path.dirname(filePath) === listener.bundleDir
+      && isContentNamedEntry(listener.bundleDir, path.basename(filePath));
+    await sendStaticFile(req, res, requestPath, filePath, ext, stat, listener.staticHeaders, contentNamed);
     return true;
   }
 
@@ -623,7 +629,8 @@ function isMissingFile(err: unknown): boolean {
  * Send one static file, answering a conditional GET with 304 where the client's
  * copy is still good. The file is only read once that check has failed, so a
  * revalidation costs a stat and nothing more. The first of `rules` whose path
- * matches sets its headers over the defaults.
+ * matches sets its headers over the defaults. `contentNamed` marks a bundle
+ * entry named by its content, cached for good as the chunks are.
  */
 async function sendStaticFile(
   req: http.IncomingMessage,
@@ -633,6 +640,7 @@ async function sendStaticFile(
   ext: string,
   stat: fs.Stats,
   rules: StaticRule[],
+  contentNamed: boolean,
 ): Promise<void> {
   // Both the cache policy and the registration header turn on this one fact,
   // so establish it once rather than taking the basename apart twice.
@@ -642,7 +650,7 @@ async function sendStaticFile(
   const etag = etagFor(stat, copy?.encoding);
   const headers: Record<string, string> = {
     "Content-Type": typeOfName(ext) ?? "application/octet-stream",
-    "Cache-Control": cacheControlFor(requestPath, isServiceWorker),
+    "Cache-Control": cacheControlFor(requestPath, isServiceWorker, contentNamed),
   };
   if (isServiceWorker) headers["Service-Worker-Allowed"] = "/";
   const segments = segmentsOf(requestPath);
@@ -1063,15 +1071,16 @@ function drained(res: http.ServerResponse): Promise<void> {
 
 // Pick a sensible Cache-Control for a static asset.
 // - sw.js: must always be re-checked (service worker spec); short max-age.
-// - Content-hashed bundles (esbuild emits them under /chunks/ with a hash in
-//   the filename) are immutable — long max-age + immutable saves revalidation.
+// - Content-named bundle files (esbuild's chunks under /chunks/, and the
+//   entries `jexs bundle` names by hash) are immutable: their URL always means
+//   the same bytes, so long max-age + immutable saves revalidation.
 // - Everything else: 1h in production. Long enough to help repeat-visit
 //   performance, short enough that an unhashed CSS or image update propagates
 //   within an hour. Outside production it is re-checked on every load (a 304
-//   while unchanged), so a rebuilt client.js or stylesheet shows on reload.
-function cacheControlFor(requestPath: string, isServiceWorker: boolean): string {
+//   while unchanged), so a rebuilt stylesheet shows on reload.
+function cacheControlFor(requestPath: string, isServiceWorker: boolean, contentNamed = false): string {
   if (isServiceWorker) return "public, max-age=0, must-revalidate";
-  if (requestPath.includes("/chunks/")) return "public, max-age=31536000, immutable";
+  if (contentNamed || requestPath.includes("/chunks/")) return "public, max-age=31536000, immutable";
   return isProduction() ? "public, max-age=3600" : "no-cache";
 }
 
@@ -1079,7 +1088,7 @@ function resolveClientBrowserDir(): string | null {
   // The browser bundle is built per-project by `jexs bundle` (into
   // dist/browser) — it includes @jexs/client and third-party browser nodes.
   const localBrowser = path.join(process.cwd(), "dist", "browser");
-  if (fs.existsSync(path.join(localBrowser, "client.js"))) return localBrowser;
+  if (fs.existsSync(path.join(localBrowser, bundleFile(localBrowser, "client")))) return localBrowser;
   return null;
 }
 
@@ -1154,7 +1163,7 @@ export class ServerNode extends Node {
         },
         staticHeaders: {
           type: "array",
-          description: "Headers for the static files served from `public/` and the client bundle, by path. The first rule whose `path` matches sets its `headers` over the defaults, replacing one of the same name in any case: `Cache-Control` is `no-cache` outside production and `public, max-age=3600` in it, a year and `immutable` under `/chunks/`, and `max-age=0, must-revalidate` for a `sw.js`. A file no rule matches keeps them. Rules apply in every environment; branch on `env.prod` to leave development alone. `Content-Length`, `Content-Encoding`, `ETag` and `Last-Modified` come from the file and are refused; `Content-Type` may be set. The service worker `sw` generates is not a static file and keeps its own.",
+          description: "Headers for the static files served from `public/` and the client bundle, by path. The first rule whose `path` matches sets its `headers` over the defaults, replacing one of the same name in any case: `Cache-Control` is `no-cache` outside production and `public, max-age=3600` in it, a year and `immutable` for the bundle's files named by their content (its chunks, and the entries `jexs bundle` names by hash), and `max-age=0, must-revalidate` for a `sw.js`. A file no rule matches keeps them. Rules apply in every environment; branch on `env.prod` to leave development alone. `Content-Length`, `Content-Encoding`, `ETag` and `Last-Modified` come from the file and are refused; `Content-Type` may be set. The service worker `sw` generates is not a static file and keeps its own.",
           items: {
             type: "object",
             properties: {
@@ -1348,6 +1357,7 @@ export class ServerNode extends Node {
         compress: compress !== false,
         wss: null,
         staticDirs: new Map(),
+        bundleDir: null,
         staticHeaders,
         sw: null,
         publicDir: path.resolve(process.cwd(), "public"),
@@ -1372,7 +1382,17 @@ export class ServerNode extends Node {
         browserDir = resolveClientBrowserDir();
         if (browserDir) {
           serveStaticDir(listener, servePath, browserDir);
-          context[CLIENT_SCRIPT] = `${servePath}/client.js`;
+          listener.bundleDir = browserDir;
+          // The page's entry is named by its content, as the bundle's manifest
+          // says: looked up on each render (a stat while unchanged), so a page
+          // links the bundle on disk even after a rebuild the server outlived.
+          // Enumerable, as an assigned key is, so a spread context keeps it.
+          const dir = browserDir;
+          Object.defineProperty(context, CLIENT_SCRIPT, {
+            get: () => `${servePath}/${bundleFile(dir, "client")}`,
+            enumerable: true,
+            configurable: true,
+          });
         } else {
           loggerFor(context).warn("[server] no browser bundle at ./dist/browser — run `jexs bundle` to build the client (with any browser nodes); it will not be served until then");
         }

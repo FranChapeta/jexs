@@ -5,6 +5,7 @@ import { AudioGraph, AudioHandle, OUTLET, toStream } from "../audio/graph.js";
 import { isRealtime, makeSource } from "../audio/sources.js";
 import { CHANNELS, SAMPLE_RATES, checkFlag, checkSiblings, describe, checkOptionalNumber } from "../values.js";
 import { RawRecording } from "../audio/capture.js";
+import type { WorkletSource } from "../audio/worklet/load.js";
 
 const KINDS = ["audio", "video"] as const;
 type CaptureKind = typeof KINDS[number];
@@ -130,9 +131,10 @@ export class MediaNode extends Node {
   /** What still runs, for `dispose` to stop: captured tracks and recordings. */
   readonly live = new Set<MediaStreamTrack | MediaRecording>();
 
-  /** `worklet` is where `audioWorklet.js` is served, which a raw recording
+  /** `worklet` is where Jexs's audio worklet is served (or a function that finds
+   *  it, as `boot()`'s does), which a raw recording
    *  runs on; without it a raw recording throws. */
-  constructor(readonly worklet?: URL | string) {
+  constructor(readonly worklet?: WorkletSource) {
     super();
   }
 

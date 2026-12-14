@@ -95,8 +95,10 @@ export { CacheNode } from "./nodes/Cache.js";
 export { StdioNode } from "./nodes/Stdio.js";
 
 // What a host running an entry needs beside the nodes: FileNode's entry context
-// and path check, and the nodes of every installed Jexs package, which the CLI
-// and the electron runner build their resolvers from. Package discovery's other
-// parts and the schema build are the CLI's own.
+// and path check, the nodes of every installed Jexs package, which the CLI and
+// the electron runner build their resolvers from, and the file a bundle entry
+// was written to, which a host serving the bundle links. Package discovery's
+// other parts and the schema build are the CLI's own.
 export { entryContext, safeRelative } from "./nodes/File.js";
 export { loadNodePackages } from "./discover.js";
+export { bundleFile } from "./bundleManifest.js";

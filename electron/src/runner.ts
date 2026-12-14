@@ -7,7 +7,7 @@ import { existsSync, statSync, watch } from "node:fs";
 import path from "node:path";
 import { CLIENT_SCRIPT, createResolver } from "@jexs/core";
 import type { Context } from "@jexs/core";
-import { loadNodePackages, entryContext, safeRelative } from "@jexs/server";
+import { bundleFile, loadNodePackages, entryContext, safeRelative } from "@jexs/server";
 import {
   allowedKeysFor, openWindow, pageForWindowName, reopenPrimary, shellTemplate, targetWindow,
   windowNameOf, wrapPage,
@@ -93,7 +93,8 @@ async function main(): Promise<void> {
         return new Response("Not found", { status: 404 });
       }
       const ctx = mainContext();
-      ctx[CLIENT_SCRIPT] = "/client.js";
+      // `jexs bundle` names the page's entry by its content; its manifest says how.
+      ctx[CLIENT_SCRIPT] = `/${bundleFile(browserDir, "client")}`;
       ctx.page = rel;
       ctx.title = app.getName();
       // By presence rather than configuration: a project with no CSS step emits

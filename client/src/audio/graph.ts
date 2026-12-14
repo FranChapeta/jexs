@@ -5,6 +5,7 @@ import { detectPitch, type Pitch } from "./pitch.js";
 import { makeStretchSource, type ClipSource } from "./worklet/stretchSource.js";
 import { LoudnessMeter, type LiveLoudness } from "./worklet/loudnessMeter.js";
 import { automate, cancelAutomation } from "./automation.js";
+import type { WorkletSource } from "./worklet/load.js";
 import { isLive, isRealtime, makeSource } from "./sources.js";
 import { isStream, isTrack } from "../media.js";
 
@@ -57,8 +58,9 @@ interface Outlet {
  */
 export class AudioGraph {
   readonly listener: Record<string, number>;
-  /** Where `audioWorklet.js` is served, which a node's `loudness` runs on. */
-  readonly worklet: URL | string | undefined;
+  /** Where Jexs's audio worklet is served (or a function that finds it), which
+   *  a node's `loudness` runs on. */
+  readonly worklet: WorkletSource | undefined;
   readonly #ctx: BaseAudioContext;
   readonly #master: AudioHandle;
   #closed = false;
@@ -67,7 +69,7 @@ export class AudioGraph {
 
   /** `ctx` is realtime, or a render's offline one. `onClose` runs once it
    *  closes, for whatever keeps it to let it go. */
-  constructor(ctx: BaseAudioContext, { onClose, worklet }: { onClose?: () => void; worklet?: URL | string } = {}) {
+  constructor(ctx: BaseAudioContext, { onClose, worklet }: { onClose?: () => void; worklet?: WorkletSource } = {}) {
     this.#ctx = ctx;
     this.#onClose = onClose;
     this.worklet = worklet;

@@ -33,7 +33,7 @@ npm i @jexs/electron electron
 There is no HTML file. `jexs-electron` registers `app://` as a privileged scheme and serves two things from it:
 
 - **Pages.** A window loads `app://local/<page.json>?wrap=<token>`. The runner resolves a generated shell — an Element tree, not a file — with your template mounted in its `<body>`, and injects the client bundle into `<head>`. Your JSON is never sent to the renderer: FileNode reads it in the main process and the window receives HTML.
-- **Assets.** Anything else resolves against `dist/browser/`, where `jexs bundle` writes `client.js` and the `chunks/` it code-splits into. Those are fetched lazily at runtime, not only at startup.
+- **Assets.** Anything else resolves against `dist/browser/`, where `jexs bundle` writes the page's entry, the workers and the `chunks/` it code-splits into, each named by a hash of its content; the runner links the entry `dist/browser/manifest.json` names. Those are fetched lazily at runtime, not only at startup.
 
 Templates live in `src/`. An optional `app/main.json` runs in the main process at startup; without one, the runner opens `src/index.json` in a default window.
 
@@ -168,6 +168,6 @@ mac:
 
 ## Gotchas
 
-- **Rebuild the bundle after upgrading `@jexs/client`.** `dist/browser/client.js` is a build artifact; an upgraded dependency with a stale bundle still ships the old bridge. Re-run `jexs bundle`.
+- **Rebuild the bundle after upgrading `@jexs/client`.** `dist/browser` is a build artifact; an upgraded dependency with a stale bundle still ships the old bridge. Re-run `jexs bundle`.
 - **There is nowhere to put static assets yet.** The asset branch resolves only against `dist/browser`, which is build output, and `jexs bundle` copies nothing into it. So `{ "$tag": "img", "src": "/logo.png" }` in a template 404s. Inline it as a data URI or read it with `{ "$file": ... }` until there is a `public/` equivalent.
 - **Never import `electron` at the top level of a node file.** Schema generation imports `dist/nodes/*.js` under plain Node, where the electron runtime does not exist. Use `await import("electron")` inside the handler, as every node here does.
