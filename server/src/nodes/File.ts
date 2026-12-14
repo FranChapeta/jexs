@@ -183,6 +183,7 @@ export class FileNode extends Node {
           description: "Traverse subdirectories recursively.",
         },
         extension: {
+          type: ["string", "array"],
           description: "Filter by file extension(s), e.g. `\"json\"`.",
         },
         subdirectories: {

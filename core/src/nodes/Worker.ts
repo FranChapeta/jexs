@@ -30,6 +30,7 @@ export class WorkerNode extends Node {
       ],
       siblings: {
         params: {
+          map: true,
           description: "Object passed to the thread: the ONLY data that crosses, and the worker's context (its keys become `key`). `ArrayBuffer` values transfer zero-copy (detaching the source). Must be structured-cloneable (no DOM nodes, functions, class instances).",
         },
         do: {

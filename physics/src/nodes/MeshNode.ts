@@ -22,7 +22,36 @@ import { computeBounds } from "../Bvh.js";
 import type {
   MeshData, MeshEntry, MeshMaterial, NodeData, Scene, Bounds,
 } from "../Mesh.js";
-import type { JexsNodeSchema } from "@jexs/core";
+import type { JexsNodeSchema, JexsPropertySchema } from "@jexs/core";
+
+const XYZ: JexsPropertySchema = { type: "array", items: { type: "number" }, tuple: 3 };
+
+/** The geometry `meshRegister` takes, as a parsed mesh carries it. `glRegisterMesh` takes the same. */
+export const MESH_SIBLINGS: Record<string, JexsPropertySchema> = {
+  bounds: {
+    properties: {
+      min: { ...XYZ, required: true, description: "The lowest corner, `[x, y, z]`." },
+      max: { ...XYZ, required: true, description: "The highest corner, `[x, y, z]`." },
+    },
+    description: "The mesh's bounding box, `{ min, max }`.",
+  },
+  positions: { type: "array", items: { type: "number" }, description: "Vertex positions, three numbers (x, y, z) per vertex." },
+  normals: { type: "array", items: { type: "number" }, description: "Per-vertex normals, three numbers per vertex (optional)." },
+  uvs: { type: "array", items: { type: "number" }, description: "Per-vertex texture coordinates, two numbers per vertex (optional)." },
+  indices: { type: "array", items: { type: "number" }, description: "Triangle vertex indices, three per triangle (optional)." },
+  material: {
+    properties: {
+      baseColorUri: { type: "string", description: "The base color texture." },
+      normalUri: { type: "string", description: "The normal map." },
+      metallicRoughnessUri: { type: "string", description: "The metallic-roughness texture." },
+      occlusionUri: { type: "string", description: "The occlusion texture." },
+      emissiveUri: { type: "string", description: "The emissive texture." },
+      baseColorFactor: { type: "array", items: { type: "number" }, tuple: 4, description: "The base color, `[r, g, b, a]` from 0 to 1." },
+    },
+    description: "The mesh's texture URIs and base color (optional).",
+  },
+  store: STORE_SIBLING,
+};
 
 // ─── glTF accessor constants ─────────────────────────────────────────────────
 
@@ -658,32 +687,13 @@ export class MeshNode extends Node {
     },
       meshRegister: {
       type: "string",
-      output: "null",
+      output: "string",
+      outputDescription: "The mesh's id, or `null` when the id is not registered yet and `positions` or `bounds` is missing.",
       markdownDescription: "Registers a parsed mesh in the entity store's `meshes` map. Idempotent:\nre-registering the same id is a no-op. GL extends this via `glRegisterMesh`,\nwhich additionally uploads the geometry to the GPU.",
       examples: [
         "{ \"$foreach\": { \"$var\": \"scene.meshes\" }, \"item\": \"m\", \"do\": {\n    \"$meshRegister\": { \"$var\": \"m.id\" },\n    \"bounds\":    { \"$var\": \"m.bounds\" },\n    \"positions\": { \"$var\": \"m.positions\" },\n    \"normals\":   { \"$var\": \"m.normals\" },\n    \"uvs\":       { \"$var\": \"m.uvs\" },\n    \"indices\":   { \"$var\": \"m.indices\" },\n    \"material\":  { \"$var\": \"m.material\" }\n} }",
       ],
-      siblings: {
-        bounds: {
-          description: "AABB bounds object { min, max }.",
-        },
-        positions: {
-          description: "Float32Array of XYZ vertex positions.",
-        },
-        normals: {
-          description: "Float32Array of per-vertex normals (optional).",
-        },
-        uvs: {
-          description: "Float32Array of per-vertex UVs (optional).",
-        },
-        indices: {
-          description: "Uint16Array / Uint32Array of triangle indices (optional).",
-        },
-        material: {
-          description: "Material URI map (optional).",
-        },
-        store: STORE_SIBLING,
-      },
+      siblings: MESH_SIBLINGS,
     },
   };
 

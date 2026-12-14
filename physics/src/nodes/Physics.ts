@@ -699,6 +699,8 @@ export class PhysicsNode extends Node {
           description: "Linear velocity damping factor 0–1 (default `0.01`).",
         },
         bounds: {
+          type: ["object", "string", "null"],
+          enum: ["canvas"],
           description: "World boundary object `{x, y, w, h}` or `\"canvas\"`, or `null` for unbounded.",
         },
         start: {

@@ -131,10 +131,10 @@ const AGGREGATE: Record<string, string> = {
 /** The clauses a query op takes as siblings, by name. Declared before the class
  *  so the static schema initializer can read them (a `const` is not hoisted). */
 const CLAUSE: Record<string, JexsPropertySchema> = {
-  where:        { description: "WHERE clause: `{ column: value }`, an operator object (`{ column: { gt: 1, lt: 5 } }`), and nested `or`/`and` lists of clauses. Every entry must hold, each operator on a column included. The operators are `eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `like`, `notLike`, `in`, `notIn`, `between` and `isNull` (`isNull: false` for NOT NULL)." },
+  where:        { type: "object", description: "WHERE clause: `{ column: value }`, an operator object (`{ column: { gt: 1, lt: 5 } }`), and nested `or`/`and` lists of clauses. Every entry must hold, each operator on a column included. The operators are `eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `like`, `notLike`, `in`, `notIn`, `between` and `isNull` (`isNull: false` for NOT NULL)." },
   data:         { $ref: "#/$defs/_queryRows", description: "Row data: an object, an array of rows, or an expression producing either." },
-  orderBy:      { description: "ORDER BY: `{ column: 'asc' | 'desc' }`." },
-  groupBy:      { description: "GROUP BY column name or array of names." },
+  orderBy:      { map: true, description: "ORDER BY: `{ column: 'asc' | 'desc' }`." },
+  groupBy:      { type: ["string", "array"], description: "GROUP BY column name or array of names." },
   first: {
     type: "boolean",
     description: "Return a single row instead of an array.",
@@ -153,8 +153,8 @@ const CLAUSE: Record<string, JexsPropertySchema> = {
   merge:        { type: "array", description: "Columns to update on conflict (upsert); omit to merge all." },
   ignore:       { type: "boolean", description: "INSERT OR IGNORE on conflict (insert)." },
   returning:    { type: "array", description: "Columns to RETURN (SQLite >=3.35 / Postgres)." },
-  increment:    { description: "Atomic increment `{ col: amount }` (update)." },
-  decrement:    { description: "Atomic decrement `{ col: amount }` (update)." },
+  increment:    { map: true, description: "Atomic increment `{ col: amount }` (update)." },
+  decrement:    { map: true, description: "Atomic decrement `{ col: amount }` (update)." },
 };
 
 /**

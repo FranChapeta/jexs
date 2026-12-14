@@ -55,7 +55,7 @@ import {
   _frustum,
 } from "../gl/math.js";
 import { initEquirectSky, drawEquirectSky } from "../gl/skybox.js";
-import { raycastStore, EntityNode, STORE_SIBLING, type MeshEntry, type Bounds } from "@jexs/physics";
+import { raycastStore, EntityNode, STORE_SIBLING, MESH_SIBLINGS, type MeshEntry, type Bounds } from "@jexs/physics";
 import type { GpuMesh } from "../gl/types.js";
 import { SPACE_DIMS, toVec, type JexsNodeSchema, type JexsPropertySchema } from "@jexs/core";
 
@@ -322,32 +322,13 @@ export class GlNode extends Node {
     },
     glRegisterMesh: {
       type: "string",
-      output: "null",
+      output: "string",
+      outputDescription: "The mesh's id, or `null` when the id is not registered yet and `positions` or `bounds` is missing.",
       markdownDescription: "Uploads an imported mesh's geometry to the GPU and stores the handle on\n`MeshEntry.gpu` (interleaved layout: pos3 + normal3 + uv2 = 32 bytes/vert).\nIdempotent — re-uploading the same id is a no-op.\n\nAuto-registers in the physics EntityStore if not yet present (so callers\ncan skip the separate `meshRegister` step). If a baseColor texture URI is\npresent on the material, a texture load is also kicked off.",
       examples: [
         "{ \"$foreach\": { \"$var\": \"scene.meshes\" }, \"item\": \"m\", \"do\": {\n    \"$glRegisterMesh\": { \"$var\": \"m.id\" },\n    \"bounds\":    { \"$var\": \"m.bounds\" },\n    \"positions\": { \"$var\": \"m.positions\" },\n    \"normals\":   { \"$var\": \"m.normals\" },\n    \"uvs\":       { \"$var\": \"m.uvs\" },\n    \"indices\":   { \"$var\": \"m.indices\" },\n    \"material\":  { \"$var\": \"m.material\" }\n} }",
       ],
-      siblings: {
-        store: STORE_SIBLING,
-        bounds: {
-          description: "AABB bounds object { min, max }.",
-        },
-        positions: {
-          description: "Float32Array of XYZ vertex positions.",
-        },
-        normals: {
-          description: "Float32Array of per-vertex normals (optional).",
-        },
-        uvs: {
-          description: "Float32Array of per-vertex UVs (optional).",
-        },
-        indices: {
-          description: "Uint16Array / Uint32Array of triangle indices (optional).",
-        },
-        material: {
-          description: "Material URI map (optional).",
-        },
-      },
+      siblings: MESH_SIBLINGS,
     },
     glAtlas: {
       type: "string",
@@ -585,6 +566,7 @@ export class GlNode extends Node {
           description: "Name of a `glTexture` holding the MSDF atlas PNG.",
         },
         metrics: {
+          type: ["object", "string"],
           description: "Parsed BMFont-JSON descriptor (from a file/fetch node), or a JSON string.",
         },
       },
