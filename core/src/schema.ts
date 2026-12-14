@@ -13,7 +13,9 @@ export type JexsType = "string" | "number" | "boolean" | "array" | "object" | "n
  * shape, inline or as a `$ref` to one of the Node's `schemaDefs`
  * (`{ $ref: "#/$defs/_dbConnection" }`). A schema routes by its `type` (a
  * `$ref`'s by the def's `type`), exactly as the bare name would, and is shown
- * to readers as the shape.
+ * to readers as the shape. A `$ref` to another Node's def gives the def's `type`
+ * beside it (`{ type: "object", $ref: "#/$defs/_blob" }`), since only the Node's
+ * own defs are known where its schema is read.
  */
 export type JexsOutput = JexsType | "any" | JexsPropertySchema;
 

@@ -657,10 +657,51 @@ function randomName(): string {
 }
 
 export class MeshNode extends Node {
+  static schemaDefs = {
+    _scene: {
+      type: "object",
+      description: "A parsed glTF scene, as `$parseGLB` and `$parseGLTF` give it: each mesh's geometry for `$meshRegister` or `$glRegisterMesh`, and a node list for `$entityAdd`.",
+      properties: {
+        meshes: {
+          type: "object",
+          description: "The meshes by id, each drawn once however many nodes use it.",
+          additionalProperties: {
+            type: "object",
+            properties: {
+              id: { type: "string", description: "The mesh's id." },
+              bounds: { type: "object", description: "Its bounding box, `{ min, max }`, each `[x, y, z]`." },
+              positions: { type: "array", items: { type: "number" }, description: "Vertex positions, three numbers per vertex." },
+              normals: { type: "array", items: { type: "number" }, description: "Per-vertex normals, when the mesh has them." },
+              uvs: { type: "array", items: { type: "number" }, description: "Per-vertex texture coordinates, when the mesh has them." },
+              indices: { type: "array", items: { type: "number" }, description: "Triangle vertex indices, when the mesh has them." },
+              material: { type: "object", description: "Its texture URIs and base color, when it has them." },
+            },
+          },
+        },
+        nodes: {
+          type: "array",
+          description: "One entry per thing to draw, parents first, so one `$foreach` over them with `$entityAdd` builds the scene.",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string", description: "The node's id." },
+              parent: { type: ["string", "null"], description: "Its parent's id, or `null` at the top." },
+              type: { type: "string", enum: ["mesh", "pivot"], description: "`mesh` to draw one, `pivot` to group its children." },
+              translation: { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3, description: "Its position relative to its parent, `[x, y, z]`." },
+              rotation: { type: "array", items: { type: "number" }, minItems: 4, maxItems: 4, description: "Its rotation as a quaternion, `[x, y, z, w]`." },
+              scale: { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3, description: "Its scale, `[x, y, z]`." },
+              mesh: { type: ["string", "null"], description: "The id of the mesh it draws, or `null` for a pivot." },
+            },
+          },
+        },
+      },
+    },
+  };
+
   static schema: JexsNodeSchema = {
     parseGLB: {
-      output: "object",
-      markdownDescription: "Parses a binary GLB buffer. Returns a `Scene` descriptor with deduped meshes\r\nand a flat node list. Pass `name` for stable, human-readable mesh ids.",
+      output: { $ref: "#/$defs/_scene" },
+      markdownDescription: "Parses a binary GLB buffer. Returns the scene: its meshes, each once,\r\nand a flat node list. Pass `name` for stable, human-readable mesh ids.",
       examples: [
         "{ \"$parseGLB\": { \"$var\": \"buf\" }, \"name\": \"duck\", \"$as\": \"scene\" }",
       ],
@@ -673,7 +714,7 @@ export class MeshNode extends Node {
     },
     parseGLTF: {
       type: "object",
-      output: "object",
+      output: { $ref: "#/$defs/_scene" },
       markdownDescription: "Parses pre-loaded glTF JSON + sibling buffers. Pass `buffers` as an array\r\n(matching `gltf.buffers[i]` order) or an object keyed by URI.",
       examples: [
         "{ \"$parseGLTF\": { \"json\": { \"$var\": \"json\" }, \"buffers\": [{ \"$var\": \"bin\" }] }, \"name\": \"duck\", \"$as\": \"scene\" }",

@@ -15,6 +15,7 @@ class ShapeNode extends Node {
   static schema: JexsNodeSchema = {
     fakepoint: { output: { $ref: "#/$defs/_point" } },
     fakelist: { output: { type: "array", items: { type: "number" } } },
+    fakeblob: { output: { type: "object", $ref: "#/$defs/_blob" } },
     fakeop: {
       type: "string",
       enum: ["make", "name"],
@@ -29,6 +30,7 @@ class ShapeNode extends Node {
   };
   fakepoint() { return null; }
   fakelist() { return null; }
+  fakeblob() { return null; }
   fakeop() { return null; }
 }
 
@@ -49,6 +51,14 @@ test("an output schema routes by its type, a $ref by its def's", () => {
   assert.equal(valid(inString({ $fakelist: true })), false);
   assert.equal(valid(inString({ $fakeop: "name" })), true);
   assert.equal(valid(inString({ $fakeop: "make" })), false);
+});
+
+test("an output may name another Node's def, giving its type beside it", () => {
+  assert.equal(pkg.byKey.fakeblob.output, "object");
+  assert.deepEqual(pkg.byKey.fakeblob.outputSchema, { type: "object", $ref: "#/$defs/_blob" });
+  // `$blobBytes` takes a `_blob`: the step declaring that def fits, one declaring another does not.
+  assert.equal(valid({ $blobBytes: { $fakeblob: true } }), true);
+  assert.equal(valid({ $blobBytes: { $fakepoint: true } }), false);
 });
 
 test("the shape is kept for readers, and left out of the validating schema", () => {
@@ -72,6 +82,6 @@ test("hovers name the shape: a def, a list of it, or an object's fields", () => 
 
 test("an output schema the build cannot type is rejected", () => {
   const build = (schema: JexsNodeSchema) => () => buildPackageSchema([class extends Node { static schema = schema; }]);
-  assert.throws(build({ bad: { output: { $ref: "#/$defs/_missing" } } }), /must name one of this Node's schemaDefs/);
+  assert.throws(build({ bad: { output: { $ref: "#/$defs/_missing" } } }), /must name one of this Node's schemaDefs with a single `type`, or give that `type` beside it/);
   assert.throws(build({ bad: { output: { properties: { x: { type: "number" } } } } }), /needs a single `type`/);
 });

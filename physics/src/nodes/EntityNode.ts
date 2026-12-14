@@ -192,6 +192,22 @@ export class EntityNode extends Node {
       anyOf: [{ $ref: "#/$defs/_vec", minItems: 2, maxItems: 3 }],
       description: "A point in space, `[x, y]`, or `[x, y, z]` in 3D. A 2D point meets a 3D one at `z = 0`.",
     },
+    _entity: {
+      type: "object",
+      description: "An entity as `$entityGet`, `$entityList` and `$entityNearest` give it: its own fields, then any others it was given.",
+      properties: {
+        id: { type: "string", description: "Its id." },
+        group: { type: "string", description: "Its collision group." },
+        type: { type: "string", description: "Its shape." },
+        translation: { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3, description: "Its position, `[x, y, z]`, relative to its parent." },
+        scale: { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3, description: "Its size, `[x, y, z]`." },
+        rotation: { type: "array", items: { type: "number" }, minItems: 4, maxItems: 4, description: "Its rotation as a quaternion, `[x, y, z, w]`." },
+        vx: { type: "number", description: "Its velocity along x." },
+        vy: { type: "number", description: "Its velocity along y." },
+        vz: { type: "number", description: "Its velocity along z." },
+        mass: { type: "number", description: "Its mass." },
+      },
+    },
   };
 
   static schema: JexsNodeSchema = {
@@ -313,7 +329,7 @@ export class EntityNode extends Node {
     entityList: {
       type: ["string", "boolean"],
       enum: [true],
-      output: { type: "array", items: { type: "object" } },
+      output: { type: "array", items: { $ref: "#/$defs/_entity" } },
       markdownDescription: "Returns all entities in the store as an array of plain objects.\r\nPass a group name to filter, or `true` to return all groups.",
       examples: [
         "{ \"$entityList\": \"enemies\" }",
@@ -322,7 +338,8 @@ export class EntityNode extends Node {
     },
     entityNearest: {
       type: "string",
-      output: "object",
+      output: { $ref: "#/$defs/_entity" },
+      outputDescription: "The nearest entity, with its `distance` from the point, or `null` when the group has none.",
       markdownDescription: "Returns the entity in `group` closest to the given `x`, `y` point, with an added `distance` field.",
       examples: [
         "{ \"$entityNearest\": \"enemies\", \"x\": { \"$var\": \"player.x\" }, \"y\": { \"$var\": \"player.y\" } }",
@@ -342,8 +359,8 @@ export class EntityNode extends Node {
     entityGet: {
       type: "string",
       markdownDescription: "Gets a single property or the full object for an entity. Pass `id` as the value and `prop` for a single field.\r\nOmit `prop` to get the full entity object. Supports all data fields plus `worldX`, `worldY`, `worldZ`.",
-      output: "object",
-      outputDescription: "The full entity object: its data fields plus `worldX`, `worldY`, `worldZ`, or `null` for an id the store doesn't have.",
+      output: { $ref: "#/$defs/_entity" },
+      outputDescription: "The entity, or `null` for an id the store doesn't have.",
       examples: [
         "{ \"$entityGet\": \"player\", \"prop\": \"x\" }",
       ],

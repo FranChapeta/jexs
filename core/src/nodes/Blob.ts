@@ -22,18 +22,18 @@ export class BlobNode extends Node {
     },
     blobBytes: {
       $ref: "#/$defs/_blob",
-      output: "object",
+      output: { type: "object", $ref: "#/$defs/_bytes" },
       markdownDescription: "Reads a blob's or file's bytes, all of them, into memory. For its text, give the blob to `$fromBytes`; to read a large one piece by piece, use `$blobStream`.",
-      outputDescription: "The bytes, a `Uint8Array`.",
+      outputDescription: "The bytes.",
       examples: [
         "{ \"$blobBytes\": { \"$var\": \"request.body.avatar\" } }",
       ],
     },
     blobStream: {
       $ref: "#/$defs/_blob",
-      output: "object",
+      output: { type: "object", $ref: "#/$defs/_stream" },
       markdownDescription: "A blob's or file's bytes as a stream, read from it only as the stream is read, so one too large to hold is read piece by piece with `$foreach`, `$map` or `$reduce`.",
-      outputDescription: "A stream of `Uint8Array` chunks.",
+      outputDescription: "A stream of its bytes, in chunks.",
       examples: [
         "{ \"$foreach\": { \"$streamSplit\": { \"$blobStream\": { \"$var\": \"request.body.log\" } }, \"kind\": \"lines\" }, \"do\": { \"$log\": { \"$var\": \"item\" } } }",
       ],
@@ -57,7 +57,7 @@ export class BlobNode extends Node {
     _blob: {
       type: "object",
       not: {},
-      description: "A blob or file: bytes with a `type` and `size`, and for a file a `name`. From `$blob`, a file upload, or `$fetch` with `raw: true`. It is never written as data, only held in a variable.",
+      description: "A blob or file: bytes with a `type` and `size`, and for a file a `name`. From `$blob`, a file upload, `$fetch` with `raw: true`, or `$file` with `raw: true`. It is never written as data, only held in a variable.",
     },
   };
 

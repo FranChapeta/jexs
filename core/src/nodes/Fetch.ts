@@ -130,8 +130,8 @@ export class FetchNode extends Node {
         "{ \"$fetch\": \"/api/users\", \"method\": \"POST\", \"body\": { \"name\": { \"$var\": \"name\" } } }\n{ \"$fetch\": \"/api/me\", \"headers\": { \"Authorization\": { \"$concat\": [\"Bearer \", { \"$var\": \"token\" }] } } }\n{ \"$fetch\": \"/api/flaky\", \"timeout\": 5000, \"$catch\": [{ \"$concat\": [\"failed: \", { \"$var\": \"error.status\" }] }] }\n{ \"$fetch\": \"/models/Duck.glb\", \"$as\": \"buf\" }\n{ \"$fetch\": \"https://api.anthropic.com/v1/messages\", \"method\": \"POST\", \"headers\": { \"x-api-key\": { \"$var\": \"env.ANTHROPIC_API_KEY\" }, \"anthropic-version\": \"2023-06-01\" }, \"body\": { \"model\": \"claude-opus-5-5\", \"max_tokens\": 1024, \"stream\": true, \"messages\": [{ \"role\": \"user\", \"content\": { \"$var\": \"prompt\" } }] }, \"onMessage\": [{ \"$if\": { \"$eq\": [{ \"$var\": \"message.type\" }, \"content_block_delta\"] }, \"then\": { \"$socketSend\": { \"$var\": \"message.delta.text\" } } }] }",
       ],
       // A sibling's value variants decide the output in the order the siblings
-      // are declared: `full` before everything, `method` (HEAD's `null`) before
-      // `raw`.
+      // are declared: `full` before everything, `method` (HEAD's `null`) next,
+      // and `stream` before `raw`, whose bytes it streams.
       siblings: {
         full: {
           type: "boolean",
@@ -154,6 +154,17 @@ export class FetchNode extends Node {
             ...Object.fromEntries(METHODS.filter(m => !BODYLESS.has(m)).map(m => [m, { siblings: { body: BODY } }])),
           },
         },
+        stream: {
+          type: "boolean",
+          variants: {
+            true: { output: { type: "object", $ref: "#/$defs/_stream" }, outputDescription: "The body's messages as a stream, as soon as the status is in, or with `raw` its bytes as they arrive (with `onMessage` as well, `onMessage` takes them and the step gives `null`)." },
+          },
+          markdownDescription: "Streams the response instead of reading it whole: the step resolves to a `ReadableStream` of the body's messages as soon as the status is in, the body downloads only as fast as the stream is read, and cancelling the stream aborts the request.\n\nThe body splits into messages as the server's Content-Type says: `text/event-stream` as Server-Sent Events (each event's `data`, parsed as JSON when it parses, or with `full` the whole `{ event, data, id }`), `application/x-ndjson` (also `application/ndjson`, `application/jsonl`) as one JSON value per line, other text and JSON as UTF-8 text in chunks as they arrive, and anything else as byte chunks. With `raw`, it is byte chunks whatever the server says: give that to `$streamSplit` for a server that labels its stream wrongly, or to split it into `lines`, which no Content-Type names.\n\nTo relay the stream, send it as a response's `response`: a Jexs server writes each message as it arrives, and with `raw` passes the upstream bytes through untouched. A stream that is never sent, read or cancelled keeps its request open: on a Jexs server until the request that made it ends, which cancels it, and elsewhere until `timeout` or until it is garbage-collected.",
+          examples: [
+            "{ \"response\": { \"$fetch\": \"https://api.example.com/events\", \"stream\": true }, \"responseType\": \"sse\" }",
+            "{ \"$streamSplit\": { \"$fetch\": \"https://example.com/export.log\", \"stream\": true, \"raw\": true }, \"kind\": \"lines\" }",
+          ],
+        },
         raw: {
           type: "boolean",
           markdownDescription: "Gives the body as a blob, undecoded, with the media type the server sent as its `type`. The whole body is downloaded to make it; for one too large to hold, use `stream`, with which `raw` gives the body's bytes as they arrive instead. With `full`, the blob is the response's `body`.",
@@ -162,7 +173,7 @@ export class FetchNode extends Node {
             "{ \"$parseJSON\": { \"$fetch\": \"https://example.com/feed\", \"raw\": true } }",
           ],
           variants: {
-            true: { output: "object", outputDescription: "The body as a blob; with `stream`, a `ReadableStream` of its bytes as they arrive." },
+            true: { output: { type: "object", $ref: "#/$defs/_blob" }, outputDescription: "The body as a blob." },
           },
         },
         headers: {
@@ -175,17 +186,6 @@ export class FetchNode extends Node {
         timeout: {
           type: "number",
           markdownDescription: "Abort the request after this many milliseconds and throw a `408` HTTP error. `0` (the default) waits indefinitely. It bounds the whole exchange, so on a streamed body it is a limit on the entire stream, not on the wait for the first message or the gap between messages: leave it at `0` for a reply that may run long.",
-        },
-        stream: {
-          type: "boolean",
-          variants: {
-            true: { output: "object", outputDescription: "A `ReadableStream` of the body's messages, as soon as the status is in (with `onMessage` as well, `onMessage` takes them and the step gives `null`)." },
-          },
-          markdownDescription: "Streams the response instead of reading it whole: the step resolves to a `ReadableStream` of the body's messages as soon as the status is in, the body downloads only as fast as the stream is read, and cancelling the stream aborts the request.\n\nThe body splits into messages as the server's Content-Type says: `text/event-stream` as Server-Sent Events (each event's `data`, parsed as JSON when it parses, or with `full` the whole `{ event, data, id }`), `application/x-ndjson` (also `application/ndjson`, `application/jsonl`) as one JSON value per line, other text and JSON as UTF-8 text in chunks as they arrive, and anything else as byte chunks. With `raw`, it is byte chunks whatever the server says: give that to `$streamSplit` for a server that labels its stream wrongly, or to split it into `lines`, which no Content-Type names.\n\nTo relay the stream, send it as a response's `response`: a Jexs server writes each message as it arrives, and with `raw` passes the upstream bytes through untouched. A stream that is never sent, read or cancelled keeps its request open: on a Jexs server until the request that made it ends, which cancels it, and elsewhere until `timeout` or until it is garbage-collected.",
-          examples: [
-            "{ \"response\": { \"$fetch\": \"https://api.example.com/events\", \"stream\": true }, \"responseType\": \"sse\" }",
-            "{ \"$streamSplit\": { \"$fetch\": \"https://example.com/export.log\", \"stream\": true, \"raw\": true }, \"kind\": \"lines\" }",
-          ],
         },
         credentials: {
           type: "string",
@@ -222,6 +222,7 @@ export class FetchNode extends Node {
           siblings: {
             full: {
               type: "boolean",
+              description: "Resolves to the whole response once the body ends, its `body` `null`.",
               variants: {
                 true: { output: { $ref: "#/$defs/_fetchResponse" }, outputDescription: "The response, its `body` `null` as the messages took it." },
               },

@@ -132,7 +132,7 @@ export class StringNode extends Node {
       type: "string",
       output: "string",
       markdownDescription: "Decodes base64 back to a string, reading the bytes as UTF-8, or as the `encoding` given; `encoding: \"bytes\"` gives the bytes themselves, for a file. Accepts either alphabet and tolerates missing padding, so a value that arrived URL-safe needs no flag.",
-      outputDescription: "The decoded text, or with `encoding: \"bytes\"` a `Uint8Array`. Throws if the input is not valid base64.",
+      outputDescription: "The decoded text, or with `encoding: \"bytes\"` the bytes. Throws if the input is not valid base64.",
       examples: [
         "{ \"$fromBase64\": { \"$var\": \"token\" } }",
         "{ \"$file\": \"/uploads/a.png\", \"write\": { \"$fromBase64\": { \"$var\": \"request.body.image\" }, \"encoding\": \"bytes\" } }",
@@ -144,7 +144,7 @@ export class StringNode extends Node {
           variantBy: "value",
           markdownDescription: "How to read the decoded bytes: a text encoding by its standard label (`\"utf-8\"`, `\"utf-16le\"`, `\"windows-1252\"`, `\"shift_jis\"`, ...), or `\"bytes\"` for the bytes as they are.",
           variants: {
-            bytes: { output: "object", outputDescription: "The decoded bytes." },
+            bytes: { output: { type: "object", $ref: "#/$defs/_bytes" }, outputDescription: "The decoded bytes." },
           },
         },
       },
@@ -340,6 +340,7 @@ export class StringNode extends Node {
           siblings: {
             all: {
               type: "boolean",
+              description: "Return the group's text in every match, as an array (`[]` when there are none).",
               variants: {
                 true: {
                   output: { type: "array", items: { type: ["string", "null"] } },

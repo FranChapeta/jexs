@@ -570,14 +570,15 @@ function variantsWithOutputTypes(
   return Object.fromEntries(Object.entries(variants).map(([k, v]) => [k, withOutputTypes(v, defs, `${where}.${k}`)]));
 }
 
-/** The type an output schema routes by: its own `type`, or its `$ref`'s def's. */
+/** The type an output schema routes by: its own `type`, else its `$ref`'s def's,
+ *  which must then be one of the Node's own. */
 function outputType(schema: JexsPropertySchema, defs: Record<string, Record<string, unknown>>, where: string): JexsType {
   const ref = shapeName(schema);
-  const type = ref !== undefined ? defs[ref]?.type : schema.type;
+  const type = schema.type ?? (ref !== undefined ? defs[ref]?.type : undefined);
   const found = JEXS_TYPES.find(t => t === type);
   if (found) return found;
   throw new Error(ref !== undefined
-    ? `${where}: output $ref "${schema.$ref}" must name one of this Node's schemaDefs, with a single \`type\`.`
+    ? `${where}: output $ref "${schema.$ref}" must name one of this Node's schemaDefs with a single \`type\`, or give that \`type\` beside it.`
     : `${where}: an output schema needs a single \`type\`.`);
 }
 

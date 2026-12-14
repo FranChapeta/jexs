@@ -290,9 +290,9 @@ export class WebAudioNode extends Node {
       },
     },
     audioEncode: {
-      output: "object",
+      output: { type: "object", $ref: "#/$defs/_blob" },
       markdownDescription: "Encodes a clip as a file at the clip's own rate and channels, for a download, an upload, storage, or `$audioDecode` again.\n\nBy default a WAV: 16-bit, about 10 MB per stereo minute, which every player takes; 24-bit, as studios deliver; or 32-bit float, the clip exactly as it is, which keeps a take or a mix to be worked on again without losing anything.\n\n`format` compresses it with the browser's own encoder, faster than realtime: `\"opus\"`, an Ogg Opus file, the best sound for its size, which current browsers play; or `\"aac\"`, an M4A, which every player and phone plays. A minute of stereo is about 1 MB as Opus at 128 kb/s, and 1.4 MB as AAC at 192 kb/s. Each is cut to the clip's length; Opus is made at 48 kHz, so a clip at another rate starts under a millisecond late in Chrome. Which formats this browser encodes is up to it, and its system for AAC: `$audioFormats` lists them, and one it can't encode throws, naming those it can. Compressed formats take mono or stereo.",
-      outputDescription: "A `Blob` typed `audio/wav`, `audio/ogg; codecs=opus` or `audio/mp4`, which a `$fetch` body sends with that Content-Type; for Opus and AAC, a promise of it.",
+      outputDescription: "A blob typed `audio/wav`, `audio/ogg; codecs=opus` or `audio/mp4`, which a `$fetch` body sends with that Content-Type; for Opus and AAC, a promise of it.",
       examples: [
         "{ \"$audioEncode\": { \"$var\": \"take\" }, \"$as\": \"wav\" }",
         "{ \"$audioEncode\": { \"$var\": \"mix\" }, \"bits\": 24 }",
