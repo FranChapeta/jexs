@@ -137,6 +137,14 @@ test("directory lists each entry's modified time as an ISO date-time", async () 
   assert.match(String(entry.modified), /^\d{4}-\d{2}-\d{2}T/);
 });
 
+test("a recursive directory gives each path with / between folders, on every system", async () => {
+  await fs.mkdir(abs("tree/a/b"), { recursive: true });
+  await fs.writeFile(abs("tree/a/b/deep.json"), "{}");
+  const entries = await run({ $directory: "/tree", recursive: true }) as Array<Record<string, unknown>>;
+  assert.deepEqual(entries.map(e => e.path), ["a/b/deep.json"]);
+  assert.deepEqual(await run({ $file: { $concat: ["/tree/", entries[0].path] }, data: true }), {});
+});
+
 test("copy overwrites an existing destination, like write", async () => {
   await fs.writeFile(abs("new.txt"), "new");
   await fs.writeFile(abs("old.txt"), "old");

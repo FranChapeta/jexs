@@ -165,7 +165,7 @@ export class FileNode extends Node {
           type: "object",
           properties: {
             name: { type: "string" },
-            path: { type: "string" },
+            path: { type: "string", description: "Relative to the directory listed, with `/` between folders on every system (`posts/2024/a.json`), so `{ \"$concat\": [\"/data/\", path] }` names the file." },
             size: { type: "number", description: "In bytes." },
             modified: { type: "string", description: "ISO date-time." },
           },
@@ -536,7 +536,8 @@ async function listDir(
         results.push(
           ...subEntries.map((e) => ({
             ...e,
-            path: path.join(entry.name, e.path),
+            // `/` on every system, as a path a template writes is.
+            path: `${entry.name}/${e.path}`,
           })),
         );
       }
