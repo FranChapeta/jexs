@@ -1,7 +1,7 @@
 // ── Node system ──
 export {
-  Node, childContext, boundaryContext, CLIENT_SCRIPT, SW_SCRIPT, CSRF_TOKEN, TRANSLATE, ALLOWED_OPS, OPEN_STREAMS,
-  type Context, type NodeValue, type Translator,
+  Node, childContext, boundaryContext, ELEMENT_MARKUP, TRANSLATE, ALLOWED_OPS, OPEN_STREAMS,
+  type Context, type NodeValue, type ElementMarkup, type Translator,
 } from "./nodes/Node.js";
 
 // ── Schema types ──
@@ -106,7 +106,7 @@ export function coreNodes(): Node[] {
 export default coreNodes;
 
 // ── Helpers ──
-export { randomString, collectTransferables, isObject, isPrototypeKey, setOwn, freezeData, operands, Html, markupOf, safeAttr, BLOCKED_URL, segmentsOf, matchesSegments } from "./helpers.js";
+export { randomString, collectTransferables, isObject, isPrototypeKey, setOwn, freezeData, operands, Html, escapeHtml, markupOf, safeAttr, BLOCKED_URL, segmentsOf, matchesSegments } from "./helpers.js";
 
 // ── Generic worker offload (run units over SABs; one worker, many units) ──
 // The SAB/Atomics control-block handshake is private to this module; only the

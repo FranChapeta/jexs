@@ -283,7 +283,7 @@ export async function openWindow(opts: Record<string, unknown> = {}): Promise<st
 export const SHELL_CSP =
   "script-src 'self' app:; object-src 'none'; base-uri 'none'";
 
-export function shellTemplate(stylesheets: readonly string[] = []): unknown {
+export function shellTemplate(clientScript: string, stylesheets: readonly string[] = []): unknown {
   return {
     $tag: "html",
     content: [
@@ -298,6 +298,8 @@ export function shellTemplate(stylesheets: readonly string[] = []): unknown {
           // order, since that is the order the cascade resolves them in.
           ...stylesheets.map((href) => ({ $tag: "link", rel: "stylesheet", href })),
           { $tag: "title", content: { $var: "title" } },
+          // The client bundle, which hydrates the page mounted below.
+          { $tag: "script", type: "module", src: clientScript },
         ],
       },
       { $tag: "body", content: [{ $file: { $var: "page" } }] },

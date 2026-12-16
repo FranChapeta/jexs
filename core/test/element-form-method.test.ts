@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CSRF_TOKEN, createResolver, coreNodes } from "../src/index.js";
+import { createResolver, coreNodes } from "../src/index.js";
 
 const resolve = createResolver(coreNodes());
 const render = async (form: Record<string, unknown>, context: Record<PropertyKey, unknown> = {}) =>
@@ -34,8 +34,4 @@ test("form: GET and POST are rendered as written", async () => {
   assert.match(await render({ method: "POST", action: "/save" }), / method="POST" action="\/save"/);
   assert.match(await render({ method: "get", action: "/search" }), / method="get" action="\/search"/);
   assert.doesNotMatch(await render({ action: "/search" }), /_method/);
-});
-
-test("form: without the client, one written with PUT still carries the session's token", async () => {
-  assert.match(await render({ method: "PUT", action: "/save" }, { [CSRF_TOKEN]: "tok" }), /name="_csrf" value="tok"/);
 });

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { CLIENT_SCRIPT, createResolver, coreNodes, Node } from "@jexs/core";
+import { createResolver, coreNodes, Node } from "@jexs/core";
 // The option builders are internal, so they are imported from their modules
 // rather than widening the barrel (see CLAUDE.md: index.ts is public API only).
 import { browserWindowOptions, pageName, shellTemplate } from "../src/nodes/Window.js";
@@ -122,10 +122,9 @@ test("messageBoxOptions maps the primary value to message and validates type", (
 test("shellTemplate resolves to a document with the page mounted and script injected", () => {
   const resolve = createResolver([...coreNodes(), new StubFileNode()]);
   const html = String(
-    resolve(shellTemplate(), {
+    resolve(shellTemplate("/client.js"), {
       title: "My App",
       page: "index.json",
-      [CLIENT_SCRIPT]: "/client.js",
     }),
   );
 
@@ -144,7 +143,7 @@ test("shellTemplate resolves to a document with the page mounted and script inje
 test("shellTemplate links the stylesheets it is given, in order", () => {
   const resolve = createResolver([...coreNodes(), new StubFileNode()]);
   const html = String(
-    resolve(shellTemplate(["/styles.css", "/theme.css"]), { title: "My App", page: "index.json" }),
+    resolve(shellTemplate("/client.js", ["/styles.css", "/theme.css"]), { title: "My App", page: "index.json" }),
   );
 
   assert.match(html, /<link rel="stylesheet" href="\/styles\.css">/);

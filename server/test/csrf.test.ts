@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CSRF_TOKEN, createResolver, coreNodes, type Context } from "@jexs/core";
-import { COOKIES } from "../src/context.js";
+import { createResolver, coreNodes, type Context } from "@jexs/core";
+import { COOKIES, CSRF_TOKEN } from "../src/context.js";
 import { CacheNode } from "../src/nodes/Cache.js";
 import { SessionNode } from "../src/nodes/Session.js";
 import { ServerNode } from "../src/nodes/Server.js";
@@ -488,10 +488,12 @@ test("a page that renders the session's token is private, whatever it says", asy
     const { get, visit } = await sessionServer(resolver, {
       "/form": form,
       "/public-form": { response: form, responseHeaders: PUBLIC },
+      // Written with PUT, it is sent as a POST, and carries the token as one.
+      "/put-form": { ...form, method: "PUT" },
       "/search": { response: { ...form, method: "GET" }, responseHeaders: PUBLIC },
     });
     const cookie = await visit();
-    for (const path of ["/form", "/public-form"]) {
+    for (const path of ["/form", "/public-form", "/put-form"]) {
       const res = await get(path, cookie);
       assert.match(await res.text(), /name="_csrf"/);
       assert.equal(res.headers.get("cache-control"), "private", path);

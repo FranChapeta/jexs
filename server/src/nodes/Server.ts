@@ -8,9 +8,9 @@ import zlib from "node:zlib";
 import { createHash } from "node:crypto";
 import { pipeline, type Duplex } from "node:stream";
 import { WebSocketServer } from "ws";
-import { CLIENT_SCRIPT, Context, Html, Node, NodeValue, OPEN_STREAMS, SW_SCRIPT, boundaryContext, createHttpError, isHttpError, isObject, isStep, loggerFor, matchesSegments, resolve, resolveAll, resolveFields, runSteps, segmentsOf, typeOfName } from "@jexs/core";
-import type { JexsNodeSchema } from "@jexs/core";
-import { COOKIES, DEFERRED, REQUEST_BODY, SESSION, SESSION_COOKIES, UPGRADE, type Deferred } from "../context.js";
+import { Context, ELEMENT_MARKUP, Html, Node, NodeValue, OPEN_STREAMS, boundaryContext, createHttpError, escapeHtml, isHttpError, isObject, isStep, loggerFor, matchesSegments, resolve, resolveAll, resolveFields, runSteps, segmentsOf, typeOfName } from "@jexs/core";
+import type { ElementMarkup, JexsNodeSchema } from "@jexs/core";
+import { COOKIES, CSRF_TOKEN, DEFERRED, REQUEST_BODY, SESSION, SESSION_COOKIES, UPGRADE, type Deferred } from "../context.js";
 import { RequestBody, readRequestBody } from "../request/body.js";
 import { DEFAULT_MAX_SIZE } from "../request/parts.js";
 import { safeRelative } from "./File.js";
@@ -426,7 +426,7 @@ async function handleRequest(
     const session = context[SESSION];
     const rendersToken = session !== undefined && (
       session.csrfMasks.length > 0 ||
-      (deferred.length > 0 && session.stored !== undefined && typeof context[CLIENT_SCRIPT] !== "string")
+      (deferred.length > 0 && session.stored !== undefined && listener.bundleDir === null)
     );
     // What a shared cache (a CDN, a proxy) must leave to this visitor: the whole
     // page when its body carries their token, else only the cookies it sets,
@@ -1069,6 +1069,35 @@ function drained(res: http.ServerResponse): Promise<void> {
   });
 }
 
+/**
+ * What a listener adds to the pages it serves (`ELEMENT_MARKUP`). With the
+ * client bundle, `<head>` loads its script, which registers the service worker
+ * it names. Without it, a form not sent with GET carries the session's CSRF token.
+ */
+function elementMarkup(listener: Listener, servePath: string): ElementMarkup {
+  const bundle = listener.bundleDir;
+  // A page that loads the client script gets the token from the `csrf` cookie
+  // when a form is submitted, so its HTML carries nothing per-visitor and can
+  // be cached. Only a page without the client needs the token rendered in.
+  if (bundle === null) return new Map([["form", csrfField]]);
+  const head = (): string => {
+    // The entry is named by its content, as the bundle's manifest says: looked
+    // up on each render (a stat while unchanged), so a page links the bundle
+    // on disk even after a rebuild the server outlived.
+    const sw = listener.sw ? ` data-sw="${escapeHtml(listener.sw.path)}"` : "";
+    return `<script type="module" src="${escapeHtml(`${servePath}/${bundleFile(bundle, "client")}`)}"${sw}></script>`;
+  };
+  return new Map([["head", head]]);
+}
+
+/** The session's CSRF token, for a form that is not sent with GET. */
+function csrfField(attr: (name: string) => unknown, context: Context): string {
+  if (String(attr("method") || "get").toUpperCase() === "GET") return "";
+  // Read only where it is rendered: the read is what tells the server the page carries it.
+  const token = context[CSRF_TOKEN];
+  return typeof token === "string" && token !== "" ? `<input type="hidden" name="_csrf" value="${escapeHtml(token)}">` : "";
+}
+
 // Pick a sensible Cache-Control for a static asset.
 // - sw.js: must always be re-checked (service worker spec); short max-age.
 // - Content-named bundle files (esbuild's chunks under /chunks/, and the
@@ -1383,16 +1412,6 @@ export class ServerNode extends Node {
         if (browserDir) {
           serveStaticDir(listener, servePath, browserDir);
           listener.bundleDir = browserDir;
-          // The page's entry is named by its content, as the bundle's manifest
-          // says: looked up on each render (a stat while unchanged), so a page
-          // links the bundle on disk even after a rebuild the server outlived.
-          // Enumerable, as an assigned key is, so a spread context keeps it.
-          const dir = browserDir;
-          Object.defineProperty(context, CLIENT_SCRIPT, {
-            get: () => `${servePath}/${bundleFile(dir, "client")}`,
-            enumerable: true,
-            configurable: true,
-          });
         } else {
           loggerFor(context).warn("[server] no browser bundle at ./dist/browser — run `jexs bundle` to build the client (with any browser nodes); it will not be served until then");
         }
@@ -1422,9 +1441,11 @@ export class ServerNode extends Node {
           }
           const config = eventMap == null ? resolved : { ...resolved, events: eventMap };
           listener.sw = { path: `${servePath}/sw.js`, config: JSON.stringify(config), dir: browserDir };
-          context[SW_SCRIPT] = listener.sw.path;
         }
       }
+
+      // Set once the listener's settings hold, so a `$listen` that fails leaves no markup behind.
+      context[ELEMENT_MARKUP] = elementMarkup(listener, servePath);
 
       // Node looks for requests past their time every 30 seconds; a shorter limit is looked for as often as it is long.
       const httpServer = http.createServer(

@@ -15,9 +15,10 @@ import { isStream } from "../streams.js";
 
 export interface Context {
   [key: string]: unknown;
-  /** What the runtime keeps for its nodes, out of templates' reach (see CLIENT_SCRIPT). */
+  /** What the runtime keeps for its nodes, out of templates' reach (see ELEMENT_MARKUP). */
   [key: symbol]: unknown;
   [TRANSLATE]?: Translator;
+  [ELEMENT_MARKUP]?: ElementMarkup;
 }
 
 export type NodeValue = unknown;
@@ -34,12 +35,13 @@ const BOUNDARY = Symbol("jexs.boundary");
 // keys, so a template can't read them with `$var` (string paths) and request
 // data or `$as` can't forge them. A derived scope reads them from its parent.
 
-/** The browser bundle's URL, when the page is served with it: a `<head>` loads it. */
-export const CLIENT_SCRIPT = Symbol("jexs.clientScript");
-/** The service worker's URL, which the client script registers. */
-export const SW_SCRIPT = Symbol("jexs.swScript");
-/** The session's CSRF token, which a form on a page without the client script carries. */
-export const CSRF_TOKEN = Symbol("jexs.csrfToken");
+/** Markup a host adds to the elements it serves, right after an element's
+ *  opening tag: an `ElementMarkup`, such as @jexs/server's `$listen` sets to
+ *  load the client script in `<head>`. */
+export const ELEMENT_MARKUP = Symbol("jexs.elementMarkup");
+/** By tag name, the markup to add inside such an element as it renders, or
+ *  `""`; `attr` reads one of the element's attributes as rendered. */
+export type ElementMarkup = ReadonlyMap<string, (attr: (name: string) => unknown, context: Context) => string>;
 /** Translates an element's literal text where it renders: a `Translator`, set
  *  for a request by a node such as the server's `$translate`. */
 export const TRANSLATE = Symbol("jexs.translate");

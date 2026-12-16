@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { SW_SCRIPT, createResolver, coreNodes } from "@jexs/core";
+import { ELEMENT_MARKUP, createResolver, coreNodes } from "@jexs/core";
 import type { Context, Resolver } from "@jexs/core";
 import { ServerNode } from "../src/nodes/Server.js";
 
@@ -109,7 +109,7 @@ test("events from a step resolve to the map; a literal map's steps are left alon
       async () => other({ $listen: 0, client: true, sw: { events: { $concat: ["no", "map"] } }, do: [] }, ctx),
       /"sw\.events" must be, or resolve to, a map/,
     );
-    assert.equal(ctx[SW_SCRIPT], undefined);
+    assert.equal(ctx[ELEMENT_MARKUP], undefined);
   } finally {
     other.destroy();
   }
@@ -140,8 +140,8 @@ test("an empty sw, or one without client, is an error and registers nothing", as
     await assert.rejects(async () => other({ $listen: 0, client: true, sw: {}, do: [{ $tag: "head" }] }, ctxEmpty), /"sw" takes a config/);
     const ctxNoClient: Context = {};
     await assert.rejects(async () => other({ $listen: 0, sw: config, do: [{ response: "routed" }] }, ctxNoClient), /"sw" needs "client"/);
-    assert.equal(ctxEmpty[SW_SCRIPT], undefined);
-    assert.equal(ctxNoClient[SW_SCRIPT], undefined);
+    assert.equal(ctxEmpty[ELEMENT_MARKUP], undefined);
+    assert.equal(ctxNoClient[ELEMENT_MARKUP], undefined);
   } finally {
     other.destroy();
   }

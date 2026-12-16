@@ -16,6 +16,9 @@ export const DATABASE_VALIDATORS = Symbol("jexs.databaseValidators");
 export const SESSION_COOKIES = Symbol("jexs.sessionCookies");
 /** The session a scope's `$session` ops keep, which its `session` reads. */
 export const SESSION = Symbol("jexs.session");
+/** The session's CSRF token, masked anew on each read, which a form on a page
+ *  without the client script carries; reading it marks the page as carrying it. */
+export const CSRF_TOKEN = Symbol("jexs.csrfToken");
 /** The parts of the page `$defer` resolves in the background, streamed after it. */
 export const DEFERRED = Symbol("jexs.deferred");
 /** A part of the page `$defer` resolves in the background, and the id of its

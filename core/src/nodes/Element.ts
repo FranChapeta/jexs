@@ -1,4 +1,4 @@
-import { Node, Context, NodeValue, CLIENT_SCRIPT, SW_SCRIPT, CSRF_TOKEN, TRANSLATE, type Translator } from "./Node.js";
+import { Node, Context, NodeValue, ELEMENT_MARKUP, TRANSLATE, type Translator } from "./Node.js";
 import { andThen, loggerFor, resolve, resolveAll, isOwnedKey, isStep } from "../Resolver.js";
 import { Html, escapeHtml, escapeScriptJson, isObject, markupOf, safeAttr, toBooleanValue } from "../helpers.js";
 import type { JexsNodeSchema, JexsPropertySchema } from "../schema.js";
@@ -204,7 +204,10 @@ function renderElement(def: Record<string, unknown>, context: Context): unknown 
       const [names, given] = tag === "form" ? formMethod(attrs, values.slice(0, at)) : [attrs, values];
       const open = `${prefix}<${tag}${attrsString(names, given, context)}${events}>`;
       if (isSelfClosing) return new Html(open);
-      const close = (content: string) => new Html(`${open}${buildInjections(tag, def, context)}${content}</${tag}>`);
+      // What the host serving the page adds inside it (`ELEMENT_MARKUP`), reading its attributes as they render.
+      const add = context[ELEMENT_MARKUP]?.get(tag);
+      const close = (content: string) =>
+        new Html(`${open}${add ? add(name => given[names.findIndex(([k]) => k === name)], context) : ""}${content}</${tag}>`);
       const translator = translateAt >= 0 && values[translateAt] === "no" ? undefined : context[TRANSLATE];
       return renderBody(tag, def, context, translator, close);
     });
@@ -332,34 +335,6 @@ function eventsAttr(handlers: readonly EventEntry[], values: unknown[] | null, a
     return evt;
   });
   return ` data-jexs-events="${escapeHtml(JSON.stringify(eventsArr))}"`;
-}
-
-function buildInjections(tag: string, def: Record<string, unknown>, context: Context): string {
-  let result = "";
-
-  const clientScript = context[CLIENT_SCRIPT];
-  if (tag === "head" && typeof clientScript === "string") {
-    // The client script registers the service worker named here, so the page
-    // needs no inline script for it.
-    const swScript = context[SW_SCRIPT];
-    const sw = typeof swScript === "string" ? ` data-sw="${escapeHtml(swScript)}"` : "";
-    result += `<script type="module" src="${escapeHtml(clientScript)}"${sw}></script>`;
-  }
-
-  // A page that loads the client script gets the token from the `csrf` cookie
-  // when a form is submitted, so its HTML carries nothing per-visitor and can
-  // be cached. Only a page without the client needs the token rendered in.
-  if (tag === "form" && typeof clientScript !== "string") {
-    const method = (def.method || "GET").toString().toUpperCase();
-    // Read only where it is rendered: the read is what tells the server the
-    // page carries it.
-    const csrfToken = method === "GET" ? undefined : context[CSRF_TOKEN];
-    if (typeof csrfToken === "string" && csrfToken !== "") {
-      result += `<input type="hidden" name="_csrf" value="${escapeHtml(csrfToken)}">`;
-    }
-  }
-
-  return result;
 }
 
 /** The methods a form can be written with that a browser cannot send: it submits anything but GET and POST as a GET. */

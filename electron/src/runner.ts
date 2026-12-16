@@ -5,7 +5,7 @@ import { app, protocol, net, BrowserWindow, globalShortcut } from "electron";
 import { pathToFileURL } from "node:url";
 import { existsSync, statSync, watch } from "node:fs";
 import path from "node:path";
-import { CLIENT_SCRIPT, createResolver } from "@jexs/core";
+import { createResolver } from "@jexs/core";
 import type { Context } from "@jexs/core";
 import { bundleFile, loadNodePackages, entryContext, safeRelative } from "@jexs/server";
 import {
@@ -93,15 +93,14 @@ async function main(): Promise<void> {
         return new Response("Not found", { status: 404 });
       }
       const ctx = mainContext();
-      // `jexs bundle` names the page's entry by its content; its manifest says how.
-      ctx[CLIENT_SCRIPT] = `/${bundleFile(browserDir, "client")}`;
       ctx.page = rel;
       ctx.title = app.getName();
       // By presence rather than configuration: a project with no CSS step emits
       // no file and gets no link, and one that builds a stylesheet next to its
       // bundle needs no wiring to have it linked.
       const stylesheets = existsSync(path.join(browserDir, "styles.css")) ? ["/styles.css"] : [];
-      const html = await resolver(shellTemplate(stylesheets), ctx);
+      // `jexs bundle` names the page's entry by its content; its manifest says how.
+      const html = await resolver(shellTemplate(`/${bundleFile(browserDir, "client")}`, stylesheets), ctx);
       return new Response(String(html), { headers: { "content-type": "text/html; charset=utf-8" } });
     }
     // Without the guard `..%2f..%2f..%2fetc/passwd` reads an arbitrary file —

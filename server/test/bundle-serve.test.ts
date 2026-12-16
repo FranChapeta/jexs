@@ -6,6 +6,8 @@ import path from "node:path";
 import { createResolver, coreNodes } from "@jexs/core";
 import type { Resolver } from "@jexs/core";
 import { ServerNode } from "../src/nodes/Server.js";
+import { CacheNode } from "../src/nodes/Cache.js";
+import { SessionNode } from "../src/nodes/Session.js";
 import { bundleFile } from "../src/bundleManifest.js";
 
 // A bundle as `jexs bundle` writes it: entries named by content, and the
@@ -70,6 +72,20 @@ test("a rebuild the server outlives is linked on the next page", async () => {
   assert.match(html, /src="\/jexs\/client-CCCCC33333\.js"/);
   const script = await (await fetch(`${base}/jexs/sw.js`)).text();
   assert.ok(script.startsWith('import{startServiceWorker}from"./sw-runtime-DDDDD44444.js";'), script);
+});
+
+// The client adds the token from the cookie when the form is submitted, so the
+// page stays the same for every visitor and can be cached.
+test("a form on a page that loads the client carries no token", async () => {
+  const other = createResolver([...coreNodes(), new CacheNode(), new SessionNode(), new ServerNode()]);
+  try {
+    const port = await other({ $listen: 0, client: true, do: [{ $session: { seen: true } }, { $tag: "form", method: "POST", action: "/save", content: [] }] }, {});
+    const res = await fetch(`http://127.0.0.1:${port}/`);
+    assert.equal(res.headers.getSetCookie().length, 2, "a session with a token was started");
+    assert.doesNotMatch(await res.text(), /_csrf/);
+  } finally {
+    other.destroy();
+  }
 });
 
 test("a bundle without a manifest keeps plain entry names", async () => {
