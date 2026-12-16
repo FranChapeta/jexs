@@ -1,7 +1,8 @@
 import {
   WorkerNode, ProxyNode, createResolver, childContext, stepFields,
-  coreNodes, Node, type Context, type Resolver, type StepFields,
+  coreNodes, Node, TRANSLATE, type Context, type Resolver, type StepFields,
 } from "@jexs/core";
+import { pageTranslation } from "./translations.js";
 import { DomNode } from "./nodes/Dom.js";
 import { WebAudioNode } from "./nodes/WebAudio.js";
 import { StorageNode } from "./nodes/Storage.js";
@@ -211,15 +212,27 @@ export function boot({ nodes = [], root = document, global = true, serviceWorker
     }
   }
 
+  // The server names its service worker on this script's tag (`data-sw`).
+  const swScript = serviceWorker ? document.querySelector<HTMLScriptElement>("script[data-sw]")?.dataset.sw : undefined;
+
+  // A page rendered under a `$translate` links its translations: the app's
+  // context translates with them before any handler runs, `mount` included. A
+  // failure to load them is logged, and the page runs untranslated.
+  const start = () => {
+    const translating = pageTranslation(swScript !== undefined);
+    if (!translating) return app.hydrate();
+    translating
+      .then(translation => { context[TRANSLATE] = translation; },
+        err => console.error("[Jexs] the page's translations did not load, so its handlers show their text as written:", err))
+      .then(() => app.hydrate());
+  };
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", () => app.hydrate());
+    document.addEventListener("DOMContentLoaded", start);
   } else {
-    app.hydrate();
+    start();
   }
 
-  // The server names its service worker on this script's tag (`data-sw`).
   // Registered after load so its install does not compete with the page.
-  const swScript = serviceWorker ? document.querySelector<HTMLScriptElement>("script[data-sw]")?.dataset.sw : undefined;
   if (swScript && "serviceWorker" in navigator) {
     const register = () => {
       navigator.serviceWorker.register(swScript, { scope: "/", type: "module" })

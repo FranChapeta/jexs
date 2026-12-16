@@ -30,6 +30,7 @@ npm install @jexs/core
 | `ObjectNode` | `keys`, `values`, `entries`, `pick`, `omit`, `merge`, `groupBy`, `fromEntries`, ... | Object ops |
 | `MathNode` | `add`, `avg`, `min`, `max`, `clamp`, `randomNumber`, `parseInt`, ... | Numeric ops |
 | `ColorNode` | `toRgb`, `toHex`, `lighten`, `darken`, `mix`, `contrast`, ... | Color ops |
+| `TranslationNode` | `translate`, `translateText`, `pluralForms` | Show the text the templates write in another language, from a `dictionary` (written out, from a file, or from a database's rows), with plural forms: element content and text attributes as they render, and text a step builds or chooses through `translateText`, on the page and the server; a page takes its server render's dictionary along. `pluralForms` lists the forms a language needs, to check a dictionary |
 | `VectorNode` | `vectorAdd`, `vectorDot`, `vectorNormalize`, `vectorDistance`, `vectorLerp`, `vectorCross`, ... | Vector math, in any dimension: points in space or embeddings |
 | `DateNode` | `dateNow`, `dateFormat`, `dateAdd`, `dateDiff`, ... | Dates |
 | `TimerNode` | `interval`, `sleep` | Timing |

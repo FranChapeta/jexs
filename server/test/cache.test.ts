@@ -5,8 +5,6 @@ import { COOKIES } from "../src/context.js";
 import { CacheNode } from "../src/nodes/Cache.js";
 import { MemoryCache } from "../src/cache/MemoryCache.js";
 import { SessionNode } from "../src/nodes/Session.js";
-import { TranslationNode } from "../src/nodes/Translation.js";
-import { sha256 } from "../src/nodes/Crypto.js";
 
 const resolverWithCache = () => {
   const context = {};
@@ -199,22 +197,6 @@ test("cacheSet needs a value and returns it, and a mistake in a step is no HTTP 
     await assert.rejects(async () => resolver({ "$cacheConnect": "memory", checkPeriod: -1 }, {}), /checkPeriod -1 is not a number of milliseconds/);
     // `0` turns the sweep off rather than falling back to the default.
     assert.equal(await resolver({ "$cacheConnect": "memory", connection: "unswept", checkPeriod: 0 }, {}), "memory");
-  } finally {
-    resolver.destroy();
-  }
-});
-
-test("translations are looked up in the named cache", async () => {
-  const context = {};
-  const resolver = createResolver([...coreNodes(), new CacheNode(), new TranslationNode()], { context });
-  try {
-    await resolver({ "$cacheConnect": "memory" }, {});
-    await resolver({ "$cacheConnect": "memory", connection: "words" }, {});
-    await resolver({ "$cacheSet": `t:es:${sha256("Hello")}`, value: "Hola", connection: "words" }, {});
-    await resolver({ "$cacheSet": `t:es:${sha256("Hello")}`, value: "not from words" }, {});
-
-    const html = await resolver([{ $translate: "es", cache: "words" }, { $tag: "p", content: "Hello" }], {});
-    assert.equal(String(html), "<p>Hola</p>");
   } finally {
     resolver.destroy();
   }

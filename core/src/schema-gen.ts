@@ -1248,7 +1248,7 @@ export const GLOBAL_KEY_DOCS: Record<string, { markdownDescription: string; exam
   },
   bubble: {
     markdownDescription:
-      "Modifier for a write, only valid alongside `$as` or `$setVars`. Writes the variable in an enclosing scope instead of the current one, so it survives after the current file / loop / handler returns: the nearest enclosing scope that has the variable as its own (one that bound it, such as a loop's item or a file's params, or wrote it without `$bubble`), or with none, the outermost scope the write can reach (the page, or the edge of a request or validator). Every scope inside reads it from there. Without it, a write is the current scope's own and is gone when that scope returns.",
+      "Modifier for a write, only valid alongside `$as`, `$setVars` or `$translate` (which then sets the language there). Writes the variable in an enclosing scope instead of the current one, so it survives after the current file / loop / handler returns: the nearest enclosing scope that has the variable as its own (one that bound it, such as a loop's item or a file's params, or wrote it without `$bubble`), or with none, the outermost scope the write can reach (the page, or the edge of a request or validator). Every scope inside reads it from there. Without it, a write is the current scope's own and is gone when that scope returns.",
     examples: ["{ \"$var\": \"total\", \"$as\": \"total\", \"$bubble\": true }"],
   },
 };
@@ -1417,10 +1417,10 @@ export function mergePackageSchemas(packages: PackageSchema[], opts: SchemaBuild
   }
 
   // `$bubble` is a modifier on a write, meaningless on its own: accepted only
-  // alongside `$as` or on a `$setVars`. A `dependentSchemas` co-occurrence check
-  // is non-recursive, so it doesn't feed the anti-cascade blow-up.
+  // alongside `$as`, or on a `$setVars` or a `$translate`. A `dependentSchemas`
+  // co-occurrence check is non-recursive, so it doesn't feed the anti-cascade blow-up.
   exprFlatDependentSchemas[KEY_PREFIX + "bubble"] = {
-    anyOf: [{ required: [KEY_PREFIX + "as"] }, { required: [KEY_PREFIX + "setVars"] }],
+    anyOf: [{ required: [KEY_PREFIX + "as"] }, { required: [KEY_PREFIX + "setVars"] }, { required: [KEY_PREFIX + "translate"] }],
   };
   // A `$then` step yields `null` at once and its result arrives later, so `$as`
   // beside it would store nothing: the two are refused together.

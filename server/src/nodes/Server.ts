@@ -8,7 +8,7 @@ import zlib from "node:zlib";
 import { createHash } from "node:crypto";
 import { pipeline, type Duplex } from "node:stream";
 import { WebSocketServer } from "ws";
-import { Context, ELEMENT_MARKUP, Html, Node, NodeValue, OPEN_STREAMS, boundaryContext, createHttpError, escapeHtml, isHttpError, isObject, isStep, loggerFor, matchesSegments, resolve, resolveAll, resolveFields, runSteps, segmentsOf, typeOfName } from "@jexs/core";
+import { Context, ELEMENT_MARKUP, Html, Node, NodeValue, OPEN_STREAMS, TRANSLATE, boundaryContext, createHttpError, escapeHtml, isHttpError, isObject, isStep, loggerFor, matchesSegments, resolve, resolveAll, resolveFields, runSteps, segmentsOf, typeOfName } from "@jexs/core";
 import type { ElementMarkup, JexsNodeSchema } from "@jexs/core";
 import { COOKIES, CSRF_TOKEN, DEFERRED, REQUEST_BODY, SESSION, SESSION_COOKIES, UPGRADE, type Deferred } from "../context.js";
 import { RequestBody, readRequestBody } from "../request/body.js";
@@ -119,6 +119,9 @@ interface Listener {
   /** The generated service worker: where it is served, its config as JSON, and
    *  the browser bundle it starts the runtime from. */
   sw: { path: string; config: string; dir: string } | null;
+  /** The translations the pages it rendered took along, by the URL their
+   *  browsers fetch them at (see `elementMarkup`); empty without `client`. */
+  translations: Map<string, Record<string, unknown>>;
   publicDir: string;
   /** Other origins allowed to send unsafe requests; `"*"` allows any. */
   trustedOrigins: string[];
@@ -392,6 +395,15 @@ async function handleRequest(
         "Content-Length": String(Buffer.byteLength(script)),
       });
       res.end(script);
+      return;
+    }
+
+    // The translations a page this listener rendered took along, named by
+    // their contents, so they are kept for good.
+    const translations = method === "GET" || method === "HEAD" ? listener.translations.get(requestPath) : undefined;
+    if (translations) {
+      const headers = { "Cache-Control": cacheControlFor(requestPath, false, true) };
+      await sendResponse(res, { response: translations, responseType: "json", responseHeaders: headers }, [], listener);
       return;
     }
 
@@ -1069,10 +1081,15 @@ function drained(res: http.ServerResponse): Promise<void> {
   });
 }
 
+/** The most translations a listener keeps for its pages: past it the oldest goes,
+ *  so dictionaries made anew per request cannot grow it without end. */
+const MAX_PAGE_TRANSLATIONS = 100;
+
 /**
  * What a listener adds to the pages it serves (`ELEMENT_MARKUP`). With the
  * client bundle, `<head>` loads its script, which registers the service worker
- * it names. Without it, a form not sent with GET carries the session's CSRF token.
+ * it names, and links the translations the page renders under. Without it, a
+ * form not sent with GET carries the session's CSRF token.
  */
 function elementMarkup(listener: Listener, servePath: string): ElementMarkup {
   const bundle = listener.bundleDir;
@@ -1080,12 +1097,20 @@ function elementMarkup(listener: Listener, servePath: string): ElementMarkup {
   // when a form is submitted, so its HTML carries nothing per-visitor and can
   // be cached. Only a page without the client needs the token rendered in.
   if (bundle === null) return new Map([["form", csrfField]]);
-  const head = (): string => {
+  const serveTranslations = pageTranslations(listener, servePath);
+  const head = (_attr: (name: string) => unknown, context: Context): string => {
     // The entry is named by its content, as the bundle's manifest says: looked
     // up on each render (a stat while unchanged), so a page links the bundle
     // on disk even after a rebuild the server outlived.
     const sw = listener.sw ? ` data-sw="${escapeHtml(listener.sw.path)}"` : "";
-    return `<script type="module" src="${escapeHtml(`${servePath}/${bundleFile(bundle, "client")}`)}"${sw}></script>`;
+    let markup = `<script type="module" src="${escapeHtml(`${servePath}/${bundleFile(bundle, "client")}`)}"${sw}></script>`;
+    // The browser fetches the dictionary (preloaded here) and translates with it as it boots.
+    const translation = context[TRANSLATE];
+    if (translation && !translation.off) {
+      const url = serveTranslations(translation.language, translation.dictionary);
+      markup += `<link rel="preload" href="${escapeHtml(url)}" as="fetch" crossorigin="anonymous" data-jexs-translate="${escapeHtml(translation.language)}">`;
+    }
+    return markup;
   };
   return new Map([["head", head]]);
 }
@@ -1096,6 +1121,31 @@ function csrfField(attr: (name: string) => unknown, context: Context): string {
   // Read only where it is rendered: the read is what tells the server the page carries it.
   const token = context[CSRF_TOKEN];
   return typeof token === "string" && token !== "" ? `<input type="hidden" name="_csrf" value="${escapeHtml(token)}">` : "";
+}
+
+/**
+ * Serves the translations a page renders under for its browser, at a URL under
+ * `servePath` named by their language and contents, so a browser keeps them
+ * until they change. The URL is worked out once per dictionary and language.
+ */
+function pageTranslations(listener: Listener, servePath: string): (language: string, dictionary: Record<string, unknown>) => string {
+  const urls = new WeakMap<object, Map<string, string>>();
+  return (language, dictionary) => {
+    let known = urls.get(dictionary);
+    if (!known) urls.set(dictionary, known = new Map());
+    let url = known.get(language);
+    if (url === undefined) {
+      const hash = createHash("sha256").update(JSON.stringify(dictionary)).digest("hex").slice(0, 16);
+      url = `${servePath}/i18n/${/^[\w-]+$/.test(language) ? language : "text"}-${hash}.json`;
+      known.set(language, url);
+    }
+    if (!listener.translations.has(url)) {
+      const oldest = listener.translations.keys().next();
+      if (listener.translations.size >= MAX_PAGE_TRANSLATIONS && !oldest.done) listener.translations.delete(oldest.value);
+      listener.translations.set(url, dictionary);
+    }
+    return url;
+  };
 }
 
 // Pick a sensible Cache-Control for a static asset.
@@ -1389,6 +1439,7 @@ export class ServerNode extends Node {
         bundleDir: null,
         staticHeaders,
         sw: null,
+        translations: new Map(),
         publicDir: path.resolve(process.cwd(), "public"),
         trustedOrigins: originsRaw ?? [],
         trustProxy: trustProxy === true,

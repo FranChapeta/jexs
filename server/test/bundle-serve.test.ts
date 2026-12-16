@@ -74,6 +74,24 @@ test("a rebuild the server outlives is linked on the next page", async () => {
   assert.ok(script.startsWith('import{startServiceWorker}from"./sw-runtime-DDDDD44444.js";'), script);
 });
 
+test("a page rendered under a $translate links its dictionary, served at a URL named by its contents", async () => {
+  const dictionary = { "Saved": "Guardado" };
+  const port = await resolver({ $listen: 0, client: true, do: [{ $translate: { $var: "request.query.lang" }, dictionary: { $var: "words" } }, { $tag: "head" }] }, { words: dictionary });
+  const at = `http://127.0.0.1:${port}`;
+  const html = await (await fetch(`${at}/?lang=es`)).text();
+  const url = /<link rel="preload" href="(\/jexs\/i18n\/es-[0-9a-f]{16}\.json)" as="fetch" crossorigin="anonymous" data-jexs-translate="es">/.exec(html)?.[1];
+  assert.ok(url, html);
+  assert.match(await (await fetch(`${at}/?lang=es`)).text(), new RegExp(url), "the same dictionary, the same URL");
+
+  const served = await fetch(`${at}${url}`);
+  assert.equal(served.headers.get("cache-control"), "public, max-age=31536000, immutable");
+  assert.deepEqual(await served.json(), dictionary);
+  // A language code that is not one is not put in a URL as it is.
+  assert.match(await (await fetch(`${at}/?lang=${encodeURIComponent("../x")}`)).text(), /href="\/jexs\/i18n\/text-[0-9a-f]{16}\.json"/);
+  // A URL no page linked is the app's to answer (here, the page), not translations.
+  assert.match(await (await fetch(`${at}/jexs/i18n/es-0000000000000000.json`)).text(), /^<head>/);
+});
+
 // The client adds the token from the cookie when the form is submitted, so the
 // page stays the same for every visitor and can be cached.
 test("a form on a page that loads the client carries no token", async () => {
@@ -86,6 +104,10 @@ test("a form on a page that loads the client carries no token", async () => {
   } finally {
     other.destroy();
   }
+});
+
+test("a page with no $translate links no translations", async () => {
+  assert.doesNotMatch(await (await fetch(`${base}/`)).text(), /data-jexs-translate/);
 });
 
 test("a bundle without a manifest keeps plain entry names", async () => {

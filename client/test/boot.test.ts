@@ -59,3 +59,35 @@ test("a second app boots with global: false, on a root of its own", async () => 
   assert.equal(first.context.who, "loaded", "the page's app keeps its own state");
   assert.notEqual(second.context, first.context);
 });
+
+// A page the server rendered under a `$translate` links its translations, and
+// the app translates with them before any handler runs, `mount` included.
+test("a page linking its translations runs its handlers translated, from the first", async () => {
+  const { boot } = await import("../src/index.js");
+  const realFetch = globalThis.fetch;
+  const asked: string[] = [];
+  globalThis.fetch = (async (url: string) => {
+    asked.push(String(url));
+    return new Response(JSON.stringify({ "Saved {0} files": "Guardados {0} archivos" }));
+  }) as typeof fetch;
+  const link = window.document.createElement("link");
+  link.setAttribute("rel", "preload");
+  link.setAttribute("href", "/jexs/i18n/es-0123456789abcdef.json");
+  link.setAttribute("data-jexs-translate", "es");
+  window.document.head.append(link);
+  const widget = window.document.createElement("section");
+  const said = { $translateText: ["Saved ", { $var: "n" }, " files"], $as: "said", $bubble: true };
+  widget.innerHTML = `<div data-jexs-events='${JSON.stringify([{ type: "mount", do: [{ $setVars: { n: 3 } }, said] }])}'></div>`;
+  window.document.body.append(widget);
+  try {
+    const app = boot({ root: widget as unknown as Element, global: false, serviceWorker: false });
+    for (let i = 0; i < 20 && app.context.said === undefined; i++) await new Promise(r => setTimeout(r, 0));
+    assert.equal(app.context.said, "Guardados 3 archivos");
+    assert.equal(asked.length, 1);
+    assert.match(asked[0], /\/jexs\/i18n\/es-0123456789abcdef\.json$/);
+  } finally {
+    globalThis.fetch = realFetch;
+    link.remove();
+    widget.remove();
+  }
+});

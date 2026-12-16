@@ -1,7 +1,7 @@
 // ── Node system ──
 export {
   Node, childContext, boundaryContext, ELEMENT_MARKUP, TRANSLATE, ALLOWED_OPS, OPEN_STREAMS,
-  type Context, type NodeValue, type ElementMarkup, type Translator,
+  type Context, type NodeValue, type ElementMarkup, type Translation,
 } from "./nodes/Node.js";
 
 // ── Schema types ──
@@ -69,6 +69,7 @@ import { StreamNode } from "./nodes/Stream.js";
 import { BlobNode } from "./nodes/Blob.js";
 import { BytesNode } from "./nodes/Bytes.js";
 import { VectorNode } from "./nodes/Vector.js";
+import { TranslationNode } from "./nodes/Translation.js";
 
 /**
  * Core nodes — pure logic plus global-fetch HTTP; no DOM or Node.js APIs. Safe
@@ -98,6 +99,7 @@ export function coreNodes(): Node[] {
     new BlobNode(),
     new BytesNode(),
     new VectorNode(),
+    new TranslationNode(),
   ];
 }
 

@@ -17,7 +17,7 @@ export interface Context {
   [key: string]: unknown;
   /** What the runtime keeps for its nodes, out of templates' reach (see ELEMENT_MARKUP). */
   [key: symbol]: unknown;
-  [TRANSLATE]?: Translator;
+  [TRANSLATE]?: Translation;
   [ELEMENT_MARKUP]?: ElementMarkup;
 }
 
@@ -42,10 +42,14 @@ export const ELEMENT_MARKUP = Symbol("jexs.elementMarkup");
 /** By tag name, the markup to add inside such an element as it renders, or
  *  `""`; `attr` reads one of the element's attributes as rendered. */
 export type ElementMarkup = ReadonlyMap<string, (attr: (name: string) => unknown, context: Context) => string>;
-/** Translates an element's literal text where it renders: a `Translator`, set
- *  for a request by a node such as the server's `$translate`. */
+/** The text a template writes is shown in another language where an op shows
+ *  it (see translate.ts): a `Translation`, set by `$translate` for the scope it
+ *  runs in. */
 export const TRANSLATE = Symbol("jexs.translate");
-export type Translator = (text: string) => string | Promise<string>;
+/** A language and its dictionary: each text as written (a sentence with its
+ *  `{n}`) to its translation, or to its plural forms. `off` inside an element
+ *  with `translate="no"`, until one with `translate="yes"`. */
+export interface Translation { language: string; dictionary: Record<string, unknown>; off?: boolean }
 /** The ops steps may run in this scope and every scope under it, set by
  *  `$runVar`'s `allow`: a `ReadonlySet` of op names. Absent means any op. */
 export const ALLOWED_OPS = Symbol("jexs.allowedOps");
@@ -174,9 +178,14 @@ export abstract class Node {
    * own, or when none does, the first boundary or top scope on the way, which
    * then has it. A boundary or top scope has nothing above it to write, so a
    * bubble from one lands in it. Every scope below the one written reads the
-   * variable from there.
+   * variable from there. A symbol key (such as `TRANSLATE`) is written whole,
+   * by the same rule.
    */
-  static setContextValue(context: Context, varName: string, value: unknown, bubble = false): void {
+  static setContextValue(context: Context, varName: string | symbol, value: unknown, bubble = false): void {
+    if (typeof varName === "symbol") {
+      (bubble ? bubbleTarget(context, varName) : context)[varName] = value;
+      return;
+    }
     writeContextValue(bubble ? bubbleTarget(context, splitPath(varName)[0]) : context, varName, value);
   }
 
@@ -252,7 +261,7 @@ const nodeProtoKeys = new Set([...Object.getOwnPropertyNames(Node.prototype), "d
  * scope is a plain object, so its prototype is `Object.prototype` (or `null`),
  * which is where the climb ends when no boundary ends it first.
  */
-function bubbleTarget(context: Context, name: string): Context {
+function bubbleTarget(context: Context, name: string | symbol): Context {
   let scope = context;
   while (!Object.hasOwn(scope, BOUNDARY)) {
     const parent = Object.getPrototypeOf(scope) as Context | null;

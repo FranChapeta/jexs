@@ -36,7 +36,6 @@ npm install @jexs/server @jexs/core
 | `WebSocketNode` | `socketAccept`, `socketSend`, `socketSendTo`, `socketBroadcast`, `socketJoin`, `socketLeave`, `socketClose`, `socketCount`, `socketList` | WebSocket server |
 | `CacheNode` | `cacheConnect`, `cacheGet`, `cacheSet`, `cacheDelete`, `cacheHas`, `cache` | Named caches (memory, Redis, Memcached), picked with `connection` |
 | `TailwindNode` | `tailwind` | On-demand Tailwind CSS generation |
-| `TranslationNode` | `translate` | i18n |
 | `DeferNode` | `defer` | Stream a slow part of a page: a `loader` placeholder renders at once, and the content replaces it once resolved |
 | `StdioNode` | `stdioListen`, `stdioWrite`, `stdioPrompt`, `stdioClose` | Process I/O |
 

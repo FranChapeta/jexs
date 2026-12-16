@@ -17,7 +17,6 @@ import { EmailNode } from "./nodes/Email.js";
 import { WebPushNode } from "./nodes/WebPush.js";
 import { ServerNode } from "./nodes/Server.js";
 import { SchemaNode } from "./nodes/Schema.js";
-import { TranslationNode } from "./nodes/Translation.js";
 import { WebSocketNode } from "./nodes/WebSocket.js";
 import { DeferNode } from "./nodes/Defer.js";
 import { StdioNode } from "./nodes/Stdio.js";
@@ -57,7 +56,6 @@ export function serverNodes({ root = "src" }: ServerNodesOptions = {}): Node[] {
     new EmailNode(),
     new WebPushNode(),
     new ServerNode(),
-    new TranslationNode(),
     new SchemaNode(root),
     new WebSocketNode(),
     new StdioNode(),
@@ -79,7 +77,6 @@ export { DatabaseQueryNode } from "./nodes/DatabaseQuery.js";
 export { DatabaseTableNode } from "./nodes/DatabaseTable.js";
 export { DatabaseViewNode } from "./nodes/DatabaseView.js";
 export { SchemaNode } from "./nodes/Schema.js";
-export { TranslationNode } from "./nodes/Translation.js";
 export { WebSocketNode } from "./nodes/WebSocket.js";
 export { SessionNode } from "./nodes/Session.js";
 export { CryptoNode } from "./nodes/Crypto.js";

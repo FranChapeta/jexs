@@ -142,6 +142,12 @@ const cases: Case[] = [
       { $schema: "validate", schema: "table/users", data: { $var: "request.body" } },
       { $schema: "validate", schema: { $id: "inline", $ref: "table/users" }, data: { $var: "request.body" } },
     ] },
+  { label: "translate takes a language, plural forms, and null to stop (valid)", schemaRef: "", expectValid: true,
+    expr: [
+      { $translate: "es", dictionary: { "{0} items": { one: "{0} elemento", other: "{0} elementos" } } },
+      { $translate: null },
+      { $translate: "fr", dictionary: { $var: "fr" }, $bubble: true },
+    ] },
   { label: "schema validate without a schema (FAIL)", schemaRef: "$defs/exprFlat", expectValid: false,
     expr: { $schema: "validate", data: { $var: "request.body" } } },
 

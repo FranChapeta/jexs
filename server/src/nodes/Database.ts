@@ -313,7 +313,7 @@ export class DatabaseNode extends Node {
   }
 
   /** For the other nodes that query a connection (DatabaseQueryNode,
-   *  DatabaseTableNode, TranslationNode), which hold a context but no handle on
+   *  DatabaseTableNode), which hold a context but no handle on
    *  this node; a static, since every method on a Node registers as an op.
    *  The connection a step names in `name` (its resolved `connection`), or with
    *  none whichever opened first. Inside a `transaction` step on that

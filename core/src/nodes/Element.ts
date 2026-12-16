@@ -1,7 +1,8 @@
-import { Node, Context, NodeValue, ELEMENT_MARKUP, TRANSLATE, type Translator } from "./Node.js";
+import { Node, Context, NodeValue, ELEMENT_MARKUP, type Translation } from "./Node.js";
 import { andThen, loggerFor, resolve, resolveAll, isOwnedKey, isStep } from "../Resolver.js";
 import { Html, escapeHtml, escapeScriptJson, isObject, markupOf, safeAttr, toBooleanValue } from "../helpers.js";
 import type { JexsNodeSchema, JexsPropertySchema } from "../schema.js";
+import { displayText, elementTranslation, isTextAttr, sentenceKey, translateSentence, translateString } from "../translate.js";
 
 // Compact attribute-schema builders for the per-tag variants below. HTML
 // attributes are stringly-typed: a boolean attribute's PRESENCE is what counts
@@ -22,7 +23,7 @@ const tag = (siblings: Record<string, A>) => ({ siblings });
 // (not per-variant). `class`/`style` accept their special shapes.
 const GLOBAL: Record<string, A> = {
   content: { description: "Children of the element: text, a step, or an array mixing them. Text is escaped, so it shows as written; a step's value renders as markup only when it is HTML (`$tag`, `$html`), and any other string it returns as text." },
-  translate: en(["yes", "no"], "`\"no\"` keeps this element's own text out of `$translate`: code samples, names, brands. An element inside it is translated unless it says `\"no\"` too. Rendered as the HTML attribute, which translation tools read too."),
+  translate: en(["yes", "no"], "`\"no\"` keeps `$translate` from translating this element's text and everything inside it, `$translateText` included: code samples, names, brands. `\"yes\"` translates again inside a `\"no\"`, as HTML has it. Under a `$translate`, an element that switches it renders its content in a scope of its own, as a loop's body does. Rendered as the HTML attribute, which translation tools read too."),
   events:  { $ref: "#/$defs/_eventMap", description: "DOM event handlers, keyed by event name: `{ \"$tag\": \"button\", \"events\": { \"click\": { \"do\": [...] } } }`, or a step that resolves to such a map, read as data. Two names are not DOM events: `mount` runs once when the element is hydrated, and `sw-message` runs for each message the service worker posts (`$swPost`), with the message as `value`." },
   params:  { map: true, description: "Variables for the handlers of this element and of the elements inside it, read when an event fires: a row's `{ \"path\": ... }` is `{ \"$var\": \"path\" }` in them, the nearest element's `params` winning. Rendered as the `data-jexs-params` attribute, which `$setAttr` rewrites (with an object) when the row moves." },
   class:   { type: ["string", "array", "object"], items: { type: "string" }, description: "Class list: a string, array, or `{ className: bool }` map." },
@@ -194,6 +195,9 @@ function renderElement(def: Record<string, unknown>, context: Context): unknown 
     const translateAt = attrs.findIndex(([k]) => k === "translate");
 
     return resolveAll(inputs, context, values => {
+      // `translate` switches translation off or on for the element and what is inside it.
+      const { translation, scope } = elementTranslation(context, translateAt >= 0 ? values[translateAt] : undefined);
+      translateAttrs(tag, attrs, values, translation);
       const at = attrs.length;
       const handlers = literal ?? handlersOf(values[at]);
       const events = eventsAttr(handlers, resolveOptions ? values : null, at);
@@ -208,10 +212,24 @@ function renderElement(def: Record<string, unknown>, context: Context): unknown 
       const add = context[ELEMENT_MARKUP]?.get(tag);
       const close = (content: string) =>
         new Html(`${open}${add ? add(name => given[names.findIndex(([k]) => k === name)], context) : ""}${content}</${tag}>`);
-      const translator = translateAt >= 0 && values[translateAt] === "no" ? undefined : context[TRANSLATE];
-      return renderBody(tag, def, context, translator, close);
+      return renderBody(tag, def, scope, translation, close);
     });
   });
+}
+
+/**
+ * Put an element's text attributes in `values` as they read, by the rule its
+ * content follows (`displayText`): text written in the attribute is looked up, an
+ * array written there is one sentence, and a step's value is left as it is.
+ * An array in a text attribute reads as its sentence with no translation too.
+ */
+function translateAttrs(tag: string, attrs: [string, unknown][], values: unknown[], translation: Translation | undefined): void {
+  const attrValue = (name: string) => { const i = attrs.findIndex(([k]) => k === name); return i >= 0 ? values[i] : undefined; };
+  for (let i = 0; i < attrs.length; i++) {
+    const [key, written] = attrs[i];
+    if (!translation && !Array.isArray(written)) continue;
+    if (isTextAttr(tag, key, attrValue)) values[i] = displayText(written, values[i], translation);
+  }
 }
 
 /**
@@ -223,7 +241,7 @@ function renderElement(def: Record<string, unknown>, context: Context): unknown 
  * JSON `type` serializes its content to escaped JSON (see below); every other
  * <script> (and any other raw-text tag) is emitted verbatim.
  */
-function renderBody(tag: string, def: Record<string, unknown>, context: Context, translator: Translator | undefined, close: (content: string) => Html): unknown {
+function renderBody(tag: string, def: Record<string, unknown>, context: Context, translation: Translation | undefined, close: (content: string) => Html): unknown {
   if (tag === "style") {
     return resolve(def.content, context, val =>
       close((isObject(val) ? compileCss(val) : String(val ?? "")).replace(STYLE_END, "<\\/style")));
@@ -246,7 +264,7 @@ function renderBody(tag: string, def: Record<string, unknown>, context: Context,
       return close(typeof def.content === "string" ? def.content : String(def.content ?? ""));
     });
   }
-  return andThen(renderContent(def.content, context, translator), close);
+  return andThen(renderContent(def.content, context, translation), close);
 }
 
 interface EventHandler {
@@ -447,68 +465,43 @@ function compileCss(obj: Record<string, unknown>): string {
   return [decls.join(" "), ...rules].filter(Boolean).join(" ");
 }
 
-// Text worth translating: a letter in any script, a currency sign or a percent.
-const TRANSLATABLE = /[\p{L}\p{Sc}%]/u;
-// A sentence's `{n}`, the place of its nth item that is not text.
-const HAS_PLACEHOLDER = /\{\d+\}/;
-// `/g` const used only with String.replace (lastIndex-safe); never call .test/.exec.
-const PLACEHOLDER = /\{(\d+)\}/g;
-
 /** Render an element's children: its strings are text, escaped, and what its
- *  steps return renders as `markupOf` does. `translator` is the `$translate` in
- *  effect, none when the element has `translate="no"`. */
-function renderContent(content: unknown, context: Context, translator: Translator | undefined): string | Promise<string> {
+ *  steps return renders as `markupOf` does. `translation` is the `$translate` in
+ *  effect, none where `translate="no"` holds. */
+function renderContent(content: unknown, context: Context, translation: Translation | undefined): string | Promise<string> {
   if (content === undefined || content === null) return "";
-  if (Array.isArray(content)) return renderItems(content, context, translator);
-  return renderItem(content, context, translator);
+  if (Array.isArray(content)) return renderItems(content, context, translation);
+  return renderItem(content, context, translation);
 }
 
 /**
- * An array of content is one sentence to a translator: its text is looked up
+ * An array of content is one sentence to a translation: its text is looked up
  * with `{0}`, `{1}`... standing for its other items in order, and the items are
- * put where the translation puts them, so it can reorder them. The translation
- * is text, escaped before the items' markup goes in.
+ * put where the translation puts them, so it can reorder them. The first item
+ * that is a number picks the plural form. The translation is text, escaped
+ * before the items' markup goes in. The items are data (a name, a count); an
+ * element among them translates its own text.
  */
-function renderItems(items: unknown[], context: Context, translator: Translator | undefined): string | Promise<string> {
-  const sentence = translator ? sentenceOf(items) : undefined;
-  if (translator && sentence !== undefined) {
-    const parts = items.filter(item => typeof item !== "string").map(item => renderItem(item, context, translator));
-    return resolveAll([translator(sentence), ...parts], context, ([translated, ...rendered]) =>
-      escapeHtml(String(translated)).replace(PLACEHOLDER, (whole, i: string) => (Number(i) < rendered.length ? String(rendered[Number(i)]) : whole)),
-    );
+function renderItems(items: unknown[], context: Context, translation: Translation | undefined): string | Promise<string> {
+  const sentence = translation ? sentenceKey(items) : undefined;
+  if (translation && sentence !== undefined) {
+    const parts = items.filter(item => typeof item !== "string").map(item => renderItem(item, context, translation));
+    return resolveAll(parts, context, rendered => translateSentence(translation, sentence, rendered.map(String), escapeHtml));
   }
-  return resolveAll(items.map(item => renderItem(item, context, translator)), context, parts => parts.join(""));
+  return resolveAll(items.map(item => renderItem(item, context, translation)), context, parts => parts.join(""));
 }
 
-/**
- * The sentence `items` make: their text as written, with `{n}` for each other
- * item. Undefined when there is no text worth translating, or text holding a
- * `{n}` of its own, which would be taken for a place; its strings are then
- * translated one by one.
- */
-function sentenceOf(items: unknown[]): string | undefined {
-  let sentence = "";
-  let places = 0;
-  let translatable = false;
-  for (const item of items) {
-    if (typeof item !== "string") { sentence += `{${places++}}`; continue; }
-    if (HAS_PLACEHOLDER.test(item)) return undefined;
-    sentence += item;
-    translatable ||= TRANSLATABLE.test(item);
-  }
-  return translatable ? sentence : undefined;
-}
-
-function renderItem(item: unknown, context: Context, translator: Translator | undefined): string | Promise<string> {
+/** Render one child. */
+function renderItem(item: unknown, context: Context, translation: Translation | undefined): string | Promise<string> {
   if (item === null || item === undefined) return "";
   if (typeof item === "number" || typeof item === "boolean") return String(item);
 
   if (typeof item === "string") {
-    return translator && TRANSLATABLE.test(item) ? andThen(translator(item), escapeHtml) : escapeHtml(item);
+    return escapeHtml(translateString(item, translation));
   }
 
   if (Array.isArray(item)) {
-    return renderItems(item, context, translator);
+    return renderItems(item, context, translation);
   }
 
   if (item instanceof Html) return item.markup;
@@ -517,5 +510,7 @@ function renderItem(item: unknown, context: Context, translator: Translator | un
   // What the step returns is a value, not resolved again: an object it returns
   // (a template held in a variable, a request's body) renders as nothing rather
   // than running the steps inside it. A stored template runs through `$runVar`.
+  // Its text is data, and an element it returns is already translated: text a
+  // step builds or chooses is translated where it is written, by `$translateText`.
   return resolve(item, context, markupOf);
 }
