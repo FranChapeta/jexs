@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { ConnectionOptions, SecureVersion } from "node:tls";
-import { Node, isObject } from "@jexs/core";
+import { isObject, toBooleanValue } from "@jexs/core";
 
 /**
  * Connection strings and TLS material, shared by DatabaseNode and the cache
@@ -118,7 +118,7 @@ export function parseTls(value: unknown): boolean | TlsConfig | undefined {
   if (value.servername != null) out.servername = String(value.servername);
   // The resolver's own truthiness rules, so `rejectUnauthorized` reads the same
   // way as every other boolean a template can write.
-  if (value.rejectUnauthorized != null) out.rejectUnauthorized = Node.toBooleanValue(value.rejectUnauthorized);
+  if (value.rejectUnauthorized != null) out.rejectUnauthorized = toBooleanValue(value.rejectUnauthorized);
   if (value.minVersion != null) out.minVersion = secureVersion(value.minVersion);
   if (value.ciphers != null) out.ciphers = String(value.ciphers);
   // An empty object still means "use TLS, all defaults" — same as `true`.

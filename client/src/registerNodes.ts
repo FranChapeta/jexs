@@ -64,7 +64,7 @@ function loadPhysics(r: Resolver): Promise<void> {
     // message above rather than on the worker module's import of it.
     import("./physicsWorker.js").then(({ url }) => ({ ...physics, workerUrl: url })),
   ).then(({ EntityNode, PhysicsNode, CollisionNode, JointNode, MeshNode, workerUrl }) => {
-    if (r.nodeFor("entityInit")) return;
+    if (r.getNode("entityInit")) return;
     r.registerNode(new EntityNode());
     // Off-thread physics when shared:true: the node gets the env worker
     // constructor. The worker starts when the first shared world registers.

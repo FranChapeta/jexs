@@ -1,5 +1,5 @@
-import { Node, Context, NodeValue, resolveAll } from "@jexs/core";
-import type { JexsNodeSchema } from "@jexs/core";
+import { Node } from "@jexs/core";
+import type { JexsNodeSchema, Methods, Options } from "@jexs/core";
 import type { BridgeSend } from "../events.js";
 import { checkOptionalNumber } from "../values.js";
 
@@ -46,7 +46,7 @@ const MILLISECONDS = { min: 0 };
  * merged: a button pressed and released between two reports has not changed.
  * Only the result is allocated unless something changed.
  */
-function changesOf(last: Map<number, PadState>, pad: Gamepad, throttle: number): Record<string, unknown> {
+function diffPad(last: Map<number, PadState>, pad: Gamepad, throttle: number): Record<string, unknown> {
   const { buttons, axes } = pad;
   let state = last.get(pad.index);
   if (!state || state.id !== pad.id || state.values.length !== buttons.length || state.axes.length !== axes.length) {
@@ -89,7 +89,7 @@ function changesOf(last: Map<number, PadState>, pad: Gamepad, throttle: number):
   return changes;
 }
 
-export class GamepadNode extends Node {
+export class GamepadNode extends Node implements Methods<Schema> {
   /**
    * Each pad's last `changes` read, by index: what the next one compares with.
    * On the node, so it belongs to one resolver, as WsNode's connections do.
@@ -129,7 +129,7 @@ export class GamepadNode extends Node {
     },
   };
 
-  static schema: JexsNodeSchema = {
+  static schema = {
     gamepad: {
       type: "number",
       output: { $ref: "#/$defs/_gamepad" },
@@ -179,39 +179,34 @@ export class GamepadNode extends Node {
         weak: { type: "number", description: "Strength of the high-frequency motor, from 0 to 1 (default 1)." },
       },
     },
-  };
+  } as const satisfies JexsNodeSchema;
 
-  gamepad(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$gamepad, def.changes, def.throttle], context, ([indexRaw, changesRaw, throttleRaw]) => {
-      const index = padIndex("gamepad", indexRaw);
-      const pad = padAt(index);
-      const changes = this.toBoolean(changesRaw);
-      const throttle = checkOptionalNumber("gamepad", "throttle", throttleRaw, MILLISECONDS) ?? 0;
-      if (throttle > 0 && !changes) throw new Error("$gamepad: `throttle` paces `changes` reads, so it needs `changes: true`");
-      if (!changes) return pad;
-      if (!pad) {
-        // Gone: a pad connecting there later starts from nothing known.
-        this.last.delete(index);
-        return undefined;
-      }
-      return changesOf(this.last, pad, throttle);
-    });
+  gamepad(indexRaw: number, { changes, throttle: throttleRaw }: Options<Schema["gamepad"]>): unknown {
+    const index = padIndex("gamepad", indexRaw);
+    const pad = padAt(index);
+    const throttle = checkOptionalNumber("gamepad", "throttle", throttleRaw, MILLISECONDS) ?? 0;
+    if (throttle > 0 && !changes) throw new Error("$gamepad: `throttle` paces `changes` reads, so it needs `changes: true`");
+    if (!changes) return pad;
+    if (!pad) {
+      // Gone: a pad connecting there later starts from nothing known.
+      this.last.delete(index);
+      return undefined;
+    }
+    return diffPad(this.last, pad, throttle);
   }
 
-  gamepadRumble(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$gamepadRumble, def.duration, def.strong, def.weak], context, ([index, durationRaw, strongRaw, weakRaw]) => {
-      const duration = checkOptionalNumber("gamepadRumble", "duration", durationRaw, MILLISECONDS) ?? 200;
-      const strongMagnitude = checkOptionalNumber("gamepadRumble", "strong", strongRaw, FRACTION) ?? 1;
-      const weakMagnitude = checkOptionalNumber("gamepadRumble", "weak", weakRaw, FRACTION) ?? 1;
-      const actuator: unknown = padAt(padIndex("gamepadRumble", index))?.vibrationActuator;
-      const playEffect: unknown = actuator && Reflect.get(actuator, "playEffect");
-      // Where the browser lists the effects a pad has, one without this has no motors.
-      const effects: unknown = actuator && Reflect.get(actuator, "effects");
-      if (typeof playEffect !== "function" || (Array.isArray(effects) && !effects.includes("dual-rumble"))) return false;
-      Promise.resolve(playEffect.call(actuator, "dual-rumble", { duration, strongMagnitude, weakMagnitude }))
-        .catch((err: unknown) => console.error("[Jexs] $gamepadRumble failed:", err));
-      return true;
-    });
+  gamepadRumble(index: number, { duration: durationRaw, strong: strongRaw, weak: weakRaw }: Options<Schema["gamepadRumble"]>): boolean {
+    const duration = checkOptionalNumber("gamepadRumble", "duration", durationRaw, MILLISECONDS) ?? 200;
+    const strongMagnitude = checkOptionalNumber("gamepadRumble", "strong", strongRaw, FRACTION) ?? 1;
+    const weakMagnitude = checkOptionalNumber("gamepadRumble", "weak", weakRaw, FRACTION) ?? 1;
+    const actuator: unknown = padAt(padIndex("gamepadRumble", index))?.vibrationActuator;
+    const playEffect: unknown = actuator && Reflect.get(actuator, "playEffect");
+    // Where the browser lists the effects a pad has, one without this has no motors.
+    const effects: unknown = actuator && Reflect.get(actuator, "effects");
+    if (typeof playEffect !== "function" || (Array.isArray(effects) && !effects.includes("dual-rumble"))) return false;
+    Promise.resolve(playEffect.call(actuator, "dual-rumble", { duration, strongMagnitude, weakMagnitude }))
+      .catch((err: unknown) => console.error("[Jexs] $gamepadRumble failed:", err));
+    return true;
   }
 }
 
@@ -272,7 +267,7 @@ function poll(): void {
 }
 
 /** A connection event's detail, for `pad`. */
-function connectionOf(pad: Gamepad): Record<string, unknown> {
+function padDetail(pad: Gamepad): Record<string, unknown> {
   return { gamepad: pad.index, id: pad.id, mapping: pad.mapping };
 }
 
@@ -281,7 +276,7 @@ function connectionOf(pad: Gamepad): Record<string, unknown> {
 function connect(pad: Gamepad): void {
   if (pressedPads.has(pad.index)) return;
   pressedPads.set(pad.index, new Array<boolean>(pad.buttons.length).fill(false));
-  senders.get("gamepadconnected")?.(connectionOf(pad));
+  senders.get("gamepadconnected")?.(padDetail(pad));
   pollSoon();
 }
 
@@ -294,7 +289,7 @@ export function receiveGamepadEvents(send: BridgeSend, type: string): void {
   // The events' bridges start in whatever order their code loads, so another
   // one may already have found the pads, announcing them to no one.
   if (type === "gamepadconnected") {
-    for (const pad of navigator.getGamepads()) if (pad && pressedPads.has(pad.index)) send(connectionOf(pad));
+    for (const pad of navigator.getGamepads()) if (pad && pressedPads.has(pad.index)) send(padDetail(pad));
   }
   if (type === "gamepadbuttondown") downReach = Infinity;
   else if (type === "gamepadbuttonup") upReach = Infinity;
@@ -310,3 +305,5 @@ export function receiveGamepadEvents(send: BridgeSend, type: string): void {
   // A pad the page saw before this bridge started was announced to no one.
   for (const pad of navigator.getGamepads()) if (pad) connect(pad);
 }
+
+type Schema = typeof GamepadNode.schema;

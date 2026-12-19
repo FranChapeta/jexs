@@ -8,12 +8,12 @@ const resolve = createResolver(coreNodes());
 // template did not ask for. A value that is missing still takes the default.
 
 test("an option outside its enum is refused, and a missing one takes the default", () => {
-  assert.throws(() => resolve({ $segment: "a b", granularity: "line" }, {}), /Invalid segment granularity "line"/);
+  assert.throws(() => resolve({ $segment: "a b", granularity: "line" }, {}), /\$segment: "granularity" must be one of .*, got "line"/);
   assert.deepEqual(resolve({ $segment: "ab", granularity: { $var: "missing" } }, {}), ["a", "b"]);
-  assert.throws(() => resolve({ $toHex: "#fff", format: "cmyk" }, {}), /Invalid color format "cmyk"/);
-  assert.throws(() => resolve({ $dateFormat: 0, format: "us" }, {}), /Invalid date format "us"/);
+  assert.throws(() => resolve({ $toHex: "#fff", format: "cmyk" }, {}), /\$toHex: "format" must be one of "rgb", "hsl", got "cmyk"/);
+  assert.throws(() => resolve({ $dateFormat: 0, format: "us" }, {}), /\$dateFormat: "format" must be one of "ms", "iso", "datetime", got "us"/);
   assert.equal(resolve({ $dateFormat: 0, format: { $var: "missing" } }, {}), "1970-01-01 00:00:00");
-  assert.throws(() => resolve({ $dateNow: "unix" }, {}), /Invalid date format "unix"/);
+  assert.throws(() => resolve({ $dateNow: "unix" }, {}), /\$dateNow: its value must be one of "ms", "iso", "datetime", got "unix"/);
 });
 
 test("$replace needs its three operands", () => {
@@ -47,7 +47,11 @@ test("$error refuses a status that is not one, and a missing one is 500", async 
   assert.equal(status({ $var: "missing" }), 500);
   assert.equal(status(404), 404);
   assert.equal(status("404"), 404);
-  for (const bad of [null, 0, 4.5, 99, 600, "nope", ""]) {
+  for (const bad of [0, 4.5, 99, 600]) {
     assert.throws(() => resolve({ $error: bad }, {}), /\$error status must be an HTTP status/, JSON.stringify(bad));
+  }
+  assert.equal(status(null), 500);
+  for (const bad of ["nope", ""]) {
+    assert.throws(() => resolve({ $error: bad }, {}), /\$error: its value expects a number/, JSON.stringify(bad));
   }
 });

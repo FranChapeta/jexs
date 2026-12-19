@@ -35,7 +35,7 @@ async function started(): Promise<{ resolver: Resolver; context: Context; sid: s
 }
 
 const stored = async (context: Context, sid: string) =>
-  (await CacheNode.cacheFor(context).get<{ data: Record<string, unknown> }>(`session:${sid}`))?.data;
+  (await CacheNode.getCache(context).get<{ data: Record<string, unknown> }>(`session:${sid}`))?.data;
 
 test("a POST with the session cookie and no token is refused by every session op", async () => {
   const { resolver, context, sid } = await started();
@@ -132,7 +132,7 @@ test("a POST without a session cookie is not checked", async () => {
 test("a request that loaded its session writes to it without reading the cache again", async t => {
   const { resolver, context, sid, token } = await started();
   try {
-    const get = t.mock.method(CacheNode.cacheFor(context), "get");
+    const get = t.mock.method(CacheNode.getCache(context), "get");
     const ctx = request("POST", { sid }, { headers: { "x-csrf-token": token } });
     await resolver([{ $session: "load" }, { $session: { a: 1 } }, { $session: { b: 2 } }], ctx);
     assert.equal(get.mock.callCount(), 1);

@@ -1,7 +1,6 @@
-import { Node, Context, NodeValue } from "./Node.js";
-import { resolve, resolveAll } from "../Resolver.js";
-import { operands } from "../helpers.js";
-import type { JexsMethodSchema, JexsNodeSchema, JexsPropertySchema } from "../schema.js";
+import { toNumberValue } from "../helpers.js";
+import { Node } from "./Node.js";
+import type { Args, JexsMethodSchema, JexsNodeSchema, JexsPropertySchema, Methods, Options } from "../schema.js";
 
 /** The timestamp formats, by what each gives: `ms` stays a number, the others
  *  format it as a string. */
@@ -11,27 +10,30 @@ const FORMATS: Record<string, JexsMethodSchema> = {
   datetime: { output: "string", description: "`YYYY-MM-DD HH:MM:SS` in UTC." },
 };
 
+const FORMAT_NAMES = ["ms", "iso", "datetime"] as const;
+
 /** The output format the timestamp-producing ops share. `fallback` is the op's
- *  own default, which the runtime applies when `format` is omitted. */
-function formatSibling(fallback: "ms" | "datetime"): JexsPropertySchema {
+ *  own default, which applies when `format` is omitted. */
+function formatSibling<F extends "ms" | "datetime">(fallback: F) {
   return {
     type: "string",
-    enum: Object.keys(FORMATS),
+    enum: FORMAT_NAMES,
     default: fallback,
     description: `Output format (default \`"${fallback}"\`).`,
     variants: FORMATS,
-  };
+  } as const satisfies JexsPropertySchema;
 }
 
 const ADD_UNITS = ["ms", "second", "minute", "hour", "day", "week", "month", "year"] as const;
 
-export class DateNode extends Node {
-  static schema: JexsNodeSchema = {
+const schema = {
     dateNow: {
       type: "string",
-      enum: Object.keys(FORMATS),
+      enum: FORMAT_NAMES,
+      default: "ms",
       variants: FORMATS,
-      markdownDescription: "Returns the current timestamp in the format given: `\"ms\"`, `\"iso\"` or `\"datetime\"`.",
+      pure: true,
+      markdownDescription:"Returns the current timestamp in the format given: `\"ms\"`, `\"iso\"` or `\"datetime\"`.",
       outputDescription: "A **number** (Unix milliseconds) for `ms`; otherwise a **string**: `iso` → ISO-8601, `datetime` → `YYYY-MM-DD HH:MM:SS` in UTC.",
       examples: [
         "{ \"$dateNow\": \"iso\" }",
@@ -43,7 +45,8 @@ export class DateNode extends Node {
         { type: "number", description: "The base Unix-ms timestamp." },
         { type: "number", description: "How many `unit`s to add; negative to subtract." },
       ],
-      markdownDescription: "Adds an amount of `unit`s to a Unix-ms timestamp as `[timestamp, amount]`. `month` and `year` move the UTC calendar date, keeping the day where the month has it and taking its last day where it does not (Jan 31 + 1 month is Feb 28 or 29); the other units are fixed lengths.",
+      pure: true,
+      markdownDescription:"Adds an amount of `unit`s to a Unix-ms timestamp as `[timestamp, amount]`. `month` and `year` move the UTC calendar date, keeping the day where the month has it and taking its last day where it does not (Jan 31 + 1 month is Feb 28 or 29); the other units are fixed lengths.",
       outputDescription: "The shifted timestamp in the `format` (default `ms`): a **number** for `ms`, else a formatted **string**.",
       examples: [
         "{ \"$dateAdd\": [{ \"$dateNow\": \"ms\" }, 7], \"unit\": \"day\", \"format\": \"iso\" }",
@@ -52,7 +55,7 @@ export class DateNode extends Node {
       siblings: {
         unit: {
           type: "string",
-          enum: [...ADD_UNITS],
+          enum: ADD_UNITS,
           default: "ms",
           description: "Unit of the amount (default `\"ms\"`).",
         },
@@ -60,7 +63,8 @@ export class DateNode extends Node {
       },
     },
     dateFormat: {
-      markdownDescription: "Formats a Unix-ms timestamp.",
+      pure: true,
+      markdownDescription:"Formats a Unix-ms timestamp.",
       outputDescription: "The timestamp in the `format` (default `datetime`): a **number** for `ms`, otherwise a formatted **string** (`iso` or `datetime` UTC).",
       examples: [
         "{ \"$dateFormat\": { \"$var\": \"createdAt\" }, \"format\": \"iso\" }",
@@ -71,7 +75,8 @@ export class DateNode extends Node {
     },
     dateParse: {
       output: "number",
-      markdownDescription: "Parses a date string into a Unix-ms timestamp, the inverse of `dateFormat`. Accepts anything `Date.parse` understands (ISO-8601 recommended). A number passes through unchanged, and a Date (what MySQL and Postgres drivers give for a date column) is its instant; the other date ops read a Date that way too.",
+      pure: true,
+      markdownDescription:"Parses a date string into a Unix-ms timestamp, the inverse of `dateFormat`. Accepts anything `Date.parse` understands (ISO-8601 recommended). A number passes through unchanged, and a Date (what MySQL and Postgres drivers give for a date column) is its instant; the other date ops read a Date that way too.",
       outputDescription: "A **number** (Unix milliseconds). A value that cannot be parsed is an error.",
       examples: [
         "{ \"$dateParse\": \"2026-07-01T12:00:00Z\" }",
@@ -84,7 +89,8 @@ export class DateNode extends Node {
         { type: "number", description: "The `to` Unix-ms timestamp." },
       ],
       output: "number",
-      markdownDescription: "Difference between two Unix-ms timestamps as `[from, to]`, in whole `unit`s (default `ms`). Positive when `to` is later than `from`. Units are fixed-length: `\"ms\"`, `\"second\"`, `\"minute\"`, `\"hour\"`, `\"day\"`, `\"week\"` (calendar months/years are not supported; extract parts with `datePart`).",
+      pure: true,
+      markdownDescription:"Difference between two Unix-ms timestamps as `[from, to]`, in whole `unit`s (default `ms`). Positive when `to` is later than `from`. Units are fixed-length: `\"ms\"`, `\"second\"`, `\"minute\"`, `\"hour\"`, `\"day\"`, `\"week\"` (calendar months/years are not supported; extract parts with `datePart`).",
       outputDescription: "A **number** of whole units, truncated toward zero and signed.",
       examples: [
         "{ \"$dateDiff\": [{ \"$var\": \"start\" }, { \"$var\": \"end\" }], \"unit\": \"day\" }",
@@ -116,14 +122,16 @@ export class DateNode extends Node {
         },
       ],
       output: "number",
-      markdownDescription: "Extracts a single component from a Unix-ms timestamp, in UTC: `[timestamp, part]`.",
+      pure: true,
+      markdownDescription:"Extracts a single component from a Unix-ms timestamp, in UTC: `[timestamp, part]`.",
       outputDescription: "A **number**: `month` is 1-12, `day` is 1-31, `weekday` is 0-6 (0 = Sunday).",
       examples: [
         "{ \"$datePart\": [{ \"$var\": \"ts\" }, \"weekday\"] }",
       ],
     },
     dateStartOf: {
-      markdownDescription: "Snaps a Unix-ms timestamp down to the start of a `unit` (default `\"day\"`), in UTC. Weeks start on Monday (ISO-8601).",
+      pure: true,
+      markdownDescription:"Snaps a Unix-ms timestamp down to the start of a `unit` (default `\"day\"`), in UTC. Weeks start on Monday (ISO-8601).",
       outputDescription: "The boundary timestamp in the `format` (default `ms`): a **number** for `ms`, else a formatted **string**.",
       examples: [
         "{ \"$dateStartOf\": { \"$var\": \"ts\" }, \"unit\": \"month\", \"format\": \"iso\" }",
@@ -147,7 +155,8 @@ export class DateNode extends Node {
       },
     },
     dateEndOf: {
-      markdownDescription: "Snaps a Unix-ms timestamp up to the last millisecond of a `unit` (default `\"day\"`), in UTC. Weeks start on Monday (ISO-8601).",
+      pure: true,
+      markdownDescription:"Snaps a Unix-ms timestamp up to the last millisecond of a `unit` (default `\"day\"`), in UTC. Weeks start on Monday (ISO-8601).",
       outputDescription: "The boundary timestamp in the `format` (default `ms`): a **number** for `ms`, else a formatted **string**.",
       examples: [
         "{ \"$dateEndOf\": { \"$var\": \"ts\" }, \"unit\": \"day\" }",
@@ -180,7 +189,8 @@ export class DateNode extends Node {
         { type: "number", description: "The `base` Unix-ms timestamp to phrase against (defaults to now)." },
       ],
       output: "string",
-      markdownDescription: "Formats a Unix-ms timestamp as a locale-aware relative-time string via `Intl.RelativeTimeFormat`. Tuple form `[target, base]`: `target` is phrased relative to `base`, which defaults to now (matching date-fns `intlFormatDistance` and moment `.from()`). Auto-selects the largest fitting unit (second through year) unless `unit` forces one; month and year use approximate 30-day / 365-day lengths, so long spans are rounded.",
+      pure: true,
+      markdownDescription:"Formats a Unix-ms timestamp as a locale-aware relative-time string via `Intl.RelativeTimeFormat`. Tuple form `[target, base]`: `target` is phrased relative to `base`, which defaults to now (matching date-fns `intlFormatDistance` and moment `.from()`). Auto-selects the largest fitting unit (second through year) unless `unit` forces one; month and year use approximate 30-day / 365-day lengths, so long spans are rounded.",
       outputDescription: "A **string** like `\"3 hours ago\"` or `\"in 5 minutes\"`. A past `target` reads \"... ago\", a future one \"in ...\".",
       examples: [
         "{ \"$dateRelative\": [{ \"$var\": \"createdAt\" }] }",
@@ -225,114 +235,76 @@ export class DateNode extends Node {
         },
       },
     },
-  };
+} as const satisfies JexsNodeSchema;
 
-  dateNow(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$dateNow, context, fmt =>
-      formatDate(Date.now(), fmt === undefined ? "ms" : fmt)
-    );
+export class DateNode extends Node implements Methods<typeof schema> {
+  static schema = schema;
+
+  dateNow(format: typeof FORMAT_NAMES[number]): string | number {
+    return formatDate(Date.now(), format);
   }
 
-  dateAdd(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$dateAdd, def.unit], context, ([args, unitRaw]) => {
-      const [base, amount] = operands("dateAdd", args, 2);
-      if (typeof amount !== "number") {
-        throw new Error(`$dateAdd takes [timestamp, amount] with the amount's \`unit\` beside it, got the amount ${JSON.stringify(amount)}`);
-      }
-      const unit = this.getOption(unitRaw, ADD_UNITS, "dateAdd unit") ?? "ms";
-      return emitDate(addTo(this.toNumber(base), amount, unit), def, context, "ms");
-    });
+  dateAdd(base: number, amount: number, { unit, format }: Options<typeof schema.dateAdd>): string | number {
+    return formatDate(addTo(base, amount, unit), format);
   }
 
-  dateFormat(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$dateFormat, context, ms =>
-      emitDate(this.toNumber(ms), def, context, "datetime")
-    );
+  dateFormat(ms: unknown, { format }: Options<typeof schema.dateFormat>): string | number {
+    return formatDate(toNumberValue(ms), format);
   }
 
-  dateParse(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$dateParse, context, v => {
-      if (typeof v === "number") return v;
-      const ms = v instanceof Date ? v.getTime() : Date.parse(String(v));
-      if (Number.isNaN(ms)) throw new Error(`$dateParse: ${v instanceof Date ? "an invalid Date" : JSON.stringify(v)} is not a date`);
-      return ms;
-    });
+  dateParse(v: unknown): number {
+    if (typeof v === "number") return v;
+    const ms = v instanceof Date ? v.getTime() : Date.parse(String(v));
+    if (Number.isNaN(ms)) throw new Error(`$dateParse: ${v instanceof Date ? "an invalid Date" : JSON.stringify(v)} is not a date`);
+    return ms;
   }
 
-  dateDiff(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$dateDiff, context, resolvedArgs => {
-      const a = operands("dateDiff", resolvedArgs, 2);
-      const from = this.toNumber(a[0]);
-      const to = this.toNumber(a[1]);
-      if (!def.unit) return diff(from, to, "ms");
-      return resolve(def.unit, context, u => diff(from, to, String(u)));
-    });
+  dateDiff(from: number, to: number, { unit }: Options<typeof schema.dateDiff>): number {
+    return Math.trunc((to - from) / UNIT_MS[unit]);
   }
 
-  datePart(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$datePart, context, args => {
-      const a = operands("datePart", args, 2);
-      return extractPart(this.toNumber(a[0]), String(a[1]));
-    });
+  datePart(ms: number, part: Args<typeof schema.datePart>[1]): number {
+    const d = new Date(ms);
+    switch (part) {
+      case "year": return d.getUTCFullYear();
+      case "month": return d.getUTCMonth() + 1;
+      case "day": return d.getUTCDate();
+      case "hour": return d.getUTCHours();
+      case "minute": return d.getUTCMinutes();
+      case "second": return d.getUTCSeconds();
+      case "ms": return d.getUTCMilliseconds();
+      case "weekday": return d.getUTCDay();
+      default: throw new Error(`$datePart: unknown part ${JSON.stringify(part)}`);
+    }
   }
 
-  dateStartOf(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$dateStartOf, context, ts => {
-      const base = this.toNumber(ts);
-      if (!def.unit) return emitDate(boundary(base, "day", false), def, context, "ms");
-      return resolve(def.unit, context, u =>
-        emitDate(boundary(base, String(u), false), def, context, "ms")
-      );
-    });
+  dateStartOf(ms: unknown, { unit, format }: Options<typeof schema.dateStartOf>): string | number {
+    return formatDate(boundary(toNumberValue(ms), unit, false), format);
   }
 
-  dateEndOf(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$dateEndOf, context, ts => {
-      const base = this.toNumber(ts);
-      if (!def.unit) return emitDate(boundary(base, "day", true), def, context, "ms");
-      return resolve(def.unit, context, u =>
-        emitDate(boundary(base, String(u), true), def, context, "ms")
-      );
-    });
+  dateEndOf(ms: unknown, { unit, format }: Options<typeof schema.dateEndOf>): string | number {
+    return formatDate(boundary(toNumberValue(ms), unit, true), format);
   }
 
-  dateRelative(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$dateRelative, def.unit, def.locale, def.numeric, def.style], context,
-      ([args, unitRaw, locale, numeric, style]) => {
-        const a = this.toArray(args);
-        const base = a.length > 1 && a[1] != null ? this.toNumber(a[1]) : Date.now();
-        const deltaSec = (this.toNumber(a[0]) - base) / 1000;
-
-        const forced = unitRaw != null ? this.toString(unitRaw) : null;
-        let unit: Intl.RelativeTimeFormatUnit;
-        let value: number;
-        if (forced && forced in REL_UNIT_SEC) {
-          unit = forced as Intl.RelativeTimeFormatUnit;
-          value = deltaSec / REL_UNIT_SEC[forced];
-        } else {
-          ({ unit, value } = pickRelUnit(deltaSec));
-        }
-
-        const opts: Intl.RelativeTimeFormatOptions = {};
-        if (numeric != null) opts.numeric = this.toString(numeric) as Intl.RelativeTimeFormatNumeric;
-        if (style != null) opts.style = this.toString(style) as Intl.RelativeTimeFormatStyle;
-        const rtf = new Intl.RelativeTimeFormat(locale != null ? this.toString(locale) : undefined, opts);
-        return rtf.format(Math.round(value), unit);
-      });
+  dateRelative(target: number, base = Date.now(), { unit: fixed, locale, numeric, style }: Options<typeof schema.dateRelative>): string {
+    const deltaSec = (target - base) / 1000;
+    let unit: Intl.RelativeTimeFormatUnit;
+    let value: number;
+    if (fixed !== undefined) {
+      unit = fixed;
+      value = deltaSec / REL_UNIT_SEC[fixed];
+    } else {
+      ({ unit, value } = pickRelUnit(deltaSec));
+    }
+    const rtf = new Intl.RelativeTimeFormat(locale, { numeric, style });
+    return rtf.format(Math.round(value), unit);
   }
-
 }
 
-/** Emit a computed timestamp through the `format` sibling (or a default). */
-function emitDate(ms: number, def: Record<string, unknown>, context: Context, fallback: string): NodeValue {
-  return resolve(def.format, context, fmt => formatDate(ms, fmt === undefined ? fallback : fmt));
-}
-
-function formatDate(ms: number, format: unknown): string | number {
+function formatDate(ms: number, format: typeof FORMAT_NAMES[number]): string | number {
   if (format === "ms") return ms;
   const d = new Date(ms);
   if (format === "iso") return d.toISOString();
-  if (format !== "datetime") throw new Error(`Invalid date format "${String(format)}": expected ms, iso, datetime`);
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
 }
@@ -376,27 +348,6 @@ function addTo(ms: number, amount: number, unit: typeof ADD_UNITS[number]): numb
   const mo = ((target % 12) + 12) % 12;
   const lastDay = new Date(Date.UTC(y, mo + 1, 0)).getUTCDate();
   return Date.UTC(y, mo, Math.min(d.getUTCDate(), lastDay), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds(), d.getUTCMilliseconds());
-}
-
-function diff(from: number, to: number, unit: string): number {
-  const ms = UNIT_MS[unit];
-  if (!ms) throw new Error(`$dateDiff: unknown unit ${JSON.stringify(unit)}; it takes ${Object.keys(UNIT_MS).join(", ")}`);
-  return Math.trunc((to - from) / ms);
-}
-
-function extractPart(ms: number, part: string): number {
-  const d = new Date(ms);
-  switch (part) {
-    case "year": return d.getUTCFullYear();
-    case "month": return d.getUTCMonth() + 1;
-    case "day": return d.getUTCDate();
-    case "hour": return d.getUTCHours();
-    case "minute": return d.getUTCMinutes();
-    case "second": return d.getUTCSeconds();
-    case "ms": return d.getUTCMilliseconds();
-    case "weekday": return d.getUTCDay();
-    default: throw new Error(`$datePart: unknown part ${JSON.stringify(part)}`);
-  }
 }
 
 /** Start (or end) boundary of the UTC calendar unit containing `ms`. */

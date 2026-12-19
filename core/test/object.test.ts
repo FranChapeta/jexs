@@ -39,9 +39,11 @@ test("omit: drops the listed keys", () => {
   );
 });
 
-test("pick/omit: non-object source yields an empty object", () => {
+test("pick/omit: a source that is missing or null reads as an empty object; one that is not an object is refused", () => {
   assert.deepEqual(resolve({ $pick: [null, ["a"]] }, {}), {});
-  assert.deepEqual(resolve({ $omit: ["nope", ["a"]] }, {}), {});
+  assert.deepEqual(resolve({ $pick: [{ $var: "missing" }, ["a"]] }, {}), {});
+  assert.deepEqual(resolve({ $omit: [{ $var: "missing" }, ["a"]] }, {}), {});
+  assert.throws(() => resolve({ $omit: ["nope", ["a"]] }, {}), /\$omit: operand 1 expects an object, got "nope"/);
 });
 
 // ── mapValues ──

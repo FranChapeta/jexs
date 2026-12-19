@@ -183,7 +183,7 @@ test("a missing subject, half a key pair, a malformed subscription or an unknown
     async () => send({ $webpush: { endpoint } }),
     (e: Error & { status?: number }) => e.status === undefined && /takes a push subscription/.test(e.message),
   );
-  await assert.rejects(async () => send({ urgency: "urgent" }), /`urgency` is one of very-low, low, normal, high, not "urgent"/);
+  await assert.rejects(async () => send({ urgency: "urgent" }), /\$webpush: "urgency" must be one of "very-low", "low", "normal", "high", got "urgent"/);
   assert.equal(received.length, 0);
 });
 

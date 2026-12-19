@@ -1,9 +1,9 @@
 import { Knex as KnexType } from "knex";
-import { Node, Context, NodeValue, freezeData, isObject, loggerFor, resolve, resolveAll, resolveFields, type Logger } from "@jexs/core";
-import { DatabaseNode, authorizeRows, runValidators, validatorsFor } from "./Database.js";
+import { Node, Context, freezeData, isObject, getLogger, type Logger } from "@jexs/core";
+import { DatabaseNode, authorizeRows, runValidators, getValidators } from "./Database.js";
 import { sha256 } from "./Crypto.js";
 import { SchemaNode, isTableDocument, requireSchemaNode, schemaArg, tableId } from "./Schema.js";
-import type { JexsNodeSchema, JexsPropertySchema } from "@jexs/core";
+import type { JexsNodeSchema, JexsPropertySchema, Methods, Options } from "@jexs/core";
 
 /** The functions a column's `computed` may name, each deriving the column from another on insert. */
 export const COMPUTE_FNS: Record<string, (value: string) => string> = { sha256 };
@@ -102,7 +102,7 @@ const names = (description: string) => ({ type: "array", items: { type: "string"
 /** What `alter` can change, in the order it applies them. */
 const ALTERATIONS = ["dropIndexes", "add", "rename", "change", "drop", "addIndexes"] as const;
 
-export class DatabaseTableNode extends Node {
+export class DatabaseTableNode extends Node implements Methods<Schema, typeof DatabaseTableNode.commonSiblings> {
   /** `tableSchema` is a table document: JSON Schema for its rows, beside the
    *  settings that build and guard the table. It is a root document kind, so a
    *  file whose root has `properties` and `table` is checked as one. */
@@ -205,14 +205,16 @@ export class DatabaseTableNode extends Node {
     },
   };
 
-  static commonSiblings: Record<string, JexsPropertySchema> = {
+  static commonSiblings = {
     connection: { type: "string", description: "Named database connection (default if omitted)." },
-  };
+  } as const satisfies Record<string, JexsPropertySchema>;
 
-  static schema: JexsNodeSchema = {
+  static schema = {
     tableCreate: {
       $ref: "#/$defs/_tableSchemaSlot",
       literal: true,
+      // A document is kept as written; `authorizeDocuments` resolves a step giving one.
+      lazy: true,
       output: "string",
       outputDescription: "The table's name.",
       markdownDescription: "Creates a table from a table document: JSON Schema for its rows, whose `properties` are the columns, beside the settings that build the table. The document is registered with `$schema` as `table/<name>` first, and once registered, every `$queryInsert`, `$queryUpsert` and `$queryUpdate` on the table is checked against it. The value is the document, kept as written so its `validator` stays steps (load a file with `$file` and `data: true`), or the name of a registered one. A table that already exists is an error; `$tableSync` brings an existing one up to date instead.",
@@ -223,6 +225,7 @@ export class DatabaseTableNode extends Node {
     tableSync: {
       $ref: "#/$defs/_tableSchemaSlot",
       literal: true,
+      lazy: true,
       output: tableNames,
       outputDescription: "The names of the tables it created.",
       markdownDescription: "Makes the database match table documents, adding only: it creates the tables that are missing, and adds the columns and named indexes an existing table lacks. A required column added to a table with rows is nullable until `$tableAlter` makes it NOT NULL. It never changes, renames or drops what is there, since that could lose data; it warns about columns the document lacks, for `$tableAlter` to deal with. The value is a table document, registered first as `$tableCreate` does; a registered table's name; or `\"*\"` for every registered table.",
@@ -273,33 +276,31 @@ export class DatabaseTableNode extends Node {
       markdownDescription: "Drops the table the value names, if it exists. Its registered document, if any, stays registered; `$schema: \"unregister\"` forgets it.",
       examples: ["{ \"$tableDrop\": \"old_logs\" }"],
     },
-  };
+  } as const satisfies JexsNodeSchema;
 
-  async tableCreate(def: Record<string, unknown>, context: Context): Promise<string> {
-    const connection = await resolve(def.connection ?? null, context, name => name);
-    const [schema] = await documentsOf(def.$tableCreate, connection, context, "create");
+  async tableCreate(value: unknown, { connection }: OnConnection, context: Context): Promise<string> {
+    const [schema] = await authorizeDocuments(value, connection, context, "create");
     const knex = DatabaseNode.getKnex(context, connection);
     if (await knex.schema.hasTable(schema.table)) {
       throw new Error(`$tableCreate: table "${schema.table}" already exists; \`$tableSync\` adds what it lacks`);
     }
     await createTable(knex, schema);
-    loggerFor(context).info(`[table] Created table: ${schema.table}`);
+    getLogger(context).info(`[table] Created table: ${schema.table}`);
     return schema.table;
   }
 
   // A failure throws, so a startup that cannot build its tables stops there.
-  async tableSync(def: Record<string, unknown>, context: Context): Promise<string[]> {
-    const connection = await resolve(def.connection ?? null, context, name => name);
-    const schemas = await documentsOf(def.$tableSync, connection, context, "sync");
+  async tableSync(value: unknown, { connection }: OnConnection, context: Context): Promise<string[]> {
+    const schemas = await authorizeDocuments(value, connection, context, "sync");
     const knex = DatabaseNode.getKnex(context, connection);
     const created: string[] = [];
     for (const schema of schemas) {
       if (await knex.schema.hasTable(schema.table)) {
-        await syncTable(knex, schema, loggerFor(context));
+        await syncTable(knex, schema, getLogger(context));
         continue;
       }
       await createTable(knex, schema);
-      loggerFor(context).info(`[table] Created table: ${schema.table}`);
+      getLogger(context).info(`[table] Created table: ${schema.table}`);
       created.push(schema.table);
     }
     return created;
@@ -307,76 +308,66 @@ export class DatabaseTableNode extends Node {
 
   // Each change applies in `ALTERATIONS` order, one statement group at a time,
   // so a later change sees the columns an earlier one added or renamed.
-  tableAlter(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveFields(def, context, async r => {
-      const tableName = String(r.$tableAlter);
-      const changes = Object.fromEntries(ALTERATIONS.filter(k => r[k] != null).map(k => [k, r[k]]));
-      if (Object.keys(changes).length === 0) {
-        throw new Error(`$tableAlter needs a change: ${ALTERATIONS.map(k => `\`${k}\``).join(", ")}`);
-      }
-      for (const key of ["add", "rename", "change", "addIndexes"] as const) {
-        if (r[key] != null && !isObject(r[key])) throw new Error(`$tableAlter: \`${key}\` must be an object, by name`);
-      }
-      for (const key of ["drop", "dropIndexes", "required"] as const) {
-        if (r[key] != null && !Array.isArray(r[key])) throw new Error(`$tableAlter: \`${key}\` must be an array of names`);
-      }
-      await authorize(context, r.connection, "alter", tableName, { changes });
+  async tableAlter(tableName: string, r: Options<Schema["tableAlter"]> & OnConnection, context: Context): Promise<null> {
+    const changes = Object.fromEntries(ALTERATIONS.filter(k => r[k] != null).map(k => [k, r[k]]));
+    if (Object.keys(changes).length === 0) {
+      throw new Error(`$tableAlter needs a change: ${ALTERATIONS.map(k => `\`${k}\``).join(", ")}`);
+    }
+    for (const key of ["add", "rename", "change", "addIndexes"] as const) {
+      if (r[key] != null && !isObject(r[key])) throw new Error(`$tableAlter: \`${key}\` must be an object, by name`);
+    }
+    for (const key of ["drop", "dropIndexes", "required"] as const) {
+      if (r[key] != null && !Array.isArray(r[key])) throw new Error(`$tableAlter: \`${key}\` must be an array of names`);
+    }
+    await authorize(context, r.connection, "alter", tableName, { changes });
 
-      const required = new Set((r.required as string[] | undefined) ?? []);
-      const { add, rename, change, drop, addIndexes, dropIndexes } = changes as {
-        add?: Record<string, ColumnSchema>; rename?: Record<string, unknown>; change?: Record<string, ColumnSchema>;
-        drop?: string[]; addIndexes?: Record<string, IndexDef>; dropIndexes?: string[];
-      };
-      const knex = DatabaseNode.getKnex(context, r.connection);
-      checkColumns(tableName, Object.keys(await knex(tableName).columnInfo()), add, rename, change, drop);
-      const alter = (build: (table: KnexType.CreateTableBuilder) => void) => knex.schema.alterTable(tableName, build);
-      if (dropIndexes) await alter(table => { for (const index of dropIndexes) table.dropIndex([], index); });
-      if (add) await alter(table => { buildColumns(table, add, required, knex); });
-      if (rename) await alter(table => { for (const [from, to] of Object.entries(rename)) table.renameColumn(from, String(to)); });
-      if (change) await alter(table => { for (const column of buildColumns(table, change, required, knex)) column.alter(); });
-      if (drop) await alter(table => { table.dropColumns(...drop); });
-      if (addIndexes) await alter(table => { buildIndexes(table, addIndexes); });
+    const required = new Set((r.required as string[] | undefined) ?? []);
+    const { add, rename, change, drop, addIndexes, dropIndexes } = changes as {
+      add?: Record<string, ColumnSchema>; rename?: Record<string, unknown>; change?: Record<string, ColumnSchema>;
+      drop?: string[]; addIndexes?: Record<string, IndexDef>; dropIndexes?: string[];
+    };
+    const knex = DatabaseNode.getKnex(context, r.connection);
+    checkColumns(tableName, Object.keys(await knex(tableName).columnInfo()), add, rename, change, drop);
+    const alter = (build: (table: KnexType.CreateTableBuilder) => void) => knex.schema.alterTable(tableName, build);
+    if (dropIndexes) await alter(table => { for (const index of dropIndexes) table.dropIndex([], index); });
+    if (add) await alter(table => { buildColumns(table, add, required, knex); });
+    if (rename) await alter(table => { for (const [from, to] of Object.entries(rename)) table.renameColumn(from, String(to)); });
+    if (change) await alter(table => { for (const column of buildColumns(table, change, required, knex)) column.alter(); });
+    if (drop) await alter(table => { table.dropColumns(...drop); });
+    if (addIndexes) await alter(table => { buildIndexes(table, addIndexes); });
 
-      loggerFor(context).info(`[table] Altered table ${tableName}: ${Object.keys(changes).join(", ")}`);
-      return null;
-    });
+    getLogger(context).info(`[table] Altered table ${tableName}: ${Object.keys(changes).join(", ")}`);
+    return null;
   }
 
-  tableRename(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$tableRename, def.to, def.connection ?? null], context, async ([table, to, connection]) => {
-      await authorize(context, connection, "rename", String(table), { changes: { to } });
-      await DatabaseNode.getKnex(context, connection).schema.renameTable(String(table), String(to));
-      loggerFor(context).info(`[table] Renamed table ${String(table)} to ${String(to)}`);
-      return String(to);
-    });
+  async tableRename(table: string, { to, connection }: Options<Schema["tableRename"]> & OnConnection, context: Context): Promise<string> {
+    await authorize(context, connection, "rename", table, { changes: { to } });
+    await DatabaseNode.getKnex(context, connection).schema.renameTable(table, to);
+    getLogger(context).info(`[table] Renamed table ${table} to ${to}`);
+    return to;
   }
 
-  tableColumns(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$tableColumns, def.connection ?? null], context, async ([table, connection]) => {
-      if (typeof table !== "string") throw new Error(`$tableColumns takes a table name, got ${typeof table}`);
-      await authorizeRows(context, connection, "$tableColumns", { type: "select", table });
-      const columns = await columnsOf(DatabaseNode.getKnex(context, connection), table);
-      if (columns.length === 0) throw new Error(`$tableColumns: no table or view "${table}"`);
-      return Object.fromEntries(columns.map(column => {
-        // A view's computed column may have no type of its own (SQLite).
-        const described: Record<string, unknown> = column.type ? { type: column.type } : {};
-        if (column.maxLength != null) described.maxLength = Number(column.maxLength);
-        described.nullable = column.nullable;
-        // No default reads as missing, never as a NULL default.
-        if (column.default != null) described.default = String(column.default);
-        described.primaryKey = column.primaryKey;
-        return [column.name, described];
-      }));
-    });
+  async tableColumns(table: string, { connection }: OnConnection, context: Context): Promise<Record<string, unknown>> {
+    await authorizeRows(context, connection, "$tableColumns", { type: "select", table });
+    const columns = await readColumns(DatabaseNode.getKnex(context, connection), table);
+    if (columns.length === 0) throw new Error(`$tableColumns: no table or view "${table}"`);
+    return Object.fromEntries(columns.map(column => {
+      // A view's computed column may have no type of its own (SQLite).
+      const described: Record<string, unknown> = column.type ? { type: column.type } : {};
+      if (column.maxLength != null) described.maxLength = Number(column.maxLength);
+      described.nullable = column.nullable;
+      // No default reads as missing, never as a NULL default.
+      if (column.default != null) described.default = String(column.default);
+      described.primaryKey = column.primaryKey;
+      return [column.name, described];
+    }));
   }
 
-  tableDrop(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$tableDrop, def.connection ?? null], context, async ([table, connection]) => {
-      await authorize(context, connection, "drop", String(table));
-      await DatabaseNode.getKnex(context, connection).schema.dropTableIfExists(String(table));
-      loggerFor(context).info(`[table] Dropped table: ${String(table)}`);
-      return null;
-    });
+  async tableDrop(table: string, { connection }: OnConnection, context: Context): Promise<null> {
+    await authorize(context, connection, "drop", table);
+    await DatabaseNode.getKnex(context, connection).schema.dropTableIfExists(table);
+    getLogger(context).info(`[table] Dropped table: ${table}`);
+    return null;
   }
 
   /** The document registered for table `tableName`, as written. A static
@@ -386,6 +377,11 @@ export class DatabaseTableNode extends Node {
     return isTableDocument(doc) ? doc as TableJsonSchema : undefined;
   }
 }
+
+type Schema = typeof DatabaseTableNode.schema;
+
+/** The connection an op runs on, by name. */
+interface OnConnection { readonly connection?: string }
 
 /**
  * Run the `structure` steps of the validators around the step, if any, before
@@ -397,7 +393,7 @@ async function authorize(
   context: Context, connection: unknown, operation: string, table: string,
   extra: { schema?: TableJsonSchema; changes?: Record<string, unknown> } = {},
 ): Promise<void> {
-  const validators = validatorsFor(context, connection);
+  const validators = getValidators(context, connection);
   if (!validators.some(validator => validator.structure != null)) return;
   const schema = extra.schema ? freezeData(structuredClone(extra.schema)) : DatabaseTableNode.get(context, table);
   await runValidators(validators, "structure", context, { operation, table, schema, changes: extra.changes });
@@ -409,7 +405,7 @@ async function authorize(
  * is registered once authorized; a registered table's name; or, for `sync`
  * only, `"*"` for every registered table.
  */
-async function documentsOf(value: unknown, connection: unknown, context: Context, operation: "create" | "sync"): Promise<TableJsonSchema[]> {
+async function authorizeDocuments(value: unknown, connection: unknown, context: Context, operation: "create" | "sync"): Promise<TableJsonSchema[]> {
   const op = operation === "create" ? "$tableCreate" : "$tableSync";
   const schema = await schemaArg(value, context);
   const schemas = requireSchemaNode(context);
@@ -520,7 +516,7 @@ interface ColumnRow {
  * query: SQLite's `PRAGMA table_info`, or `information_schema` on MySQL and
  * PostgreSQL. The name is bound, never written into the SQL.
  */
-async function columnsOf(knex: KnexType, tableName: string): Promise<ColumnRow[]> {
+async function readColumns(knex: KnexType, tableName: string): Promise<ColumnRow[]> {
   const dialect = knex.client.dialect;
   if (dialect === "sqlite3") {
     const rows: Array<{ name: string; type: string; notnull: number; dflt_value: unknown; pk: number }> =

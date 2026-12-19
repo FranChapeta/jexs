@@ -6,12 +6,10 @@
  * into actual values.
  */
 
-import type { JexsNodeSchema, JexsPropertySchema } from "../schema.js";
-import {
-  splitPath, isObject, isPrototypeKey,
-  toStringValue, toNumberValue, toBooleanValue, toArrayValue, isNumberArray,
-} from "../helpers.js";
+import type { JexsNodeSchema, JexsPropertySchema, Run, StepCompiler } from "../schema.js";
+import { splitPath, isPrototypeKey, toArrayValue } from "../helpers.js";
 import { isStream } from "../streams.js";
+import { forgetIn } from "../Resolver.js";
 
 export interface Context {
   [key: string]: unknown;
@@ -20,8 +18,6 @@ export interface Context {
   [TRANSLATE]?: Translation;
   [ELEMENT_MARKUP]?: ElementMarkup;
 }
-
-export type NodeValue = unknown;
 
 /**
  * Marks a scope `boundaryContext` made, where a `$bubble` stops climbing. Read
@@ -51,7 +47,9 @@ export const TRANSLATE = Symbol("jexs.translate");
  *  with `translate="no"`, until one with `translate="yes"`. */
 export interface Translation { language: string; dictionary: Record<string, unknown>; off?: boolean }
 /** The ops steps may run in this scope and every scope under it, set by
- *  `$runVar`'s `allow`: a `ReadonlySet` of op names. Absent means any op. */
+ *  `$runVar`'s `allow`: a `ReadonlySet` of op names. Absent means any op. A host
+ *  setting it itself sets it on a context before handing that to a resolver,
+ *  which then checks every op against it. */
 export const ALLOWED_OPS = Symbol("jexs.allowedOps");
 /** The streams made in this scope and the scopes under it: a `Set` a host puts
  *  here, such as a server for a request, to end the ones nothing reads when the
@@ -62,6 +60,13 @@ export const OPEN_STREAMS = Symbol("jexs.openStreams");
 export function trackStream(context: Context, stream: ReadableStream<unknown>): void {
   const open = context[OPEN_STREAMS];
   if (open instanceof Set) open.add(stream);
+}
+
+/** `value` as an array (see `toArrayValue`). A stream throws: wrapped as
+ *  `[stream]`, an array op would treat the stream as its one item. */
+export function toArray(value: unknown): unknown[] {
+  if (isStream(value)) throw new Error("A stream is read with $foreach, $map, $filter, $find or $reduce, not as an array");
+  return toArrayValue(value);
 }
 
 /**
@@ -77,12 +82,41 @@ export function trackStream(context: Context, stream: ReadableStream<unknown>): 
 export function childContext(parent: Context, extra?: Record<PropertyKey, unknown>): Context {
   const scope = Object.create(parent) as Context;
   if (extra) {
-    for (const key of Reflect.ownKeys(extra)) {
-      if (typeof key === "string" && isPrototypeKey(key)) throw new Error(`Cannot bind "${key}" in a scope: it names the prototype, not a variable`);
-      if (!Reflect.set(scope, key, extra[key])) throw new Error(`Cannot bind "${String(key)}" in a scope: it is read-only here`);
-    }
+    for (const key in extra) if (Object.hasOwn(extra, key)) bind(scope, key, extra[key]);
+    for (const key of Object.getOwnPropertySymbols(extra)) bind(scope, key, extra[key]);
   }
   return scope;
+}
+
+/**
+ * A child scope of `parent` binding one to three variables by name, as a loop
+ * binds its item and index: `childContext` without the object of extras, which
+ * costs more to build and read than the binding itself. The same names are
+ * refused.
+ */
+export function childScope(
+  parent: Context,
+  name: string, value: unknown,
+  name2?: string, value2?: unknown,
+  name3?: string, value3?: unknown,
+): Context {
+  const scope = Object.create(parent) as Context;
+  bind(scope, name, value);
+  if (name2 !== undefined) bind(scope, name2, value2);
+  if (name3 !== undefined) bind(scope, name3, value3);
+  return scope;
+}
+
+/** Bind `key` in a scope of its own. An assignment, not `Reflect.set`, which
+ *  costs ten times as much: in a module it throws where `Reflect.set` would
+ *  return false, on a name held read-only above. */
+function bind(scope: Context, key: string | symbol, value: unknown): void {
+  if (typeof key === "string" && isPrototypeKey(key)) throw new Error(`Cannot bind "${key}" in a scope: it names the prototype, not a variable`);
+  try {
+    scope[key] = value;
+  } catch {
+    throw new Error(`Cannot bind "${String(key)}" in a scope: it is read-only here`);
+  }
 }
 
 /**
@@ -153,20 +187,12 @@ export abstract class Node {
   dispose?(): void;
 
   /**
-   * Resolve this node to a concrete value.
-   * matchedKey is the key that triggered dispatch (e.g. "concat", "if").
-   * Default: calls this[matchedKey](definition, context) via prototype.
+   * Compile a step of an op this node claims but has no method for, such as
+   * ProxyNode's, whose ops run in another resolver: as a method of an op with
+   * `compile: true` does, it returns what each run of the step does. Every other
+   * node's ops are its methods (see `Methods` in schema.ts).
    */
-  resolve(definition: unknown, context: Context, matchedKey?: string): NodeValue {
-    if (!matchedKey || !this.isObject(definition)) return undefined;
-    const handler = Object.getPrototypeOf(this)[matchedKey];
-    return typeof handler === "function" ? handler.call(this, definition, context) : null;
-  }
-
-  /** Helper: Check if value is a plain object. */
-  protected isObject(value: unknown): value is Record<string, unknown> {
-    return isObject(value);
-  }
+  compileOp?(op: string, compiler: StepCompiler): Run;
 
   /**
    * Helper: Set nested value in context using dot notation for "as" support.
@@ -188,73 +214,15 @@ export abstract class Node {
     }
     writeContextValue(bubble ? bubbleTarget(context, splitPath(varName)[0]) : context, varName, value);
   }
-
-  // Coercion sugar for handler bodies. The rules live in helpers.ts as free
-  // functions, since none of them touch a node and a node's own module-scope
-  // helpers need them too (a module function cannot reach a protected member,
-  // even when handed the instance).
-
-  /** Helper: Convert value to string. */
-  protected toString(value: unknown): string {
-    return toStringValue(value);
-  }
-
-  /** Helper: Convert value to number. */
-  protected toNumber(value: unknown): number {
-    return toNumberValue(value);
-  }
-
-  /**
-   * Helper: Convert value to boolean. Also exposed as a static, so the resolver
-   * machinery (the global `$bubble` modifier) coerces a resolved flag by exactly
-   * the rules every node's condition inputs get.
-   */
-  protected toBoolean(value: unknown): boolean {
-    return toBooleanValue(value);
-  }
-
-  static toBooleanValue(value: unknown): boolean {
-    return toBooleanValue(value);
-  }
-
-  /** Helper: Convert value to array. A stream throws: wrapped as `[stream]`, an
-   *  array op would treat the stream as its one item. */
-  protected toArray(value: unknown): unknown[] {
-    if (isStream(value)) throw new Error("A stream is read with $foreach, $map, $filter, $find or $reduce, not as an array");
-    return toArrayValue(value);
-  }
-
-  /** Helper: the numbers in `value`: a typed array as it is, read in place, or
-   *  each item of a list as a number. */
-  protected toNumbers(value: unknown): ArrayLike<number> {
-    return isNumberArray(value) ? value : this.toArray(value).map(toNumberValue);
-  }
-
-  /**
-   * Helper: the member of an enum sibling's allowed list that a value names, or
-   * undefined when absent, so a caller spells its default with `??`. Anything
-   * present must be a member, an empty string included: a value quietly ignored
-   * makes the step do something other than what it says. Spelled exactly as
-   * listed, as the schema's `enum` checks it, and `name` reaches the message, so
-   * qualify it ("fetch stream", not "stream").
-   */
-  protected getOption<T extends string>(value: unknown, allowed: readonly T[], name: string): T | undefined {
-    if (value === null || value === undefined) return undefined;
-    const found = allowed.find(a => a === value);
-    if (!found) {
-      throw new Error(`Invalid ${name} "${String(value)}": expected ${allowed.join(", ")}`);
-    }
-    return found;
-  }
 }
 
 /**
  * Names `handlerKeys` must never report as ops. Everything on `Node.prototype`,
- * plus `dispose` by hand: `dispose?(): void` above is a bodiless declaration, so
- * TypeScript emits nothing for it and it is absent from the prototype — leaving a
- * node that implements it (MathNode, TimerNode) to register `dispose` as an op.
+ * plus `dispose` and `compileOp` by hand: each is a bodiless declaration above,
+ * so TypeScript emits nothing for it and it is absent from the prototype, which
+ * would leave a node that implements it to register it as an op.
  */
-const nodeProtoKeys = new Set([...Object.getOwnPropertyNames(Node.prototype), "dispose"]);
+const nodeProtoKeys = new Set([...Object.getOwnPropertyNames(Node.prototype), "dispose", "compileOp"]);
 
 /**
  * The scope a bubbled write of `name` lands in (see `setContextValue`). A top
@@ -277,7 +245,8 @@ function bubbleTarget(context: Context, name: string | symbol): Context {
  * scope reads from its parent writes into that same object, as an assignment
  * through a shared reference does in JS. A path naming a prototype key throws,
  * since through one it would write the scope above a boundary, or the
- * prototype every object shares.
+ * prototype every object shares. Each object the path goes through holds the
+ * one written, so a template kept compiled as any of them compiles anew.
  */
 function writeContextValue(context: Context, varName: string, value: unknown): void {
   const parts = splitPath(varName);
@@ -289,6 +258,7 @@ function writeContextValue(context: Context, varName: string, value: unknown): v
   for (let i = 0; i < last; i++) {
     const next = target[parts[i]];
     if (next && typeof next === "object") {
+      forgetIn(context, next);
       target = next as Record<string, unknown>;
     } else {
       const fresh = {};

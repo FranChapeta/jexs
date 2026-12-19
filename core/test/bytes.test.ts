@@ -70,8 +70,8 @@ test("$toBytes refuses a number its type cannot hold, rather than wrap it", asyn
   await fails({ $toBytes: [1, 2.5], type: "int16" }, /item 1 is 2.5, outside int16/);
   await fails({ $toBytes: [1, "2"], type: "float32" }, /item 1 is string, not a number/);
   await fails({ $toBytes: "text", type: "float32" }, /writes text as UTF-8/);
-  await fails({ $toBytes: [1], type: "float16" }, /Invalid \$toBytes type "float16"/);
-  await fails({ $toBytes: [1], endian: "middle" }, /Invalid \$toBytes endian "middle"/);
+  await fails({ $toBytes: [1], type: "float16" }, /\$toBytes: "type" must be one of .*, got "float16"/);
+  await fails({ $toBytes: [1], endian: "middle" }, /\$toBytes: "endian" must be one of "little", "big", got "middle"/);
   await fails({ $toBytes: { a: 1 } }, /takes text, an array of numbers, bytes or a blob, or a stream of them, got object/);
 });
 
@@ -83,7 +83,7 @@ test("$fromBytes refuses bytes that are not whole values", async () => {
 });
 
 /** A stream of the given values, one per read. */
-function streamOf(values: unknown[]): ReadableStream<unknown> {
+function createStream(values: unknown[]): ReadableStream<unknown> {
   const left = [...values];
   return new ReadableStream({ pull(c) { if (left.length > 0) c.enqueue(left.shift()); else c.close(); } });
 }
@@ -97,12 +97,12 @@ async function readAll(stream: unknown): Promise<unknown[]> {
 
 test("$fromBytes reads a stream whole: its numbers, or its text in the encoding given", async () => {
   const bytes = new Uint8Array(new Float32Array([1, -2, 0.5]).buffer);
-  const source = streamOf([bytes.subarray(0, 6), bytes.subarray(6, 7), bytes.subarray(7)]);
+  const source = createStream([bytes.subarray(0, 6), bytes.subarray(6, 7), bytes.subarray(7)]);
   assert.deepEqual(await resolve({ $fromBytes: { $var: "source" }, type: "float32" }, { source }), [1, -2, 0.5]);
   const utf16 = new Uint8Array([0x68, 0x00, 0xe9, 0x00]);
-  assert.equal(await resolve({ $fromBytes: { $var: "source" }, encoding: "utf-16le" }, { source: streamOf([utf16.subarray(0, 3), utf16.subarray(3)]) }), "hé");
+  assert.equal(await resolve({ $fromBytes: { $var: "source" }, encoding: "utf-16le" }, { source: createStream([utf16.subarray(0, 3), utf16.subarray(3)]) }), "hé");
   await assert.rejects(
-    Promise.resolve(resolve({ $fromBytes: { $var: "source" }, type: "float32" }, { source: streamOf([new Uint8Array(6)]) })),
+    Promise.resolve(resolve({ $fromBytes: { $var: "source" }, type: "float32" }, { source: createStream([new Uint8Array(6)]) })),
     /6 bytes are not a whole number of float32 values/,
   );
 });
@@ -115,39 +115,39 @@ test("$fromBytes reads text in the encoding given", async () => {
 });
 
 test("$toBytes reads a stream whole, joining the bytes of all its values", async () => {
-  const mixed = await resolve({ $toBytes: { $var: "source" } }, { source: streamOf(["hé", [1, 2], new Uint8Array([9]), new Blob(["!"])]) });
+  const mixed = await resolve({ $toBytes: { $var: "source" } }, { source: createStream(["hé", [1, 2], new Uint8Array([9]), new Blob(["!"])]) });
   assert.ok(mixed instanceof Uint8Array);
   assert.deepEqual([...mixed], [0x68, 0xc3, 0xa9, 1, 2, 9, 0x21]);
-  const numbers = await resolve({ $toBytes: { $var: "source" }, type: "uint16" }, { source: streamOf([[1, 2], [258]]) });
+  const numbers = await resolve({ $toBytes: { $var: "source" }, type: "uint16" }, { source: createStream([[1, 2], [258]]) });
   assert.deepEqual([...numbers as Uint8Array], [1, 0, 2, 0, 2, 1]);
-  await assert.rejects(Promise.resolve(resolve({ $toBytes: { $var: "source" }, type: "uint16" }, { source: streamOf([[1], "text"]) })), /writes text as UTF-8/);
+  await assert.rejects(Promise.resolve(resolve({ $toBytes: { $var: "source" }, type: "uint16" }, { source: createStream([[1], "text"]) })), /writes text as UTF-8/);
 });
 
 test("$map over a stream with $toBytes keeps it a stream of each value's bytes", async () => {
   const out = await readAll(await resolve(
     { $map: { $var: "source" }, do: { $toBytes: { $var: "item" }, type: "uint16" } },
-    { source: streamOf([[1], [258]]) },
+    { source: createStream([[1], [258]]) },
   ));
   assert.deepEqual(out.map(b => [...(b as Uint8Array)]), [[1, 0], [2, 1]]);
 });
 
 test("$streamSplit reads a stream's numbers as they arrive, a number split across two values kept whole", async () => {
   const bytes = new Uint8Array(new Float32Array([1, -2, 0.5, 4]).buffer);
-  const pieces = () => streamOf([bytes.subarray(0, 6), bytes.subarray(6, 7), bytes.subarray(7)]);
+  const pieces = () => createStream([bytes.subarray(0, 6), bytes.subarray(6, 7), bytes.subarray(7)]);
   const split = (extra: Record<string, unknown>) => resolve({ $streamSplit: { $var: "source" }, kind: "numbers", type: "float32", ...extra }, { source: pieces() });
   assert.deepEqual(await readAll(await split({})), [[1], [-2, 0.5, 4]]);
   assert.deepEqual(await readAll(await split({ count: 2 })), [[1, -2], [0.5, 4]]);
   const big = new Uint8Array([0x01, 0x02]);
-  assert.deepEqual(await readAll(await resolve({ $streamSplit: { $var: "source" }, kind: "numbers", type: "uint16", endian: "big" }, { source: streamOf([big]) })), [[258]]);
+  assert.deepEqual(await readAll(await resolve({ $streamSplit: { $var: "source" }, kind: "numbers", type: "uint16", endian: "big" }, { source: createStream([big]) })), [[258]]);
 });
 
 test("$streamSplit numbers fails a stream that ends partway through a number or a record, and wants a type", async () => {
   const split = (source: ReadableStream<unknown>, extra: Record<string, unknown>) =>
     resolve({ $streamSplit: { $var: "source" }, kind: "numbers", ...extra }, { source });
-  await assert.rejects(readAll(await split(streamOf([new Uint8Array(6)]), { type: "float32" })), /ended 2 bytes into a float32 value of 4/);
-  await assert.rejects(readAll(await split(streamOf([new Uint8Array(12)]), { type: "float32", count: 2 })), /ended 1 numbers into a record of 2/);
-  await assert.rejects(Promise.resolve().then(() => split(streamOf([]), {})), /needs a type/);
-  await assert.rejects(Promise.resolve().then(() => split(streamOf([]), { type: "float32", count: 0 })), /count takes how many numbers make a record/);
+  await assert.rejects(readAll(await split(createStream([new Uint8Array(6)]), { type: "float32" })), /ended 2 bytes into a float32 value of 4/);
+  await assert.rejects(readAll(await split(createStream([new Uint8Array(12)]), { type: "float32", count: 2 })), /ended 1 numbers into a record of 2/);
+  await assert.rejects(Promise.resolve().then(() => split(createStream([]), {})), /needs a `type` with "kind": "numbers"/);
+  await assert.rejects(Promise.resolve().then(() => split(createStream([]), { type: "float32", count: 0 })), /count takes how many numbers make a record/);
 });
 
 test("$toBytes reads a blob's bytes", async () => {
@@ -156,10 +156,10 @@ test("$toBytes reads a blob's bytes", async () => {
 });
 
 test("$blob gathers a stream of bytes or text into one blob", async () => {
-  const source = streamOf([new TextEncoder().encode("id,"), "name\n", new Uint8Array([0x31]).buffer]);
+  const source = createStream([new TextEncoder().encode("id,"), "name\n", new Uint8Array([0x31]).buffer]);
   const blob = await resolve({ $blob: { $var: "source" }, type: "text/csv" }, { source });
   assert.ok(blob instanceof Blob);
   assert.equal(blob.type, "text/csv");
   assert.equal(await blob.text(), "id,name\n1");
-  await assert.rejects(Promise.resolve(resolve({ $blob: { $var: "source" } }, { source: streamOf(["a", 1]) })), /takes bytes or text, or a stream of them, got number/);
+  await assert.rejects(Promise.resolve(resolve({ $blob: { $var: "source" } }, { source: createStream(["a", 1]) })), /takes bytes or text, or a stream of them, got number/);
 });

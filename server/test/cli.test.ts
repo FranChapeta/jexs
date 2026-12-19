@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { manifestOf } from "../src/manifest.js";
+import { parseManifest } from "../src/manifest.js";
 
 const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
 const tsx = import.meta.resolve("tsx");
@@ -63,11 +63,11 @@ test("the CLI's own flags are checked: a misspelled one stops it, and a value ma
 });
 
 test("a malformed jexs manifest throws, naming the package", () => {
-  assert.deepEqual(manifestOf({ jexs: "app.json" }), { app: "app.json", env: "both" });
-  assert.deepEqual(manifestOf({ jexs: { nodes: "dist/index.js", env: "node" } }), { nodes: "dist/index.js", env: "node" });
-  assert.equal(manifestOf({ name: "x" }), null);
-  assert.throws(() => manifestOf({ name: "pkg", jexs: { env: "server" } }), /^Error: pkg: .*`env` "server"; it takes "node", "browser", "both"/);
-  assert.throws(() => manifestOf({ name: "pkg", jexs: { nodes: 1 } }), /`nodes` that is not a path/);
-  assert.throws(() => manifestOf({ name: "pkg", jexs: { discover: "no" } }), /`discover` that is not true or false/);
-  assert.throws(() => manifestOf({ name: "pkg", jexs: ["app.json"] }), /must be an app entry's path or an object/);
+  assert.deepEqual(parseManifest({ jexs: "app.json" }), { app: "app.json", env: "both" });
+  assert.deepEqual(parseManifest({ jexs: { nodes: "dist/index.js", env: "node" } }), { nodes: "dist/index.js", env: "node" });
+  assert.equal(parseManifest({ name: "x" }), null);
+  assert.throws(() => parseManifest({ name: "pkg", jexs: { env: "server" } }), /^Error: pkg: .*`env` "server"; it takes "node", "browser", "both"/);
+  assert.throws(() => parseManifest({ name: "pkg", jexs: { nodes: 1 } }), /`nodes` that is not a path/);
+  assert.throws(() => parseManifest({ name: "pkg", jexs: { discover: "no" } }), /`discover` that is not true or false/);
+  assert.throws(() => parseManifest({ name: "pkg", jexs: ["app.json"] }), /must be an app entry's path or an object/);
 });

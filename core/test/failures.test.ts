@@ -32,7 +32,7 @@ test("a comparison short of operands is an error, not false", () => {
 test("a timer: stop reports whether one ran, while acting on a missing one is an error", () => {
   assert.equal(resolve({ $interval: "stop", id: "never" }, {}), false);
   assert.throws(() => resolve({ $interval: "pause", id: "never" }, {}), /\$interval pause: no timer "never" is running/);
-  assert.throws(() => resolve({ $interval: "rewind", id: "x" }, {}), /\$interval: unknown operation "rewind"/);
+  assert.throws(() => resolve({ $interval: "rewind", id: "x" }, {}), /\$interval: its value must be one of "start", "stop", "pause", "resume", got "rewind"/);
   const ctx = {};
   resolve({ $interval: "start", id: "t", every: "1h", do: [] }, ctx);
   assert.equal(resolve({ $interval: "stop", id: "t" }, ctx), true);

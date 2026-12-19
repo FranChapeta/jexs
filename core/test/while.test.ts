@@ -68,7 +68,7 @@ test("while: max throws for rounds that wait too", async () => {
 test("while: max takes a whole number", () => {
   assert.throws(() => resolve(countTo(3, { max: -1 }), { count: 0 }), /whole number/);
   assert.throws(() => resolve(countTo(3, { max: 1.5 }), { count: 0 }), /whole number/);
-  assert.throws(() => resolve(countTo(3, { max: "many" }), { count: 0 }), /whole number/);
+  assert.throws(() => resolve(countTo(3, { max: "many" }), { count: 0 }), /"max" expects a number, got "many"/);
 });
 
 test("while: an error in do ends the loop and reaches $catch", () => {

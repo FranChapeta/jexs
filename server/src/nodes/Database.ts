@@ -1,8 +1,8 @@
 import Knex, { Knex as KnexType } from "knex";
 import fs from "node:fs";
 import path from "node:path";
-import { Node, Context, NodeValue, boundaryContext, childContext, freezeData, isObject, loggerFor, resolve, resolveAll, resolveFields, resolverFor, runSteps } from "@jexs/core";
-import type { JexsNodeSchema, JexsPropertySchema } from "@jexs/core";
+import { Node, boundaryContext, childContext, freezeData, isObject, getLogger, getResolver, runSteps, type Context } from "@jexs/core";
+import type { JexsNodeSchema, Methods, Options } from "@jexs/core";
 import {
   mergeTls, parseDbUrl, parseTls, TLS_STRINGS,
   DATABASE_TYPES, HOSTED_DATABASE_TYPES, isDatabaseType,
@@ -75,18 +75,6 @@ function describe(config: DatabaseConfig): ConnectionInfo {
 
 
 /**
- * DatabaseNode - Handles database connections and queries in JSON.
- *
- * Connect:
- * { "$database": "connect", "connection": "main", "type": "sqlite", "filename": "data.db" }
- *
- * Close:
- * { "$database": "close", "connection": "main" }
- *
- * Raw query:
- * { "$database": "raw", "sql": "SELECT * FROM users WHERE id = ?", "bindings": [1] }
- */
-/**
  * The DatabaseNode of the resolver a context is running in.
  *
  * Connections are keyed by a template-supplied name, so they live on the node
@@ -94,34 +82,15 @@ function describe(config: DatabaseConfig): ConnectionInfo {
  * URLs must not overwrite each other. Every op and every static below takes a
  * context so it can find its own node.
  */
-export function databaseFor(context: Context): DatabaseNode {
-  const node = resolverFor(context).nodeFor("database");
+export function getDatabase(context: Context): DatabaseNode {
+  const node = getResolver(context).getNode("database");
   if (!(node instanceof DatabaseNode)) {
     throw new Error("No DatabaseNode in this resolver; build it with serverNodes().");
   }
   return node;
 }
 
-export class DatabaseNode extends Node {
-  /** Open connections and whichever opened first. Instance fields, so they never
-   *  reach the prototype where `handlerKeys` would read them as ops. */
-  readonly connections: Map<string, DatabaseConnection> = new Map();
-  defaultConnectionName: string | null = null;
-
-  /**
-   * Close this resolver's connections on teardown. `knex.destroy()` is async and
-   * `dispose` is not, so the closes are started and not awaited; use the
-   * `{ "$database": "close" }` op when a caller needs to know it finished.
-   */
-  dispose(): void {
-    for (const conn of this.connections.values()) {
-      void Promise.resolve(conn.knex.destroy()).catch(() => { /* best-effort */ });
-    }
-    this.connections.clear();
-    this.defaultConnectionName = null;
-  }
-
-  static schema: JexsNodeSchema = {
+const schema = {
     database: {
       type: "string",
       enum: [
@@ -138,6 +107,12 @@ export class DatabaseNode extends Node {
       examples: [
         "{ \"$database\": \"connect\", \"connection\": \"main\", \"type\": \"sqlite\", \"filename\": \"app/data.db\" }",
       ],
+      siblings: {
+        connection: {
+          type: "string",
+          description: "Name of the database connection (default `\"default\"`, or whichever connected first).",
+        },
+      },
       variants: {
         connect: {
           output: { $ref: "#/$defs/_dbConnection" },
@@ -178,10 +153,13 @@ export class DatabaseNode extends Node {
                 // naming an endpoint, which each carry the driver themselves: a
                 // url's scheme names it, and `filename` is a SQLite path. Only a
                 // host leaves it open, so only a host has to say.
+                // For the editor only: a step may also name the driver beside a
+                // `filename` (`"sqlite"`), which `connect` checks itself.
                 type: {
                   type: "string",
                   enum: HOSTED_DATABASE_TYPES,
                   required: true,
+                  hint: true,
                   description: "Database driver.",
                 },
                 port: { type: "number", description: "Server port (default 3306 for MySQL, 5432 for PostgreSQL)." },
@@ -216,7 +194,7 @@ export class DatabaseNode extends Node {
           markdownDescription: "Runs a raw SQL string with positional bindings.",
           outputDescription: "The rows the statement returns, as an array (empty for a statement that returns none), on every database. A write on MySQL gives the driver's summary instead (`affectedRows`, `insertId`).",
           siblings: {
-            sql: { type: "string", description: "Raw SQL string." },
+            sql: { type: "string", required: true, description: "Raw SQL string." },
             bindings: { type: "array", description: "Positional bindings for the SQL." },
           },
         },
@@ -259,57 +237,60 @@ export class DatabaseNode extends Node {
         },
       },
     },
-  };
+} as const satisfies JexsNodeSchema;
 
-  static schemaDefs = {
-    _dbConnection: {
-      type: "object",
-      description: "A database connection as `connect` and `info` report it: where it points, under the names `connect` takes, never its credentials.",
-      properties: {
-        type: { enum: [...DATABASE_TYPES], description: "Database driver." },
-        host: { type: "string", description: "Server hostname (MySQL / PostgreSQL)." },
-        port: { type: "number", description: "Server port (MySQL / PostgreSQL)." },
-        user: { type: "string", description: "Username (MySQL / PostgreSQL)." },
-        db: { type: "string", description: "Database name (MySQL / PostgreSQL)." },
-        filename: { type: "string", description: "Database file (SQLite)." },
-        tls: { type: "boolean", description: "Whether the connection uses TLS." },
-        tables: { type: "number", description: "`info` only: how many tables the database has." },
-        size: { type: "number", description: "`info` only, SQLite: the file's size in bytes." },
-      },
-      required: ["type", "tls"],
+const schemaDefs = {
+  _dbConnection: {
+    type: "object",
+    description: "A database connection as `connect` and `info` report it: where it points, under the names `connect` takes, never its credentials.",
+    properties: {
+      type: { enum: [...DATABASE_TYPES], description: "Database driver." },
+      host: { type: "string", description: "Server hostname (MySQL / PostgreSQL)." },
+      port: { type: "number", description: "Server port (MySQL / PostgreSQL)." },
+      user: { type: "string", description: "Username (MySQL / PostgreSQL)." },
+      db: { type: "string", description: "Database name (MySQL / PostgreSQL)." },
+      filename: { type: "string", description: "Database file (SQLite)." },
+      tls: { type: "boolean", description: "Whether the connection uses TLS." },
+      tables: { type: "number", description: "`info` only: how many tables the database has." },
+      size: { type: "number", description: "`info` only, SQLite: the file's size in bytes." },
     },
-  };
+    required: ["type", "tls"],
+  },
+};
 
-  static commonSiblings: Record<string, JexsPropertySchema> = {
-    connection: {
-      type: "string",
-      description: "Name of the database connection (default `\"default\"`, or whichever connected first).",
-    },
-  };
+export class DatabaseNode extends Node implements Methods<typeof schema> {
+  static schema = schema;
+  static schemaDefs = schemaDefs;
 
-  database(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$database, context, operation => {
-      switch (String(operation)) {
-        case "connect":
-          return doConnect(this, def, context);
-        case "close":
-          return doClose(this, def, context);
-        case "raw":
-          return doRaw(this, def, context);
-        case "info":
-          return doInfo(this, def, context);
-        case "tables":
-          return resolve(def.connection ?? null, context, name => listTables(knexIn(this, context, name)));
-        case "views":
-          return resolve(def.connection ?? null, context, name => listViews(knexIn(this, context, name)));
-        case "transaction":
-          return doTransaction(this, def, context);
-        case "validator":
-          return doValidator(this, def, context);
-        default:
-          throw new Error(`$database: unknown operation ${JSON.stringify(operation)}`);
-      }
-    });
+  /** Open connections and whichever opened first. Instance fields, so they never
+   *  reach the prototype where `handlerKeys` would read them as ops. */
+  readonly connections: Map<string, DatabaseConnection> = new Map();
+  defaultConnectionName: string | null = null;
+
+  /**
+   * Close this resolver's connections on teardown. `knex.destroy()` is async and
+   * `dispose` is not, so the closes are started and not awaited; use the
+   * `{ "$database": "close" }` op when a caller needs to know it finished.
+   */
+  dispose(): void {
+    for (const conn of this.connections.values()) {
+      void Promise.resolve(conn.knex.destroy()).catch(() => { /* best-effort */ });
+    }
+    this.connections.clear();
+    this.defaultConnectionName = null;
+  }
+
+  database(operation: typeof schema.database.enum[number], o: Options<typeof schema.database>, context: Context): unknown {
+    switch (operation) {
+      case "connect": return connect(this, o);
+      case "close": return close(this, context, o.connection);
+      case "raw": return raw(this, context, o.connection, o.sql, o.bindings);
+      case "info": return info(this, o.connection);
+      case "tables": return listTables(knexIn(this, context, o.connection));
+      case "views": return listViews(knexIn(this, context, o.connection));
+      case "transaction": return transaction(this, context, o.connection, o.do);
+      case "validator": return validator(this, context, o.connection, o.rows, o.structure, o.do);
+    }
   }
 
   /** For the other nodes that query a connection (DatabaseQueryNode,
@@ -319,18 +300,17 @@ export class DatabaseNode extends Node {
    *  none whichever opened first. Inside a `transaction` step on that
    *  connection, the transaction. */
   static getKnex(context: Context, name?: unknown): KnexType {
-    return knexIn(databaseFor(context), context, name);
+    return knexIn(getDatabase(context), context, name);
   }
-
 }
 
 /** The validators around a step on the connection it names in `name`,
  *  outermost first, found from the innermost outwards; none outside every
  *  validator. */
-export function validatorsFor(context: Context, name?: unknown): readonly Validator[] {
+export function getValidators(context: Context, name?: unknown): readonly Validator[] {
   let validator = context[DATABASE_VALIDATORS];
   if (validator === undefined) return NO_VALIDATORS;
-  const connection = connectionName(databaseFor(context), name);
+  const connection = connectionName(getDatabase(context), name);
   const found: Validator[] = [];
   for (; validator !== undefined; validator = validator.scope[DATABASE_VALIDATORS]) {
     if (validator.connection === connection) found.unshift(validator);
@@ -372,7 +352,7 @@ export async function authorizeRows(
   context: Context, connection: unknown, op: string,
   query: { type: string; table: string }, reads: readonly unknown[] = [query.table],
 ): Promise<void> {
-  const validators = validatorsFor(context, connection);
+  const validators = getValidators(context, connection);
   if (validators.length === 0) return;
   for (const name of reads) {
     if (typeof name !== "string") throw new Error(`${op}: a join's \`table\` must be a table name`);
@@ -461,7 +441,7 @@ function openConnection(self: DatabaseNode, name: string, config: DatabaseConfig
 }
 
 /** Type, target and TLS state for a connection, or null if it is unknown. */
-function infoOf(self: DatabaseNode, nameRaw?: unknown): ConnectionInfo | null {
+function getConnectionInfo(self: DatabaseNode, nameRaw?: unknown): ConnectionInfo | null {
   const conn = self.connections.get(connectionName(self, nameRaw));
   return conn ? { ...conn.info } : null;
 }
@@ -655,7 +635,7 @@ function createConnection(config: DatabaseConfig, extensions: readonly Extension
     throw new Error(`A ${config.type} connection needs a database: give \`db\`, or name it in the url's path`);
   }
   try {
-    return knexFor(config, extensions);
+    return createKnex(config, extensions);
   } catch (error) {
     const pkg = DRIVER_PACKAGE[config.type];
     const message = (error as Error).message ?? "";
@@ -666,7 +646,7 @@ function createConnection(config: DatabaseConfig, extensions: readonly Extension
   }
 }
 
-function knexFor(config: DatabaseConfig, extensions: readonly ExtensionLoader[]): KnexType {
+function createKnex(config: DatabaseConfig, extensions: readonly ExtensionLoader[]): KnexType {
   switch (config.type) {
     case "sqlite":
       return Knex({
@@ -737,148 +717,151 @@ function knexFor(config: DatabaseConfig, extensions: readonly ExtensionLoader[])
 // the two are alternatives, not layers — see the guard in `doConnect`.
 const ENDPOINT_SIBLINGS = ["host", "port", "user", "password", "db", "filename"] as const;
 
-function doConnect(self: DatabaseNode, def: Record<string, unknown>, context: Context): unknown {
-  return resolveFields(def, context, r => {
-    const name = String(r.connection ?? "default");
-    // A `url` supplies the whole endpoint and picks the driver via its scheme.
-    const fromUrl = r.url ? parseDbUrl(String(r.url)) : null;
-    if (fromUrl) {
-      // Both spellings of the endpoint at once leaves "which wins" to guesswork,
-      // and the loser fails as a connection error far from the typo. `tls` is
-      // exempt: it says HOW to connect, not where, and layering a local CA over a
-      // url from the environment is the point.
-      const also = ENDPOINT_SIBLINGS.filter(k => r[k] != null);
-      if (also.length > 0) {
-        throw new Error(
-          `"url" already carries the endpoint — drop ${also.map(k => `"${k}"`).join(", ")}, or drop the url and spell it out`,
-        );
-      }
-    }
-    const declared = r.type == null ? undefined : String(r.type);
-    if (declared !== undefined && !isDatabaseType(declared)) {
+/** What `connect` reads off its step. */
+interface ConnectOptions {
+  readonly connection?: string;
+  readonly url?: string;
+  readonly host?: string;
+  readonly type?: unknown;
+  readonly port?: number;
+  readonly user?: string;
+  readonly password?: string;
+  readonly db?: string;
+  readonly filename?: string;
+  readonly extensions?: unknown;
+  readonly tls?: unknown;
+}
+
+function connect(self: DatabaseNode, o: ConnectOptions): unknown {
+  const name = o.connection ?? "default";
+  // A `url` supplies the whole endpoint and picks the driver via its scheme.
+  const fromUrl = o.url ? parseDbUrl(o.url) : null;
+  if (fromUrl) {
+    // Both spellings of the endpoint at once leaves "which wins" to guesswork,
+    // and the loser fails as a connection error far from the typo. `tls` is
+    // exempt: it says HOW to connect, not where, and layering a local CA over a
+    // url from the environment is the point.
+    const also = ENDPOINT_SIBLINGS.filter(k => o[k] != null);
+    if (also.length > 0) {
       throw new Error(
-        `unknown database "type": "${declared}" (expected ${DATABASE_TYPES.join(", ")})`,
+        `"url" already carries the endpoint — drop ${also.map(k => `"${k}"`).join(", ")}, or drop the url and spell it out`,
       );
     }
-    const type = declared ?? fromUrl?.type ?? (r.filename != null ? "sqlite" : undefined);
-    if (!type) {
-      throw new Error("$database connect needs a \"type\" (or a \"url\" whose scheme names one, or a \"filename\" for SQLite)");
-    }
-    // Two drivers named at once means one of them is a mistake, and the losing
-    // one would only surface as a confusing protocol error at dial time.
-    if (fromUrl && fromUrl.type !== type) {
-      throw new Error(
-        `type "${type}" contradicts the url scheme, which names "${fromUrl.type}"`,
-      );
-    }
-    // A url parses into a finished config, so it IS the config. The discrete
-    // properties spell out the same shape by hand, and the guard above has
-    // already ruled out a step carrying both.
-    const config: DatabaseConfig = fromUrl ?? { type };
-    if (!fromUrl) {
-      if (r.filename) config.filename = String(r.filename);
-      if (r.host) config.host = String(r.host);
-      if (r.port) config.port = Number(r.port);
-      if (r.user) config.user = String(r.user);
-      if (r.password) config.password = String(r.password);
-      if (r.db) config.database = String(r.db);
-    }
+  }
+  const declared = o.type == null ? undefined : String(o.type);
+  if (declared !== undefined && !isDatabaseType(declared)) {
+    throw new Error(
+      `unknown database "type": "${declared}" (expected ${DATABASE_TYPES.join(", ")})`,
+    );
+  }
+  const type = declared ?? fromUrl?.type ?? (o.filename != null ? "sqlite" : undefined);
+  if (!type) {
+    throw new Error("$database connect needs a \"type\" (or a \"url\" whose scheme names one, or a \"filename\" for SQLite)");
+  }
+  // Two drivers named at once means one of them is a mistake, and the losing
+  // one would only surface as a confusing protocol error at dial time.
+  if (fromUrl && fromUrl.type !== type) {
+    throw new Error(
+      `type "${type}" contradicts the url scheme, which names "${fromUrl.type}"`,
+    );
+  }
+  // A url parses into a finished config, so it IS the config. The discrete
+  // properties spell out the same shape by hand, and the guard above has
+  // already ruled out a step carrying both.
+  const config: DatabaseConfig = fromUrl ?? { type };
+  if (!fromUrl) {
+    if (o.filename) config.filename = o.filename;
+    if (o.host) config.host = o.host;
+    if (o.port) config.port = o.port;
+    if (o.user) config.user = o.user;
+    if (o.password) config.password = o.password;
+    if (o.db) config.database = o.db;
+  }
 
-    // TLS layers over either spelling: the url may carry `sslmode`, the sibling
-    // refines it. SQLite has no transport to secure, so it never reports one.
-    if (type !== "sqlite") {
-      const ssl = mergeTls(config.ssl, parseTls(r.tls));
-      if (ssl !== undefined) config.ssl = ssl;
-    }
+  // TLS layers over either spelling: the url may carry `sslmode`, the sibling
+  // refines it. SQLite has no transport to secure, so it never reports one.
+  if (type !== "sqlite") {
+    const ssl = mergeTls(config.ssl, parseTls(o.tls));
+    if (ssl !== undefined) config.ssl = ssl;
+  }
 
-    const extensions = extensionList(r.extensions, type);
-    const opened = (): ConnectionInfo | null => {
-      if (!self.defaultConnectionName) self.defaultConnectionName = name;
-      return infoOf(self, name);
-    };
-    if (extensions.length === 0) {
-      openConnection(self, name, config, []);
-      return opened();
-    }
-    return extensionLoaders(extensions)
-      .then(loaders => openConnection(self, name, config, loaders))
-      .then(opened);
-  });
+  const extensions = extensionList(o.extensions, type);
+  const opened = (): ConnectionInfo | null => {
+    if (!self.defaultConnectionName) self.defaultConnectionName = name;
+    return getConnectionInfo(self, name);
+  };
+  if (extensions.length === 0) {
+    openConnection(self, name, config, []);
+    return opened();
+  }
+  return extensionLoaders(extensions)
+    .then(loaders => openConnection(self, name, config, loaders))
+    .then(opened);
 }
 
-function doClose(self: DatabaseNode, def: Record<string, unknown>, context: Context): unknown {
-  return resolve(def.connection ?? null, context, async nameRaw => {
-    const name = connectionName(self, nameRaw);
-    await closeConnection(self, name);
-    if (self.defaultConnectionName === name) self.defaultConnectionName = null;
-    loggerFor(context).info(`[database] Closed connection: ${name}`);
-    return null;
-  });
+async function close(self: DatabaseNode, context: Context, connection: string | undefined): Promise<null> {
+  const name = connectionName(self, connection);
+  await closeConnection(self, name);
+  if (self.defaultConnectionName === name) self.defaultConnectionName = null;
+  getLogger(context).info(`[database] Closed connection: ${name}`);
+  return null;
 }
 
-function doRaw(self: DatabaseNode, def: Record<string, unknown>, context: Context): unknown {
-  return resolveAll([def.connection ?? null, def.sql, def.bindings ?? null], context, async ([connectionRaw, sqlRaw, bindingsRaw]) => {
-    const knex = knexIn(self, context, connectionRaw);
-    const sql = String(sqlRaw);
-    const bindings = toBindings(bindingsRaw);
-    // knex has no "bindings: undefined" overload — omitted means the 1-arg call.
-    const result = await (bindings ? knex.raw(sql, bindings) : knex.raw(sql));
-    // Each driver shapes its result its own way: SQLite hands back the rows,
-    // MySQL a [rows, fields] pair, and PostgreSQL a result object holding them.
-    switch (requireConnection(self, connectionRaw).info.type) {
-      case "sqlite": return result;
-      case "mysql": return result[0];
-      case "pg": return result.rows;
-    }
-  });
+async function raw(self: DatabaseNode, context: Context, connection: string | undefined, sql: string | undefined, given: unknown): Promise<unknown> {
+  if (sql === undefined) throw new Error("$database raw needs a `sql`");
+  const knex = knexIn(self, context, connection);
+  const bindings = toBindings(given);
+  // knex has no "bindings: undefined" overload — omitted means the 1-arg call.
+  const result = await (bindings ? knex.raw(sql, bindings) : knex.raw(sql));
+  // Each driver shapes its result its own way: SQLite hands back the rows,
+  // MySQL a [rows, fields] pair, and PostgreSQL a result object holding them.
+  switch (requireConnection(self, connection).info.type) {
+    case "sqlite": return result;
+    case "mysql": return result[0];
+    case "pg": return result.rows;
+  }
 }
 
-/** Run `do` in a transaction on the connection, as a savepoint of one already
+/** Run `steps` in a transaction on the connection, as a savepoint of one already
  *  open on it. knex commits when the callback's promise settles, and rolls back
  *  when it rejects. The callback is async because knex hands back a thenable of
  *  its own, which `$catch` would not recognize as a promise. */
-function doTransaction(self: DatabaseNode, def: Record<string, unknown>, context: Context): unknown {
-  if (def.do === undefined) throw new Error("$database transaction needs `do` steps");
-  return resolve(def.connection ?? null, context, async nameRaw => {
-    const name = connectionName(self, nameRaw);
-    return knexIn(self, context, name).transaction(async trx => {
-      const open = new Map(transactionsIn(context)).set(name, trx);
-      return await runSteps(def.do, childContext(context, { [TRANSACTIONS]: open }));
-    });
+async function transaction(self: DatabaseNode, context: Context, connection: string | undefined, steps: unknown): Promise<unknown> {
+  const name = connectionName(self, connection);
+  return knexIn(self, context, name).transaction(async trx => {
+    const open = new Map(transactionsIn(context)).set(name, trx);
+    return await runSteps(steps, childContext(context, { [TRANSACTIONS]: open }));
   });
 }
 
-/** Run `do` under the step's validator, kept as written to run in this scope,
+/** Run `steps` under the step's validator, kept as written to run in this scope,
  *  after those of any validator around it, which this scope holds. */
-function doValidator(self: DatabaseNode, def: Record<string, unknown>, context: Context): unknown {
-  if (def.do === undefined) throw new Error("$database validator needs `do` steps");
-  return resolve(def.connection ?? null, context, nameRaw => {
-    const connection = connectionName(self, nameRaw);
-    requireConnection(self, connection);
-    const validator: Validator = { connection, rows: def.rows, structure: def.structure, scope: context };
-    return runSteps(def.do, boundaryContext(context, { [DATABASE_VALIDATORS]: validator }));
-  });
+function validator(
+  self: DatabaseNode, context: Context, name: string | undefined, rows: unknown, structure: unknown, steps: unknown,
+): unknown {
+  const connection = connectionName(self, name);
+  requireConnection(self, connection);
+  const around: Validator = { connection, rows, structure, scope: context };
+  return runSteps(steps, boundaryContext(context, { [DATABASE_VALIDATORS]: around }));
 }
 
-function doInfo(self: DatabaseNode, def: Record<string, unknown>, context: Context): unknown {
-  return resolve(def.connection ?? null, context, async nameRaw => {
-    // `info` reports on an unknown connection with `null` rather than throwing,
-    // so it resolves the name but does not go through `requireConnection`.
-    const conn = self.connections.get(connectionName(self, nameRaw));
-    if (!conn) return null;
+/** Where a connection points, with its table count (and size for SQLite); `null`
+ *  for an unknown one, rather than the refusal `requireConnection` makes. */
+async function info(self: DatabaseNode, connection: string | undefined): Promise<Record<string, unknown> | null> {
+  const conn = self.connections.get(connectionName(self, connection));
+  if (!conn) return null;
 
-    const result: Record<string, unknown> = { ...conn.info };
+  const result: Record<string, unknown> = { ...conn.info };
 
-    if (conn.info.filename) {
-      try {
-        result.size = fs.statSync(conn.info.filename).size;
-      } catch { /* ignore */ }
-    }
-
+  if (conn.info.filename) {
     try {
-      result.tables = (await listTables(conn.knex)).length;
+      result.size = fs.statSync(conn.info.filename).size;
     } catch { /* ignore */ }
+  }
 
-    return result;
-  });
+  try {
+    result.tables = (await listTables(conn.knex)).length;
+  } catch { /* ignore */ }
+
+  return result;
 }

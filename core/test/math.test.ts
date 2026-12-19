@@ -127,9 +127,12 @@ test("randomNumber: an integer in [min, max], or a number with `decimals` places
 });
 
 test("randomNumber: decimals is a whole number from 0 to 15", () => {
-  for (const bad of [-1, 1.5, 16, "2", null]) {
+  for (const bad of [-1, 1.5, 16]) {
     assert.throws(() => resolve({ $randomNumber: [0, 1], decimals: bad }, {}), /decimals must be a whole number from 0 to 15/, JSON.stringify(bad));
   }
+  assert.throws(() => resolve({ $randomNumber: [0, 1], decimals: "two" }, {}), /"decimals" expects a number, got "two"/);
+  const two = resolve({ $randomNumber: [0, 1], decimals: "2" }, {}) as number;
+  assert.ok((String(two).split(".")[1] ?? "").length <= 2, String(two));
 });
 
 test("randomNumber: takes [min, max] and nothing shorter", () => {

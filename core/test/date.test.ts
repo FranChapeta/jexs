@@ -64,7 +64,7 @@ test("dateDiff: negative when `to` precedes `from`, truncated toward zero", () =
 
 test("dateDiff: fewer than two args or an unknown unit is an error", () => {
   assert.throws(() => resolve({ $dateDiff: [123] }, {}), /\$dateDiff takes 2 operands, got 1/);
-  assert.throws(() => resolve({ $dateDiff: [0, 1000], unit: "month" }, {}), /unknown unit "month"/);
+  assert.throws(() => resolve({ $dateDiff: [0, 1000], unit: "month" }, {}), /\$dateDiff: "unit" must be one of .*, got "month"/);
 });
 
 // ── datePart — UTC component extraction ──
@@ -81,8 +81,9 @@ test("datePart: extracts each component in UTC", () => {
 });
 
 test("datePart: a missing or unknown part is an error", () => {
-  assert.throws(() => resolve({ $datePart: TS }, {}), /\$datePart takes 2 operands, got 1/);
-  assert.throws(() => resolve({ $datePart: [TS, "fortnight"] }, {}), /unknown part "fortnight"/);
+  assert.throws(() => resolve({ $datePart: TS }, {}), /\$datePart: its value expects an array/);
+  assert.throws(() => resolve({ $datePart: [TS] }, {}), /\$datePart takes 2 operands, got 1/);
+  assert.throws(() => resolve({ $datePart: [TS, "fortnight"] }, {}), /\$datePart: operand 2 must be one of .*, got "fortnight"/);
 });
 
 test("datePart: the whole [timestamp, part] can come from an expression", () => {
@@ -176,8 +177,8 @@ test("dateAdd: months and years move the calendar, keeping the day or taking the
 });
 
 test("dateAdd: the old duration string and an unknown unit are refused", () => {
-  assert.throws(() => resolve({ $dateAdd: [TS, "7d"] }, {}), /\$dateAdd takes \[timestamp, amount\]/);
-  assert.throws(() => resolve({ $dateAdd: [TS, 1], unit: "fortnight" }, {}), /Invalid dateAdd unit/);
+  assert.throws(() => resolve({ $dateAdd: [TS, "7d"] }, {}), /\$dateAdd: operand 2 expects a number, got "7d"/);
+  assert.throws(() => resolve({ $dateAdd: [TS, 1], unit: "fortnight" }, {}), /\$dateAdd: "unit" must be one of .*, got "fortnight"/);
 });
 
 test("dateRelative: base defaults to now when the tuple omits it", () => {

@@ -31,9 +31,10 @@ test("every value is kept as JSON, text too, and reads back as the type it was w
 
 test("localStorage refuses what JSON can't hold, and a value Jexs didn't write", async () => {
   const refused = /can't be kept in localStorage, which keeps data: text, numbers, true and false, null, and lists and objects of them; a named `store` keeps Blobs, files and typed arrays/;
-  for (const value of [new Blob(["x"]), new Map(), Float32Array.from([1]), new Date(0), Number.NaN, undefined, [1, undefined]]) {
+  for (const value of [new Blob(["x"]), new Map(), Float32Array.from([1]), new Date(0), Number.NaN, [1, undefined]]) {
     assert.throws(() => resolve({ "$storageSet": "k", value: { $var: "value" } }, { value }), refused, `refuses ${String(value)}`);
   }
+  assert.throws(() => resolve({ "$storageSet": "k", value: { $var: "missing" } }, {}), /\$storageSet needs a `value`/);
   assert.equal(window.localStorage.getItem("k"), null, "nothing written");
   window.localStorage.setItem("raw", "plain text");
   assert.throws(() => run({ "$storageGet": "raw" }), /\$storageGet: the value under "raw" isn't JSON, so \$storageSet didn't write it/);
@@ -65,7 +66,7 @@ test("set needs a value", () => {
 });
 
 test("an unknown bulk op is an error", () => {
-  assert.throws(() => run({ $storage: "nope" }), /\$storage: unknown operation "nope"/);
+  assert.throws(() => run({ $storage: "nope" }), /\$storage: its value must be one of "delete", "keys", "entries", "count", "usage", "persist", got "nope"/);
 });
 
 // ── Named stores ─────────────────────────────────────────────────────────────
@@ -138,7 +139,7 @@ test("keys and delete take a prefix in localStorage too", async () => {
   assert.deepEqual((await run({ $storage: "keys", prefix: "draft/" }) as string[]).sort(), ["draft/a", "draft/b"]);
   await run({ $storage: "delete", prefix: "draft/" });
   assert.deepEqual(await run({ $storage: "keys" }), ["name"]);
-  assert.throws(() => run({ $storage: "keys", prefix: 3 }), /`prefix` is the text the keys start with, not 3/);
+  assert.throws(() => run({ $storage: "keys", prefix: [3] }), /\$storage: "prefix" expects a string, got an array/);
 });
 
 test("writes never ask the browser to keep the page's storage; persist asks, and gives its answer", async () => {
@@ -263,17 +264,17 @@ test("a query refuses what can't be looked up, and goes with a named store", asy
   assert.throws(query({}), /a query names a field to look up by/);
   assert.throws(query({ project: "a" }, { limit: 0 }), /`limit` is a whole number from 1, not 0/);
   assert.throws(query({ project: "a" }, { prefix: "a/" }), /a selection is `prefix` or `where`, not both/);
-  assert.throws(query("project"), /`where` is a query, \{ field: value \}, not "project"/);
+  assert.throws(query("project"), /\$storage: "where" expects an object, got "project"/);
   assert.throws(() => run({ $storage: "delete", store: "q-bad", reverse: true }), /`reverse` pages a list, which `delete` doesn't give/);
   assert.throws(() => run({ $storage: "count", store: "q-bad", limit: 1 }), /`limit` pages a list, which `count` doesn't give/);
-  assert.throws(() => run({ $storage: "values", store: "q-bad" }), /unknown operation "values"; it takes "delete", "keys", "entries", "count", "usage", "persist"/);
+  assert.throws(() => run({ $storage: "values", store: "q-bad" }), /\$storage: its value must be one of "delete", "keys", "entries", "count", "usage", "persist", got "values"/);
 });
 
 test("the keyed ops take a key, and point a query to $storage", () => {
   for (const op of ["$storageGet", "$storageHas", "$storageDelete"]) {
-    assert.throws(() => run({ [op]: { project: "a" }, store: "q-bad" }), /takes a key; to find values by their fields, `\$storage` takes a query in `where`/);
+    assert.throws(() => run({ [op]: { project: "a" }, store: "q-bad" }), new RegExp(`\\${op}: its value expects a string or a number, got an object`));
   }
-  assert.throws(() => run({ "$storageSet": { project: "a" }, value: 1, store: "q-bad" }), /\$storageSet takes a key/);
+  assert.throws(() => run({ "$storageSet": { project: "a" }, value: 1, store: "q-bad" }), /\$storageSet: its value expects a string or a number, got an object/);
 });
 
 test("a key is text, or a number kept as its text; anything else throws rather than becoming text", async () => {
@@ -281,12 +282,18 @@ test("a key is text, or a number kept as its text; anything else throws rather t
   assert.equal(run({ "$storageGet": "3" }), "three", "3 and \"3\" are one key");
   await run({ "$storageSet": 3, value: "three", store: "keys-typed" });
   assert.equal(await run({ "$storageGet": "3", store: "keys-typed" }), "three");
-  const refused: [unknown, string][] = [[undefined, "undefined"], [null, "null"], [["a", "b"], "an array"], [NaN, "NaN"], [true, "true"]];
-  for (const [key, named] of refused) {
+  // A key is required: nothing (missing or null) is refused as one left out.
+  for (const key of [undefined, null]) {
     for (const store of [undefined, "keys-typed"]) {
-      assert.throws(() => run({ "$storageSet": key, value: 1, store }), new RegExp(`\\$storageSet takes a key, text or a number, not ${named}`));
-      assert.throws(() => run({ "$storageGet": key, store }), /\$storageGet takes a key, text or a number/);
+      assert.throws(() => resolve({ "$storageSet": { $var: "key" }, value: 1, store }, { key }), /\$storageSet needs its value/);
+      assert.throws(() => resolve({ "$storageGet": { $var: "key" }, store }, { key }), /\$storageGet needs its value/);
     }
+  }
+  for (const store of [undefined, "keys-typed"]) {
+    assert.throws(() => resolve({ "$storageSet": ["a", "b"], value: 1, store }, {}), /\$storageSet: its value expects a string or a number, got an array/);
+  }
+  for (const store of [undefined, "keys-typed"]) {
+    assert.throws(() => run({ "$storageSet": NaN, value: 1, store }), /\$storageSet takes a key, text or a number, not NaN/);
   }
   assert.equal(window.localStorage.getItem("undefined"), null, "nothing written under \"undefined\"");
 });

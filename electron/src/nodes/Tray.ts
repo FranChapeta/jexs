@@ -1,7 +1,5 @@
-import {
-  Node, Context, NodeValue, childContext, resolveFields, runStepsDetached,
-} from "@jexs/core";
-import type { JexsNodeSchema } from "@jexs/core";
+import { Node, Context, childContext, runStepsDetached } from "@jexs/core";
+import type { JexsNodeSchema, Methods, Options, Step } from "@jexs/core";
 import { buildMenuTemplate } from "./Menu.js";
 
 /**
@@ -23,8 +21,7 @@ export function resetTray(): void {
   tray = null;
 }
 
-export class TrayNode extends Node {
-  static schema: JexsNodeSchema = {
+const schema = {
     tray: {
       type: "string",
       output: "null",
@@ -35,8 +32,10 @@ export class TrayNode extends Node {
       ],
       siblings: {
         tooltip: { type: "string", description: "Hover text for the tray icon." },
+        // Read by the menu builder, which runs each item's steps itself.
         menu: {
           type: "array",
+          lazy: true,
           items: { $ref: "#/$defs/_menuItem" },
           description: "Right-click menu, using the same item shape as `$menu`.",
         },
@@ -48,45 +47,41 @@ export class TrayNode extends Node {
       markdownDescription: "Remove the tray icon. This also restores the normal quit rule, so closing the last window ends the app again.",
       examples: ["{ \"$trayDestroy\": true }"],
     },
-  };
+} as const satisfies JexsNodeSchema;
 
-  // `menu` and `do` must reach their builders raw, so only the scalar siblings
-  // go through the resolver.
-  tray(def: Record<string, unknown>, context: Context): NodeValue {
-    const scalars = { tray: def.$tray, tooltip: def.tooltip };
-    return resolveFields(scalars, context, async (r) => {
-      const { Tray, nativeImage, Menu } = await import("electron");
-      const iconPath = typeof r.tray === "string" ? r.tray : "";
+export class TrayNode extends Node implements Methods<typeof schema> {
+  static schema = schema;
 
-      if (!tray) {
-        tray = new Tray(nativeImage.createFromPath(iconPath));
-      } else if (iconPath) {
-        tray.setImage(nativeImage.createFromPath(iconPath));
-      }
+  async tray(iconPath: string, { tooltip, menu, do: steps }: Options<typeof schema.tray>, context: Context, step: Step): Promise<null> {
+    const { Tray, nativeImage, Menu } = await import("electron");
 
-      if (typeof r.tooltip === "string") tray.setToolTip(r.tooltip);
+    if (!tray) {
+      tray = new Tray(nativeImage.createFromPath(iconPath));
+    } else if (iconPath) {
+      tray.setImage(nativeImage.createFromPath(iconPath));
+    }
 
-      if (def.menu !== undefined) {
-        const template = await buildMenuTemplate(def.menu, context, (raw, steps, item) => {
-          const extra = { menuLabel: item.label, menuId: item.id, menuChecked: item.checked };
-          void runStepsDetached(steps, childContext(context, extra), { step: raw, logAs: `[TrayNode] "${String(item.label ?? "item")}" failed:` });
-        });
-        tray.setContextMenu(Menu.buildFromTemplate(template));
-      }
+    if (tooltip !== undefined) tray.setToolTip(tooltip);
 
-      if (def.do !== undefined) {
-        const steps = def.do;
-        tray.removeAllListeners("click");
-        tray.on("click", () => {
-          void runStepsDetached(steps, childContext(context), { step: def, logAs: "[TrayNode] click handler failed:" });
-        });
-      }
+    if (menu !== undefined) {
+      const template = await buildMenuTemplate(menu, context, (raw, itemSteps, item) => {
+        const extra = { menuLabel: item.label, menuId: item.id, menuChecked: item.checked };
+        void runStepsDetached(itemSteps, childContext(context, extra), { step: raw, logAs: `[TrayNode] "${String(item.label ?? "item")}" failed:` });
+      });
+      tray.setContextMenu(Menu.buildFromTemplate(template));
+    }
 
-      return null;
-    });
+    if (steps !== undefined) {
+      tray.removeAllListeners("click");
+      tray.on("click", () => {
+        void runStepsDetached(steps, childContext(context), { step, logAs: "[TrayNode] click handler failed:" });
+      });
+    }
+
+    return null;
   }
 
-  trayDestroy(_def: Record<string, unknown>, _context: Context): NodeValue {
+  trayDestroy(): null {
     tray?.destroy();
     tray = null;
     return null;

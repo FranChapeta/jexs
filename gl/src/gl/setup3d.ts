@@ -7,7 +7,6 @@ import type { GlInstance } from "./types.js";
 import {
   VERT_3D_SRC, FRAG_3D_SRC, VERT_3D_INST_SRC,
   SKYBOX_VERT_SRC, SKYBOX_FRAG_SRC,
-  GEO_STRIDE_BYTES, INST_STRIDE_BYTES,
   POST_QUAD_VERTS,
 } from "./shaders.js";
 import {

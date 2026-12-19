@@ -179,8 +179,9 @@ test("an $if node adds its subtree only when the condition holds", async () => {
 
 test("a node written as a step resolves only when reached, after the params above it", async () => {
   class SubtreeNode extends Node {
+    static schema = { subtree: {} };
     seen: unknown[] = [];
-    subtree(_def: Record<string, unknown>, context: Context) {
+    subtree(_value: unknown, _options: unknown, context: Context) {
       this.seen.push(context.request?.params?.team);
       return { methods: { GET: { do: [{ $var: "request.params.team" }] } } };
     }

@@ -1,8 +1,8 @@
-import { Node, Context, NodeValue, childContext, trackStream } from "./Node.js";
-import { resolveFields, runSteps } from "../Resolver.js";
+import { Node, childScope, trackStream, type Context } from "./Node.js";
+import { runSteps } from "../Resolver.js";
 import { createHttpError } from "../errors.js";
-import { jsonOrText, messagesOf, streamOf, type StreamKind } from "../streams.js";
-import type { JexsNodeSchema, JexsPropertySchema } from "../schema.js";
+import { jsonOrText, readMessages, createStream, type StreamKind } from "../streams.js";
+import type { JexsNodeSchema, JexsPropertySchema, Methods, Options } from "../schema.js";
 
 const TEXT_EXT = new Set([
   "txt", "html", "htm", "css", "svg", "md", "js", "ts", "tsx", "jsx",
@@ -12,27 +12,16 @@ const JSON_EXT = new Set(["json", "gltf"]);
 
 type DecodeKind = "json" | "text" | "binary";
 
-const METHODS: readonly string[] = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
+const METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"] as const;
 const NDJSON_TYPES = ["application/x-ndjson", "application/ndjson", "application/jsonl", "application/x-jsonl"];
-const CREDENTIALS: readonly RequestCredentials[] = ["omit", "same-origin", "include"];
-const MODES: readonly RequestMode[] = ["cors", "no-cors", "same-origin", "navigate"];
-const REDIRECTS: readonly RequestRedirect[] = ["follow", "error", "manual"];
-const CACHES: readonly RequestCache[] = ["default", "no-store", "reload", "no-cache", "force-cache", "only-if-cached"];
+const CREDENTIALS = ["omit", "same-origin", "include"] as const satisfies readonly RequestCredentials[];
+const MODES = ["cors", "no-cors", "same-origin", "navigate"] as const satisfies readonly RequestMode[];
+const REDIRECTS = ["follow", "error", "manual"] as const satisfies readonly RequestRedirect[];
+const CACHES = ["default", "no-store", "reload", "no-cache", "force-cache", "only-if-cached"] as const satisfies readonly RequestCache[];
 
-/** RequestInit options handed straight to fetch */
-const PASSTHROUGH: readonly (readonly [string, readonly string[]])[] = [
-  ["credentials", CREDENTIALS],
-  ["mode", MODES],
-  ["redirect", REDIRECTS],
-  ["cache", CACHES],
-];
-
-/** Methods that never carry a request body */
-const BODYLESS = new Set(["GET", "HEAD"]);
-
-const BODY: JexsPropertySchema = {
+const BODY = {
   markdownDescription: "Request body. Strings, ArrayBuffers, typed arrays, `Blob`, `FormData` and `URLSearchParams` are sent verbatim; any other value is JSON-serialized and defaults `Content-Type` to `application/json`.",
-};
+} as const satisfies JexsPropertySchema;
 
 /** Methods that change nothing on the server, so they carry no CSRF token. */
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
@@ -119,8 +108,7 @@ function errorBody(response: Response, text: string): unknown {
   return contentType.includes("application/json") || contentType.includes("+json") ? jsonOrText(text) : text;
 }
 
-export class FetchNode extends Node {
-  static schema: JexsNodeSchema = {
+const schema = {
     fetch: {
       type: "string",
       output: "any",
@@ -151,7 +139,11 @@ export class FetchNode extends Node {
           variants: {
             HEAD: { output: "null", markdownDescription: "Fetches only the headers, so the step resolves to `null` (pass `full` to read them)." },
             // Every method the runtime sends a body with carries the `body` sibling.
-            ...Object.fromEntries(METHODS.filter(m => !BODYLESS.has(m)).map(m => [m, { siblings: { body: BODY } }])),
+            POST: { siblings: { body: BODY } },
+            PUT: { siblings: { body: BODY } },
+            PATCH: { siblings: { body: BODY } },
+            DELETE: { siblings: { body: BODY } },
+            OPTIONS: { siblings: { body: BODY } },
           },
         },
         stream: {
@@ -185,6 +177,7 @@ export class FetchNode extends Node {
         },
         timeout: {
           type: "number",
+          default: 0,
           markdownDescription: "Abort the request after this many milliseconds and throw a `408` HTTP error. `0` (the default) waits indefinitely. It bounds the whole exchange, so on a streamed body it is a limit on the entire stream, not on the wait for the first message or the gap between messages: leave it at `0` for a reply that may run long.",
         },
         credentials: {
@@ -231,143 +224,128 @@ export class FetchNode extends Node {
         },
       },
     },
-  };
+} as const satisfies JexsNodeSchema;
 
-  static schemaDefs = {
-    _fetchResponse: {
-      type: "object",
-      description: "A response as `full` returns it, and as a failed `$fetch` hands `$catch` in `response`.",
-      properties: {
-        status: { type: "number", description: "HTTP status code; `0` when the request never got a response." },
-        ok: { type: "boolean", description: "Whether the status is 2xx." },
-        headers: { type: "object", additionalProperties: { type: "string" }, description: "Response headers, names lowercased." },
-        body: { description: "The decoded body: JSON, a string, or an ArrayBuffer, as the response decides, or a blob with `raw`." },
-        url: { type: "string", description: "The final URL, after any redirects." },
-      },
+const schemaDefs = {
+  _fetchResponse: {
+    type: "object",
+    description: "A response as `full` returns it, and as a failed `$fetch` hands `$catch` in `response`.",
+    properties: {
+      status: { type: "number", description: "HTTP status code; `0` when the request never got a response." },
+      ok: { type: "boolean", description: "Whether the status is 2xx." },
+      headers: { type: "object", additionalProperties: { type: "string" }, description: "Response headers, names lowercased." },
+      body: { description: "The decoded body: JSON, a string, or an ArrayBuffer, as the response decides, or a blob with `raw`." },
+      url: { type: "string", description: "The final URL, after any redirects." },
     },
-  };
+  },
+};
 
-  fetch(def: Record<string, unknown>, context: Context): NodeValue {
-    const opts: Record<string, unknown> = {
-      url: def.$fetch,
-      headers: def.headers ?? null,
-      method: def.method,
-      body: def.body ?? null,
-      raw: def.raw,
-      full: def.full,
-      timeout: def.timeout,
-      stream: def.stream ?? null,
-    };
-    for (const [key] of PASSTHROUGH) opts[key] = def[key] ?? null;
+export class FetchNode extends Node implements Methods<typeof schema> {
+  static schema = schema;
+  static schemaDefs = schemaDefs;
+
+  async fetch(url: string, o: Options<typeof schema.fetch>, context: Context): Promise<unknown> {
+    const method = o.method;
+    const full = o.full === true;
+    const headers = new Headers();
+    const options: RequestInit = { method, headers };
+    // The schema gives `body` only with a method that sends one.
+    if (o.body !== null && o.body !== undefined) {
+      // A raw body goes out verbatim so a custom Content-Type (form-encoded,
+      // plain text, XML) describes the payload it was written for, and so a
+      // binary upload survives the trip.
+      if (isRawBody(o.body)) {
+        options.body = o.body;
+      } else {
+        headers.set("Content-Type", "application/json");
+        options.body = JSON.stringify(o.body);
+      }
+    }
+    const csrf = pageCsrfToken(url, method);
+    if (csrf) headers.set("x-csrf-token", csrf);
+    // Applied last, and `set` is case-insensitive, so an author's Content-Type
+    // replaces the default rather than appending a second value to it.
+    for (const [name, value] of Object.entries(o.headers ?? {})) {
+      if (value === null || value === undefined) continue;
+      headers.set(name, String(value));
+    }
+    if (o.credentials !== undefined) options.credentials = o.credentials;
+    if (o.mode !== undefined) options.mode = o.mode;
+    if (o.cache !== undefined) options.cache = o.cache;
+    options.redirect = o.redirect;
+    const raw = o.raw === true;
     // Steps run per message, so they stay a template rather than resolving here.
-    const onMessage = def.onMessage;
-    return resolveFields(opts, context, async o => {
-      const url = this.toString(o.url);
-      const method = this.toString(o.method).toUpperCase() || "GET";
-      const full = this.toBoolean(o.full);
-      const headers = new Headers();
-      const options: RequestInit = { method, headers };
-      if (!BODYLESS.has(method) && o.body !== null && o.body !== undefined) {
-        // A raw body goes out verbatim so a custom Content-Type (form-encoded,
-        // plain text, XML) describes the payload it was written for, and so a
-        // binary upload survives the trip.
-        if (isRawBody(o.body)) {
-          options.body = o.body;
-        } else {
-          headers.set("Content-Type", "application/json");
-          options.body = JSON.stringify(o.body);
-        }
-      }
-      const csrf = pageCsrfToken(url, method);
-      if (csrf) headers.set("x-csrf-token", csrf);
-      // Applied last, and `set` is case-insensitive, so an author's Content-Type
-      // replaces the default rather than appending a second value to it.
-      for (const [name, value] of Object.entries(this.isObject(o.headers) ? o.headers : {})) {
-        if (value === null || value === undefined) continue;
-        headers.set(name, String(value));
-      }
-      // Merged in rather than assigned per key: RequestInit types each of these
-      // as its own enum, which a keyed loop cannot express without a cast.
-      for (const [key, allowed] of PASSTHROUGH) {
-        const value = this.getOption(o[key], allowed, `fetch ${key}`);
-        if (value) Object.assign(options, { [key]: value });
-      }
-      // Checked before the request goes out: a typo here should not cost a round trip.
-      const raw = this.toBoolean(o.raw);
-      if (o.stream !== null && typeof o.stream !== "boolean") {
-        throw new Error(`fetch stream is true or false, not ${JSON.stringify(o.stream)}: the Content-Type says how the body splits, and { "$streamSplit": { "$fetch": ..., "stream": true, "raw": true }, "kind": ... } splits it otherwise`);
-      }
-      const streamed = onMessage !== undefined || o.stream === true;
-      const timeout = this.toNumber(o.timeout);
-      if (timeout > 0) options.signal = AbortSignal.timeout(timeout);
+    const onMessage = o.onMessage;
+    const streamed = onMessage !== undefined || o.stream === true;
+    const timeout = o.timeout;
+    if (timeout > 0) options.signal = AbortSignal.timeout(timeout);
 
-      let response: Response;
-      try {
-        response = await fetch(url, options);
-      } catch (err) {
-        if (timeout > 0 && err instanceof Error && err.name === "TimeoutError") {
-          throw createHttpError(408, `${method} ${url} timed out after ${timeout}ms`);
-        }
-        throw err;
+    let response: Response;
+    try {
+      response = await fetch(url, options);
+    } catch (err) {
+      if (timeout > 0 && err instanceof Error && err.name === "TimeoutError") {
+        throw createHttpError(408, `${method} ${url} timed out after ${timeout}ms`);
       }
+      throw err;
+    }
 
-      // Derived rather than read off `response.ok`: that is exactly how the spec
-      // defines the property, and a Response-like that omits it (a polyfill, a
-      // stub) would otherwise read as a failure and throw on a perfectly good 200.
-      const ok = response.status >= 200 && response.status < 300;
-      // A manual redirect asked for the 3xx (an opaque one in the browser), so it
-      // is the answer rather than a failure.
-      const redirected = options.redirect === "manual"
-        && ((response.status >= 300 && response.status < 400) || response.type === "opaqueredirect");
-      if (!ok && !redirected) {
-        const text = await response.text().catch(() => "");
-        const reason = excerpt(text) || response.statusText;
-        throw createHttpError(
-          response.status,
-          `${method} ${url} failed with ${response.status}${reason ? `: ${reason}` : ""}`,
-          {
-            response: {
-              ok: false,
-              status: response.status,
-              headers: Object.fromEntries(response.headers.entries()),
-              body: errorBody(response, text),
-              url: response.url,
-            },
+    // Derived rather than read off `response.ok`: that is exactly how the spec
+    // defines the property, and a Response-like that omits it (a polyfill, a
+    // stub) would otherwise read as a failure and throw on a perfectly good 200.
+    const ok = response.status >= 200 && response.status < 300;
+    // A manual redirect asked for the 3xx (an opaque one in the browser), so it
+    // is the answer rather than a failure.
+    const redirected = options.redirect === "manual"
+      && ((response.status >= 300 && response.status < 400) || response.type === "opaqueredirect");
+    if (!ok && !redirected) {
+      const text = await response.text().catch(() => "");
+      const reason = excerpt(text) || response.statusText;
+      throw createHttpError(
+        response.status,
+        `${method} ${url} failed with ${response.status}${reason ? `: ${reason}` : ""}`,
+        {
+          response: {
+            ok: false,
+            status: response.status,
+            headers: Object.fromEntries(response.headers.entries()),
+            body: errorBody(response, text),
+            url: response.url,
           },
-        );
-      }
+        },
+      );
+    }
 
-      // 204/205 and HEAD carry no body by spec, so there is nothing to decode.
-      const bodyless = method === "HEAD" || response.status === 204 || response.status === 205;
-      let body: unknown = null;
-      if (streamed) {
-        if (!bodyless && response.body) {
-          const reader = response.body.getReader();
-          const messages = messagesOf(reader, raw ? "binary" : sniffStream(response), full);
-          if (onMessage === undefined) {
-            const stream = streamOf(messages, reason => reader.cancel(reason));
-            trackStream(context, stream);
-            body = stream;
-          } else {
-            // Each message's steps finish before the next is read: they run in order,
-            // and a slow handler slows the reading rather than piling up behind it.
-            for await (const message of messages) {
-              await runSteps(onMessage, childContext(context, { message }));
-            }
+    // 204/205 and HEAD carry no body by spec, so there is nothing to decode.
+    const bodyless = method === "HEAD" || response.status === 204 || response.status === 205;
+    let body: unknown = null;
+    if (streamed) {
+      if (!bodyless && response.body) {
+        const reader = response.body.getReader();
+        const messages = readMessages(reader, raw ? "binary" : sniffStream(response), full);
+        if (onMessage === undefined) {
+          const stream = createStream(messages, reason => reader.cancel(reason));
+          trackStream(context, stream);
+          body = stream;
+        } else {
+          // Each message's steps finish before the next is read: they run in order,
+          // and a slow handler slows the reading rather than piling up behind it.
+          for await (const message of messages) {
+            await runSteps(onMessage, childScope(context, "message", message));
           }
         }
-      } else if (!bodyless) {
-        body = raw ? await response.blob() : await decode(response, sniffKind(url, response));
       }
+    } else if (!bodyless) {
+      body = raw ? await response.blob() : await decode(response, sniffKind(url, response));
+    }
 
-      if (!full) return body;
-      return {
-        status: response.status,
-        ok,
-        headers: Object.fromEntries(response.headers.entries()),
-        body,
-        url: response.url,
-      };
-    });
+    if (!full) return body;
+    return {
+      status: response.status,
+      ok,
+      headers: Object.fromEntries(response.headers.entries()),
+      body,
+      url: response.url,
+    };
   }
 }

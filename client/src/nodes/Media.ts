@@ -1,6 +1,6 @@
-import { Node, childContext, isOwnedKey, resolveAll, runStepsDetached } from "@jexs/core";
-import type { Context, JexsNodeSchema, JexsPropertySchema, NodeValue } from "@jexs/core";
-import { MediaRecording, isStream, isTrack, mediaDevicesOf, mediaError, stopTrack } from "../media.js";
+import { Node, childContext, runStepsDetached } from "@jexs/core";
+import type { Context, JexsNodeSchema, JexsPropertySchema, Step } from "@jexs/core";
+import { MediaRecording, isStream, isTrack, getMediaDevices, mediaError, stopTrack } from "../media.js";
 import { AudioGraph, AudioHandle, OUTLET, toStream } from "../audio/graph.js";
 import { isRealtime, makeSource } from "../audio/sources.js";
 import { CHANNELS, SAMPLE_RATES, checkFlag, checkSiblings, describe, checkOptionalNumber } from "../values.js";
@@ -84,9 +84,9 @@ const DEFAULT_INTERVAL = 250;
 
 const POSITIVE = { above: 0 };
 
-/** The siblings of `def` to resolve: all but `steps`, which holds steps. */
-function settingKeys(def: Record<string, unknown>, steps: string): string[] {
-  return Object.keys(def).filter(key => !isOwnedKey(key) && key !== steps);
+/** The settings a step gives, resolved: its options but `steps`, which holds steps. */
+function pickSettings(options: Readonly<Record<string, unknown>>, steps: string): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(options).filter(([key, value]) => key !== steps && value !== undefined));
 }
 
 /** A recording the browser's MediaRecorder encodes: its chunks are kept for the
@@ -166,7 +166,7 @@ export class MediaNode extends Node {
     },
   };
 
-  static schema: JexsNodeSchema = {
+  static schema = {
     mediaCapture: {
       type: "string",
       enum: [...KINDS],
@@ -208,65 +208,57 @@ export class MediaNode extends Node {
         },
       },
     },
-  };
+  } satisfies JexsNodeSchema;
 
-  mediaCapture(def: Record<string, unknown>, context: Context): NodeValue {
-    const keys = settingKeys(def, "onEnd");
-    return resolveAll([def.$mediaCapture, ...keys.map(key => def[key])], context, ([kindRaw, ...values]) => {
-      const kind = KINDS.find(k => k === kindRaw);
-      if (!kind) throw new Error(`$mediaCapture takes "audio" or "video", not ${describe(kindRaw)}`);
-      const given = Object.fromEntries(keys.map((key, i) => [key, values[i]]));
-      checkSiblings("mediaCapture", `a${kind === "audio" ? "n audio" : " video"} capture`, given, [...Object.keys(CAPTURE_SIBLINGS), ...Object.keys(CAPTURE_KINDS[kind].siblings)]);
-      return captureTrack(this, kind, given, def, context);
+  mediaCapture(kindRaw: string, options: Readonly<Record<string, unknown>>, context: Context, def: Step): Promise<MediaStreamTrack> {
+    const kind = KINDS.find(k => k === kindRaw);
+    if (!kind) throw new Error(`$mediaCapture takes "audio" or "video", not ${describe(kindRaw)}`);
+    const given = pickSettings(options, "onEnd");
+    checkSiblings("mediaCapture", `a${kind === "audio" ? "n audio" : " video"} capture`, given, [...Object.keys(CAPTURE_SIBLINGS), ...Object.keys(CAPTURE_KINDS[kind].siblings)]);
+    return captureTrack(this, kind, given, def, context);
+  }
+
+  mediaRecord(what: unknown, options: Readonly<Record<string, unknown>>, context: Context, def: Step): Promise<MediaRecording> {
+    const given = pickSettings(options, "onChunk");
+    checkSiblings("mediaRecord", "a recording", given, RECORD_NAMES);
+    const raw = given.raw === true;
+    for (const name of raw ? ENCODED_ONLY : RAW_ONLY) {
+      if (given[name] !== undefined) throw new Error(`$mediaRecord: \`${name}\` is for ${raw ? "an encoded" : "a raw"} recording, not ${raw ? "a raw" : "an encoded"} one`);
+    }
+    const steps = options.onChunk;
+    if (given.interval !== undefined && steps === undefined) throw new Error("$mediaRecord: `interval` paces `onChunk`, so it needs one");
+    const interval = checkOptionalNumber("mediaRecord", "interval", given.interval, POSITIVE) ?? DEFAULT_INTERVAL;
+    const onChunk = steps === undefined ? undefined : (chunk: unknown) => {
+      void runStepsDetached(steps, childContext(context, { chunk }), { step: def, logAs: "[Jexs] $mediaRecord onChunk failed:" });
+    };
+    const started = raw ? recordRaw(this, what, given, interval, onChunk) : recordEncoded(what, given, interval, onChunk);
+    return Promise.resolve(started).then(recording => {
+      this.live.add(recording);
+      return recording;
     });
   }
 
-  mediaRecord(def: Record<string, unknown>, context: Context): NodeValue {
-    const keys = settingKeys(def, "onChunk");
-    return resolveAll([def.$mediaRecord, ...keys.map(key => def[key])], context, ([what, ...values]) => {
-      const given = Object.fromEntries(keys.map((key, i) => [key, values[i]]));
-      checkSiblings("mediaRecord", "a recording", given, RECORD_NAMES);
-      const raw = this.toBoolean(given.raw);
-      for (const name of raw ? ENCODED_ONLY : RAW_ONLY) {
-        if (given[name] !== undefined) throw new Error(`$mediaRecord: \`${name}\` is for ${raw ? "an encoded" : "a raw"} recording, not ${raw ? "a raw" : "an encoded"} one`);
-      }
-      if (given.interval !== undefined && def.onChunk === undefined) throw new Error("$mediaRecord: `interval` paces `onChunk`, so it needs one");
-      const interval = checkOptionalNumber("mediaRecord", "interval", given.interval, POSITIVE) ?? DEFAULT_INTERVAL;
-      const onChunk = def.onChunk === undefined ? undefined : (chunk: unknown) => {
-        void runStepsDetached(def.onChunk, childContext(context, { chunk }), { step: def, logAs: "[Jexs] $mediaRecord onChunk failed:" });
-      };
-      const started = raw ? recordRaw(this, what, given, interval, onChunk) : recordEncoded(what, given, interval, onChunk);
-      return Promise.resolve(started).then(recording => {
-        this.live.add(recording);
-        return recording;
-      });
-    });
-  }
-
-  mediaStop(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$mediaStop, def.recursive, def.time], context, ([target, recursiveRaw, timeRaw]) => {
-      // A copy, as a node's live `sources` loses what is stopped out of it.
-      const items = Array.isArray(target) ? [...target] : [target];
-      const time = checkOptionalNumber("mediaStop", "time", timeRaw, { min: 0 });
-      const recursive = this.toBoolean(recursiveRaw);
-      if (time !== undefined && recursive) throw new Error("$mediaStop takes `time` or `recursive`, not both");
-      // Checked first, so a list with a wrong entry ends none of them.
-      for (const item of items) {
-        if (item === undefined || item === null) continue;
-        if (time !== undefined) {
-          if (item instanceof AudioHandle && item.playing !== undefined) continue;
-          throw new Error(`$mediaStop: only a clip, an oscillator, a noise or a constant stops at a \`time\`; ${item instanceof AudioHandle ? `a \`${item.kind}\` node stops at once, without one` : `not ${describe(item)}`}`);
-        }
-        if (item instanceof AudioHandle || item instanceof MediaRecording || item instanceof AudioGraph || isTrack(item) || isStream(item)) continue;
-        throw new Error(`$mediaStop takes a recording, an audio node or output, a track, a stream, or a list of them, not ${describe(item)}`);
-      }
+  mediaStop(target: unknown, { recursive, time: timeRaw }: { readonly recursive?: boolean; readonly time?: number }): unknown {
+    // A copy, as a node's live `sources` loses what is stopped out of it.
+    const items = Array.isArray(target) ? [...target] : [target];
+    const time = checkOptionalNumber("mediaStop", "time", timeRaw, { min: 0 });
+    if (time !== undefined && recursive) throw new Error("$mediaStop takes `time` or `recursive`, not both");
+    // Checked first, so a list with a wrong entry ends none of them.
+    for (const item of items) {
+      if (item === undefined || item === null) continue;
       if (time !== undefined) {
-        for (const item of items) if (item instanceof AudioHandle) item.stopAt(time);
-        return Array.isArray(target) ? items.map(() => null) : null;
+        if (item instanceof AudioHandle && item.playing !== undefined) continue;
+        throw new Error(`$mediaStop: only a clip, an oscillator, a noise or a constant stops at a \`time\`; ${item instanceof AudioHandle ? `a \`${item.kind}\` node stops at once, without one` : `not ${describe(item)}`}`);
       }
-      const results = items.map(item => stopOne(this, item, recursive));
-      return Array.isArray(target) ? Promise.all(results) : results[0];
-    });
+      if (item instanceof AudioHandle || item instanceof MediaRecording || item instanceof AudioGraph || isTrack(item) || isStream(item)) continue;
+      throw new Error(`$mediaStop takes a recording, an audio node or output, a track, a stream, or a list of them, not ${describe(item)}`);
+    }
+    if (time !== undefined) {
+      for (const item of items) if (item instanceof AudioHandle) item.stopAt(time);
+      return Array.isArray(target) ? items.map(() => null) : null;
+    }
+    const results = items.map(item => stopOne(this, item, recursive === true));
+    return Array.isArray(target) ? Promise.all(results) : results[0];
   }
 
   /** Stop what still runs. Called by `resolver.destroy()`. */
@@ -307,8 +299,8 @@ function toConstraints(kind: CaptureKind, given: Record<string, unknown>): Media
   return c;
 }
 
-async function captureTrack(node: MediaNode, kind: CaptureKind, given: Record<string, unknown>, def: Record<string, unknown>, context: Context): Promise<MediaStreamTrack> {
-  const devices = mediaDevicesOf("mediaCapture");
+async function captureTrack(node: MediaNode, kind: CaptureKind, given: Record<string, unknown>, def: Step, context: Context): Promise<MediaStreamTrack> {
+  const devices = getMediaDevices("mediaCapture");
   const constraints = toConstraints(kind, given);
   const wanted = { audio: kind === "audio", video: kind === "video" };
   let stream: MediaStream;

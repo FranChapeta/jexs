@@ -1,6 +1,9 @@
 import { Context, Node, childContext, ALLOWED_OPS } from "./nodes/Node.js";
 import { isHttpError } from "./errors.js";
 import { isObject } from "./helpers.js";
+import { type Plan, buildPlan } from "./inputs.js";
+import { compileTemplate } from "./compile.js";
+import type { Run, StepCompiler } from "./schema.js";
 
 export type ResolverFn = (value: unknown, context: Context) => unknown;
 
@@ -8,7 +11,7 @@ export type ResolverFn = (value: unknown, context: Context) => unknown;
  * A live view of every key a resolver can dispatch. Reads the maps on access
  * rather than copying, because the set moves: `registerLazy` seeds lazy keys at
  * boot and the lazy path migrates them into the key map as modules load, while
- * `registerNode` can add more at any point. Anything that caches it is wrong by
+ * `register` can add more at any point. Anything that caches it is wrong by
  * construction.
  */
 export interface ResolverKeys {
@@ -38,7 +41,14 @@ export interface Resolver extends ResolverFn {
    *  loader is handed this resolver, so it registers into the right one. */
   registerLazy(keys: string[], loader: (resolver: Resolver) => void | Promise<void>): void;
   /** The node registered for a key, if any. */
-  nodeFor(key: string): Node | undefined;
+  getNode(key: string): Node | undefined;
+  /**
+   * Drop what a template compiled to, after editing it from JavaScript: it
+   * compiles anew the next time it runs. An edit made in steps does this itself.
+   * Only the object given is forgotten, so forget the template that is run, or
+   * each object between it and the edited one.
+   */
+  forget(template: object): void;
   /** Whether this resolver has been torn down. */
   readonly destroyed: boolean;
   /** Tear down: dispose every node registered here. */
@@ -49,29 +59,26 @@ export interface Resolver extends ResolverFn {
  * The same object as {@link Resolver}, with the dispatch state it carries.
  *
  * Resolvers are ordinary objects and any number of them can run at once, even in
- * one realm. A node handler receives only `(def, context)` and calls the
- * module-scope `resolve()` with no handle to reach for, so the running resolver
- * is found on the CONTEXT: `createResolver`'s entry points stamp it under
- * `RESOLVER`, and derived scopes inherit it because the key is an ENUMERABLE
- * symbol, which object spread and `childContext` both copy. `JSON` and
- * `structuredClone` drop symbols, so a context crossing to a worker never drags
- * a resolver with it.
+ * one realm. A node method receives only its values and the context, and calls
+ * the module-scope `resolve()` with no handle to reach for, so the running
+ * resolver is found on the CONTEXT: `createResolver`'s entry points stamp it
+ * under `RESOLVER`, and derived scopes inherit it because the key is an
+ * ENUMERABLE symbol, which object spread and `childContext` both copy. `JSON`
+ * and `structuredClone` drop symbols, so a context crossing to a worker never
+ * drags a resolver with it.
  *
  * These fields live on the resolver itself rather than in a separate state record
  * it points back at: the resolver has to be a callable function (so it cannot
  * hold private class fields), and one object is simpler than two objects with a
- * back-reference. `resolverFor` hands back this type, so the module's own
- * helpers reach the dispatch state through the same lookup callers use; the
- * extra fields are internal and not part of the supported API.
+ * back-reference.
  */
-interface ResolverImpl extends Resolver {
+export interface ResolverImpl extends Resolver {
   /**
-   * Each op's handler under its key as a step spells it (`"$concat"`), so
-   * dispatch looks up the template's own key. Building the bare name per step
-   * would make a fresh string, which every lookup then has to hash anew. The
-   * bare names are for the public API (`keys`, `nodeFor`, `registerLazy`).
+   * What each op key runs, under its key as a step spells it (`"$concat"`), so
+   * dispatch looks up the template's own key. The bare names are for the public
+   * API (`keys`, `getNode`, `registerLazy`).
    */
-  keyMap: Map<string, StepHandler>;
+  keyMap: Map<string, MethodEntry>;
   /** Lazy module loading: op key (`"$concat"`) → loader, loaded once then removed. */
   lazyMap: Map<string, Loader>;
   pendingLoads: Map<Loader, Promise<void>>;
@@ -85,20 +92,35 @@ interface ResolverImpl extends Resolver {
   nodes: Set<Node>;
   /** Backs the public read-only `destroyed`. */
   torndown: boolean;
+  /** `validate: "all"`: every result is checked against its op's schema too. */
+  checkOutputs: boolean;
+  /** Whether a template run again keeps its compiled form (see `execute`). */
+  compiles: boolean;
+  /**
+   * Whether a scope limiting its ops (`ALLOWED_OPS`) has been made here, so
+   * templates compile with each call checking its op against it (see
+   * `restrict`). Never reset: a limited scope's steps can run long after the
+   * step that made it (a timer's, a handler's), and until one exists the check
+   * would find nothing.
+   */
+  restricts: boolean;
+  /** Each template run as steps here: `RAN_ONCE` after its first run, then its compiled form. */
+  stepRuns: WeakMap<object, Run | typeof RAN_ONCE>;
+  /** The same, for a value resolved here. */
+  valueRuns: WeakMap<object, Run | typeof RAN_ONCE>;
 }
 
 type Loader = (resolver: Resolver) => void | Promise<void>;
 
-/** The node a step's op key dispatches to, and the op's bare name, which the node is handed. */
-interface StepHandler {
-  node: Node;
+/** What a step's op key dispatches to: a node method, called with the step's
+ *  values as its op's plan reads them, or handed the step to compile. */
+export interface MethodEntry {
+  /** The op's bare name, which `ALLOWED_OPS` lists. */
   op: string;
-  /**
-   * The method `Node.resolve` would call for the op, taken once at registration,
-   * so a step skips looking it up. Unset for a node with a `resolve` of its own
-   * (ProxyNode), which is handed every step through it.
-   */
-  method: Function | undefined;
+  /** `this` for the method. */
+  node: Node;
+  fn: Function;
+  plan: Plan;
 }
 
 /**
@@ -131,11 +153,30 @@ function adopt<T extends Context>(self: ResolverImpl, context: T): T {
   }
   // Assigned, not defineProperty'd: it has to be enumerable so spreads carry it.
   (context as Resolved)[RESOLVER] = self;
+  if (context[ALLOWED_OPS] !== undefined) restrict(self);
   return context;
 }
 
+/** Mark that a scope limiting its ops is made in `context`'s resolver, so its
+ *  calls check them from now on: what `$runVar`'s `allow` does before running. */
+export function restrictOps(context: Context): void {
+  restrict(getEngine(context));
+}
+
+/**
+ * Have every call check its op against its scope's allowed ops from now on.
+ * Until a limited scope exists no call needs the check, so none is compiled
+ * with it; what was compiled without it is dropped, to compile anew with it.
+ */
+function restrict(self: ResolverImpl): void {
+  if (self.restricts) return;
+  self.restricts = true;
+  self.stepRuns = new WeakMap();
+  self.valueRuns = new WeakMap();
+}
+
 /** The resolver a context is running in. Throws if it has never been adopted. */
-export function resolverFor(context: Context): Resolver {
+function getEngine(context: Context): ResolverImpl {
   const self = (context as Resolved)[RESOLVER];
   if (self === undefined) {
     throw new Error(
@@ -148,15 +189,17 @@ export function resolverFor(context: Context): Resolver {
   return self;
 }
 
+/** `getEngine`, as public API: the resolver a context is running in. */
+export const getResolver: (context: Context) => Resolver = getEngine;
 
 /**
  * Global step keys handled by the resolver machinery, not by nodes: `$as`,
  * `$catch`, `$then` and `$bubble` (a modifier on `$as`) are applied where a step
- * dispatches (in `walk`), and `$return` by `runSteps`. They must never be
- * eagerly resolved as node inputs.
+ * dispatches, and `$return` by `runSteps`. They must never be resolved as a
+ * node method's values.
  *
- * Exported because ProxyNode strips them before forwarding a call — the remote
- * side is only a value producer, and these are applied in the calling thread —
+ * Exported because ProxyNode strips them before forwarding a call (the remote
+ * side is only a value producer, and these are applied in the calling thread),
  * and because a host filtering IPC calls must not mistake `$as` or `$catch` for an
  * op. `GLOBAL_KEY_DOCS` in schema-gen describes the same five for autocomplete;
  * a test asserts the two cannot drift apart.
@@ -169,7 +212,7 @@ export const GLOBAL_KEYS: ReadonlySet<string> = new Set(["as", "return", "catch"
 export const KEY_PREFIX = "$";
 
 /** `GLOBAL_KEYS` as a step spells them, for matching a template's keys as they are. */
-const GLOBAL_STEP_KEYS: ReadonlySet<string> = new Set([...GLOBAL_KEYS].map(key => KEY_PREFIX + key));
+export const GLOBAL_STEP_KEYS: ReadonlySet<string> = new Set([...GLOBAL_KEYS].map(key => KEY_PREFIX + key));
 
 /** The resolver-owned name in `key` (`"$concat"` → `"concat"`), or null for any other key. */
 export function ownedKey(key: string): string | null {
@@ -214,16 +257,39 @@ function announceKeys(self: ResolverImpl, added: string[]): void {
   }
 }
 
+/** Each method's plan, read from its class's schema once, whichever resolvers run it. */
+const plans = new WeakMap<Function, Plan>();
+
+function getPlan(op: string, fn: Function, cls: typeof Node): Plan {
+  let plan = plans.get(fn);
+  if (plan === undefined) {
+    const method = cls.schema[op];
+    if (method === undefined) throw new Error(`${cls.name} has a method "${op}" its schema does not declare`);
+    const common = cls.commonSiblings;
+    const schema = common === undefined ? method : { ...method, siblings: { ...common, ...method.siblings } };
+    plans.set(fn, plan = buildPlan(op, schema, cls.schemaDefs));
+  }
+  return plan;
+}
+
+/** An op a node compiles through its `compileOp`, as an op with `compile: true` that declares nothing. */
+function compiledOp(op: string, node: Node, compileOp: NonNullable<Node["compileOp"]>): MethodEntry {
+  return { op, node, fn: (compiler: StepCompiler) => compileOp.call(node, op, compiler), plan: buildPlan(op, { compile: true }, undefined) };
+}
+
 function addNode(self: ResolverImpl, node: Node): void {
   self.nodes.add(node);
+  const cls = node.constructor as typeof Node;
+  const proto: Record<string, unknown> = Object.getPrototypeOf(node);
   const added: string[] = [];
   for (const op of node.handlerKeys ?? []) {
     const key = KEY_PREFIX + op;
-    if (!self.keyMap.has(key)) {
-      const method: unknown = node.resolve === Node.prototype.resolve ? Object.getPrototypeOf(node)[op] : undefined;
-      self.keyMap.set(key, { node, op, method: typeof method === "function" ? method : undefined });
-      added.push(op);
-    }
+    if (self.keyMap.has(key)) continue;
+    const method = proto[op];
+    if (typeof method === "function") self.keyMap.set(key, { op, node, fn: method, plan: getPlan(op, method, cls) });
+    else if (node.compileOp) self.keyMap.set(key, compiledOp(op, node, node.compileOp));
+    else throw new Error(`${cls.name} claims "${op}" but has no method for it`);
+    added.push(op);
   }
   announceKeys(self, added);
 }
@@ -253,29 +319,8 @@ const consoleLogger: Logger = {
 
 /** The logger of the resolver `context` belongs to, or the console for a context
  *  no resolver has seen: an error on its way out must not fail over its logger. */
-export function loggerFor(context: Context): Logger {
+export function getLogger(context: Context): Logger {
   return (context as Resolved)[RESOLVER]?.logger ?? consoleLogger;
-}
-
-/**
- * Write a step's result to its `$as` name and hand the result on. `$bubble`
- * alongside `$as` also writes it up the parent-context chain, so it survives the
- * current file/loop/branch scope. Either may be an expression, so both are
- * resolved first, and the result is handed on only once the write is done.
- */
-function storeAs(step: Record<string, unknown>, value: unknown, context: Context): unknown {
-  // Most names are written out and bubble nowhere, so there is nothing to resolve.
-  if (typeof step.$as === "string" && step.$as !== "" && step.$bubble === undefined) {
-    Node.setContextValue(context, step.$as, value);
-    return value;
-  }
-  return resolveAll([step.$as, step.$bubble ?? false], context, ([name, bubble]) => {
-    if (typeof name !== "string" || name === "") {
-      throw new Error(`\`$as\` needs a variable name, got ${JSON.stringify(name)}`);
-    }
-    Node.setContextValue(context, name, value, Node.toBooleanValue(bubble));
-    return value;
-  });
 }
 
 /**
@@ -292,9 +337,9 @@ export function handleError(err: unknown, value: unknown, context: Context): unk
     const error = isHttpError(err)
       ? { status: err.status, message: err.message }
       : { message: err instanceof Error ? err.message : String(err) };
-    // A node that knows more than its message offers it as further variables of
-    // its own (`fetch` hands over `response`), so `error` keeps the one shape
-    // everywhere. Bound first, so none of them can displace `error` itself.
+    // A node that knows more than its message offers it as further
+    // variables of its own (`fetch` hands over `response`), so `error` keeps the
+    // one shape everywhere. Bound first, so none of them can displace `error`.
     const bindings = isHttpError(err) ? err.bindings : undefined;
     const catchCtx = childContext(context, { ...bindings, error });
     return runSteps(value.$catch, catchCtx);
@@ -308,19 +353,16 @@ export function handleError(err: unknown, value: unknown, context: Context): unk
  * expression tree is async (e.g. an I/O node).
  *
  * Optional continuation `cont`: if provided, called with the resolved value.
- * On the sync path `cont` is called immediately — no Promise created.
+ * On the sync path `cont` is called immediately, no Promise created.
  * On the async path `cont` is chained via .then() on the Promise.
  *
- * A step's `$then` and `$catch` are applied where it dispatches (see
- * `walk`), so they hold for a step at any depth, not only for the value
- * handed in here.
+ * A step's `$then` and `$catch` are applied where it dispatches, so they hold
+ * for a step at any depth, not only for the value handed in here.
  */
 export function resolve(value: unknown, context: Context): unknown;
 export function resolve<T>(value: unknown, context: Context, cont: (v: unknown) => T): T | Promise<T>;
 export function resolve(value: unknown, context: Context, cont?: (v: unknown) => unknown): unknown {
-  // Every resolver is a ResolverImpl (createResolver makes them all); the
-  // public type leaves the internals this module works on out.
-  const r = walk(resolverFor(context) as ResolverImpl, value, context);
+  const r = execute(getEngine(context), value, context, false);
   return cont ? andThen(r, cont) : r;
 }
 
@@ -381,184 +423,75 @@ export function inParallel(count: number, limit: number, run: (i: number) => unk
 }
 
 /**
- * Resolve every field of a step def in parallel, sync-first, and pass `then` a
- * new record of the results. For a node that wants all of its step's inputs at
- * once (the def itself, or an option bag it built from the def's fields).
- * `resolve(def)` cannot do this: it would dispatch the step again.
- *
- * The global step keys are left out of the result: they belong to the resolver
- * (`$return` to runSteps, the rest to dispatch), and resolving a
- * `$catch` array here would run the error handler on success.
- */
-export function resolveFields<T>(def: Record<string, unknown>, context: Context, then: (r: Record<string, unknown>) => T): T | Promise<T> {
-  const keys = Object.keys(def).filter(key => !(isOwnedKey(key) && GLOBAL_KEYS.has(key.slice(1))));
-  return andThen(resolveKeys(resolverFor(context) as ResolverImpl, def, keys, {}, context), then);
-}
-
-/**
  * Resolve multiple values in parallel, sync-first.
  * Mutates the input array in-place (callers must pass a fresh array literal).
- * On the sync path: no allocations — writes resolved values in-place, calls then(values) directly.
+ * On the sync path: writes resolved values in-place, calls then(values) directly.
  * On the async path: waits for all async values via Promise.all, then calls then(values).
  */
 export function resolveAll<T>(values: unknown[], context: Context, then: (args: unknown[]) => T): T | Promise<T> {
-  return andThen(resolveItems(resolverFor(context) as ResolverImpl, values, values, context), then);
+  const self = getEngine(context);
+  let pending: Promise<unknown>[] | null = null;
+  for (let i = 0; i < values.length; i++) pending = place(values, i, execute(self, values[i], context, false), pending);
+  return andThen(settle(pending, values), then);
 }
 
 /**
- * Resolve each item of `src` into the same index of `out`, in parallel,
- * sync-first. `out` may be `src` itself (resolveAll's in-place contract);
- * otherwise it is a fresh array, so a literal array in a template is never
- * handed out, only a copy of it.
+ * Put `value` at `out[at]`, or, when it is a promise, add to `pending` the
+ * wait that puts it there once it settles. Returns `pending`, made when needed.
  */
-function resolveItems(self: ResolverImpl, src: readonly unknown[], out: unknown[], context: Context): unknown[] | Promise<unknown[]> {
-  let pending: Promise<unknown>[] | null = null;
-  let pendingAt: number[] | null = null;
-  for (let i = 0; i < src.length; i++) {
-    const r = walk(self, src[i], context);
-    if (r instanceof Promise) { (pending ??= []).push(r); (pendingAt ??= []).push(i); }
-    else out[i] = r;
-  }
-  if (pending === null) return out;
-  return Promise.all(pending).then(values => {
-    pendingAt!.forEach((at, j) => { out[at] = values[j]; });
-    return out;
-  });
+export function place<K extends string | number>(
+  out: { [key in K]: unknown }, at: K, value: unknown, pending: Promise<unknown>[] | null,
+): Promise<unknown>[] | null {
+  if (!(value instanceof Promise)) { out[at] = value; return pending; }
+  (pending ??= []).push(value.then(v => { out[at] = v; }));
+  return pending;
 }
 
-/** `resolveItems` for the named `keys` of an object. */
-function resolveKeys(
-  self: ResolverImpl,
-  src: Record<string, unknown>,
-  keys: readonly string[],
-  out: Record<string, unknown>,
-  context: Context,
-): Record<string, unknown> | Promise<Record<string, unknown>> {
-  let pending: Promise<unknown>[] | null = null;
-  let pendingAt: string[] | null = null;
-  for (const key of keys) {
-    const r = walk(self, src[key], context);
-    if (r instanceof Promise) { (pending ??= []).push(r); (pendingAt ??= []).push(key); }
-    else out[key] = r;
-  }
-  if (pending === null) return out;
-  return Promise.all(pending).then(values => {
-    pendingAt!.forEach((key, j) => { out[key] = values[j]; });
-    return out;
-  });
+/** `out`, once the waits `place` gathered have put their values in it. */
+export function settle<T>(pending: Promise<unknown>[] | null, out: T): T | Promise<T> {
+  return pending === null ? out : Promise.all(pending).then(() => out);
 }
 
-/**
- * The tree walker. Walks template literals only: whatever a node returns is a
- * value and is never walked again. A literal array or plain object comes back as
- * a NEW container every time, never the template's own, so a node mutating a
- * value in place (ArrayNode's `$push`) cannot edit the template for the next run.
- */
-function walk(self: ResolverImpl, value: unknown, context: Context): unknown {
-  // Hottest case first: anything that isn't a non-null object resolves to
-  // itself. Covers null/undefined/boolean/number/string and also
-  // function/symbol/bigint.
+// ── Running a template: compiled, and kept from its second run ──────────────
+//
+// Every run compiles the template (`compileTemplate`). Run once, what it
+// compiles to is dropped: a template made for one run (data that arrived once)
+// costs nothing after it. Run a second time, the same object is one the app
+// keeps (an event handler, a routine kept in a variable, a timer's steps, a file
+// held with `$as`), and its compiled form is kept as long as it lives. A step
+// that edits an object in place drops what every object it edits through
+// compiled to (`forget`), so a template edited in steps compiles anew.
+
+/** In a resolver's runs, a template run once: compiled, and not kept. */
+const RAN_ONCE = 1;
+
+/** Run `value` in `context`: as steps when `asSteps`, else as one value. */
+function execute(self: ResolverImpl, value: unknown, context: Context, asSteps: boolean): unknown {
   if (value === null || typeof value !== "object") return value;
-  if (Array.isArray(value)) return resolveItems(self, value, new Array(value.length), context);
-
-  // A class instance (a Date, a buffer, a DOM node) is a value, not a literal.
-  const proto = Object.getPrototypeOf(value);
-  if (proto !== Object.prototype && proto !== null) return value;
-
-  // Dispatch on the step's one `$` op key. Nothing else is ever dispatched,
-  // so an object without one is plain data, whatever its keys are called. The
-  // global keys ride along with the op and mean nothing on their own, except
-  // `$return`, which is the value a sequence yields rather than a step.
-  const obj = value as Record<string, unknown>;
-  const keys = Object.keys(obj);
-  let op: string | null = null;
-  let global: string | null = null;
-  for (const key of keys) {
-    if (!isOwnedKey(key)) continue;
-    if (GLOBAL_STEP_KEYS.has(key)) { if (key !== "$return") global = key; continue; }
-    if (op !== null) {
-      throw new Error(`A step dispatches on one op, but this one names both "${op}" and "${key}".`);
-    }
-    op = key;
+  if (!Array.isArray(value)) {
+    // A class instance (a Date, a buffer, a DOM node) is a value, not a template.
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return value;
   }
-  if (op === null) {
-    if (global !== null) throw new Error(`A step needs an op: "${global}" does nothing on its own, in ${JSON.stringify(obj)}.`);
-    return resolveKeys(self, obj, keys, {}, context);
-  }
-
-  // A step runs through its node, with its global keys applied around it.
-  //
-  // `$then` makes the step FIRE-AND-FORGET: the work starts off the caller's
-  // stack (so even synchronous setup doesn't block), the caller gets `null`
-  // right away, and when the work settles the `$then` steps run with the result
-  // bound as `result`. Errors go through `$catch`, unhandled if there is none,
-  // like any background task. `$as` beside it could only ever store that `null`,
-  // which is never what it is written for, so it is refused.
-  //
-  // `$catch` runs its steps with `error` (`{ status, message }`) bound, alongside
-  // any further variables the thrower offered (see `createHttpError`).
-  //
-  // `$as` stores what the step ends up with: the node's value or the `$catch`
-  // steps' value.
-  let r: unknown;
-  if (obj.$then !== undefined) {
-    if (obj.$as !== undefined) {
-      throw new Error("`$as` cannot store a `$then` step's result, which arrives later: read it as `result` inside `$then`");
-    }
-    const then = obj.$then;
-    void Promise.resolve()
-      .then(() => callNode(self, obj, op, context))
-      .then(result => runSteps(then, childContext(context, { result })))
-      .catch(err => handleError(err, obj, context));
-    r = null;
-  } else if (obj.$catch === undefined) {
-    r = callNode(self, obj, op, context);
-  } else {
-    r = withCatch(() => callNode(self, obj, op, context), obj, context);
-  }
-  if (obj.$as === undefined) return r;
-  return r instanceof Promise ? r.then(v => storeAs(obj, v, context)) : storeAs(obj, r, context);
+  if (!self.compiles) return compileTemplate(self, value, asSteps).run(context);
+  const runs = asSteps ? self.stepRuns : self.valueRuns;
+  const known = runs.get(value);
+  if (known !== undefined && known !== RAN_ONCE) return known.run(context);
+  const compiled = compileTemplate(self, value, asSteps);
+  runs.set(value, known === undefined ? RAN_ONCE : compiled);
+  return compiled.run(context);
 }
 
-/** Run `fn`, sending a synchronous throw or an async rejection to `step`'s `$catch`. */
-function withCatch(fn: () => unknown, step: unknown, context: Context): unknown {
-  let r: unknown;
-  try {
-    r = fn();
-  } catch (err) {
-    return handleError(err, step, context);
-  }
-  return r instanceof Promise ? r.catch(err => handleError(err, step, context)) : r;
+/** Drop what `value` compiled to here, as a step edits it in place: it compiles anew the next time it runs. */
+export function forget(self: ResolverImpl, value: object): void {
+  self.stepRuns.delete(value);
+  self.valueRuns.delete(value);
 }
 
-/** Hand a step to the node registered for its op key (`"$concat"`), loading a lazy module first. */
-function callNode(self: ResolverImpl, step: Record<string, unknown>, key: string, context: Context): unknown {
-  const handler = self.keyMap.get(key);
-  const allowed = context[ALLOWED_OPS] as ReadonlySet<string> | undefined;
-  if (allowed && !allowed.has(handler === undefined ? key.slice(KEY_PREFIX.length) : handler.op)) {
-    throw new Error(`"${key}" is not allowed here: these steps run under a \`$runVar\` whose \`allow\` leaves it out.`);
-  }
-  if (handler) return runHandler(handler, step, context);
-  const loader = self.lazyMap.get(key);
-  if (!loader) throw new Error(`Unknown op "${key}".`);
-  let pending = self.pendingLoads.get(loader);
-  if (!pending) {
-    pending = Promise.resolve(loader(self)).catch((err: unknown) => {
-      self.pendingLoads.delete(loader);
-      throw err;
-    });
-    self.pendingLoads.set(loader, pending);
-  }
-  return pending.then(() => {
-    for (const [lazyKey, fn] of self.lazyMap) { if (fn === loader) self.lazyMap.delete(lazyKey); }
-    const loaded = self.keyMap.get(key);
-    if (!loaded) throw new Error(`Unknown op "${key}": its module loaded without registering it.`);
-    return runHandler(loaded, step, context);
-  });
-}
-
-function runHandler(handler: StepHandler, step: Record<string, unknown>, context: Context): unknown {
-  return handler.method ? handler.method.call(handler.node, step, context) : handler.node.resolve(step, context, handler.op);
+/** `forget` in the resolver `context` runs in, if any: for a write through a dot path, which has the context only. */
+export function forgetIn(context: Context, value: object): void {
+  const self = (context as Resolved)[RESOLVER];
+  if (self !== undefined) forget(self, value);
 }
 
 /**
@@ -573,39 +506,43 @@ function runHandler(handler: StepHandler, step: Record<string, unknown>, context
  * resolves to passes through to the sequence around it. That is what lets
  * `{ "$if": …, "then": { "$return": X } }` end the enclosing sequence.
  *
- * A loop rather than recursion: synchronous steps run without growing the stack,
- * and only an async step hands the rest of the sequence to its promise.
- *
  * Every item of a sequence must be an expression object. A literal item resolves
  * to itself, so it can only ever be a no-op or, as the last one, a value dressed
  * up as a sequence: `["Hello"]` where `"Hello"` was meant.
  */
 export function runSteps(steps: unknown, context: Context): unknown {
-  const self = resolverFor(context) as ResolverImpl;
-  if (!Array.isArray(steps)) return walk(self, steps, context);
-  const run = (from: number): unknown => {
-    let v: unknown;
-    for (let i = from; i < steps.length; i++) {
-      const step = steps[i];
-      if (!isObject(step)) {
-        throw new Error(
-          `A step must be an expression object, got ${step === null ? "null" : typeof step}: ${JSON.stringify(step)}`,
-        );
-      }
-      v = walk(self, step, context);
-      if (v instanceof Promise) {
-        const next = i + 1;
-        return v.then(r => isReturn(r) ? r.$return : next < steps.length ? run(next) : r);
-      }
-      if (isReturn(v)) return v.$return;
-    }
-    return v;
-  };
-  return run(0);
+  return execute(getEngine(context), steps, context, true);
 }
 
-function isReturn(value: unknown): value is { $return: unknown } {
-  return isObject(value) && "$return" in value;
+/** Run `fn`, sending a synchronous throw or an async rejection to `step`'s `$catch`. */
+export function withCatch(fn: () => unknown, step: unknown, context: Context): unknown {
+  let r: unknown;
+  try {
+    r = fn();
+  } catch (err) {
+    return handleError(err, step, context);
+  }
+  return r instanceof Promise ? r.catch(err => handleError(err, step, context)) : r;
+}
+
+/** What `key` runs once the lazy module declaring it has loaded. */
+export function load(self: ResolverImpl, key: string): Promise<MethodEntry> {
+  const loader = self.lazyMap.get(key);
+  if (!loader) throw new Error(`Unknown op "${key}".`);
+  let pending = self.pendingLoads.get(loader);
+  if (!pending) {
+    pending = Promise.resolve(loader(self)).catch((err: unknown) => {
+      self.pendingLoads.delete(loader);
+      throw err;
+    });
+    self.pendingLoads.set(loader, pending);
+  }
+  return pending.then(() => {
+    for (const [lazyKey, fn] of self.lazyMap) { if (fn === loader) self.lazyMap.delete(lazyKey); }
+    const loaded = self.keyMap.get(key);
+    if (!loaded) throw new Error(`Unknown op "${key}": its module loaded without registering it.`);
+    return loaded;
+  });
 }
 
 /** How `runStepsDetached` handles an error. */
@@ -617,8 +554,8 @@ export interface DetachedOptions {
 }
 
 /**
- * Run steps from a deferred callback — a timer tick, a socket message, a menu
- * click, an OS event — where `resolve` has long since returned and the resolver
+ * Run steps from a deferred callback (a timer tick, a socket message, a menu
+ * click, an OS event) where `resolve` has long since returned and the resolver
  * is no longer wrapped around the call.
  *
  * The steps start synchronously, on the caller's stack; only the outcome comes
@@ -632,15 +569,11 @@ export async function runStepsDetached(steps: unknown, context: Context, options
     return await withCatch(() => runSteps(steps, context), options.step ?? null, context);
   } catch (err) {
     if (options.logAs === undefined) throw err;
-    loggerFor(context).error(options.logAs, err);
+    getLogger(context).error(options.logAs, err);
     return undefined;
   }
 }
 
-/**
- * Creates a resolver from a list of nodes.
- * The resolver interprets JSON expressions at runtime.
- */
 export interface ResolverOptions {
   /**
    * Where the nodes' own messages go: a connection opened, a port bound, an
@@ -651,25 +584,36 @@ export interface ResolverOptions {
    * The root context this resolver runs in.
    *
    * Only needed for a long-lived scope handed to detached callbacks BEFORE
-   * anything resolves in it — the browser's `pageContext`, whose DOM event
-   * handlers run steps against it. Everything else is covered without it: a
+   * anything resolves in it (the browser's `pageContext`, whose DOM event
+   * handlers run steps against it). Everything else is covered without it: a
    * context arriving from outside (a worker message, an HTTP request, a call to
    * the resolver) is attached by the entry point it arrives at, and a
    * derived scope inherits through `childContext` or a plain spread.
    */
   context?: Context;
+  /**
+   * What is checked against the nodes' schemas. `"inputs"` (the default):
+   * every step's values, coerced to their declared types. `"all"`: also each
+   * result, and an array value's items, which catches a method returning what
+   * its schema does not say, that an op its schema marks `pure` neither
+   * writes its scope nor keeps it, and that one it does not mark `edits`
+   * changes no array or object it is handed; for tests and development.
+   */
+  validate?: "inputs" | "all";
+  /**
+   * `false` compiles a template anew on every run, rather than keeping what it
+   * compiles to from its second run. For an app that edits its templates from
+   * JavaScript and would rather not call `forget`, or one short of memory.
+   */
+  compile?: boolean;
 }
 
 /**
- * Build a resolver over a set of nodes.
- *
- * The nodes become this resolver's own: node state lives on the instances
- * (MathNode's seed, TimerNode's timer registries), so build a fresh set per
- * resolver — `coreNodes()`, `clientNodes()`, `serverNodes({ root })` — rather
- * than sharing one array. Sharing an instance is allowed and simply shares that
- * instance's state.
+ * Build a resolver over nodes. A node's state lives on its instance, so build
+ * fresh nodes per resolver rather than sharing one array; sharing an instance
+ * simply shares its state.
  */
-export function createResolver(nodes: Node[], options?: ResolverOptions): Resolver {
+export function createResolver(nodes: readonly Node[], options?: ResolverOptions): Resolver {
   // The resolver IS the callable, and the one place a flow is bound to a
   // resolver: it attaches the context, then runs the template. It closes over
   // itself, which is safe because the body only runs once the binding is
@@ -678,13 +622,18 @@ export function createResolver(nodes: Node[], options?: ResolverOptions): Resolv
   const self = ((template: unknown, context: Context) =>
     runSteps(template, adopt(self, context))) as ResolverImpl;
 
-  self.keyMap = new Map<string, StepHandler>();
+  self.keyMap = new Map<string, MethodEntry>();
   self.lazyMap = new Map<string, Loader>();
   self.pendingLoads = new Map<Loader, Promise<void>>();
   self.keyListeners = new Set();
   self.logger = options?.logger ?? consoleLogger;
   self.nodes = new Set<Node>();
   self.torndown = false;
+  self.checkOutputs = options?.validate === "all";
+  self.compiles = options?.compile !== false;
+  self.restricts = false;
+  self.stepRuns = new WeakMap();
+  self.valueRuns = new WeakMap();
 
   Object.defineProperties(self, {
     keys: { value: makeKeysView(self) },
@@ -697,7 +646,8 @@ export function createResolver(nodes: Node[], options?: ResolverOptions): Resolv
   };
   self.registerNode = (node) => addNode(self, node);
   self.registerLazy = (keys, loader) => addLazy(self, keys, loader);
-  self.nodeFor = (op) => self.keyMap.get(KEY_PREFIX + op)?.node;
+  self.getNode = (op) => self.keyMap.get(KEY_PREFIX + op)?.node;
+  self.forget = (template) => forget(self, template);
   // Idempotent, and it does NOT touch any other resolver: one resolver's teardown
   // leaving another's timers and connections running is the whole point.
   self.destroy = () => {

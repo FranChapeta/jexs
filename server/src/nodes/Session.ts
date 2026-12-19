@@ -1,11 +1,11 @@
 import { randomUUID, randomBytes } from "crypto";
-import { Node, Context, NodeValue, resolveAll, createHttpError, freezeData, isObject } from "@jexs/core";
+import { Node, Context, createHttpError, freezeData } from "@jexs/core";
 import { COOKIES, CSRF_TOKEN, SESSION, SESSION_COOKIES } from "../context.js";
 import { isProduction } from "../env.js";
-import { CacheNode, optionalName } from "./Cache.js";
+import { CacheNode } from "./Cache.js";
 import { tokensEqual } from "./Crypto.js";
 import type { CacheAdapter } from "../cache/CacheAdapter.js";
-import type { JexsNodeSchema } from "@jexs/core";
+import type { JexsNodeSchema, Methods, Options } from "@jexs/core";
 
 /**
  * A session as the cache keeps it. `data` is what templates read as `session`;
@@ -64,8 +64,7 @@ const CSRF_COOKIE = "csrf";
 /** Methods that must not change state, so they carry no CSRF token. */
 export const SAFE_METHODS = ["GET", "HEAD", "OPTIONS"];
 
-export class SessionNode extends Node {
-  static schema: JexsNodeSchema = {
+const schema = {
     session: {
       type: ["string", "object"],
       enum: [
@@ -94,19 +93,19 @@ export class SessionNode extends Node {
         },
       },
     },
-  };
+} as const satisfies JexsNodeSchema;
 
-  session(def: Record<string, unknown>, context: Context): NodeValue {
-    // A literal map has its values resolved; a step may resolve to an action
-    // name or to a map of values.
-    return resolveAll([def.$session, def.cache ?? null, def.regenerate ?? null], context, async ([op, cacheName, regenerate]) => {
-      const state = stateOf(context);
-      state.cacheName = optionalName(cacheName) ?? state.cacheName;
-      if (op === "load") return (await openSession(state))?.data ?? {};
-      if (op === "destroy") return destroySession(state);
-      if (!this.isObject(op)) throw new Error(`$session takes "load", "destroy" or a map of values to set, got ${JSON.stringify(op)}`);
-      return regenerate === true ? regenerateSession(state, op) : setSessionData(state, op);
-    });
+export class SessionNode extends Node implements Methods<typeof schema> {
+  static schema = schema;
+
+  // A literal map has its values resolved; a step may resolve to an action
+  // name or to a map of values.
+  async session(op: "load" | "destroy" | Record<string, unknown>, { cache, regenerate }: Options<typeof schema.session>, context: Context): Promise<unknown> {
+    const state = getSessionState(context);
+    state.cacheName = cache ?? state.cacheName;
+    if (op === "load") return (await openSession(state))?.data ?? {};
+    if (op === "destroy") return destroySession(state);
+    return regenerate === true ? regenerateSession(state, op) : setSessionData(state, op);
   }
 }
 
@@ -124,21 +123,21 @@ export function bindSession(scope: Context): SessionState {
 /** What another node keeps with the request's session under `key`, loading the
  *  session first when no `$session` op has; nothing when there is no session. */
 export async function internalValue(context: Context, key: string): Promise<unknown> {
-  return (await openSession(stateOf(context)))?.internal[key];
+  return (await openSession(getSessionState(context)))?.internal[key];
 }
 
 /** Keep `value` with the request's session under `key`, for another node,
  *  starting a session if the request has none. */
 export async function setInternalValue(context: Context, key: string, value: unknown): Promise<void> {
-  const state = stateOf(context);
+  const state = getSessionState(context);
   const stored = (await readSession(state)) ?? (await initSession(state));
   stored.internal[key] = value;
-  await cacheOf(state).set(PREFIX + stored.id, stored, TTL);
+  await getSessionCache(state).set(PREFIX + stored.id, stored, TTL);
 }
 
 /** The session state a step's ops share: its request's, else the one the first
  *  op of the flow it runs in started, at the scope the flow started in. */
-function stateOf(context: Context): SessionState {
+function getSessionState(context: Context): SessionState {
   return context[SESSION] ?? bindSession(topScope(context));
 }
 
@@ -152,12 +151,12 @@ function topScope(context: Context): Context {
 }
 
 /** The cache holding the session: the one an op chose, else the default. */
-function cacheOf(state: SessionState): CacheAdapter {
-  return CacheNode.cacheFor(state.scope, state.cacheName);
+function getSessionCache(state: SessionState): CacheAdapter {
+  return CacheNode.getCache(state.scope, state.cacheName);
 }
 
 /** The request's method, upper-cased; a flow with no request reads as a GET. */
-function methodOf(state: SessionState): string {
+function getRequestMethod(state: SessionState): string {
   return state.scope.request?.method?.toUpperCase() ?? "GET";
 }
 
@@ -168,7 +167,7 @@ function methodOf(state: SessionState): string {
  * token.
  */
 async function readSession(state: SessionState): Promise<StoredSession | null> {
-  const cache = cacheOf(state);
+  const cache = getSessionCache(state);
   if (state.stored && state.storedIn === cache) return state.stored;
 
   const name = sidCookie(state);
@@ -191,7 +190,7 @@ async function readSession(state: SessionState): Promise<StoredSession | null> {
  */
 function useSession(state: SessionState, stored: StoredSession): Readonly<Record<string, unknown>> {
   state.stored = stored;
-  state.storedIn = cacheOf(state);
+  state.storedIn = getSessionCache(state);
   Object.defineProperty(state.scope, CSRF_TOKEN, {
     get: () => {
       const masked = maskToken(stored.csrf);
@@ -214,7 +213,7 @@ function checkCsrf(state: SessionState, stored: string): void {
   const request = state.scope.request;
   if (!request || state.trusted) return;
   // A WebSocket upgrade can't send a token; the listener checks its origin.
-  const method = methodOf(state);
+  const method = getRequestMethod(state);
   if (method === "WS" || SAFE_METHODS.includes(method)) return;
   if (!fromOwnPage(state.scope)) {
     // The token itself, as the client runtime sends it from the `csrf` cookie,
@@ -331,7 +330,7 @@ async function initSession(
   internal: Record<string, unknown> = {},
 ): Promise<StoredSession> {
   const stored: StoredSession = { id: randomUUID(), data, csrf: randomBytes(32).toString("hex"), internal, createdAt: Date.now() };
-  await cacheOf(state).set(PREFIX + stored.id, stored, TTL);
+  await getSessionCache(state).set(PREFIX + stored.id, stored, TTL);
 
   state.trusted = true;
   // Later ops see the new id.
@@ -343,7 +342,7 @@ async function initSession(
 
 async function destroySession(state: SessionState): Promise<null> {
   const stored = await readSession(state);
-  if (stored) await cacheOf(state).delete(PREFIX + stored.id);
+  if (stored) await getSessionCache(state).delete(PREFIX + stored.id);
   state.stored = undefined;
   delete state.scope[CSRF_TOKEN];
   queueCookie(state, sidCookie(state), "", 0);
@@ -362,14 +361,14 @@ async function setSessionData(state: SessionState, values: Record<string, unknow
   if (!stored) return (await initSession(state, structuredClone(values))).data;
 
   stored.data = { ...stored.data, ...structuredClone(values) };
-  await cacheOf(state).set(PREFIX + stored.id, stored, TTL);
+  await getSessionCache(state).set(PREFIX + stored.id, stored, TTL);
   return useSession(state, stored);
 }
 
 /** Move the session to a new id and token, keeping its data, then set `values`. */
 async function regenerateSession(state: SessionState, values: Record<string, unknown>): Promise<Readonly<Record<string, unknown>>> {
   const stored = await readSession(state);
-  if (stored) await cacheOf(state).delete(PREFIX + stored.id);
+  if (stored) await getSessionCache(state).delete(PREFIX + stored.id);
   // A new token as well as a new id, so one obtained before can't ride along.
   return (await initSession(state, { ...stored?.data, ...structuredClone(values) }, stored?.internal)).data;
 }

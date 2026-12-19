@@ -9,7 +9,7 @@ import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import path from "node:path";
 import type { Node } from "@jexs/core";
-import { manifestOf, contributesNodes, type JexsEnv, type JexsManifest } from "./manifest.js";
+import { parseManifest, contributesNodes, type JexsEnv, type JexsManifest } from "./manifest.js";
 
 export interface DiscoveredPackage {
   /** Package name (from its package.json). */
@@ -93,7 +93,7 @@ export function walkJexsPackages(projectDir: string, { includeDev = false } = {}
 
     const pkg = readPkg(resolved);
     if (!pkg) continue;
-    const manifest = manifestOf(pkg);
+    const manifest = parseManifest(pkg);
     if (manifest && manifest.discover !== false) {
       out.push({ name: typeof pkg.name === "string" ? pkg.name : name, dir: path.dirname(resolved), manifest });
       // Recurse only through jexs packages so transitive contributors are found

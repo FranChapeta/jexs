@@ -1,6 +1,6 @@
-import { Node, Context, NodeValue } from "@jexs/core";
-import { isPrototypeKey, loggerFor, markupOf, operands, resolve, resolveAll, safeAttr } from "@jexs/core";
-import type { JexsNodeSchema } from "@jexs/core";
+import { Node, Context } from "@jexs/core";
+import { isPrototypeKey, getLogger, toMarkup, safeAttr, toBooleanValue } from "@jexs/core";
+import type { JexsNodeSchema, Step } from "@jexs/core";
 import { hydrate } from "../events.js";
 import { getElement, isHtmlOrSvg, parseHtml, place, POSITIONS, type Placement } from "../dom.js";
 import { toStream } from "../audio/graph.js";
@@ -17,7 +17,7 @@ function callMethod(op: string, target: object, name: string, ...args: unknown[]
 }
 
 /** The event a handler runs for, which `preventDefault` and `stopPropagation` act on. */
-function eventOf(op: string, context: Context): Event {
+function getEvent(op: string, context: Context): Event {
   if (!(context.event instanceof Event)) throw new Error(`$${op} runs in an event handler, where there is an event`);
   return context.event;
 }
@@ -69,7 +69,7 @@ function isInert(type: string): boolean {
 const BLOB_TARGET_LIST = "`src` on <img>, <audio>, <video>, <source> and <track>, `poster` on <video>, `href` on <a>, <area> and an SVG <image>, and `src` on <iframe> and <embed> or `data` on <object> for a PDF, text, image or media";
 
 /** The Blob to name for `name` of `el`, checked against what it may take. */
-function blobFor(op: string, el: Element, name: string, blob: Blob): Blob {
+function checkBlobTarget(op: string, el: Element, name: string, blob: Blob): Blob {
   const tag = el.localName;
   const target = BLOB_TARGETS[tag];
   const takes = target?.prop === name || (tag === "video" && name === "poster");
@@ -107,8 +107,8 @@ const urlsOfCollected = new FinalizationRegistry<Map<string, string>>(urls => {
  * the element is collected is revoked then, so a link or preview updated on
  * every edit doesn't keep each old file alive.
  */
-function urlFor(op: string, el: Element, name: string, value: unknown): unknown {
-  const blob = value instanceof Blob ? blobFor(op, el, name, value) : undefined;
+function toObjectUrl(op: string, el: Element, name: string, value: unknown): unknown {
+  const blob = value instanceof Blob ? checkBlobTarget(op, el, name, value) : undefined;
   let urls = objectUrls.get(el);
   const old = urls?.get(name);
   if (old !== undefined) {
@@ -133,7 +133,7 @@ function urlFor(op: string, el: Element, name: string, value: unknown): unknown 
  * cannot add elements or handlers to the page.
  */
 function insertMarkup(html: unknown, parent: Element | null, context: Context, put: (nodes: ChildNode[]) => void): Element[] {
-  const nodes = parseHtml(markupOf(html), parent);
+  const nodes = parseHtml(toMarkup(html), parent);
   put(nodes);
   const added = nodes.filter((n): n is Element => n instanceof Element);
   for (const el of added) hydrate(el, context);
@@ -141,7 +141,7 @@ function insertMarkup(html: unknown, parent: Element | null, context: Context, p
 }
 
 /** Where `index` or `position` puts something; `append` when neither is given. */
-function placementOf(op: string, index: unknown, position: unknown): Placement {
+function parsePlacement(op: string, index: unknown, position: unknown): Placement {
   if (index != null && position != null) throw new Error(`$${op} takes \`index\` or \`position\`, not both`);
   if (index != null) {
     const n = Number(index);
@@ -158,8 +158,8 @@ function placementOf(op: string, index: unknown, position: unknown): Placement {
  * The root a query searches: the page, or the `in` element when the step gives
  * one. A given `in` that resolves to nothing is null, never the whole page.
  */
-function queryRoot(def: Record<string, unknown>, scope: unknown): ParentNode | null {
-  return def.in === undefined ? document : getElement(scope);
+function queryRoot(step: Step, scope: unknown): ParentNode | null {
+  return step.in === undefined ? document : getElement(scope);
 }
 
 // Live DOM properties addressable by getProp/setProp, used to constrain the
@@ -626,297 +626,222 @@ export class DomNode extends Node {
     },
   };
 
-  show(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$show, context, v => {
-      const el = styled("show", getElement(v, "show"));
-      el.style.display = "";
-      return el;
-    });
+  show(ref: unknown): HTMLElement | SVGElement {
+    const el = styled("show", getElement(ref, "show"));
+    el.style.display = "";
+    return el;
   }
-  hide(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$hide, context, v => {
-      const el = styled("hide", getElement(v, "hide"));
-      el.style.display = "none";
-      return el;
-    });
+  hide(ref: unknown): HTMLElement | SVGElement {
+    const el = styled("hide", getElement(ref, "hide"));
+    el.style.display = "none";
+    return el;
   }
-  toggle(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$toggle, context, v => {
-      const el = styled("toggle", getElement(v, "toggle"));
-      el.style.display = el.style.display === "none" ? "" : "none";
-      return el;
-    });
+  toggle(ref: unknown): HTMLElement | SVGElement {
+    const el = styled("toggle", getElement(ref, "toggle"));
+    el.style.display = el.style.display === "none" ? "" : "none";
+    return el;
   }
-  addClass(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$addClass, context, args => {
-      const [ref, name] = operands("addClass", args, 2);
-      const el = getElement(ref, "addClass");
-      el.classList.add(String(name));
-      return el;
-    });
+  addClass(ref: unknown, name: string): Element {
+    const el = getElement(ref, "addClass");
+    el.classList.add(name);
+    return el;
   }
-  removeClass(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$removeClass, context, args => {
-      const [ref, name] = operands("removeClass", args, 2);
-      const el = getElement(ref, "removeClass");
-      el.classList.remove(String(name));
-      return el;
-    });
+  removeClass(ref: unknown, name: string): Element {
+    const el = getElement(ref, "removeClass");
+    el.classList.remove(name);
+    return el;
   }
-  toggleClass(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$toggleClass, def.force], context, ([args, force]) => {
-      const [ref, name] = operands("toggleClass", args, 2);
-      const el = getElement(ref, "toggleClass");
-      if (force === undefined) el.classList.toggle(String(name));
-      else el.classList.toggle(String(name), this.toBoolean(force));
-      return el;
-    });
+  toggleClass(ref: unknown, name: string, { force }: Readonly<Record<string, unknown>>): Element {
+    const el = getElement(ref, "toggleClass");
+    if (force === undefined) el.classList.toggle(name);
+    else el.classList.toggle(name, toBooleanValue(force));
+    return el;
   }
-  setAttr(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$setAttr, context, args => {
-      const [ref, name, given] = operands("setAttr", args, 3);
-      const el = getElement(ref, "setAttr");
-      const attr = String(name);
-      // Lowercased as HTML matches attributes, so it shares the property's URL.
-      const value = urlFor("setAttr", el, attr.toLowerCase(), safeAttr(attr, given, message => loggerFor(context).warn(`$setAttr: ${message}`)));
-      el.setAttribute(attr, typeof value === "object" && value !== null ? JSON.stringify(value) : String(value));
-      return el;
-    });
+  setAttr(ref: unknown, name: unknown, given: unknown, _options: unknown, context: Context): Element {
+    const el = getElement(ref, "setAttr");
+    const attr = String(name);
+    // Lowercased as HTML matches attributes, so it shares the property's URL.
+    const value = toObjectUrl("setAttr", el, attr.toLowerCase(), safeAttr(attr, given, message => getLogger(context).warn(`$setAttr: ${message}`)));
+    el.setAttribute(attr, typeof value === "object" && value !== null ? JSON.stringify(value) : String(value));
+    return el;
   }
   // The reads answer null for a missing element, as the lookups do; only acting
   // on one is an error.
-  getAttr(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$getAttr, context, args => {
-      const [ref, name] = operands("getAttr", args, 2);
-      return getElement(ref)?.getAttribute(String(name)) ?? null;
-    });
+  getAttr(ref: unknown, name: unknown): string | null {
+    return getElement(ref)?.getAttribute(String(name)) ?? null;
   }
-  getProp(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$getProp, context, args => {
-      const [ref, name] = operands("getProp", args, 2);
-      const el = getElement(ref);
-      return el ? getPropPath(el, String(name)) : null;
-    });
+  getProp(ref: unknown, name: unknown): unknown {
+    const el = getElement(ref);
+    return el ? getPropPath(el, String(name)) : null;
   }
-  setProp(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$setProp, context, args => {
-      const [ref, name, value] = operands("setProp", args, 3);
-      const el = getElement(ref, "setProp");
-      const prop = String(name);
-      if (prop === "outerHTML") return insertMarkup(value, el.parentElement, context, nodes => el.replaceWith(...nodes))[0] ?? null;
-      if (prop === "innerHTML") {
-        el.innerHTML = markupOf(value);
-        hydrate(el, context);
-        return el;
-      }
-      // Reached through a path, it would take a string as markup and skip the events.
-      if (/\.(innerHTML|outerHTML)$/.test(prop)) throw new Error(`$setProp: write "${prop.slice(prop.lastIndexOf(".") + 1)}" on the element it belongs to, not through "${prop}"`);
-      // An element plays only a stream, so any media is made one: a track, an
-      // audio node, or a list, such as a camera with its mic. Null clears it.
-      if (prop === "srcObject" && value !== null && value !== undefined) {
-        Reflect.set(el, "srcObject", toStream("setProp", value));
-        return el;
-      }
-      setPropPath(el, prop, urlFor("setProp", el, prop, safeAttr(prop, value, message => loggerFor(context).warn(`$setProp: ${message}`))));
+  setProp(ref: unknown, name: unknown, value: unknown, _options: unknown, context: Context): unknown {
+    const el = getElement(ref, "setProp");
+    const prop = String(name);
+    if (prop === "outerHTML") return insertMarkup(value, el.parentElement, context, nodes => el.replaceWith(...nodes))[0] ?? null;
+    if (prop === "innerHTML") {
+      el.innerHTML = toMarkup(value);
+      hydrate(el, context);
       return el;
-    });
-  }
-  focus(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$focus, context, v => {
-      const el = styled("focus", getElement(v, "focus"));
-      el.focus();
+    }
+    // Reached through a path, it would take a string as markup and skip the events.
+    if (/\.(innerHTML|outerHTML)$/.test(prop)) throw new Error(`$setProp: write "${prop.slice(prop.lastIndexOf(".") + 1)}" on the element it belongs to, not through "${prop}"`);
+    // An element plays only a stream, so any media is made one: a track, an
+    // audio node, or a list, such as a camera with its mic. Null clears it.
+    if (prop === "srcObject" && value !== null && value !== undefined) {
+      Reflect.set(el, "srcObject", toStream("setProp", value));
       return el;
-    });
+    }
+    setPropPath(el, prop, toObjectUrl("setProp", el, prop, safeAttr(prop, value, message => getLogger(context).warn(`$setProp: ${message}`))));
+    return el;
   }
-  blur(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$blur, context, v => {
-      const el = styled("blur", getElement(v, "blur"));
-      el.blur();
-      return el;
-    });
+  focus(ref: unknown): HTMLElement | SVGElement {
+    const el = styled("focus", getElement(ref, "focus"));
+    el.focus();
+    return el;
   }
-  getBoundingClientRect(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$getBoundingClientRect, context, v => {
-      const el = getElement(v);
-      if (!el) return null;
-      const r = el.getBoundingClientRect();
-      return { x: r.x, y: r.y, width: r.width, height: r.height, top: r.top, right: r.right, bottom: r.bottom, left: r.left };
-    });
+  blur(ref: unknown): HTMLElement | SVGElement {
+    const el = styled("blur", getElement(ref, "blur"));
+    el.blur();
+    return el;
   }
-  caretFromPoint(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$caretFromPoint, context, args => {
-      const [xRaw, yRaw] = operands("caretFromPoint", args, 2);
-      const x = Number(xRaw), y = Number(yRaw);
-      // Standards-track path (Firefox, modern Chromium).
-      if (typeof document.caretPositionFromPoint === "function") {
-        const pos = document.caretPositionFromPoint(x, y);
-        return pos ? { offsetNode: pos.offsetNode, offset: pos.offset } : null;
-      }
-      // WebKit/Blink fallback (Safari, older Chromium): a collapsed Range whose
-      // start is the same node/offset a CaretPosition would report. Non-standard
-      // and deprecated in the typed signature, so reach for it via Reflect.
-      const range = callMethod("caretFromPoint", document, "caretRangeFromPoint", x, y);
-      if (!range || typeof range !== "object") return null;
-      return { offsetNode: Reflect.get(range, "startContainer"), offset: Reflect.get(range, "startOffset") };
-    });
+  getBoundingClientRect(ref: unknown): Record<string, number> | null {
+    const el = getElement(ref);
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { x: r.x, y: r.y, width: r.width, height: r.height, top: r.top, right: r.right, bottom: r.bottom, left: r.left };
   }
-  setRangeText(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$setRangeText, context, args => {
-      const a = operands("setRangeText", args, 2);
-      const el = getElement(a[0], "setRangeText");
-      const replacement = String(a[1] ?? "");
-      if (a.length >= 4) {
-        const mode = typeof a[4] === "string" ? a[4] : "preserve";
-        callMethod("setRangeText", el, "setRangeText", replacement, Number(a[2]), Number(a[3]), mode);
-      } else {
-        callMethod("setRangeText", el, "setRangeText", replacement);
-      }
-      return el;
-    });
+  caretFromPoint(x: number, y: number): unknown {
+    // Standards-track path (Firefox, modern Chromium).
+    if (typeof document.caretPositionFromPoint === "function") {
+      const pos = document.caretPositionFromPoint(x, y);
+      return pos ? { offsetNode: pos.offsetNode, offset: pos.offset } : null;
+    }
+    // WebKit/Blink fallback (Safari, older Chromium): a collapsed Range whose
+    // start is the same node/offset a CaretPosition would report. Non-standard
+    // and deprecated in the typed signature, so reach for it via Reflect.
+    const range = callMethod("caretFromPoint", document, "caretRangeFromPoint", x, y);
+    if (!range || typeof range !== "object") return null;
+    return { offsetNode: Reflect.get(range, "startContainer"), offset: Reflect.get(range, "startOffset") };
   }
-  preventDefault(_def: Record<string, unknown>, context: Context): NodeValue {
-    eventOf("preventDefault", context).preventDefault();
+  setRangeText(ref: unknown, replacement: string, start: number | undefined, end: number | undefined, mode: string | undefined): Element {
+    const el = getElement(ref, "setRangeText");
+    if (start !== undefined && end !== undefined) {
+      callMethod("setRangeText", el, "setRangeText", replacement, start, end, mode ?? "preserve");
+    } else {
+      callMethod("setRangeText", el, "setRangeText", replacement);
+    }
+    return el;
+  }
+  preventDefault(_flag: boolean, _options: unknown, context: Context): null {
+    getEvent("preventDefault", context).preventDefault();
     return null;
   }
-  stopPropagation(_def: Record<string, unknown>, context: Context): NodeValue {
-    eventOf("stopPropagation", context).stopPropagation();
+  stopPropagation(_flag: boolean, _options: unknown, context: Context): null {
+    getEvent("stopPropagation", context).stopPropagation();
     return null;
   }
-  click(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$click, context, v => {
-      const el = getElement(v, "click");
-      // Only HTML elements have `click()`; an SVG one is an error, not a no-op.
-      callMethod("click", el, "click");
-      return el;
-    });
+  click(ref: unknown): Element {
+    const el = getElement(ref, "click");
+    // Only HTML elements have `click()`; an SVG one is an error, not a no-op.
+    callMethod("click", el, "click");
+    return el;
   }
   /** A removal, so an element that is not there is reported rather than an error. */
-  removeElement(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$removeElement, context, v => {
-      const el = getElement(v);
-      el?.remove();
-      return el !== null;
-    });
+  removeElement(ref: unknown): boolean {
+    const el = getElement(ref);
+    el?.remove();
+    return el !== null;
   }
-  select(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$select, context, v => {
-      const el = getElement(v, "select");
-      callMethod("select", el, "select");
-      return el;
-    });
+  select(ref: unknown): Element {
+    const el = getElement(ref, "select");
+    callMethod("select", el, "select");
+    return el;
   }
-  clipboardWrite(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$clipboardWrite, context, text => {
-      const str = String(text ?? "");
-      return clipboard("clipboardWrite").writeText(str).then(() => str);
-    });
+  clipboardWrite(text: string): Promise<string> {
+    return clipboard("clipboardWrite").writeText(text).then(() => text);
   }
-  clipboardRead(_def: Record<string, unknown>, _context: Context): NodeValue {
+  clipboardRead(): Promise<string> {
     // A denied permission rejects, and reaches `$catch` like any failure.
     return clipboard("clipboardRead").readText();
   }
-  showModal(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$showModal, context, v => {
-      const el = getElement(v, "showModal");
-      callMethod("showModal", el, "showModal");
-      return el;
+  showModal(ref: unknown): Element {
+    const el = getElement(ref, "showModal");
+    callMethod("showModal", el, "showModal");
+    return el;
+  }
+  closeModal(ref: unknown): Element {
+    const el = getElement(ref, "closeModal");
+    callMethod("closeModal", el, "close");
+    return el;
+  }
+  play(ref: unknown): unknown {
+    const el = getElement(ref, "play");
+    // An autoplay policy refusing rejects, and reaches `$catch`.
+    const started = callMethod("play", el, "play");
+    return started instanceof Promise ? started.then(() => el) : el;
+  }
+  pause(ref: unknown): Element {
+    const el = getElement(ref, "pause");
+    callMethod("pause", el, "pause");
+    return el;
+  }
+  submit(ref: unknown): null {
+    const form = getElement(ref, "submit");
+    if (!(form instanceof HTMLFormElement)) throw new Error(`$submit: <${form.tagName.toLowerCase()}> is not a form`);
+    form.submit();
+    return null;
+  }
+  querySelector(selector: string, { in: scope }: Readonly<Record<string, unknown>>, _context: Context, step: Step): Element | null {
+    return queryRoot(step, scope)?.querySelector(selector) ?? null;
+  }
+  querySelectorAll(selector: string, { in: scope }: Readonly<Record<string, unknown>>, _context: Context, step: Step): Element[] {
+    return Array.from(queryRoot(step, scope)?.querySelectorAll(selector) ?? []);
+  }
+  closest(ref: unknown, selector: string): Element | null {
+    return getElement(ref)?.closest(selector) ?? null;
+  }
+  insertHtml(ref: unknown, html: unknown, { index, position }: Readonly<Record<string, unknown>>, context: Context): Element | null {
+    const target = getElement(ref, "insertHtml");
+    const where = parsePlacement("insertHtml", index, position);
+    const parent = where === "before" || where === "after" ? target.parentElement : target;
+    return insertMarkup(html, parent, context, nodes => place(target, nodes, where))[0] ?? null;
+  }
+  moveElement(elRef: unknown, ref: unknown, { index, position }: Readonly<Record<string, unknown>>): Element {
+    const el = getElement(elRef, "moveElement");
+    const target = getElement(ref, "moveElement");
+    const where = parsePlacement("moveElement", index, position);
+    const parent = where === "before" || where === "after" ? target.parentNode : target;
+    if (parent && el.contains(parent)) throw new Error("$moveElement: an element can't be moved into itself");
+    // Taken out first, so an index counts the children without it and the
+    // element ends there, as `$move` does.
+    if (typeof where === "number") el.remove();
+    place(target, [el], where);
+    return el;
+  }
+  scrollIntoView(ref: unknown, { block, behavior }: Readonly<Record<string, unknown>>): Element {
+    const el = getElement(ref, "scrollIntoView");
+    // Each is one of its list, as the schema checked it, or its default.
+    el.scrollIntoView({
+      block: SCROLL_BLOCKS.find(b => b === block) ?? "center",
+      behavior: SCROLL_BEHAVIORS.find(b => b === behavior) ?? "auto",
     });
+    return el;
   }
-  closeModal(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$closeModal, context, v => {
-      const el = getElement(v, "closeModal");
-      callMethod("closeModal", el, "close");
-      return el;
-    });
+  pointerLock(ref: unknown): null | Promise<null> {
+    const el = getElement(ref, "pointerLock");
+    // Typed `Promise<void>` by lib.dom, but that is Pointer Lock 2.0 and not
+    // yet universal: Chrome, Edge and Firefox return a promise that rejects
+    // when the browser refuses, Safari returns undefined. So the promise is
+    // awaited when there is one, which is what lets a refusal reach `$catch`,
+    // and the step stays synchronous where the browser is.
+    const granted: unknown = el.requestPointerLock();
+    return granted instanceof Promise ? granted.then(() => null) : null;
   }
-  play(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$play, context, v => {
-      const el = getElement(v, "play");
-      // An autoplay policy refusing rejects, and reaches `$catch`.
-      const started = callMethod("play", el, "play");
-      return started instanceof Promise ? started.then(() => el) : el;
-    });
-  }
-  pause(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$pause, context, v => {
-      const el = getElement(v, "pause");
-      callMethod("pause", el, "pause");
-      return el;
-    });
-  }
-  submit(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$submit, context, val => {
-      const form = getElement(val, "submit");
-      if (!(form instanceof HTMLFormElement)) throw new Error(`$submit: <${form.tagName.toLowerCase()}> is not a form`);
-      form.submit();
-      return null;
-    });
-  }
-  querySelector(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$querySelector, def.in ?? null], context, ([selector, scope]) =>
-      queryRoot(def, scope)?.querySelector(String(selector)) ?? null);
-  }
-  querySelectorAll(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$querySelectorAll, def.in ?? null], context, ([selector, scope]) =>
-      Array.from(queryRoot(def, scope)?.querySelectorAll(String(selector)) ?? []));
-  }
-  closest(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$closest, context, args => {
-      const [ref, selector] = operands("closest", args, 2);
-      return getElement(ref)?.closest(String(selector)) ?? null;
-    });
-  }
-  insertHtml(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$insertHtml, def.index ?? null, def.position ?? null], context, ([args, index, position]) => {
-      const [ref, html] = operands("insertHtml", args, 2);
-      const target = getElement(ref, "insertHtml");
-      const where = placementOf("insertHtml", index, position);
-      const parent = where === "before" || where === "after" ? target.parentElement : target;
-      return insertMarkup(html, parent, context, nodes => place(target, nodes, where))[0] ?? null;
-    });
-  }
-  moveElement(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$moveElement, def.index ?? null, def.position ?? null], context, ([args, index, position]) => {
-      const [elRef, ref] = operands("moveElement", args, 2);
-      const el = getElement(elRef, "moveElement");
-      const target = getElement(ref, "moveElement");
-      const where = placementOf("moveElement", index, position);
-      const parent = where === "before" || where === "after" ? target.parentNode : target;
-      if (parent && el.contains(parent)) throw new Error("$moveElement: an element can't be moved into itself");
-      // Taken out first, so an index counts the children without it and the
-      // element ends there, as `$move` does.
-      if (typeof where === "number") el.remove();
-      place(target, [el], where);
-      return el;
-    });
-  }
-  scrollIntoView(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$scrollIntoView, def.block ?? null, def.behavior ?? null], context, ([target, blockRaw, behaviorRaw]) => {
-      const el = getElement(target, "scrollIntoView");
-      el.scrollIntoView({
-        block: this.getOption(blockRaw, SCROLL_BLOCKS, "scrollIntoView block") ?? "center",
-        behavior: this.getOption(behaviorRaw, SCROLL_BEHAVIORS, "scrollIntoView behavior") ?? "auto",
-      });
-      return el;
-    });
-  }
-  pointerLock(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$pointerLock, context, v => {
-      const el = getElement(v, "pointerLock");
-      // Typed `Promise<void>` by lib.dom, but that is Pointer Lock 2.0 and not
-      // yet universal: Chrome, Edge and Firefox return a promise that rejects
-      // when the browser refuses, Safari returns undefined. So the promise is
-      // awaited when there is one, which is what lets a refusal reach `$catch`,
-      // and the step stays synchronous where the browser is.
-      const granted: unknown = el.requestPointerLock();
-      return granted instanceof Promise ? granted.then(() => null) : null;
-    });
-  }
-  pointerUnlock(_def: Record<string, unknown>, _context: Context): NodeValue {
+  pointerUnlock(): null {
     document.exitPointerLock();
     return null;
   }
-  pointerLocked(_def: Record<string, unknown>, _context: Context): NodeValue {
+  pointerLocked(): boolean {
     return !!document.pointerLockElement;
   }
 }

@@ -1,7 +1,7 @@
 // ── Node system ──
 export {
   Node, childContext, boundaryContext, ELEMENT_MARKUP, TRANSLATE, ALLOWED_OPS, OPEN_STREAMS,
-  type Context, type NodeValue, type ElementMarkup, type Translation,
+  type Context, type ElementMarkup, type Translation,
 } from "./nodes/Node.js";
 
 // ── Schema types ──
@@ -9,16 +9,17 @@ export {
 // node classes is `@jexs/core/schema`.
 export type {
   JexsType, JexsOutput, JexsPropertySchema, JexsMethodSchema, JexsNodeSchema,
+  Methods, Options, Args, Step, Run, StepCompiler, List,
 } from "./schema.js";
 
 // ── Resolver ──
 export {
-  createResolver, resolve, resolveAll, resolveFields,
+  createResolver, resolve, resolveAll,
   runSteps, handleError, runStepsDetached, type DetachedOptions,
   // Node registration takes no context, so it has no resolver to read off one:
   // it hangs off the handle (`resolver.registerNode`) or, inside a lazy loader,
   // off the resolver the loader is handed.
-  resolverFor, loggerFor,
+  getResolver, getLogger,
   // The keys the resolver owns: `$`-prefixed, the op a step dispatches on plus
   // the global step keys. Hosts that inspect or filter a call need them, to tell
   // `$as` or `$catch` from an op and either from a sibling.
@@ -33,7 +34,7 @@ export type { HttpError, ErrorBindings, ErrorResponse } from "./errors.js";
 // ── Streams ──
 // A generator as a stream read on demand, and a stream of bytes split into the
 // messages it carries, for a host that reads a body of its own.
-export { splitStream, streamOf, type StreamKind } from "./streams.js";
+export { splitStream, createStream, type StreamKind } from "./streams.js";
 
 // ── Blobs and files ──
 // What a blob or file may be, and its type as its first bytes show it, for a
@@ -108,7 +109,7 @@ export function coreNodes(): Node[] {
 export default coreNodes;
 
 // ── Helpers ──
-export { randomString, collectTransferables, isObject, isPrototypeKey, setOwn, freezeData, operands, Html, escapeHtml, markupOf, safeAttr, BLOCKED_URL, segmentsOf, matchesSegments } from "./helpers.js";
+export { randomString, collectTransferables, isObject, isPrototypeKey, setOwn, freezeData, toBooleanValue, Html, escapeHtml, toMarkup, safeAttr, BLOCKED_URL, splitSegments, matchesSegments } from "./helpers.js";
 
 // ── Generic worker offload (run units over SABs; one worker, many units) ──
 // The SAB/Atomics control-block handshake is private to this module; only the

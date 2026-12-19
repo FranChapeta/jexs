@@ -6,16 +6,16 @@
  * Works on both client (RAF) and server (setTimeout).
  */
 
-import { Node, Context, NodeValue, resolve, resolveAll, resolverFor, runSteps } from "@jexs/core";
+import { Node, Context, getResolver, runSteps } from "@jexs/core";
 import {
   EntityStore,
   STRIDE,
   F_TX, F_TY, F_TZ,
   F_SX, F_SY, F_SZ,
   F_VX, F_VY, F_VZ, F_AX, F_AY, F_AZ,
-  F_INV_MASS, F_RESTITUTION, F_FRICTION, F_DAMPING,
+  F_INV_MASS, F_RESTITUTION, F_DAMPING,
   F_MOVE_X, F_MOVE_Y, F_FLAGS,
-  FLAG_PHYSICS, FLAG_SLEEPING, FLAG_TRIGGER, FLAG_CCD,
+  FLAG_PHYSICS, FLAG_SLEEPING, FLAG_CCD,
   SHAPE_MESH,
   type EntityMeta,
 } from "../EntityStore.js";
@@ -302,7 +302,7 @@ const MESH_SUBSTEP_LIMIT = 8;
  */
 function meshNarrowphase(
   store: EntityStore, sa: number, sb: number,
-  ma: EntityMeta, mb: EntityMeta, dt: number,
+  ma: EntityMeta, dt: number,
 ): Contact | null {
   const d = store.data;
   const meshSlot = usesMeshCollision(ma) ? sa : sb;
@@ -457,7 +457,6 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
   if (useGrid) {
     for (let i = 0; i < _dynamicSlots.length; i++) {
       const sa = _dynamicSlots[i], ba = sa * STRIDE;
-      const ma = store.meta[sa]!;
       const neighbors = _grid!.query(d[ba + F_TX], d[ba + F_TY], d[ba + F_SX], d[ba + F_SY], sa);
       for (let j = 0; j < neighbors.length; j++) {
         const sb = neighbors[j];
@@ -466,7 +465,6 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
         const pairKey = sa < sb ? sa * 0x100000 + sb : sb * 0x100000 + sa;
         if (_pairsSeen!.has(pairKey)) continue;
         _pairsSeen!.add(pairKey);
-        const mb = store.meta[sb]!;
         if (!maskAllows(store, sa, sb)) { _maskSkips++; continue; }
         _narrowTests++;
         const c = detectCollision(store, sa, sb, dt);
@@ -477,7 +475,6 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
     for (let i = 0; i < _dynamicSlots.length; i++) {
       for (let j = i + 1; j < _dynamicSlots.length; j++) {
         const sa = _dynamicSlots[i], sb = _dynamicSlots[j];
-        const ma = store.meta[sa]!, mb = store.meta[sb]!;
         if (!maskAllows(store, sa, sb)) { _maskSkips++; continue; }
         _narrowTests++;
         const c = detectCollision(store, sa, sb, dt);
@@ -497,7 +494,6 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
       for (let j = 0; j < neighbors.length; j++) {
         const sb = neighbors[j];
         if (d[sb * STRIDE + F_INV_MASS] !== 0) continue; // skip dynamics in this pass
-        const mb = store.meta[sb]!;
         if (!maskAllows(store, sa, sb)) { _maskSkips++; continue; }
         const bb = sb * STRIDE;
         const meshB = store.shapeType[sb] === SHAPE_MESH;
@@ -506,7 +502,7 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
           if (az > bz + bd || bz > aTop) { _zSkips++; continue; }
         }
         _narrowTests++;
-        const c = meshB ? meshNarrowphase(store, sa, sb, ma, mb, dt) : detectCollision(store, sa, sb, dt);
+        const c = meshB ? meshNarrowphase(store, sa, sb, ma, dt) : detectCollision(store, sa, sb, dt);
         if (c) _contacts.push(c);
       }
     }
@@ -520,7 +516,6 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
 
       for (let j = 0; j < _staticSlots.length; j++) {
         const sb = _staticSlots[j];
-        const mb = store.meta[sb]!;
         if (!maskAllows(store, sa, sb)) { _maskSkips++; continue; }
 
         // Quick Z-overlap pre-check before full collision test
@@ -534,7 +529,7 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
         }
 
         _narrowTests++;
-        const c = meshB ? meshNarrowphase(store, sa, sb, ma, mb, dt) : detectCollision(store, sa, sb, dt);
+        const c = meshB ? meshNarrowphase(store, sa, sb, ma, dt) : detectCollision(store, sa, sb, dt);
         if (c) _contacts.push(c);
       }
     }
@@ -548,14 +543,13 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
       const ma = store.meta[sa]!;
       for (let j = 0; j < _staticSlots.length; j++) {
         const sb = _staticSlots[j];
-        const mb = store.meta[sb]!;
         if (store.shapeType[sb] !== SHAPE_MESH) continue;
         const pairKey = sa < sb ? sa * 0x100000 + sb : sb * 0x100000 + sa;
         if (_pairsSeen!.has(pairKey)) continue;
         _pairsSeen!.add(pairKey);
         if (!maskAllows(store, sa, sb)) { _maskSkips++; continue; }
         _narrowTests++;
-        const c = meshNarrowphase(store, sa, sb, ma, mb, dt);
+        const c = meshNarrowphase(store, sa, sb, ma, dt);
         if (c) _contacts.push(c);
       }
     }
@@ -656,8 +650,8 @@ export class PhysicsNode extends Node {
   /** The world simulating the store a step names in `store`, from the resolver's
    *  own PhysicsNode. Static, since every method on a Node registers as an op. */
   static world(context: Context, store: unknown): PhysicsWorld | undefined {
-    const node = resolverFor(context).nodeFor("physicsInit");
-    return node instanceof PhysicsNode ? node.worlds.get(EntityNode.storeFor(context, store)) : undefined;
+    const node = getResolver(context).getNode("physicsInit");
+    return node instanceof PhysicsNode ? node.worlds.get(EntityNode.getStore(context, store)) : undefined;
   }
 
   dispose(): void {
@@ -793,127 +787,101 @@ export class PhysicsNode extends Node {
   static commonSiblings: Record<string, JexsPropertySchema> = { store: STORE_SIBLING };
 
 
-  physicsInit(def: Record<string, unknown>, context: Context): NodeValue {
+  physicsInit(_value: unknown, o: Readonly<Record<string, unknown>>, context: Context): unknown {
     // Off-thread when the node has an env worker factory AND the store is shared;
-    // else null and the world steps on this thread (unchanged behavior).
+    // else null and the world steps on this thread.
     const makeWorker = this.makeWorker;
+    const store = EntityNode.getStore(context, o.store);
+    const prev = this.worlds.get(store);
+    if (prev) stopWorld(prev, WORKER_IDLE_MS);
 
-    return resolveAll(
-      [def.gravity ?? null, def.damping ?? null, def.bounds ?? null, def.start ?? null, def.hz ?? null, def.store],
+    const config: PhysicsConfig = {
+      gravity: o.gravity ? o.gravity as [number, number] : [0, 980],
+      damping: o.damping != null ? Number(o.damping) : 0.01,
+      bounds: o.bounds ? o.bounds as PhysicsConfig["bounds"] : null,
+    };
+
+    const world: PhysicsWorld = {
+      config,
+      store,
+      handlers: [],
+      constraints: [],
+      loopId: null,
+      lastTime: 0,
+      accumulator: 0,
       context,
-      ([gravityRaw, dampingRaw, boundsRaw, startRaw, hzRaw, storeName]) => {
-        const store = EntityNode.storeFor(context, storeName);
-        const prev = this.worlds.get(store);
-        if (prev) stopWorld(prev, WORKER_IDLE_MS);
+      paused: false,
+      // Fixed tick rate (ms) when `hz` is given; null = default scheduler.
+      tickMs: o.hz != null && Number(o.hz) > 0 ? 1000 / Number(o.hz) : null,
+      // Off-thread stepping when the node has an env worker factory and the
+      // store is shared; registers this world as a job. Else main-thread.
+      offload: makeWorker && store.shared ? offloadWorld(makeWorker, store.name, store, config) : null,
+    };
 
-        const config: PhysicsConfig = {
-          gravity: gravityRaw ? gravityRaw as [number, number] : [0, 980],
-          damping: dampingRaw != null ? Number(dampingRaw) : 0.01,
-          bounds: boundsRaw ? boundsRaw as PhysicsConfig["bounds"] : null,
-        };
+    this.worlds.set(store, world);
+    // `start: false` creates the world without the auto-loop, so the author
+    // drives it with `physicsStep` (e.g. a server authoritative tick), with no
+    // double-stepping.
+    if (o.start !== false) startLoop(world);
+    return null;
+  }
 
-        const world: PhysicsWorld = {
-          config,
-          store,
-          handlers: [],
-          constraints: [],
-          loopId: null,
-          lastTime: 0,
-          accumulator: 0,
-          context,
-          paused: false,
-          // Fixed tick rate (ms) when `hz` is given; null = default scheduler.
-          tickMs: hzRaw != null && Number(hzRaw) > 0 ? 1000 / Number(hzRaw) : null,
-          // Off-thread stepping when the node has an env worker factory and the
-          // store is shared; registers this world as a job. Else main-thread.
-          offload: makeWorker && store.shared ? offloadWorld(makeWorker, store.name, store, config) : null,
-        };
+  physicsPause(_value: unknown, { store }: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const w = PhysicsNode.world(context, store);
+    if (w) w.paused = true;
+    return null;
+  }
 
-        this.worlds.set(store, world);
-        // `start: false` creates the world without the auto-loop, so the author
-        // drives it with `physicsStep` (e.g. a server authoritative tick) — no
-        // double-stepping. Defaults to true (auto-loop) for backward compat.
-        if (startRaw !== false) startLoop(world);
-        return null;
-      },
+  physicsResume(_value: unknown, { store }: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const w = PhysicsNode.world(context, store);
+    if (w) { w.paused = false; w.lastTime = 0; }
+    return null;
+  }
+
+  physicsDestroy(_value: unknown, { store: name }: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const store = EntityNode.getStore(context, name);
+    const w = this.worlds.get(store);
+    if (w) stopWorld(w, WORKER_IDLE_MS);
+    this.worlds.delete(store);
+    return null;
+  }
+
+  physicsApply(id: string, { impulse, store: name }: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const store = EntityNode.getStore(context, name);
+    const slot = store.slot(id);
+    if (slot === -1) return null;
+    if (impulse) {
+      const imp = impulse as number[];
+      applyImpulse(store, slot, imp[0], imp[1], imp[2]);
+    }
+    return null;
+  }
+
+  physicsStep(_value: unknown, { dt, store }: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const world = this.worlds.get(EntityNode.getStore(context, store));
+    if (!world) return null;
+    const contacts = physicsStep(world.store, world.config, dt != null ? Number(dt) : 1 / 60, world.constraints);
+    // Read now: `contacts` is a shared scratch array that another world's step
+    // may refill before async handlers finish.
+    const count = contacts.length;
+    world.store.deferringRemovals = true;
+    const fired = fireCollisionHandlers(world, contacts);
+    const finish = (): number => {
+      world.store.flushRemovals();
+      world.store.onStep?.();
+      return count;
+    };
+    return fired instanceof Promise ? fired.then(finish) : finish();
+  }
+
+  physicsRaycast(_value: unknown, { from: fromRaw, dir: dirRaw, mask, store }: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const from = toVec(fromRaw, SPACE_DIMS), dir = toVec(dirRaw, SPACE_DIMS);
+    return raycastStore(
+      EntityNode.getStore(context, store),
+      from[0], from[1], from[2] ?? 0,
+      dir[0], dir[1], dir[2] ?? 0,
+      mask ? new Set(mask as string[]) : null,
     );
-  }
-
-  physicsPause(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.store, context, name => {
-      const w = PhysicsNode.world(context, name);
-      if (w) w.paused = true;
-      return null;
-    });
-  }
-
-  physicsResume(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.store, context, name => {
-      const w = PhysicsNode.world(context, name);
-      if (w) { w.paused = false; w.lastTime = 0; }
-      return null;
-    });
-  }
-
-  physicsDestroy(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.store, context, name => {
-      const store = EntityNode.storeFor(context, name);
-      const w = this.worlds.get(store);
-      if (w) stopWorld(w, WORKER_IDLE_MS);
-      this.worlds.delete(store);
-      return null;
-    });
-  }
-
-  physicsApply(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$physicsApply, def.impulse ?? null, def.store], context, ([idRaw, impRaw, name]) => {
-      const store = EntityNode.storeFor(context, name);
-      const slot = store.slot(String(idRaw));
-      if (slot === -1) return null;
-      if (impRaw) {
-        const imp = impRaw as number[];
-        applyImpulse(store, slot, imp[0], imp[1], imp[2]);
-      }
-      return null;
-    });
-  }
-
-  physicsStep(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.dt ?? null, def.store], context, ([dtRaw, name]) => {
-      const world = this.worlds.get(EntityNode.storeFor(context, name));
-      if (!world) return null;
-      const dt = dtRaw != null ? Number(dtRaw) : 1 / 60;
-      const contacts = physicsStep(world.store, world.config, dt, world.constraints);
-      // Read now: `contacts` is a shared scratch array that another world's step
-      // may refill before async handlers finish.
-      const count = contacts.length;
-      world.store.deferringRemovals = true;
-      const fired = fireCollisionHandlers(world, contacts);
-      const finish = (): number => {
-        world.store.flushRemovals();
-        world.store.onStep?.();
-        return count;
-      };
-      return fired instanceof Promise ? fired.then(finish) : finish();
-    });
-  }
-
-  // ── physicsRaycast — cast a ray and return sorted hits (works on client & server) ──
-  // { "$physicsRaycast": true, "from": [0, 0, 0], "dir": [1, 0, 0], "mask": ["enemy"] }
-
-  physicsRaycast(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def["from"], def["dir"], def["mask"] ?? null, def.store], context, ([fromRaw, dirRaw, maskRaw, name]) => {
-      const store = EntityNode.storeFor(context, name);
-      if (fromRaw == null || dirRaw == null) return [];
-      const from = toVec(fromRaw, SPACE_DIMS), dir = toVec(dirRaw, SPACE_DIMS);
-      const maskSet = maskRaw ? new Set(maskRaw as string[]) : null;
-      return raycastStore(
-        store,
-        from[0], from[1], from[2] ?? 0,
-        dir[0], dir[1], dir[2] ?? 0,
-        maskSet,
-      );
-    });
   }
 }
 
@@ -965,29 +933,22 @@ export class CollisionNode extends Node {
   static commonSiblings: Record<string, JexsPropertySchema> = { store: STORE_SIBLING };
 
 
-  collisionOn(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.groups, def.id ?? null, def.store], context, ([groupsRaw, idRaw, name]) => {
-      const w = PhysicsNode.world(context, name);
-      if (!w) return null;
-      const groups: [string, string] = Array.isArray(groupsRaw)
-        ? [String(groupsRaw[0]), String(groupsRaw[1])]
-        : ["", ""];
-      const id = idRaw != null ? String(idRaw) : `h${w.handlers.length}`;
-      if (def.do === undefined) throw new Error("collisionOn needs `do` steps");
-      const thread = def.thread === "main" ? "main" : "physics";
-      w.handlers.push({ id, groups, do: def.do, thread });
-      return id;
-    });
+  collisionOn(_value: unknown, o: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const w = PhysicsNode.world(context, o.store);
+    if (!w) return null;
+    const groups: [string, string] = Array.isArray(o.groups)
+      ? [String(o.groups[0]), String(o.groups[1])]
+      : ["", ""];
+    const id = o.id != null ? String(o.id) : `h${w.handlers.length}`;
+    w.handlers.push({ id, groups, do: o.do, thread: o.thread === "main" ? "main" : "physics" });
+    return id;
   }
 
-  collisionOff(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$collisionOff, def.store], context, ([idRaw, name]) => {
-      const w = PhysicsNode.world(context, name);
-      if (!w) return null;
-      const id = String(idRaw);
-      w.handlers = w.handlers.filter(h => h.id !== id);
-      return null;
-    });
+  collisionOff(id: string, { store }: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const w = PhysicsNode.world(context, store);
+    if (!w) return null;
+    w.handlers = w.handlers.filter(h => h.id !== id);
+    return null;
   }
 }
 
@@ -1079,79 +1040,52 @@ export class JointNode extends Node {
   static commonSiblings: Record<string, JexsPropertySchema> = { store: STORE_SIBLING };
 
 
-  jointAdd(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll(
-      [
-        def.$jointAdd,
-        def.type ?? null,
-        def.a,
-        def.b,
-        def.restLength ?? null,
-        def.anchorA ?? null,
-        def.anchorB ?? null,
-        def.stiffness ?? null,
-        def.damping ?? null,
-        def.minAngle ?? null,
-        def.maxAngle ?? null,
-        def.store,
-      ],
-      context,
-      ([idRaw, typeRaw, aRaw, bRaw, restRaw, anchorARaw, anchorBRaw, stiffRaw, dampRaw, minAngleRaw, maxAngleRaw, name]) => {
-        const w = PhysicsNode.world(context, name);
-        if (!w) return null;
-        const id = String(idRaw);
-        const type = (typeRaw != null ? String(typeRaw) : "distance") as ConstraintType;
-        const entityA = String(aRaw);
-        const entityB = String(bRaw);
-        const slotA = w.store.slot(entityA);
-        const slotB = w.store.slot(entityB);
-        if (slotA === -1 || slotB === -1) return null;
+  jointAdd(id: string, o: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const w = PhysicsNode.world(context, o.store);
+    if (!w) return null;
+    const entityA = String(o.a);
+    const entityB = String(o.b);
+    const slotA = w.store.slot(entityA);
+    const slotB = w.store.slot(entityB);
+    if (slotA === -1 || slotB === -1) return null;
 
-        let restLength: number;
-        if (restRaw != null) {
-          restLength = Number(restRaw);
-        } else {
-          const d = w.store.data;
-          const ba = slotA * STRIDE, bb = slotB * STRIDE;
-          const dx = d[bb + F_TX] - d[ba + F_TX];
-          const dy = d[bb + F_TY] - d[ba + F_TY];
-          restLength = Math.sqrt(dx * dx + dy * dy);
-        }
+    let restLength: number;
+    if (o.restLength != null) {
+      restLength = Number(o.restLength);
+    } else {
+      const d = w.store.data;
+      const ba = slotA * STRIDE, bb = slotB * STRIDE;
+      const dx = d[bb + F_TX] - d[ba + F_TX];
+      const dy = d[bb + F_TY] - d[ba + F_TY];
+      restLength = Math.sqrt(dx * dx + dy * dy);
+    }
 
-        const anchorA = (anchorARaw ?? [0, 0]) as [number, number];
-        const anchorB = (anchorBRaw ?? [0, 0]) as [number, number];
+    const constraint: Constraint = {
+      id,
+      type: o.type as ConstraintType,
+      entityA,
+      entityB,
+      restLength,
+      stiffness: o.stiffness != null ? Number(o.stiffness) : 0.5,
+      damping: o.damping != null ? Number(o.damping) : 0.1,
+      anchorA: (o.anchorA ?? [0, 0]) as [number, number],
+      anchorB: (o.anchorB ?? [0, 0]) as [number, number],
+      minAngle: o.minAngle != null ? Number(o.minAngle) : NaN,
+      maxAngle: o.maxAngle != null ? Number(o.maxAngle) : NaN,
+    };
 
-        const constraint: Constraint = {
-          id,
-          type,
-          entityA,
-          entityB,
-          restLength,
-          stiffness: stiffRaw != null ? Number(stiffRaw) : 0.5,
-          damping: dampRaw != null ? Number(dampRaw) : 0.1,
-          anchorA,
-          anchorB,
-          minAngle: minAngleRaw != null ? Number(minAngleRaw) : NaN,
-          maxAngle: maxAngleRaw != null ? Number(maxAngleRaw) : NaN,
-        };
+    const idx = w.constraints.findIndex(c => c.id === id);
+    if (idx !== -1) w.constraints[idx] = constraint;
+    else w.constraints.push(constraint);
 
-        const idx = w.constraints.findIndex(c => c.id === id);
-        if (idx !== -1) w.constraints[idx] = constraint;
-        else w.constraints.push(constraint);
-
-        return id;
-      },
-    );
+    return id;
   }
 
-  jointRemove(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$jointRemove, def.store], context, ([idRaw, name]) => {
-      const w = PhysicsNode.world(context, name);
-      if (!w) return null;
-      const id = String(idRaw);
-      w.constraints = w.constraints.filter(c => c.id !== id);
-      return null;
-    });
+  jointRemove(id: unknown, { store }: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const w = PhysicsNode.world(context, store);
+    if (!w) return null;
+    w.constraints = w.constraints.filter(c => c.id !== String(id));
+    return null;
   }
 }
 

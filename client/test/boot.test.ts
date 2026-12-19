@@ -7,9 +7,10 @@ const window = installDom();
 
 /** An app's own node, recording what its op is handed. */
 class MarkNode extends Node {
+  static schema = { mark: {} };
   readonly seen: unknown[] = [];
-  mark(def: Record<string, unknown>): null {
-    this.seen.push(def.$mark);
+  mark(label: unknown): null {
+    this.seen.push(label);
     return null;
   }
 }

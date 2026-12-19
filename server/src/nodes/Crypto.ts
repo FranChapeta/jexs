@@ -5,8 +5,8 @@ import {
 } from "node:crypto";
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import path from "node:path";
-import { Node, Context, resolve, resolveAll, resolverFor } from "@jexs/core";
-import type { JexsNodeSchema } from "@jexs/core";
+import { Node, Context, getResolver } from "@jexs/core";
+import type { JexsNodeSchema, Methods, Options } from "@jexs/core";
 import { isProduction } from "../env.js";
 
 /**
@@ -28,21 +28,6 @@ export function sha256(input: string): string {
 // so what the editor offers and what the node accepts cannot drift apart.
 const ALGORITHMS = ["sha256", "sha512", "sha1"] as const;
 const ENCODINGS = ["hex", "base64", "base64url"] as const;
-
-type Algorithm = (typeof ALGORITHMS)[number];
-type Encoding = (typeof ENCODINGS)[number];
-
-/**
- * Both values of a two-value op. A missing side is not a comparison that came
- * out false, it is a step that cannot run, and answering `false` to "does this
- * token match" when nothing was compared is the wrong answer to give.
- */
-function pair(value: unknown, name: string, shape: string): unknown[] {
-  if (!Array.isArray(value) || value.length < 2) {
-    throw new Error(`${name} needs two values: ${shape}`);
-  }
-  return value;
-}
 
 // APP_SECRET env is the source for the encryption key; outside production the
 // `secret.key` file is a fallback, resolved under the root a CryptoNode is
@@ -82,7 +67,7 @@ function getEncryptionKey(self: CryptoNode): Buffer {
 /** The app secret of the resolver a context runs in, as `$encrypt` uses it, for
  *  the other nodes that derive keys from it. */
 export function appSecret(context: Context): Buffer {
-  const node = resolverFor(context).nodeFor("encrypt");
+  const node = getResolver(context).getNode("encrypt");
   if (!(node instanceof CryptoNode)) throw new Error("No CryptoNode in this resolver; build it with serverNodes().");
   return getEncryptionKey(node);
 }
@@ -109,8 +94,7 @@ export function decrypt(self: CryptoNode, ciphertext: string): string {
   return decrypted.toString("utf8");
 }
 
-export class CryptoNode extends Node {
-  static schema: JexsNodeSchema = {
+const schema = {
     sha256: {
       type: "string",
       output: "string",
@@ -158,8 +142,8 @@ export class CryptoNode extends Node {
     timingSafeEqual: {
       tuple: 2,
       prefixItems: [
-        { type: "string", description: "One value, e.g. the signature a caller sent." },
-        { type: "string", description: "The other, e.g. the signature you computed." },
+        { type: "string", required: true, description: "One value, e.g. the signature a caller sent." },
+        { type: "string", required: true, description: "The other, e.g. the signature you computed." },
       ],
       output: "boolean",
       markdownDescription: "Compares two strings in constant time. Use it for anything secret: an `eq` on a token or a signature returns as soon as the first byte differs, and the time that takes tells an attacker how much of a guess was right.\n\nBoth sides are digested before comparing, so values of different lengths compare safely and the comparison leaks no length.",
@@ -197,6 +181,7 @@ export class CryptoNode extends Node {
       siblings: {
         rounds: {
           type: "number",
+          default: 12,
           description: "Bcrypt cost factor (default `12`). Each step doubles the time a hash takes, for you and for anyone guessing.",
         },
       },
@@ -223,7 +208,10 @@ export class CryptoNode extends Node {
         "{ \"$uuid\": true, \"$as\": \"requestId\" }",
       ],
     },
-  };
+} as const satisfies JexsNodeSchema;
+
+export class CryptoNode extends Node implements Methods<typeof schema> {
+  static schema = schema;
 
   /** Root the `secret.key` dev fallback is resolved under. An instance field, not
    *  a prototype member, so `handlerKeys` never sees it. */
@@ -234,58 +222,36 @@ export class CryptoNode extends Node {
     this.keyFileDir = root;
   }
 
-  sha256(def: Record<string, unknown>, context: Context) {
-    return resolveAll([def.$sha256, def.encoding], context, ([value, encoding]) =>
-      createHash("sha256")
-        .update(this.toString(value))
-        .digest(this.getOption(encoding, ENCODINGS, "sha256 encoding") ?? "hex"),
-    );
+  sha256(value: string, { encoding }: Options<typeof schema.sha256>): string {
+    return createHash("sha256").update(value).digest(encoding);
   }
 
-  hmac(def: Record<string, unknown>, context: Context) {
-    // The tuple resolves before it is split, so the whole pair may come from one
-    // expression: `{ "$hmac": { "$var": "signing" } }` is as valid as writing the
-    // two values out.
-    return resolveAll([def.$hmac, def.algorithm, def.encoding], context,
-      ([args, algorithm, encoding]) => {
-        const [message, key] = pair(args, "hmac", "[message, key]");
-        return createHmac(
-          this.getOption(algorithm, ALGORITHMS, "hmac algorithm") ?? "sha256",
-          this.toString(key),
-        )
-          .update(this.toString(message))
-          .digest(this.getOption(encoding, ENCODINGS, "hmac encoding") ?? "hex");
-      },
-    );
+  hmac(message: string, key: string, { algorithm, encoding }: Options<typeof schema.hmac>): string {
+    return createHmac(algorithm, key).update(message).digest(encoding);
   }
 
-  timingSafeEqual(def: Record<string, unknown>, context: Context) {
-    return resolve(def.$timingSafeEqual, context, args => {
-      const [a, b] = pair(args, "timingSafeEqual", "[value, value]");
-      return tokensEqual(this.toString(a), this.toString(b));
-    });
+  // Both sides are required: a missing one is not a comparison that came out
+  // false but a step that cannot run, and answering `false` to "does this token
+  // match" when nothing was compared is the wrong answer to give.
+  timingSafeEqual(a: string, b: string): boolean {
+    return tokensEqual(a, b);
   }
 
-  encrypt(def: Record<string, unknown>, context: Context) {
-    return resolve(def.$encrypt, context, v => encrypt(this, this.toString(v)));
+  encrypt(value: string): string {
+    return encrypt(this, value);
   }
 
-  decrypt(def: Record<string, unknown>, context: Context) {
-    return resolve(def.$decrypt, context, v => decrypt(this, this.toString(v)));
+  decrypt(value: string): string {
+    return decrypt(this, value);
   }
 
-  hash(def: Record<string, unknown>, context: Context) {
-    return resolveAll([def.$hash, def.rounds], context, ([v, rounds]) =>
-      bcrypt.hash(this.toString(v), rounds == null ? 12 : this.toNumber(rounds)));
+  hash(value: string, { rounds }: Options<typeof schema.hash>): Promise<string> {
+    return bcrypt.hash(value, rounds);
   }
 
-  verify(def: Record<string, unknown>, context: Context) {
-    return resolve(def.$verify, context, args => {
-      const [plainVal, hashedVal] = pair(args, "verify", "[password, hash]");
-      return bcrypt.compare(this.toString(plainVal), this.toString(hashedVal));
-    });
+  verify(password: string, hash: string): Promise<boolean> {
+    return bcrypt.compare(password, hash);
   }
-
 
   uuid(): string {
     return randomUUID();

@@ -1,6 +1,5 @@
-import { Node, Context, NodeValue } from "@jexs/core";
-import { resolveAll } from "@jexs/core";
-import type { JexsNodeSchema, JexsPropertySchema } from "@jexs/core";
+import { Node } from "@jexs/core";
+import type { JexsNodeSchema, JexsPropertySchema, Methods, Options } from "@jexs/core";
 import { describe, checkFlag, checkOptionalNumber } from "../values.js";
 import { compileQuery, useStore, isKey, isQuery, prefixRange, readMatches, selectEntries, type Paging, type StoreEntry, type StoreQuery } from "../stores.js";
 
@@ -76,10 +75,11 @@ function decode(op: string, key: string, raw: string | null): unknown {
   }
 }
 
-export class StorageNode extends Node {
-  static schema: JexsNodeSchema = {
+export class StorageNode extends Node implements Methods<typeof StorageNode.schema, typeof StorageNode.commonSiblings> {
+  static schema = {
     storageGet: {
       type: ["string", "number"],
+      required: true,
       markdownDescription: "Reads a value from `localStorage` (or `sessionStorage` if `session: true`), as `$storageSet` wrote it, of the type it was written as, or undefined if the key is absent. From a named `store`, a promise of it. To find values by their fields, `$storage` takes a query in `where`.",
       examples: [
         "{ \"$storageGet\": \"username\" }",
@@ -89,6 +89,7 @@ export class StorageNode extends Node {
     },
     storageSet: {
       type: ["string", "number"],
+      required: true,
       markdownDescription: "Writes the `value` sibling under the given key. localStorage keeps data, text, numbers, true and false, null, and lists and objects of them, and reads each back as the type it was written as; anything else throws. A named `store` keeps any value as it is, a Blob or file included.",
       outputDescription: "The stored value; from a named `store`, a promise of it, once kept.",
       examples: [
@@ -102,6 +103,7 @@ export class StorageNode extends Node {
     },
     storageDelete: {
       type: ["string", "number"],
+      required: true,
       output: "boolean",
       markdownDescription: "Removes the entry under the given key. To remove those `prefix` or a query selects, `$storage: \"delete\"` does.",
       outputDescription: "`true` if the key existed and was removed, otherwise `false`.",
@@ -111,6 +113,7 @@ export class StorageNode extends Node {
     },
     storageHas: {
       type: ["string", "number"],
+      required: true,
       output: "boolean",
       markdownDescription: "Checks whether the given key is present. To count what `prefix` or a query selects, `$storage: \"count\"` does.",
       outputDescription: "`true` if the key is present, even holding null, otherwise `false`.",
@@ -149,9 +152,9 @@ export class StorageNode extends Node {
         persist: { output: "boolean", markdownDescription: "Asks the browser to keep the page's storage for good, every store included, rather than clear it when space runs low, as it may clear a site's then; gives a promise of whether it will. Chrome and Edge decide by how the site is used (installed, bookmarked, allowed notifications), Firefox asks the user, and Safari keeps an installed app's. So ask from a click that says what is kept, such as \"Keep my projects on this device\". It takes no selection." },
       },
     },
-  };
+  } as const satisfies JexsNodeSchema;
 
-  static commonSiblings: Record<string, JexsPropertySchema> = {
+  static commonSiblings = {
     session: {
       type: "boolean",
       description: "If true, target `sessionStorage` instead of `localStorage`.",
@@ -160,149 +163,139 @@ export class StorageNode extends Node {
       type: "string",
       description: "A named store to use instead of `localStorage`, made on first use: one for each kind of thing kept, such as `\"sounds\"` and `\"projects\"`. It keeps values as they are, Blobs and files included, as much as the disk allows, and every op on it gives a promise. Not with `session`.",
     },
-  };
+  } as const satisfies Record<string, JexsPropertySchema>;
 
-  storageGet(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$storageGet, def.session, def.store], context, ([keyRaw, sessionRaw, storeRaw]) => {
-      const name = checkStore("storageGet", storeRaw, sessionRaw);
-      const key = checkKey("storageGet", keyRaw);
-      if (name !== undefined) {
-        return useStore("storageGet", name, "readonly", values => {
-          const read = values.get(key);
-          return () => read.result;
-        });
-      }
-      return decode("storageGet", key, pickStore(sessionRaw).getItem(key));
-    });
+  storageGet(keyRaw: string | number, { session: sessionRaw, store: storeRaw }: OnStore): unknown {
+    const name = checkStore("storageGet", storeRaw, sessionRaw);
+    const key = checkKey("storageGet", keyRaw);
+    if (name !== undefined) {
+      return useStore("storageGet", name, "readonly", values => {
+        const read = values.get(key);
+        return () => read.result;
+      });
+    }
+    return decode("storageGet", key, pickStore(sessionRaw).getItem(key));
   }
 
-  storageSet(def: Record<string, unknown>, context: Context): NodeValue {
-    if (!("value" in def)) throw new Error("storageSet needs a `value` to store");
-    return resolveAll([def.$storageSet, def.value, def.session, def.store], context, ([keyRaw, value, sessionRaw, storeRaw]) => {
-      const name = checkStore("storageSet", storeRaw, sessionRaw);
-      const key = checkKey("storageSet", keyRaw);
-      if (name !== undefined) {
-        return useStore("storageSet", name, "readwrite", values => {
-          try {
-            values.put(value, key);
-          } catch (err) {
-            if (err instanceof Error && err.name === "DataCloneError") {
-              throw new Error(`${describe(value)} can't be kept: a store keeps data, Blobs, files and typed arrays`, { cause: err });
-            }
-            throw err;
+  storageSet(keyRaw: string | number, { value, session: sessionRaw, store: storeRaw }: Options<Schema["storageSet"]> & OnStore): unknown {
+    const name = checkStore("storageSet", storeRaw, sessionRaw);
+    const key = checkKey("storageSet", keyRaw);
+    if (name !== undefined) {
+      return useStore("storageSet", name, "readwrite", values => {
+        try {
+          values.put(value, key);
+        } catch (err) {
+          if (err instanceof Error && err.name === "DataCloneError") {
+            throw new Error(`${describe(value)} can't be kept: a store keeps data, Blobs, files and typed arrays`, { cause: err });
           }
-          return () => value;
-        });
-      }
-      // localStorage keeps text, so every value is kept as JSON, text included,
-      // to read back as the type it was written as.
-      if (!isJsonData(value)) {
-        throw new Error(`$storageSet: ${describe(value)} can't be kept in localStorage, which keeps data: text, numbers, true and false, null, and lists and objects of them; a named \`store\` keeps Blobs, files and typed arrays`);
-      }
-      pickStore(sessionRaw).setItem(key, JSON.stringify(value));
-      return value;
-    });
+          throw err;
+        }
+        return () => value;
+      });
+    }
+    // localStorage keeps text, so every value is kept as JSON, text included,
+    // to read back as the type it was written as.
+    if (!isJsonData(value)) {
+      throw new Error(`$storageSet: ${describe(value)} can't be kept in localStorage, which keeps data: text, numbers, true and false, null, and lists and objects of them; a named \`store\` keeps Blobs, files and typed arrays`);
+    }
+    pickStore(sessionRaw).setItem(key, JSON.stringify(value));
+    return value;
   }
 
-  storageDelete(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$storageDelete, def.session, def.store], context, ([keyRaw, sessionRaw, storeRaw]) => {
-      const name = checkStore("storageDelete", storeRaw, sessionRaw);
-      const key = checkKey("storageDelete", keyRaw);
-      if (name !== undefined) {
-        return useStore("storageDelete", name, "readwrite", values => {
-          const had = values.count(key);
-          values.delete(key);
-          return () => had.result > 0;
-        });
-      }
-      const store = pickStore(sessionRaw);
-      const existed = store.getItem(key) !== null;
-      store.removeItem(key);
-      return existed;
-    });
+  storageDelete(keyRaw: string | number, { session: sessionRaw, store: storeRaw }: OnStore): unknown {
+    const name = checkStore("storageDelete", storeRaw, sessionRaw);
+    const key = checkKey("storageDelete", keyRaw);
+    if (name !== undefined) {
+      return useStore("storageDelete", name, "readwrite", values => {
+        const had = values.count(key);
+        values.delete(key);
+        return () => had.result > 0;
+      });
+    }
+    const store = pickStore(sessionRaw);
+    const existed = store.getItem(key) !== null;
+    store.removeItem(key);
+    return existed;
   }
 
-  storageHas(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$storageHas, def.session, def.store], context, ([keyRaw, sessionRaw, storeRaw]) => {
-      const name = checkStore("storageHas", storeRaw, sessionRaw);
-      const key = checkKey("storageHas", keyRaw);
-      if (name !== undefined) {
-        return useStore("storageHas", name, "readonly", values => {
-          const count = values.count(key);
-          return () => count.result > 0;
-        });
-      }
-      return pickStore(sessionRaw).getItem(key) !== null;
-    });
+  storageHas(keyRaw: string | number, { session: sessionRaw, store: storeRaw }: OnStore): unknown {
+    const name = checkStore("storageHas", storeRaw, sessionRaw);
+    const key = checkKey("storageHas", keyRaw);
+    if (name !== undefined) {
+      return useStore("storageHas", name, "readonly", values => {
+        const count = values.count(key);
+        return () => count.result > 0;
+      });
+    }
+    return pickStore(sessionRaw).getItem(key) !== null;
   }
 
-  ["storage"](def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll(
-      [def.$storage, def.session, def.store, def.prefix, def.where, def.limit, def.reverse, def.after],
-      context,
-      ([opRaw, sessionRaw, storeRaw, prefixRaw, whereRaw, limitRaw, reverseRaw, afterRaw]) => {
-        const op = BULK_OPS.find(o => o === opRaw);
-        if (op === undefined) throw new Error(`$storage: unknown operation ${JSON.stringify(opRaw)}; it takes ${BULK_OPS.map(o => `"${o}"`).join(", ")}`);
-        const paged = { limit: limitRaw, reverse: reverseRaw, after: afterRaw };
-        if (op === "usage" || op === "persist") {
-          const extra = Object.entries({ session: sessionRaw, store: storeRaw, prefix: prefixRaw, where: whereRaw, ...paged }).find(([, v]) => v !== undefined);
-          if (extra) throw new Error(`$storage: \`${op}\` is about the page's storage as a whole, which takes no \`${extra[0]}\``);
-          const manager = typeof navigator === "undefined" ? undefined : navigator.storage;
-          if (op === "persist") {
-            if (!manager?.persist) throw new Error("$storage: this browser can't be asked to keep a page's storage (it needs https or localhost)");
-            return manager.persist();
-          }
-          if (!manager?.estimate) throw new Error("$storage: this browser doesn't tell how much storage a page uses (it needs https or localhost)");
-          return Promise.all([manager.estimate(), manager.persisted?.() ?? false])
-            .then(([estimate, persisted]) => ({ usage: estimate.usage, quota: estimate.quota, persisted }));
+  ["storage"](opRaw: string, { session: sessionRaw, store: storeRaw, prefix: prefixRaw, where: whereRaw, limit: limitRaw, reverse: reverseRaw, after: afterRaw }: Options<Schema["storage"]> & OnStore): unknown {
+    const op = BULK_OPS.find(o => o === opRaw);
+    if (op === undefined) throw new Error(`$storage: unknown operation ${JSON.stringify(opRaw)}; it takes ${BULK_OPS.map(o => `"${o}"`).join(", ")}`);
+    const paged = { limit: limitRaw, reverse: reverseRaw, after: afterRaw };
+    if (op === "usage" || op === "persist") {
+      const extra = Object.entries({ session: sessionRaw, store: storeRaw, prefix: prefixRaw, where: whereRaw, ...paged }).find(([, v]) => v !== undefined);
+      if (extra) throw new Error(`$storage: \`${op}\` is about the page's storage as a whole, which takes no \`${extra[0]}\``);
+      const manager = typeof navigator === "undefined" ? undefined : navigator.storage;
+      if (op === "persist") {
+        if (!manager?.persist) throw new Error("$storage: this browser can't be asked to keep a page's storage (it needs https or localhost)");
+        return manager.persist();
+      }
+      if (!manager?.estimate) throw new Error("$storage: this browser doesn't tell how much storage a page uses (it needs https or localhost)");
+      return Promise.all([manager.estimate(), manager.persisted?.() ?? false])
+        .then(([estimate, persisted]) => ({ usage: estimate.usage, quota: estimate.quota, persisted }));
+    }
+    const name = checkStore("storage", storeRaw, sessionRaw);
+    if (prefixRaw !== undefined && typeof prefixRaw !== "string") throw new Error(`$storage: \`prefix\` is the text the keys start with, not ${describe(prefixRaw)}`);
+    const prefix = prefixRaw ?? "";
+    let query: StoreQuery | undefined;
+    if (whereRaw !== undefined) {
+      if (!isQuery(whereRaw)) throw new Error(`$storage: \`where\` is a query, { field: value }, not ${describe(whereRaw)}`);
+      if (prefixRaw !== undefined) throw new Error("$storage: a selection is `prefix` or `where`, not both");
+      query = compileQuery("storage", whereRaw);
+    }
+    const paging = checkPaging(op, query, paged);
+    if (name !== undefined) {
+      // A query reads a range of its index. A store keeps its keys in order,
+      // so those with a prefix are a range of them, read, counted or deleted
+      // without reading the rest.
+      const range = query ? query.range : prefixRange(prefix);
+      return useStore<unknown>("storage", name, op === "delete" ? "readwrite" : "readonly", values => {
+        const source = query ? values.index(query.index.name) : values;
+        if (op === "keys" || op === "entries") return readMatches(source, range, op, paging);
+        if (op === "count") {
+          const count = source.count(range);
+          return () => count.result;
         }
-        const name = checkStore("storage", storeRaw, sessionRaw);
-        if (prefixRaw !== undefined && typeof prefixRaw !== "string") throw new Error(`$storage: \`prefix\` is the text the keys start with, not ${describe(prefixRaw)}`);
-        const prefix = prefixRaw ?? "";
-        let query: StoreQuery | undefined;
-        if (whereRaw !== undefined) {
-          if (!isQuery(whereRaw)) throw new Error(`$storage: \`where\` is a query, { field: value }, not ${describe(whereRaw)}`);
-          if (prefixRaw !== undefined) throw new Error("$storage: a selection is `prefix` or `where`, not both");
-          query = compileQuery("storage", whereRaw);
-        }
-        const paging = checkPaging(op, query, paged);
-        if (name !== undefined) {
-          // A query reads a range of its index. A store keeps its keys in order,
-          // so those with a prefix are a range of them, read, counted or deleted
-          // without reading the rest.
-          const range = query ? query.range : prefixRange(prefix);
-          return useStore<unknown>("storage", name, op === "delete" ? "readwrite" : "readonly", values => {
-            const source = query ? values.index(query.index.name) : values;
-            if (op === "keys" || op === "entries") return readMatches(source, range, op, paging);
-            if (op === "count") {
-              const count = source.count(range);
-              return () => count.result;
-            }
-            // An index has no delete, so what a query finds is deleted by key.
-            if (query) {
-              const keys = source.getAllKeys(range);
-              keys.onsuccess = () => keys.result.forEach(key => values.delete(key));
-            } else if (range) values.delete(range);
-            else values.clear();
-            return () => null;
-          }, query?.index);
-        }
-        // localStorage is small, so a selection reads it whole, in the order a
-        // named store keeps: by key, or by a query's fields and then the key.
-        const store = pickStore(sessionRaw);
-        const all: StoreEntry[] = [];
-        for (let i = 0; i < store.length; i++) {
-          const key = store.key(i);
-          if (key !== null && key.startsWith(prefix)) all.push({ key, value: decode("storage", key, store.getItem(key)) });
-        }
-        const chosen = selectEntries(all, query, paging);
-        if (op === "keys") return chosen.map(e => e.key);
-        if (op === "entries") return chosen;
-        if (op === "count") return chosen.length;
-        if (!query && prefix === "") store.clear();
-        else for (const e of chosen) store.removeItem(e.key);
-        return null;
-      },
-    );
+        // An index has no delete, so what a query finds is deleted by key.
+        if (query) {
+          const keys = source.getAllKeys(range);
+          keys.onsuccess = () => keys.result.forEach(key => values.delete(key));
+        } else if (range) values.delete(range);
+        else values.clear();
+        return () => null;
+      }, query?.index);
+    }
+    // localStorage is small, so a selection reads it whole, in the order a
+    // named store keeps: by key, or by a query's fields and then the key.
+    const store = pickStore(sessionRaw);
+    const all: StoreEntry[] = [];
+    for (let i = 0; i < store.length; i++) {
+      const key = store.key(i);
+      if (key !== null && key.startsWith(prefix)) all.push({ key, value: decode("storage", key, store.getItem(key)) });
+    }
+    const chosen = selectEntries(all, query, paging);
+    if (op === "keys") return chosen.map(e => e.key);
+    if (op === "entries") return chosen;
+    if (op === "count") return chosen.length;
+    if (!query && prefix === "") store.clear();
+    else for (const e of chosen) store.removeItem(e.key);
+    return null;
   }
 }
+
+type Schema = typeof StorageNode.schema;
+
+/** Which store an op uses: localStorage, sessionStorage, or a named one. */
+interface OnStore { readonly session?: boolean; readonly store?: string }

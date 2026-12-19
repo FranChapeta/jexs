@@ -1,5 +1,5 @@
-import { Node, Context, NodeValue, resolve, resolveAll, resolveFields } from "@jexs/core";
-import type { JexsNodeSchema } from "@jexs/core";
+import { Node, Context } from "@jexs/core";
+import type { JexsNodeSchema, Methods, Options } from "@jexs/core";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { noWindowError, runInRenderer } from "../bridge.js";
@@ -15,7 +15,7 @@ export function preloadPath(): string {
 const windows = new Map<string, Electron.BrowserWindow>();
 // Keyed by object identity rather than by BrowserWindow, so callers holding the
 // looser BaseWindow that Electron hands to menu clicks can look up too.
-const nameOf = new WeakMap<object, string>();
+const windowNames = new WeakMap<object, string>();
 let defaultWindowName: string | null = null;
 /** Per-window IPC allow-lists, keyed by window name. Absent = unrestricted. */
 const allowByName = new Map<string, ReadonlySet<string>>();
@@ -70,15 +70,15 @@ function unregisterWindow(name: string): void {
 
 function registerWindow(name: string, win: Electron.BrowserWindow): string {
   windows.set(name, win);
-  nameOf.set(win, name);
+  windowNames.set(win, name);
   if (!defaultWindowName) defaultWindowName = name; // cf. Database.ts:306
   win.on("closed", () => unregisterWindow(name));
   return name;
 }
 
 /** The registered name of a window, for seeding a main-process context. */
-export function windowNameOf(win: Electron.BaseWindow | null | undefined): string | undefined {
-  return win ? nameOf.get(win) : undefined;
+export function getWindowName(win: Electron.BaseWindow | null | undefined): string | undefined {
+  return win ? windowNames.get(win) : undefined;
 }
 
 /**
@@ -130,10 +130,10 @@ export function resetWindows(): void {
  * writes, a window rendering a feed or a preview needs nothing at all, and the
  * one showing content you do not control is exactly the one worth constraining.
  */
-export function allowedKeysFor(
+export function listAllowedKeys(
   win: Electron.BaseWindow | null | undefined,
 ): ReadonlySet<string> | null {
-  const name = windowNameOf(win);
+  const name = getWindowName(win);
   return name ? allowByName.get(name) ?? null : null;
 }
 
@@ -323,8 +323,7 @@ const WINDOW_SIBLING = {
   description: "Name of the window to act on. Defaults to the calling window, then to the default window.",
 } as const;
 
-export class WindowNode extends Node {
-  static schema: JexsNodeSchema = {
+const schema = {
     windowOpen: {
       type: "string",
       output: "string",
@@ -456,125 +455,89 @@ export class WindowNode extends Node {
         params: { map: true, description: "Values merged into the steps' scope (a map, or a step resolving to one), resolved in the main process before they cross." },
       },
     },
-  };
+} as const satisfies JexsNodeSchema;
 
-  // Siblings arrive unresolved (the resolver only routes on the matched key), so
-  // everything goes through resolveFields/resolve first. Safe to blanket-resolve in
-  // this node because it has no step-array siblings — Menu/Tray/Shortcut must NOT
-  // do this, since their `do` and `submenu` have to reach the handler raw.
-  windowOpen(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveFields(def, context, async (r) => {
-      return openWindow({
-        page: r.$windowOpen,
-        name: r.name,
-        width: r.width,
-        height: r.height,
-        fullscreen: r.fullscreen,
-        title: r.title,
-        frame: r.frame,
-        titleBarStyle: r.titleBarStyle,
-        allow: r.allow,
-      });
-    });
+export class WindowNode extends Node implements Methods<typeof schema> {
+  static schema = schema;
+
+  windowOpen(page: string, o: Options<typeof schema.windowOpen>): Promise<string> {
+    return openWindow({ ...o, page });
   }
 
-  windowClose(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$windowClose, context, (t) => {
-      targetWindow(t, context)?.close();
-      return null;
-    });
+  windowClose(target: string | boolean, _o: unknown, context: Context): null {
+    targetWindow(target, context)?.close();
+    return null;
   }
 
-  windowFocus(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$windowFocus, context, (t) => {
-      const win = targetWindow(t, context);
-      if (!win) return null;
-      if (win.isMinimized()) win.restore();
-      win.focus();
-      return null;
-    });
+  windowFocus(target: string | boolean, _o: unknown, context: Context): null {
+    const win = targetWindow(target, context);
+    if (!win) return null;
+    if (win.isMinimized()) win.restore();
+    win.focus();
+    return null;
   }
 
-  windowMin(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$windowMin, context, (t) => {
-      targetWindow(t, context)?.minimize();
-      return null;
-    });
+  windowMin(target: string | boolean, _o: unknown, context: Context): null {
+    targetWindow(target, context)?.minimize();
+    return null;
   }
 
-  windowMax(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$windowMax, context, (t) => {
-      const win = targetWindow(t, context);
-      if (!win) return null;
-      if (win.isMaximized()) win.unmaximize();
-      else win.maximize();
-      return null;
-    });
+  windowMax(target: string | boolean, _o: unknown, context: Context): null {
+    const win = targetWindow(target, context);
+    if (!win) return null;
+    if (win.isMaximized()) win.unmaximize();
+    else win.maximize();
+    return null;
   }
 
-  windowRestore(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$windowRestore, context, (t) => {
-      const win = targetWindow(t, context);
-      if (!win) return null;
-      if (win.isMinimized()) win.restore();
-      if (win.isMaximized()) win.unmaximize();
-      return null;
-    });
+  windowRestore(target: string | boolean, _o: unknown, context: Context): null {
+    const win = targetWindow(target, context);
+    if (!win) return null;
+    if (win.isMinimized()) win.restore();
+    if (win.isMaximized()) win.unmaximize();
+    return null;
   }
 
-  windowReload(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$windowReload, context, (t) => {
-      targetWindow(t, context)?.reload();
-      return null;
-    });
+  windowReload(target: string | boolean, _o: unknown, context: Context): null {
+    targetWindow(target, context)?.reload();
+    return null;
   }
 
-  windowDevtools(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$windowDevtools, context, (t) => {
-      targetWindow(t, context)?.webContents.toggleDevTools();
-      return null;
-    });
+  windowDevtools(target: string | boolean, _o: unknown, context: Context): null {
+    targetWindow(target, context)?.webContents.toggleDevTools();
+    return null;
   }
 
-  windowTitle(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveFields(def, context, (r) => {
-      const win = targetWindow(r.window, context);
-      if (win) win.setTitle(this.toString(r.$windowTitle));
-      return null;
-    });
+  windowTitle(title: string, { window: target }: Options<typeof schema.windowTitle>, context: Context): null {
+    targetWindow(target, context)?.setTitle(title);
+    return null;
   }
 
-  windowBounds(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveFields(def, context, (r) => {
-      const win = targetWindow(r.window, context);
-      const bounds = boundsOptions(r.$windowBounds);
-      if (win && Object.keys(bounds).length > 0) win.setBounds(bounds);
-      return null;
-    });
+  windowBounds(rect: Record<string, unknown>, { window: target }: Options<typeof schema.windowBounds>, context: Context): null {
+    const win = targetWindow(target, context);
+    const bounds = boundsOptions(rect);
+    if (win && Object.keys(bounds).length > 0) win.setBounds(bounds);
+    return null;
   }
 
   /**
    * Ship a step array to a window and run it there.
    *
-   * The steps are read RAW and never resolved here: resolving in main would turn
-   * `{"$setProp": ...}` into a plain object, because main has no DOM handler for
-   * it. Only `window` and `params` resolve, so main-side values can cross.
+   * The steps arrive as written and are never resolved here: resolving in main
+   * would turn `{"$setProp": ...}` into a plain object, because main has no DOM
+   * handler for it. Only `window` and `params` resolve, so main-side values can
+   * cross.
    *
    * The result comes back over the same correlation-id transport as any other
    * proxied call.
    */
-  windowRun(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.window ?? null, context, target => {
-      const win = targetWindow(target, context);
-      if (!win) throw noWindowError("windowRun");
-      if (def.params === undefined) return runInRenderer(win, def.$windowRun);
-      return resolve(def.params, context, params =>
-        runInRenderer(win, def.$windowRun, this.isObject(params) ? params : undefined),
-      );
-    });
+  windowRun(steps: unknown, { window: target, params }: Options<typeof schema.windowRun>, context: Context): unknown {
+    const win = targetWindow(target, context);
+    if (!win) throw noWindowError("windowRun");
+    return runInRenderer(win, steps, params);
   }
 
-  windowList(_def: Record<string, unknown>, _context: Context): NodeValue {
+  windowList(): Record<string, unknown>[] {
     const out: Record<string, unknown>[] = [];
     for (const [name, win] of windows) {
       out.push({

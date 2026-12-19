@@ -60,14 +60,6 @@ function send(win: Electron.BrowserWindow, payload: Record<string, unknown>): Pr
   });
 }
 
-/** Forward a single resolved node call — one proxied DOM op. */
-export function callRenderer(
-  win: Electron.BrowserWindow,
-  call: Record<string, unknown>,
-): Promise<unknown> {
-  return send(win, { call });
-}
-
 /**
  * Run a step array in a window's page.
  *
@@ -120,9 +112,9 @@ export function noWindowError(op: string): Error {
 export interface BridgeHooks {
   resolver: Resolver;
   /** Build a main-process context for a call arriving from a window. */
-  contextFor(win: Electron.BrowserWindow | null): Context;
+  getContext(win: Electron.BrowserWindow | null): Context;
   /** Which window a main-originated renderer op should target. */
-  windowFor(context: Context): Electron.BrowserWindow | null;
+  getWindow(context: Context): Electron.BrowserWindow | null;
   /**
    * Ops the page in a given window may ask main for, or null for no restriction.
    */
@@ -232,16 +224,16 @@ export async function installBridge(hooks: BridgeHooks): Promise<void> {
    *  forwards unresolved so the steps run here. */
   const announcement = (keys: string[]): { keys: string[]; steps: StepFields } => ({
     keys,
-    steps: stepFields(keys.map((key) => resolver.nodeFor(key)).filter((node): node is Node => node !== undefined)),
+    steps: stepFields(keys.map((key) => resolver.getNode(key)).filter((node): node is Node => node !== undefined)),
   });
 
   function forwardToRenderer(call: Record<string, unknown>, context: Context): unknown {
     // No `window` sibling: DOM ops are declared by @jexs/client, and one package
     // cannot add a sibling to another package's op. Explicit targeting is
     // `windowRun`. This picks the caller's own window, else the default.
-    const win = hooks.windowFor(context);
+    const win = hooks.getWindow(context);
     if (!win) throw noWindowError(callKey(call));
-    return callRenderer(win, call);
+    return send(win, { call });
   }
 
   // --- renderer -> main ----------------------------------------------------
@@ -257,9 +249,9 @@ export async function installBridge(hooks: BridgeHooks): Promise<void> {
     const allow = hooks.allowedFor?.(sender) ?? null;
     if (allow) {
       const denied = deniedKey(call, allow, (key) => resolver.keys.has(key));
-      if (denied) throw deniedError(denied, String(hooks.contextFor(sender).windowName ?? "?"));
+      if (denied) throw deniedError(denied, String(hooks.getContext(sender).windowName ?? "?"));
     }
-    return resolver(call, hooks.contextFor(sender));
+    return resolver(call, hooks.getContext(sender));
   });
 
   // --- main -> renderer ----------------------------------------------------

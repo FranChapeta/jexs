@@ -5,9 +5,9 @@ import { createResolver, coreNodes, Node } from "../src/index.js";
 // A fake async node: `{ $defer: "X" }` resolves to "R:X" on a later microtask, so
 // we can observe that a fire-and-forget `then` does not block the step sequence.
 class DeferNode extends Node {
-  get handlerKeys() { return ["defer"]; }
-  resolve(def: Record<string, unknown>) {
-    return Promise.resolve("R:" + String(def.$defer));
+  static schema = { defer: {} };
+  defer(value: unknown) {
+    return Promise.resolve("R:" + String(value));
   }
 }
 const resolve = createResolver([new DeferNode(), ...coreNodes()]);

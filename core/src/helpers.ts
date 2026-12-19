@@ -39,10 +39,16 @@ export function splitPath(path: string): readonly string[] {
  */
 export function freezeData<T>(value: T): T {
   if (typeof value !== "object" || value === null || Object.isFrozen(value)) return value;
+  if (Array.isArray(value)) {
+    Object.freeze(value);
+    for (let i = 0; i < value.length; i++) freezeData(value[i]);
+    return value;
+  }
   const proto = Object.getPrototypeOf(value);
-  if (!Array.isArray(value) && proto !== Object.prototype && proto !== null) return value;
+  if (!isObject(value) || (proto !== Object.prototype && proto !== null)) return value;
   Object.freeze(value);
-  for (const item of Object.values(value)) freezeData(item);
+  const keys = Object.keys(value);
+  for (let i = 0; i < keys.length; i++) freezeData(value[keys[i]]);
   return value;
 }
 
@@ -69,7 +75,7 @@ export function setOwn(target: Record<string, unknown>, key: string, value: unkn
 }
 
 /** A URL path's segments as the router splits them: empty ones dropped, so `/a/` is `/a`. */
-export function segmentsOf(pathname: string): string[] {
+export function splitSegments(pathname: string): string[] {
   return pathname.split("/").filter(Boolean);
 }
 
@@ -120,9 +126,12 @@ const HTML_ENTITIES: Record<string, string> = {
 // `/g` const: only ever used with String.replace (which resets lastIndex).
 // Do not call .test()/.exec() on it — those would advance lastIndex.
 const HTML_ESCAPE_RE = /[&<>"']/g;
+/** The same characters, to test for: without `g`, so `test` keeps no state between calls. */
+const HTML_SPECIAL = /[&<>"']/;
 
+/** `str` with its HTML special characters escaped. Most text has none, and testing for them first costs less than a replace that finds nothing. */
 export function escapeHtml(str: string): string {
-  return str.replace(HTML_ESCAPE_RE, (char) => HTML_ENTITIES[char] || char);
+  return HTML_SPECIAL.test(str) ? str.replace(HTML_ESCAPE_RE, (char) => HTML_ENTITIES[char] || char) : str;
 }
 
 /**
@@ -142,11 +151,11 @@ export class Html {
 
 /** `value` as markup: `Html` as written, a string escaped, a number or boolean as
  *  text, an array item by item, and anything else (missing, an object) as nothing. */
-export function markupOf(value: unknown): string {
+export function toMarkup(value: unknown): string {
   if (value instanceof Html) return value.markup;
   if (typeof value === "string") return escapeHtml(value);
   if (typeof value === "number" || typeof value === "boolean") return String(value);
-  if (Array.isArray(value)) return value.map(markupOf).join("");
+  if (Array.isArray(value)) return value.map(toMarkup).join("");
   return "";
 }
 
@@ -159,6 +168,11 @@ const SCRIPT_URL = /^(?:javascript|vbscript):/i;
 /** What a script URL is written as instead. */
 export const BLOCKED_URL = "about:blank#blocked";
 
+/** Whether `name` is an attribute whose value is a URL, which `safeAttr` refuses a script URL in. */
+export function isUrlAttribute(name: string): boolean {
+  return URL_ATTRIBUTES.has(name.toLowerCase());
+}
+
 /**
  * `value` as the attribute (or DOM property) `name` may take it from data. A
  * `srcdoc` is a document, so it takes a value as content does: `Html` as markup,
@@ -169,7 +183,7 @@ export const BLOCKED_URL = "about:blank#blocked";
  */
 export function safeAttr(name: string, value: unknown, warn: (message: string) => void): unknown {
   const lower = name.toLowerCase();
-  if (lower === "srcdoc") return markupOf(value);
+  if (lower === "srcdoc") return toMarkup(value);
   if (!URL_ATTRIBUTES.has(lower) || (typeof value !== "string" && !(value instanceof Html))) return value;
   if (!SCRIPT_URL.test(String(value).replace(URL_LEADING, "").replace(URL_TAB_OR_NEWLINE, ""))) return value;
   warn(`"${name}" held a script URL, written as ${BLOCKED_URL}`);
@@ -287,9 +301,7 @@ export function hasAnyKey(obj: object): boolean {
 //
 // The rules every node input is read through. Free functions rather than methods
 // on Node because none of them touch a node: they are pure, and a node's
-// module-scope helpers need them just as much as its handlers do. `Node` exposes
-// the same four as protected instance sugar (`this.toNumber(v)`), which is what
-// handler bodies use.
+// module-scope helpers need them just as much as its handlers do.
 
 /** Coerce to string. Objects and arrays serialize as JSON; null/undefined are "".
  *  A Date (what MySQL and Postgres drivers give for a date column) is its ISO
@@ -301,6 +313,24 @@ export function toStringValue(value: unknown): string {
   if (value instanceof Html) return value.markup;
   if (value instanceof Date) return Number.isNaN(value.getTime()) ? "" : value.toISOString();
   return JSON.stringify(value);
+}
+
+/** Each item of `list` as text (`toStringValue`). A loop, as `Array.from` with a mapping function costs many times more. */
+export function toStrings(list: ArrayLike<unknown>): string[] {
+  const out = new Array<string>(list.length);
+  for (let i = 0; i < list.length; i++) out[i] = toStringValue(list[i]);
+  return out;
+}
+
+/** Each item of `list` as a number (`toNumberValue`): the list itself when every
+ *  item already is one, read in place, else a copy with each converted. */
+export function toNumberList(list: readonly unknown[]): readonly number[] {
+  return allNumbers(list) ? list : list.map(toNumberValue);
+}
+
+function allNumbers(list: readonly unknown[]): list is readonly number[] {
+  for (let i = 0; i < list.length; i++) if (typeof list[i] !== "number") return false;
+  return true;
 }
 
 /** Coerce to number. Unparseable input is 0 rather than NaN, so arithmetic on a
@@ -356,13 +386,5 @@ export function toArrayValue(value: unknown): unknown[] {
   if (value === null || value === undefined) return [];
   if (isNumberArray(value)) return Array.from(value);
   return [value];
-}
-
-/** An op's tuple as an array of at least `count` operands: a short one is a
- *  mistake to report, not a default to compute with. */
-export function operands(op: string, value: unknown, count: number): unknown[] {
-  const values = toArrayValue(value);
-  if (values.length < count) throw new Error(`$${op} takes ${count} operands, got ${values.length}`);
-  return values;
 }
 

@@ -1,11 +1,11 @@
-import { Node, Context, NodeValue, loggerFor, resolveAll, resolveFields, resolverFor } from "@jexs/core";
+import { Node, Context, getLogger, getResolver } from "@jexs/core";
 import type { CacheAdapter, CacheConfig } from "../cache/CacheAdapter.js";
 import { MemoryCache } from "../cache/MemoryCache.js";
 import { RedisCache } from "../cache/RedisCache.js";
 import { MemcachedCache } from "../cache/MemcachedCache.js";
 import { parseTls, TLS_STRINGS } from "../connection.js";
 import { isProduction } from "../env.js";
-import type { JexsNodeSchema, JexsPropertySchema } from "@jexs/core";
+import type { JexsNodeSchema, JexsPropertySchema, Methods, Options } from "@jexs/core";
 
 /** The adapter a `$cacheConnect` config asks for. */
 function createAdapter(config: CacheConfig): CacheAdapter {
@@ -20,7 +20,7 @@ function createAdapter(config: CacheConfig): CacheAdapter {
   }
 }
 
-export class CacheNode extends Node {
+export class CacheNode extends Node implements Methods<Schema, typeof CacheNode.commonSiblings> {
   /** This resolver's caches by name, and whichever connected first. Instance
    *  fields, so one resolver's `$cacheConnect`, `close` or `clear` never touches
    *  another's; `dispose` closes them. */
@@ -35,8 +35,8 @@ export class CacheNode extends Node {
    * are lost on restart and not shared between instances. A named cache must have
    * been connected. Static, since every method on a Node registers as an op.
    */
-  static cacheFor(context: Context, name?: string): CacheAdapter {
-    const node = resolverFor(context).nodeFor("cache");
+  static getCache(context: Context, name?: string): CacheAdapter {
+    const node = getResolver(context).getNode("cache");
     if (!(node instanceof CacheNode)) {
       throw new Error("No CacheNode in this resolver; build it with serverNodes().");
     }
@@ -49,7 +49,7 @@ export class CacheNode extends Node {
     if (isProduction()) {
       throw new Error('No cache is connected. In production, connect one, e.g. { "$cacheConnect": "redis", "url": ... }, or { "$cacheConnect": "memory" } to keep it in this process on purpose');
     }
-    loggerFor(context).warn("[cache] Not connected, using memory cache");
+    getLogger(context).warn("[cache] Not connected, using memory cache");
     const fallback = new MemoryCache();
     node.adapters.set(key, fallback);
     node.defaultName ??= key;
@@ -62,7 +62,7 @@ export class CacheNode extends Node {
     this.defaultName = null;
   }
 
-  static schema: JexsNodeSchema = {
+  static schema = {
     cacheConnect: {
       type: "string",
       enum: ["redis", "memory", "memcached"],
@@ -238,154 +238,116 @@ export class CacheNode extends Node {
         },
       },
     },
-  };
+  } as const satisfies JexsNodeSchema;
 
-  static commonSiblings: Record<string, JexsPropertySchema> = {
+  static commonSiblings = {
     connection: {
       type: "string",
       description: "Name of the cache connection (default `\"default\"`, or whichever cache connected first).",
     },
-  };
+  } as const satisfies Record<string, JexsPropertySchema>;
 
-  cacheConnect(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveFields(def, context, r => {
-      const type = cacheDriver(r.$cacheConnect);
-      const config: CacheConfig = { type };
+  cacheConnect(type: CacheConfig["type"], o: Options<Schema["cacheConnect"]> & OnConnection, context: Context): string {
+    const config: CacheConfig = { type };
 
-      if (r.prefix) config.prefix = String(r.prefix);
-      requireOneEndpoint(r, type);
+    if (o.prefix) config.prefix = o.prefix;
+    requireOneEndpoint(o, type);
 
-      if (type === "redis") {
-        config.redis = {};
-        if (r.url) {
-          config.redis.url = String(r.url);
-        } else {
-          if (r.host) config.redis.host = String(r.host);
-          if (r.port) config.redis.port = Number(r.port);
-          if (r.user) config.redis.username = String(r.user);
-          if (r.password) config.redis.password = String(r.password);
-          if (r.db) config.redis.db = Number(r.db);
-        }
-        const tls = parseTls(r.tls);
-        if (tls !== undefined) config.redis.tls = tls;
+    if (type === "redis") {
+      config.redis = {};
+      if (o.url) {
+        config.redis.url = o.url;
+      } else {
+        if (o.host) config.redis.host = o.host;
+        if (o.port) config.redis.port = o.port;
+        if (o.user) config.redis.username = o.user;
+        if (o.password) config.redis.password = o.password;
+        if (o.db) config.redis.db = o.db;
       }
+      const tls = parseTls(o.tls);
+      if (tls !== undefined) config.redis.tls = tls;
+    }
 
-      if (type === "memcached") {
-        // memjs dials over a plain socket, so silently accepting a `tls` here
-        // would ship unencrypted traffic while the template says otherwise.
-        if (r.tls != null) {
-          throw new Error("the memcached driver does not support TLS; tunnel it or use redis");
-        }
-        config.memcached = {};
-        if (r.servers && Array.isArray(r.servers)) {
-          config.memcached.servers = r.servers.map((s) => String(s));
-        } else if (r.host) {
-          const p = r.port ? Number(r.port) : 11211;
-          config.memcached.servers = [`${r.host}:${p}`];
-        }
-        if (r.user) config.memcached.username = String(r.user);
-        if (r.password) config.memcached.password = String(r.password);
+    if (type === "memcached") {
+      // memjs dials over a plain socket, so silently accepting a `tls` here
+      // would ship unencrypted traffic while the template says otherwise.
+      if (o.tls !== undefined) {
+        throw new Error("the memcached driver does not support TLS; tunnel it or use redis");
       }
-
-      if (type === "memory") {
-        config.memory = {};
-        if (r.maxSize) config.memory.maxSize = Number(r.maxSize);
-        if (r.checkPeriod != null) {
-          const ms = Number(r.checkPeriod);
-          if (!Number.isFinite(ms) || ms < 0) {
-            throw new Error(`$cacheConnect: checkPeriod ${JSON.stringify(r.checkPeriod)} is not a number of milliseconds`);
-          }
-          config.memory.checkPeriod = ms;
-        }
+      config.memcached = {};
+      if (o.servers !== undefined) {
+        config.memcached.servers = Array.from(o.servers, String);
+      } else if (o.host) {
+        config.memcached.servers = [`${o.host}:${o.port || 11211}`];
       }
+      if (o.user) config.memcached.username = o.user;
+      if (o.password) config.memcached.password = o.password;
+    }
 
-      // Replacing a name closes the cache it had.
-      const name = optionalName(r.connection) ?? "default";
-      void this.adapters.get(name)?.close().catch(() => {});
-      this.adapters.set(name, createAdapter(config));
-      this.defaultName ??= name;
-      loggerFor(context).info(`[cache] Connected to cache "${name}" (${type})`);
-      return type;
-    });
-  }
-
-  ["cache"](def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$cache, def.connection ?? null], context, ([op, nameRaw]) => {
-      const name = optionalName(nameRaw);
-      switch (op) {
-        case "close": {
-          const key = name ?? this.defaultName ?? "default";
-          const adapter = this.adapters.get(key);
-          this.adapters.delete(key);
-          if (this.defaultName === key) this.defaultName = null;
-          return adapter?.close() ?? null;
+    if (type === "memory") {
+      config.memory = {};
+      if (o.maxSize) config.memory.maxSize = o.maxSize;
+      if (o.checkPeriod !== undefined) {
+        if (!Number.isFinite(o.checkPeriod) || o.checkPeriod < 0) {
+          throw new Error(`$cacheConnect: checkPeriod ${JSON.stringify(o.checkPeriod)} is not a number of milliseconds`);
         }
-        case "clear": return CacheNode.cacheFor(context, name).clear();
-        case "stats": return CacheNode.cacheFor(context, name).stats();
-        default:
-          throw new Error(`$cache: unknown operation ${JSON.stringify(op)}; it takes close, clear or stats`);
+        config.memory.checkPeriod = o.checkPeriod;
       }
-    });
+    }
+
+    // Replacing a name closes the cache it had.
+    const name = o.connection ?? "default";
+    void this.adapters.get(name)?.close().catch(() => {});
+    this.adapters.set(name, createAdapter(config));
+    this.defaultName ??= name;
+    getLogger(context).info(`[cache] Connected to cache "${name}" (${type})`);
+    return type;
   }
 
-  cacheGet(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$cacheGet, def.connection ?? null], context, async ([key, connection]) =>
-      CacheNode.cacheFor(context, optionalName(connection)).get(String(key)));
+  ["cache"](op: "close" | "clear" | "stats", { connection: name }: OnConnection, context: Context): unknown {
+    switch (op) {
+      case "close": {
+        const key = name ?? this.defaultName ?? "default";
+        const adapter = this.adapters.get(key);
+        this.adapters.delete(key);
+        if (this.defaultName === key) this.defaultName = null;
+        return adapter?.close() ?? null;
+      }
+      case "clear": return CacheNode.getCache(context, name).clear();
+      case "stats": return CacheNode.getCache(context, name).stats();
+    }
   }
 
-  cacheSet(def: Record<string, unknown>, context: Context): NodeValue {
-    if (def.value === undefined) throw new Error("$cacheSet needs a `value` to store");
-    return resolveAll([def.$cacheSet, def.value, def.ttl ?? null, def.connection ?? null], context, async ([keyRaw, value, ttlRaw, connection]) => {
-      const key = String(keyRaw);
-      const ttl = ttlRaw != null ? Number(ttlRaw) : undefined;
-      await CacheNode.cacheFor(context, optionalName(connection)).set(key, value, ttl);
-      return value;
-    });
+  cacheGet(key: string, { connection }: OnConnection, context: Context): Promise<unknown> {
+    return CacheNode.getCache(context, connection).get(key);
   }
 
-  cacheIncrement(def: Record<string, unknown>, context: Context): NodeValue {
-    return countBy("$cacheIncrement", def.$cacheIncrement, def, 1, context);
+  async cacheSet(key: string, { value, ttl, connection }: Options<Schema["cacheSet"]> & OnConnection, context: Context): Promise<unknown> {
+    await CacheNode.getCache(context, connection).set(key, value, ttl);
+    return value;
   }
 
-  cacheDecrement(def: Record<string, unknown>, context: Context): NodeValue {
-    return countBy("$cacheDecrement", def.$cacheDecrement, def, -1, context);
+  cacheIncrement(key: string, o: Options<Schema["cacheIncrement"]> & OnConnection, context: Context): Promise<number> {
+    return CacheNode.getCache(context, o.connection).increment(key, o.by ?? 1, o.ttl);
   }
 
-  cacheDelete(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$cacheDelete, def.connection ?? null], context, async ([keyRaw, connection]) =>
-      CacheNode.cacheFor(context, optionalName(connection)).delete(String(keyRaw)));
+  cacheDecrement(key: string, o: Options<Schema["cacheDecrement"]> & OnConnection, context: Context): Promise<number> {
+    return CacheNode.getCache(context, o.connection).increment(key, -(o.by ?? 1), o.ttl);
   }
 
-  cacheHas(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$cacheHas, def.connection ?? null], context, async ([keyRaw, connection]) =>
-      CacheNode.cacheFor(context, optionalName(connection)).has(String(keyRaw)));
+  cacheDelete(key: string, { connection }: OnConnection, context: Context): Promise<boolean> {
+    return CacheNode.getCache(context, connection).delete(key);
+  }
+
+  cacheHas(key: string, { connection }: OnConnection, context: Context): Promise<boolean> {
+    return CacheNode.getCache(context, connection).has(key);
   }
 }
 
-/** `$cacheIncrement` and `$cacheDecrement`: change the count under the key by `by` in the given direction. */
-function countBy(op: string, keyStep: unknown, def: Record<string, unknown>, sign: 1 | -1, context: Context): NodeValue {
-  return resolveAll([keyStep, def.by ?? 1, def.ttl ?? null, def.connection ?? null], context, async ([keyRaw, byRaw, ttlRaw, connection]) => {
-    const by = Number(byRaw);
-    if (!Number.isFinite(by)) throw new Error(`${op}: \`by\` must be a number`);
-    const ttl = ttlRaw != null ? Number(ttlRaw) : undefined;
-    return CacheNode.cacheFor(context, optionalName(connection)).increment(String(keyRaw), sign * by, ttl);
-  });
-}
+type Schema = typeof CacheNode.schema;
 
-/** A resolved cache-name sibling: absent (or resolving to nothing) means the default. */
-export function optionalName(value: unknown): string | undefined {
-  return value == null ? undefined : String(value);
-}
-
-const CACHE_DRIVERS = ["memory", "redis", "memcached"] as const;
-
-function cacheDriver(value: unknown): CacheConfig["type"] {
-  const type = String(value ?? "memory");
-  if ((CACHE_DRIVERS as readonly string[]).includes(type)) {
-    return type as CacheConfig["type"];
-  }
-  throw new Error(`Unknown cache driver "${type}" (expected ${CACHE_DRIVERS.join(", ")})`);
-}
+/** The cache an op uses, by name. */
+interface OnConnection { readonly connection?: string }
 
 // Per driver, the properties a `url` already carries
 // Only redis takes a `url`, so it is the only driver with a second spelling of
@@ -397,7 +359,7 @@ const ENDPOINT_SIBLINGS: Record<string, readonly string[]> = {
 /**
  * Refuse a `url` given alongside the discrete endpoint properties
  */
-function requireOneEndpoint(r: Record<string, unknown>, type: string): void {
+function requireOneEndpoint(r: Readonly<Record<string, unknown>>, type: string): void {
   if (!r.url) return;
   const also = (ENDPOINT_SIBLINGS[type] ?? []).filter(k => r[k] != null);
   if (also.length > 0) {

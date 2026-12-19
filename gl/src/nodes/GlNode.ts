@@ -1,5 +1,5 @@
-import { Node, Context, NodeValue, childContext } from "@jexs/core";
-import { resolve, resolveAll, resolveFields, resolverFor, runSteps } from "@jexs/core";
+import { Node, Context, childContext } from "@jexs/core";
+import { getResolver, runSteps, toBooleanValue } from "@jexs/core";
 import {
   EntityStore,
   STRIDE,
@@ -55,7 +55,7 @@ import {
   _frustum,
 } from "../gl/math.js";
 import { initEquirectSky, drawEquirectSky } from "../gl/skybox.js";
-import { raycastStore, EntityNode, STORE_SIBLING, MESH_SIBLINGS, buildMeshEntry, type MeshEntry, type Bounds } from "@jexs/physics";
+import { raycastStore, EntityNode, STORE_SIBLING, MESH_SIBLINGS, buildMeshEntry, type Bounds } from "@jexs/physics";
 import type { GpuMesh } from "../gl/types.js";
 import { SPACE_DIMS, toVec, type JexsNodeSchema, type JexsPropertySchema } from "@jexs/core";
 
@@ -684,214 +684,413 @@ export class GlNode extends Node {
 
   // ── glInit ─────────────────────────────────────────────────────────────
 
-  glInit(def: Record<string, unknown>, context: Context): NodeValue {
-    // "onFrame" is a lazy step template — exclude from resolution
-    const onFrame = def.onFrame ?? null;
-    const resolvable: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(def)) { if (k !== "onFrame") resolvable[k] = v; }
+  glInit(selector: string, r: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const onFrame = r.onFrame ?? null;
 
-    return resolveFields(resolvable, context, r => {
-      const selector = String(r.$glInit);
+    const prev = this.instances.get(selector);
+    if (prev) {
+      GlNode.destroyInstance(prev);
+      this.instances.delete(selector);
+    }
 
-      const prev = this.instances.get(selector);
-      if (prev) {
-        GlNode.destroyInstance(prev);
-        this.instances.delete(selector);
-      }
+    const canvas = GlNode.resolveCanvas(selector);
+    if (!canvas) { console.error("[GL] No element found for selector:", selector); return null; }
 
-      const canvas = GlNode.resolveCanvas(selector);
-      if (!canvas) { console.error("[GL] No element found for selector:", selector); return null; }
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = r["width"] !== undefined ? Number(r["width"]) * dpr : (canvas.clientWidth || 300) * dpr;
+    canvas.height = r["height"] !== undefined ? Number(r["height"]) * dpr : (canvas.clientHeight || 150) * dpr;
 
-      const dpr = window.devicePixelRatio || 1;
-      canvas.width = r["width"] !== undefined ? Number(r["width"]) * dpr : (canvas.clientWidth || 300) * dpr;
-      canvas.height = r["height"] !== undefined ? Number(r["height"]) * dpr : (canvas.clientHeight || 150) * dpr;
+    // Try WebGL2 first, fall back to WebGL1
+    const gl2 = canvas.getContext("webgl2", { antialias: true }) as WebGL2RenderingContext | null;
+    const gl = (gl2 || canvas.getContext("webgl", { antialias: true })) as WebGLRenderingContext | null;
+    const isWebGL2 = !!gl2;
+    if (!gl) { console.error("[GL] WebGL not supported"); return null; }
+    if (isWebGL2) console.log("[GL] Using WebGL2");
 
-      // Try WebGL2 first, fall back to WebGL1
-      const gl2 = canvas.getContext("webgl2", { antialias: true }) as WebGL2RenderingContext | null;
-      const gl = (gl2 || canvas.getContext("webgl", { antialias: true })) as WebGLRenderingContext | null;
-      const isWebGL2 = !!gl2;
-      if (!gl) { console.error("[GL] WebGL not supported"); return null; }
-      if (isWebGL2) console.log("[GL] Using WebGL2");
+    const clearColor = (r["clear"] ?? [0, 0, 0, 1]) as [number, number, number, number];
+    const enableDepth = !!r.depth;
 
-      const clearColor = (r["clear"] ?? [0, 0, 0, 1]) as [number, number, number, number];
-      const enableDepth = !!def["depth"];
-
-      const setupGL = (): {
-        program: WebGLProgram; positionBuf: WebGLBuffer;
-        uTransform: WebGLUniformLocation; uProjection: WebGLUniformLocation;
-        uColor: WebGLUniformLocation; uUvRect: WebGLUniformLocation;
-        uUseTexture: WebGLUniformLocation; uTexture: WebGLUniformLocation;
-        aPosition: number;
-        batchProg: WebGLProgram; batchBuf: WebGLBuffer;
-        batchLocs: GlInstance["batchLocs"];
-      } | null => {
-        const program = GlNode.createProgram(gl, VERT_SRC, FRAG_SRC, isWebGL2);
-        if (!program) return null;
-        const batchProg = GlNode.createProgram(gl, BATCH_VERT_SRC, BATCH_FRAG_SRC, isWebGL2);
-        if (!batchProg) return null;
-        if (enableDepth) gl.enable(gl.DEPTH_TEST);
-        gl.enable(gl.BLEND);
-        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-        return {
-          program,
-          positionBuf: gl.createBuffer()!,
-          uTransform: gl.getUniformLocation(program, "u_transform")!,
-          uProjection: gl.getUniformLocation(program, "u_projection")!,
-          uColor: gl.getUniformLocation(program, "u_color")!,
-          uUvRect: gl.getUniformLocation(program, "u_uvRect")!,
-          uUseTexture: gl.getUniformLocation(program, "u_useTexture")!,
-          uTexture: gl.getUniformLocation(program, "u_texture")!,
-          aPosition: gl.getAttribLocation(program, "a_position"),
-          batchProg,
-          batchBuf: gl.createBuffer()!,
-          batchLocs: {
-            aPosition: gl.getAttribLocation(batchProg, "a_position"),
-            aColor: gl.getAttribLocation(batchProg, "a_color"),
-            aUv: gl.getAttribLocation(batchProg, "a_uv"),
-            aUseTex: gl.getAttribLocation(batchProg, "a_useTexture"),
-            uProjection: gl.getUniformLocation(batchProg, "u_projection")!,
-            uTexture: gl.getUniformLocation(batchProg, "u_texture")!,
-          },
-        };
+    const setupGL = (): {
+      program: WebGLProgram; positionBuf: WebGLBuffer;
+      uTransform: WebGLUniformLocation; uProjection: WebGLUniformLocation;
+      uColor: WebGLUniformLocation; uUvRect: WebGLUniformLocation;
+      uUseTexture: WebGLUniformLocation; uTexture: WebGLUniformLocation;
+      aPosition: number;
+      batchProg: WebGLProgram; batchBuf: WebGLBuffer;
+      batchLocs: GlInstance["batchLocs"];
+    } | null => {
+      const program = GlNode.createProgram(gl, VERT_SRC, FRAG_SRC, isWebGL2);
+      if (!program) return null;
+      const batchProg = GlNode.createProgram(gl, BATCH_VERT_SRC, BATCH_FRAG_SRC, isWebGL2);
+      if (!batchProg) return null;
+      if (enableDepth) gl.enable(gl.DEPTH_TEST);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      return {
+        program,
+        positionBuf: gl.createBuffer()!,
+        uTransform: gl.getUniformLocation(program, "u_transform")!,
+        uProjection: gl.getUniformLocation(program, "u_projection")!,
+        uColor: gl.getUniformLocation(program, "u_color")!,
+        uUvRect: gl.getUniformLocation(program, "u_uvRect")!,
+        uUseTexture: gl.getUniformLocation(program, "u_useTexture")!,
+        uTexture: gl.getUniformLocation(program, "u_texture")!,
+        aPosition: gl.getAttribLocation(program, "a_position"),
+        batchProg,
+        batchBuf: gl.createBuffer()!,
+        batchLocs: {
+          aPosition: gl.getAttribLocation(batchProg, "a_position"),
+          aColor: gl.getAttribLocation(batchProg, "a_color"),
+          aUv: gl.getAttribLocation(batchProg, "a_uv"),
+          aUseTex: gl.getAttribLocation(batchProg, "a_useTexture"),
+          uProjection: gl.getUniformLocation(batchProg, "u_projection")!,
+          uTexture: gl.getUniformLocation(batchProg, "u_texture")!,
+        },
       };
+    };
 
-      const initial = setupGL();
-      if (!initial) return null;
+    const initial = setupGL();
+    if (!initial) return null;
 
-      const store = new EntityStore();
-      const vw = r["virtualWidth"] ? Number(r["virtualWidth"]) : 0;
-      const vh = r["virtualHeight"] ? Number(r["virtualHeight"]) : 0;
-      store.width = vw || canvas.width;
-      store.height = vh || canvas.height;
-      store.virtualWidth = vw;
-      store.virtualHeight = vh;
+    const store = new EntityStore();
+    const vw = r["virtualWidth"] ? Number(r["virtualWidth"]) : 0;
+    const vh = r["virtualHeight"] ? Number(r["virtualHeight"]) : 0;
+    store.width = vw || canvas.width;
+    store.height = vh || canvas.height;
+    store.virtualWidth = vw;
+    store.virtualHeight = vh;
 
-      const fit = r["fit"] ? String(r["fit"]) : "contain";
+    const fit = r["fit"] ? String(r["fit"]) : "contain";
 
-      const inst: GlInstance = {
-        canvas,
-        gl,
-        isWebGL2,
-        ...initial,
-        store,
-        clearColor,
-        rafId: null,
-        dirty: true,
-        resizeObserver: null,
-        onFrame,
-        frameContext: context,
-        frameLoopContext: null,
-        onFrameRunning: false,
-        onFramePending: false,
-        onFrameLatestTime: 0,
-        onFrameLatestDelta: 0,
-        onFrameLastDuration: 0,
-        onFrameBudgetMs: r["budget"] !== undefined ? Number(r["budget"]) : 8,
-        lastTime: 0,
-        fit,
-        vpScale: 1,
-        vpOffsetX: 0,
-        vpOffsetY: 0,
-        camera: { x: 0, y: 0, zoom: 1, rotation: 0, follow: null, shake: 0, shakeDuration: 0.3, shakeDecay: 1, shakeElapsed: 0, shakeX: 0, shakeY: 0, shakeAngle: 0, trauma: 0, traumaDecay: 1, maxShake: 10, maxShakeAngle: 3, z: 0, fov: 60, near: 0.1, far: 1000, lookAt: [0, 0, 0], up: [0, 1, 0], pitch: 0, yaw: 0, followMode: null, followOffsetZ: 0, tpsDistance: 8, tpsHeight: 6 },
-        textures: new Map(),
-        textCache: new Map(),
-        atlases: new Map(),
-        tilemaps: new Map(),
-        shaders: new Map(),
-        msdfFonts: new Map(),
-        msdf: null,
-        envSky: null,
-        envSkyProg: null,
-        metrics: !!def["metrics"],
-        metricsEl: null,
-        metricsFrames: 0,
-        metricsTime: 0,
-        metricsFps: 0,
-        metricsDrawCalls: 0,
-        batchData: new Float32Array(1024 * 6 * BATCH_STRIDE_FLOATS),
-        batchCap: 1024 * 6,
-        fboA: null, fboTexA: null,
-        fboB: null, fboTexB: null,
-        fboWidth: 0, fboHeight: 0,
-        postProg: null, postLocs: null, blurProg: null, blurLocs: null, postQuadBuf: null,
-        blur: null, transition: null,
-        tweens: [],
-        mode3d: !!(def["perspective"] || def["mode3d"]),
-        prog3d: null, prog3dLocs: null, prog3dBuf: null,
-        batch3dData: new Float32Array(0), batch3dCap: 0,
-        batchShrinkFrames: 0, batch3dShrinkFrames: 0,
-        extInstanced: null,
-        progInst: null, progInstLocs: null,
-        geoVBOs: new Map(), instanceBuf: null,
-        instanceData: new Float32Array(0), instanceCap: 0,
-        lightDir: [-0.5, -0.7, -1.0],
-        lightColor: [1, 1, 1],
-        ambientColor: [1, 1, 1],
-        ambient: 0.3,
-        shininess: 32,
-        pointLights: new Float32Array(96), // 12 floats * 8 lights
-        pointLightCount: 0,
-        lightSlots: [],
-        lightsDirty: true,
-        skyboxProg: null, skyboxLocs: null, skyboxBuf: null,
-        skyTop: null, skyBottom: null,
-        fogColor: [0.7, 0.75, 0.85],
-        fogNear: 0,
-        fogFar: 0,
-        ortho: false,
-        fxaa: false,
-        fxaaProg: null, fxaaLocs: null,
-        bloom: null,
-        bloomBrightProg: null, bloomBrightLocs: null,
-        bloomCompProg: null, bloomCompLocs: null,
-        fboC: null, fboTexC: null,
-        trails: new Map(),
-        // GPU Particles (lazily initialized)
-        gpuParticles: new Map(),
-        gpuParticleProg: null,
-        gpuParticleLocs: null,
-        gpuParticleQuadBuf: null,
-        // Shadow mapping (cascaded, lazily initialized)
-        shadow: null,
-        shadowCascadeSplits: new Float32Array(3),
-        shadowFbo: null, shadowTex: null,
-        shadowProg: null, shadowLocs: null,
-        shadowInstProg: null, shadowInstLocs: null,
-        shadowLightVP: new Float32Array(48),
-        // SSAO (lazily initialized)
-        ssao: null,
-        ssaoDepthFbo: null, ssaoDepthTex: null,
-        ssaoFbo: null, ssaoTex: null,
-        ssaoBlurFbo: null, ssaoBlurTex: null,
-        ssaoWidth: 0, ssaoHeight: 0,
-        ssaoDepthProg: null, ssaoDepthLocs: null,
-        ssaoProg: null, ssaoLocs: null,
-        ssaoBlurProg: null, ssaoBlurLocs: null,
-        ssaoCompProg: null, ssaoCompLocs: null,
+    const inst: GlInstance = {
+      canvas,
+      gl,
+      isWebGL2,
+      ...initial,
+      store,
+      clearColor,
+      rafId: null,
+      dirty: true,
+      resizeObserver: null,
+      onFrame,
+      frameContext: context,
+      frameLoopContext: null,
+      onFrameRunning: false,
+      onFramePending: false,
+      onFrameLatestTime: 0,
+      onFrameLatestDelta: 0,
+      onFrameLastDuration: 0,
+      onFrameBudgetMs: r["budget"] !== undefined ? Number(r["budget"]) : 8,
+      lastTime: 0,
+      fit,
+      vpScale: 1,
+      vpOffsetX: 0,
+      vpOffsetY: 0,
+      camera: { x: 0, y: 0, zoom: 1, rotation: 0, follow: null, shake: 0, shakeDuration: 0.3, shakeDecay: 1, shakeElapsed: 0, shakeX: 0, shakeY: 0, shakeAngle: 0, trauma: 0, traumaDecay: 1, maxShake: 10, maxShakeAngle: 3, z: 0, fov: 60, near: 0.1, far: 1000, lookAt: [0, 0, 0], up: [0, 1, 0], pitch: 0, yaw: 0, followMode: null, followOffsetZ: 0, tpsDistance: 8, tpsHeight: 6 },
+      textures: new Map(),
+      textCache: new Map(),
+      atlases: new Map(),
+      tilemaps: new Map(),
+      shaders: new Map(),
+      msdfFonts: new Map(),
+      msdf: null,
+      envSky: null,
+      envSkyProg: null,
+      metrics: !!r.metrics,
+      metricsEl: null,
+      metricsFrames: 0,
+      metricsTime: 0,
+      metricsFps: 0,
+      metricsDrawCalls: 0,
+      batchData: new Float32Array(1024 * 6 * BATCH_STRIDE_FLOATS),
+      batchCap: 1024 * 6,
+      fboA: null, fboTexA: null,
+      fboB: null, fboTexB: null,
+      fboWidth: 0, fboHeight: 0,
+      postProg: null, postLocs: null, blurProg: null, blurLocs: null, postQuadBuf: null,
+      blur: null, transition: null,
+      tweens: [],
+      mode3d: !!(r.perspective || r.mode3d),
+      prog3d: null, prog3dLocs: null, prog3dBuf: null,
+      batch3dData: new Float32Array(0), batch3dCap: 0,
+      batchShrinkFrames: 0, batch3dShrinkFrames: 0,
+      extInstanced: null,
+      progInst: null, progInstLocs: null,
+      geoVBOs: new Map(), instanceBuf: null,
+      instanceData: new Float32Array(0), instanceCap: 0,
+      lightDir: [-0.5, -0.7, -1.0],
+      lightColor: [1, 1, 1],
+      ambientColor: [1, 1, 1],
+      ambient: 0.3,
+      shininess: 32,
+      pointLights: new Float32Array(96), // 12 floats * 8 lights
+      pointLightCount: 0,
+      lightSlots: [],
+      lightsDirty: true,
+      skyboxProg: null, skyboxLocs: null, skyboxBuf: null,
+      skyTop: null, skyBottom: null,
+      fogColor: [0.7, 0.75, 0.85],
+      fogNear: 0,
+      fogFar: 0,
+      ortho: false,
+      fxaa: false,
+      fxaaProg: null, fxaaLocs: null,
+      bloom: null,
+      bloomBrightProg: null, bloomBrightLocs: null,
+      bloomCompProg: null, bloomCompLocs: null,
+      fboC: null, fboTexC: null,
+      trails: new Map(),
+      // GPU Particles (lazily initialized)
+      gpuParticles: new Map(),
+      gpuParticleProg: null,
+      gpuParticleLocs: null,
+      gpuParticleQuadBuf: null,
+      // Shadow mapping (cascaded, lazily initialized)
+      shadow: null,
+      shadowCascadeSplits: new Float32Array(3),
+      shadowFbo: null, shadowTex: null,
+      shadowProg: null, shadowLocs: null,
+      shadowInstProg: null, shadowInstLocs: null,
+      shadowLightVP: new Float32Array(48),
+      // SSAO (lazily initialized)
+      ssao: null,
+      ssaoDepthFbo: null, ssaoDepthTex: null,
+      ssaoFbo: null, ssaoTex: null,
+      ssaoBlurFbo: null, ssaoBlurTex: null,
+      ssaoWidth: 0, ssaoHeight: 0,
+      ssaoDepthProg: null, ssaoDepthLocs: null,
+      ssaoProg: null, ssaoLocs: null,
+      ssaoBlurProg: null, ssaoBlurLocs: null,
+      ssaoCompProg: null, ssaoCompLocs: null,
+    };
+
+    if (inst.mode3d) {
+      gl.enable(gl.DEPTH_TEST);
+      init3dProgram(inst, GlNode.createProgram);
+      inst.camera.z = r["cameraZ"] !== undefined ? Number(r["cameraZ"]) : 5;
+      if (r["fov"] !== undefined) inst.camera.fov = Number(r["fov"]);
+    }
+
+    if (r["lightDir"] !== undefined) inst.lightDir = vec3(r["lightDir"]);
+    if (r["ambient"] !== undefined) inst.ambient = Number(r["ambient"]);
+    if (r["shininess"] !== undefined) inst.shininess = Number(r["shininess"]);
+    if (r["lightColor"] !== undefined) inst.lightColor = r["lightColor"] as [number, number, number];
+    if (r["ambientColor"] !== undefined) inst.ambientColor = r["ambientColor"] as [number, number, number];
+    if (r["skyTop"] !== undefined) inst.skyTop = r["skyTop"] as [number, number, number];
+    if (r["skyBottom"] !== undefined) inst.skyBottom = r["skyBottom"] as [number, number, number];
+    if (r["skybox"] !== undefined) inst.envSky = GlNode.parseSkybox(r);
+    if (r["fogColor"] !== undefined) inst.fogColor = r["fogColor"] as [number, number, number];
+    if (r["fogNear"] !== undefined) inst.fogNear = Number(r["fogNear"]);
+    if (r["fogFar"] !== undefined) inst.fogFar = Number(r["fogFar"]);
+    if (r["ortho"] !== undefined) inst.ortho = !!r["ortho"];
+    if (r["fxaa"] !== undefined) inst.fxaa = !!r["fxaa"];
+    if (r["bloom"] !== undefined) { const bloom = parseBloom(r["bloom"]); if (bloom) inst.bloom = bloom; }
+    if (r["shadow"] !== undefined && r["shadow"] && typeof r["shadow"] === "object") {
+      const s = r["shadow"] as Record<string, unknown>;
+      inst.shadow = {
+        resolution: Number(s.resolution ?? 1024),
+        bias: Number(s.bias ?? 0.005),
+        softness: Number(s.softness ?? 2),
+        far: Number(s.far ?? 100),
       };
+      initShadow(inst, GlNode.createProgram);
+    }
 
-      if (inst.mode3d) {
-        gl.enable(gl.DEPTH_TEST);
-        init3dProgram(inst, GlNode.createProgram);
-        inst.camera.z = r["cameraZ"] !== undefined ? Number(r["cameraZ"]) : 5;
-        if (r["fov"] !== undefined) inst.camera.fov = Number(r["fov"]);
+    if (r.resize !== false) {
+      const ro = new ResizeObserver(() => {
+        const d = window.devicePixelRatio || 1;
+        const pw = Math.round(canvas.clientWidth * d);
+        const ph = Math.round(canvas.clientHeight * d);
+        if (pw !== canvas.width || ph !== canvas.height) {
+          canvas.width = pw;
+          canvas.height = ph;
+          if (!inst.store.virtualWidth) {
+            inst.store.width = canvas.clientWidth;
+            inst.store.height = canvas.clientHeight;
+          }
+          const reloaded = setupGL();
+          if (reloaded) Object.assign(inst, reloaded);
+          if (inst.mode3d) init3dProgram(inst, GlNode.createProgram);
+          inst.fboWidth = 0; // force FBO re-creation on next post-process render
+          inst.dirty = true;
+          GlNode.scheduleRender(inst);
+        }
+      });
+      ro.observe(canvas);
+      inst.resizeObserver = ro;
+    }
+
+    this.instances.set(selector, inst);
+
+    if (inst.metrics) {
+      const el = document.createElement("div");
+      el.style.cssText = "position:absolute;top:4px;left:4px;background:rgba(0,0,0,.7);color:#0f0;font:11px/1.4 monospace;padding:4px 6px;pointer-events:none;z-index:999;border-radius:3px;white-space:pre";
+      canvas.parentElement?.style.setProperty("position", "relative");
+      canvas.parentElement?.appendChild(el);
+      inst.metricsEl = el;
+    }
+
+    // The store is named by the canvas selector.
+    EntityNode.addStore(context, selector, store);
+
+    // Entity mutations (via EntityNode) and physics steps trigger rendering
+    store.onChange = () => {
+      inst.dirty = true;
+      inst.lightsDirty = true;
+      GlNode.scheduleRender(inst);
+    };
+    store.onStep = () => {
+      inst.dirty = true;
+      GlNode.scheduleRender(inst);
+    };
+
+    GlNode.scheduleRender(inst);
+    return null;
+  }
+
+  // ── glDestroy ──────────────────────────────────────────────────────────
+
+  glDestroy(_value: unknown, { store }: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const inst = GlNode.getInstance(context, store);
+    GlNode.destroyInstance(inst);
+    this.instances.delete(inst.store.name);
+    EntityNode.removeStore(context, inst.store.name);
+    return null;
+  }
+
+  // ── glHit ──────────────────────────────────────────────────────────────
+
+  glHit(_value: unknown, r: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const inst = GlNode.getInstance(context, r.store);
+    let px = Number(r["x"]);
+    let py = Number(r["y"]);
+    if (inst.store.virtualWidth) {
+      px = (px - inst.vpOffsetX) / inst.vpScale;
+      py = (py - inst.vpOffsetY) / inst.vpScale;
+    }
+
+    const { store } = inst;
+    const d = store.data;
+
+    // ── 3D ray-cast hit testing ──────────────────────────────────────────
+    if (inst.mode3d && inst.prog3dLocs) {
+      const cam = inst.camera;
+      const cw = inst.canvas.width, ch = inst.canvas.height;
+      const aspect = cw / ch;
+      const proj = mat4Perspective(cam.fov, aspect, cam.near, cam.far);
+      const view = mat4LookAt(
+        [cam.x + cam.shakeX, cam.y + cam.shakeY, cam.z],
+        cam.lookAt, cam.up,
+      );
+      const ray = unprojectRay(px, py, store.width, store.height, proj, view);
+      if (!ray) return null;
+      const [ox, oy, oz] = ray.origin;
+      const [rdx, rdy, rdz] = ray.dir;
+
+      // Test all entities, find closest hit (front-to-back by draw order, but pick nearest by distance)
+      let bestDist = Infinity;
+      let bestId: string | null = null;
+      for (let i = store.order.length - 1; i >= 0; i--) {
+        const slot = store.order[i];
+        const b = slot * STRIDE;
+        if (!(d[b + F_FLAGS] & FLAG_VISIBLE)) continue;
+        const meta = store.meta[slot]!;
+        if (meta.type === "pivot" || meta.type === "line" || meta.type === "line-strip" || meta.type === "points") continue;
+        const ex = d[b + F_TX], ey = d[b + F_TY], ez = d[b + F_TZ];
+        const ew = d[b + F_SX], eh = d[b + F_SY], ed = d[b + F_SZ] || 0.01;
+        const t = rayAABB(ox, oy, oz, rdx, rdy, rdz, ex, ey, ez, ex + ew, ey + eh, ez + ed);
+        if (t >= 0 && t < bestDist) {
+          bestDist = t;
+          bestId = meta.id;
+        }
       }
+      return bestId;
+    }
 
-      if (r["lightDir"] !== undefined) inst.lightDir = vec3(r["lightDir"]);
-      if (r["ambient"] !== undefined) inst.ambient = Number(r["ambient"]);
-      if (r["shininess"] !== undefined) inst.shininess = Number(r["shininess"]);
-      if (r["lightColor"] !== undefined) inst.lightColor = r["lightColor"] as [number, number, number];
-      if (r["ambientColor"] !== undefined) inst.ambientColor = r["ambientColor"] as [number, number, number];
-      if (r["skyTop"] !== undefined) inst.skyTop = r["skyTop"] as [number, number, number];
-      if (r["skyBottom"] !== undefined) inst.skyBottom = r["skyBottom"] as [number, number, number];
-      if (r["skybox"] !== undefined) inst.envSky = GlNode.parseSkybox(r);
-      if (r["fogColor"] !== undefined) inst.fogColor = r["fogColor"] as [number, number, number];
-      if (r["fogNear"] !== undefined) inst.fogNear = Number(r["fogNear"]);
-      if (r["fogFar"] !== undefined) inst.fogFar = Number(r["fogFar"]);
-      if (r["ortho"] !== undefined) inst.ortho = !!r["ortho"];
-      if (r["fxaa"] !== undefined) inst.fxaa = !!r["fxaa"];
-      if (r["bloom"] !== undefined) { const bloom = parseBloom(r["bloom"]); if (bloom) inst.bloom = bloom; }
-      if (r["shadow"] !== undefined && r["shadow"] && typeof r["shadow"] === "object") {
+    // ── 2D hit testing ───────────────────────────────────────────────────
+    const cam = inst.camera;
+    if (cam.zoom !== 1 || cam.x !== 0 || cam.y !== 0) {
+      const vw = inst.store.virtualWidth || inst.store.width;
+      const vh = inst.store.virtualHeight || inst.store.height;
+      px = (px - vw / 2) / cam.zoom + cam.x + vw / 2;
+      py = (py - vh / 2) / cam.zoom + cam.y + vh / 2;
+    }
+
+    for (let i = store.order.length - 1; i >= 0; i--) {
+      const slot = store.order[i];
+      const b = slot * STRIDE;
+      if (!(d[b + F_FLAGS] & FLAG_VISIBLE)) continue;
+      const meta = store.meta[slot];
+      if (!meta) continue;
+      if (meta.type === "pivot") continue;
+      const x = d[b + F_TX], y = d[b + F_TY], w = d[b + F_SX], h = d[b + F_SY];
+      if (meta.type === "circle") {
+        const cx = x + w / 2, cy = y + h / 2;
+        const rx = w / 2, ry = h / 2;
+        if (rx <= 0 || ry <= 0) continue;
+        const dx = (px - cx) / rx, dy = (py - cy) / ry;
+        if (dx * dx + dy * dy <= 1) return meta.id;
+      } else if (meta.type !== "line" && meta.type !== "line-strip") {
+        if (px >= x && px <= x + w && py >= y && py <= y + h) return meta.id;
+      }
+    }
+    return null;
+  }
+
+  // ── glCamera ───────────────────────────────────────────────────────────
+
+  glCamera(_value: unknown, r: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const inst = GlNode.getInstance(context, r.store);
+    const cam = inst.camera;
+    if (r["x"] !== undefined) cam.x = Number(r["x"]);
+    if (r["y"] !== undefined) cam.y = Number(r["y"]);
+    if (r["zoom"] !== undefined) cam.zoom = Number(r["zoom"]);
+    if (r["rotation"] !== undefined) cam.rotation = Number(r["rotation"]);
+    if (r["follow"] !== undefined) cam.follow = r["follow"] ? String(r["follow"]) : null;
+
+    if (r["shake"] !== undefined) {
+      cam.shake = Number(r["shake"]);
+      cam.shakeElapsed = 0;
+      if (r["shakeDuration"] !== undefined) cam.shakeDuration = Number(r["shakeDuration"]);
+      if (r["shakeDecay"] !== undefined) cam.shakeDecay = Number(r["shakeDecay"]);
+    }
+    if (r["trauma"] !== undefined) {
+      cam.trauma = Math.min(1, cam.trauma + Number(r["trauma"]));
+      if (r["traumaDecay"] !== undefined) cam.traumaDecay = Number(r["traumaDecay"]);
+      if (r["maxShake"] !== undefined) cam.maxShake = Number(r["maxShake"]);
+      if (r["maxShakeAngle"] !== undefined) cam.maxShakeAngle = Number(r["maxShakeAngle"]);
+    }
+
+    if (r["z"] !== undefined) cam.z = Number(r["z"]);
+    if (r["fov"] !== undefined) cam.fov = Number(r["fov"]);
+    if (r["near"] !== undefined) cam.near = Number(r["near"]);
+    if (r["far"] !== undefined) cam.far = Number(r["far"]);
+    if (r["lookAt"] !== undefined) cam.lookAt = vec3(r["lookAt"]);
+    if (r["up"] !== undefined) cam.up = vec3(r["up"]);
+
+    if (r["pitch"] !== undefined) cam.pitch = Number(r["pitch"]);
+    if (r["yaw"] !== undefined) cam.yaw = Number(r["yaw"]);
+    if (r["followMode"] !== undefined) cam.followMode = r["followMode"] as "fps" | "tps" | null;
+    if (r["followOffsetZ"] !== undefined) cam.followOffsetZ = Number(r["followOffsetZ"]);
+    if (r["tpsDistance"] !== undefined) cam.tpsDistance = Number(r["tpsDistance"]);
+    if (r["tpsHeight"] !== undefined) cam.tpsHeight = Number(r["tpsHeight"]);
+
+    if (r["lightDir"] !== undefined) inst.lightDir = vec3(r["lightDir"]);
+    if (r["ambient"] !== undefined) inst.ambient = Number(r["ambient"]);
+    if (r["shininess"] !== undefined) inst.shininess = Number(r["shininess"]);
+    if (r["lightColor"] !== undefined) inst.lightColor = r["lightColor"] as [number, number, number];
+    if (r["ambientColor"] !== undefined) inst.ambientColor = r["ambientColor"] as [number, number, number];
+    if (r["skyTop"] !== undefined) inst.skyTop = r["skyTop"] as [number, number, number];
+    if (r["skyBottom"] !== undefined) inst.skyBottom = r["skyBottom"] as [number, number, number];
+    if (r["skybox"] !== undefined) inst.envSky = GlNode.parseSkybox(r);
+    if (r["fogColor"] !== undefined) inst.fogColor = r["fogColor"] as [number, number, number];
+    if (r["fogNear"] !== undefined) inst.fogNear = Number(r["fogNear"]);
+    if (r["fogFar"] !== undefined) inst.fogFar = Number(r["fogFar"]);
+    if (r["ortho"] !== undefined) inst.ortho = !!r["ortho"];
+    if (r["fxaa"] !== undefined) inst.fxaa = !!r["fxaa"];
+    if (r["bloom"] !== undefined) inst.bloom = parseBloom(r["bloom"]);
+    if (r["shadow"] !== undefined) {
+      if (r["shadow"] && typeof r["shadow"] === "object") {
         const s = r["shadow"] as Record<string, unknown>;
         inst.shadow = {
           resolution: Number(s.resolution ?? 1024),
@@ -899,261 +1098,45 @@ export class GlNode extends Node {
           softness: Number(s.softness ?? 2),
           far: Number(s.far ?? 100),
         };
-        initShadow(inst, GlNode.createProgram);
+        if (!inst.shadowFbo) initShadow(inst, GlNode.createProgram);
+      } else {
+        inst.shadow = null;
       }
+    }
 
-      if (def["resize"] !== false) {
-        const ro = new ResizeObserver(() => {
-          const d = window.devicePixelRatio || 1;
-          const pw = Math.round(canvas.clientWidth * d);
-          const ph = Math.round(canvas.clientHeight * d);
-          if (pw !== canvas.width || ph !== canvas.height) {
-            canvas.width = pw;
-            canvas.height = ph;
-            if (!inst.store.virtualWidth) {
-              inst.store.width = canvas.clientWidth;
-              inst.store.height = canvas.clientHeight;
-            }
-            const reloaded = setupGL();
-            if (reloaded) Object.assign(inst, reloaded);
-            if (inst.mode3d) init3dProgram(inst, GlNode.createProgram);
-            inst.fboWidth = 0; // force FBO re-creation on next post-process render
-            inst.dirty = true;
-            GlNode.scheduleRender(inst);
-          }
-        });
-        ro.observe(canvas);
-        inst.resizeObserver = ro;
-      }
-
-      this.instances.set(selector, inst);
-
-      if (inst.metrics) {
-        const el = document.createElement("div");
-        el.style.cssText = "position:absolute;top:4px;left:4px;background:rgba(0,0,0,.7);color:#0f0;font:11px/1.4 monospace;padding:4px 6px;pointer-events:none;z-index:999;border-radius:3px;white-space:pre";
-        canvas.parentElement?.style.setProperty("position", "relative");
-        canvas.parentElement?.appendChild(el);
-        inst.metricsEl = el;
-      }
-
-      // The store is named by the canvas selector.
-      EntityNode.addStore(context, selector, store);
-
-      // Entity mutations (via EntityNode) and physics steps trigger rendering
-      store.onChange = () => {
-        inst.dirty = true;
-        inst.lightsDirty = true;
-        GlNode.scheduleRender(inst);
-      };
-      store.onStep = () => {
-        inst.dirty = true;
-        GlNode.scheduleRender(inst);
-      };
-
-      GlNode.scheduleRender(inst);
-      return null;
-    }); // resolveFields
-  }
-
-  // ── glDestroy ──────────────────────────────────────────────────────────
-
-  glDestroy(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.store, context, name => {
-      const inst = GlNode.instFor(context, name);
-      GlNode.destroyInstance(inst);
-      this.instances.delete(inst.store.name);
-      EntityNode.removeStore(context, inst.store.name);
-      return null;
-    });
-  }
-
-  // ── glHit ──────────────────────────────────────────────────────────────
-
-  glHit(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveFields(def, context, r => {
-      const inst = GlNode.instFor(context, r.store);
-      let px = Number(r["x"]);
-      let py = Number(r["y"]);
-      if (inst.store.virtualWidth) {
-        px = (px - inst.vpOffsetX) / inst.vpScale;
-        py = (py - inst.vpOffsetY) / inst.vpScale;
-      }
-
-      const { store } = inst;
-      const d = store.data;
-
-      // ── 3D ray-cast hit testing ──────────────────────────────────────────
-      if (inst.mode3d && inst.prog3dLocs) {
-        const cam = inst.camera;
-        const cw = inst.canvas.width, ch = inst.canvas.height;
-        const aspect = cw / ch;
-        const proj = mat4Perspective(cam.fov, aspect, cam.near, cam.far);
-        const view = mat4LookAt(
-          [cam.x + cam.shakeX, cam.y + cam.shakeY, cam.z],
-          cam.lookAt, cam.up,
-        );
-        const ray = unprojectRay(px, py, store.width, store.height, proj, view);
-        if (!ray) return null;
-        const [ox, oy, oz] = ray.origin;
-        const [rdx, rdy, rdz] = ray.dir;
-
-        // Test all entities, find closest hit (front-to-back by draw order, but pick nearest by distance)
-        let bestDist = Infinity;
-        let bestId: string | null = null;
-        for (let i = store.order.length - 1; i >= 0; i--) {
-          const slot = store.order[i];
-          const b = slot * STRIDE;
-          if (!(d[b + F_FLAGS] & FLAG_VISIBLE)) continue;
-          const meta = store.meta[slot]!;
-          if (meta.type === "pivot" || meta.type === "line" || meta.type === "line-strip" || meta.type === "points") continue;
-          const ex = d[b + F_TX], ey = d[b + F_TY], ez = d[b + F_TZ];
-          const ew = d[b + F_SX], eh = d[b + F_SY], ed = d[b + F_SZ] || 0.01;
-          const t = rayAABB(ox, oy, oz, rdx, rdy, rdz, ex, ey, ez, ex + ew, ey + eh, ez + ed);
-          if (t >= 0 && t < bestDist) {
-            bestDist = t;
-            bestId = meta.id;
-          }
-        }
-        return bestId;
-      }
-
-      // ── 2D hit testing ───────────────────────────────────────────────────
-      const cam = inst.camera;
-      if (cam.zoom !== 1 || cam.x !== 0 || cam.y !== 0) {
-        const vw = inst.store.virtualWidth || inst.store.width;
-        const vh = inst.store.virtualHeight || inst.store.height;
-        px = (px - vw / 2) / cam.zoom + cam.x + vw / 2;
-        py = (py - vh / 2) / cam.zoom + cam.y + vh / 2;
-      }
-
-      for (let i = store.order.length - 1; i >= 0; i--) {
-        const slot = store.order[i];
-        const b = slot * STRIDE;
-        if (!(d[b + F_FLAGS] & FLAG_VISIBLE)) continue;
-        const meta = store.meta[slot];
-        if (!meta) continue;
-        if (meta.type === "pivot") continue;
-        const x = d[b + F_TX], y = d[b + F_TY], w = d[b + F_SX], h = d[b + F_SY];
-        if (meta.type === "circle") {
-          const cx = x + w / 2, cy = y + h / 2;
-          const rx = w / 2, ry = h / 2;
-          if (rx <= 0 || ry <= 0) continue;
-          const dx = (px - cx) / rx, dy = (py - cy) / ry;
-          if (dx * dx + dy * dy <= 1) return meta.id;
-        } else if (meta.type !== "line" && meta.type !== "line-strip") {
-          if (px >= x && px <= x + w && py >= y && py <= y + h) return meta.id;
-        }
-      }
-      return null;
-    }); // resolveFields
-  }
-
-  // ── glCamera ───────────────────────────────────────────────────────────
-
-  glCamera(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveFields(def, context, r => {
-      const inst = GlNode.instFor(context, r.store);
-      const cam = inst.camera;
-      if (r["x"] !== undefined) cam.x = Number(r["x"]);
-      if (r["y"] !== undefined) cam.y = Number(r["y"]);
-      if (r["zoom"] !== undefined) cam.zoom = Number(r["zoom"]);
-      if (r["rotation"] !== undefined) cam.rotation = Number(r["rotation"]);
-      if (r["follow"] !== undefined) cam.follow = r["follow"] ? String(r["follow"]) : null;
-
-      if (r["shake"] !== undefined) {
-        cam.shake = Number(r["shake"]);
-        cam.shakeElapsed = 0;
-        if (r["shakeDuration"] !== undefined) cam.shakeDuration = Number(r["shakeDuration"]);
-        if (r["shakeDecay"] !== undefined) cam.shakeDecay = Number(r["shakeDecay"]);
-      }
-      if (r["trauma"] !== undefined) {
-        cam.trauma = Math.min(1, cam.trauma + Number(r["trauma"]));
-        if (r["traumaDecay"] !== undefined) cam.traumaDecay = Number(r["traumaDecay"]);
-        if (r["maxShake"] !== undefined) cam.maxShake = Number(r["maxShake"]);
-        if (r["maxShakeAngle"] !== undefined) cam.maxShakeAngle = Number(r["maxShakeAngle"]);
-      }
-
-      if (r["z"] !== undefined) cam.z = Number(r["z"]);
-      if (r["fov"] !== undefined) cam.fov = Number(r["fov"]);
-      if (r["near"] !== undefined) cam.near = Number(r["near"]);
-      if (r["far"] !== undefined) cam.far = Number(r["far"]);
-      if (r["lookAt"] !== undefined) cam.lookAt = vec3(r["lookAt"]);
-      if (r["up"] !== undefined) cam.up = vec3(r["up"]);
-
-      if (r["pitch"] !== undefined) cam.pitch = Number(r["pitch"]);
-      if (r["yaw"] !== undefined) cam.yaw = Number(r["yaw"]);
-      if (r["followMode"] !== undefined) cam.followMode = r["followMode"] as "fps" | "tps" | null;
-      if (r["followOffsetZ"] !== undefined) cam.followOffsetZ = Number(r["followOffsetZ"]);
-      if (r["tpsDistance"] !== undefined) cam.tpsDistance = Number(r["tpsDistance"]);
-      if (r["tpsHeight"] !== undefined) cam.tpsHeight = Number(r["tpsHeight"]);
-
-      if (r["lightDir"] !== undefined) inst.lightDir = vec3(r["lightDir"]);
-      if (r["ambient"] !== undefined) inst.ambient = Number(r["ambient"]);
-      if (r["shininess"] !== undefined) inst.shininess = Number(r["shininess"]);
-      if (r["lightColor"] !== undefined) inst.lightColor = r["lightColor"] as [number, number, number];
-      if (r["ambientColor"] !== undefined) inst.ambientColor = r["ambientColor"] as [number, number, number];
-      if (r["skyTop"] !== undefined) inst.skyTop = r["skyTop"] as [number, number, number];
-      if (r["skyBottom"] !== undefined) inst.skyBottom = r["skyBottom"] as [number, number, number];
-      if (r["skybox"] !== undefined) inst.envSky = GlNode.parseSkybox(r);
-      if (r["fogColor"] !== undefined) inst.fogColor = r["fogColor"] as [number, number, number];
-      if (r["fogNear"] !== undefined) inst.fogNear = Number(r["fogNear"]);
-      if (r["fogFar"] !== undefined) inst.fogFar = Number(r["fogFar"]);
-      if (r["ortho"] !== undefined) inst.ortho = !!r["ortho"];
-      if (r["fxaa"] !== undefined) inst.fxaa = !!r["fxaa"];
-      if (r["bloom"] !== undefined) inst.bloom = parseBloom(r["bloom"]);
-      if (r["shadow"] !== undefined) {
-        if (r["shadow"] && typeof r["shadow"] === "object") {
-          const s = r["shadow"] as Record<string, unknown>;
-          inst.shadow = {
-            resolution: Number(s.resolution ?? 1024),
-            bias: Number(s.bias ?? 0.005),
-            softness: Number(s.softness ?? 2),
-            far: Number(s.far ?? 100),
-          };
-          if (!inst.shadowFbo) initShadow(inst, GlNode.createProgram);
-        } else {
-          inst.shadow = null;
-        }
-      }
-
-      inst.dirty = true;
-      GlNode.scheduleRender(inst);
-      return null;
-    });
+    inst.dirty = true;
+    GlNode.scheduleRender(inst);
+    return null;
   }
 
   // ── glTexture ──────────────────────────────────────────────────────────
 
-  glTexture(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$glTexture, def["src"], def["linear"] ?? null, def["hdr"] ?? null, def.store], context, ([nameV, srcV, linearV, hdrV, storeV]) => {
-      const inst = GlNode.instFor(context, storeV);
-      const name = String(nameV);
-      const src = String(srcV);
-      const linear = linearV === true;
-      // HDR path: fetch bytes, decode Radiance .hdr to float pixels, upload a
-      // gl.FLOAT equirect texture (values can exceed 1.0). Else the LDR image path.
-      if (hdrV === true) {
-        return fetch(src, { mode: "cors" })
-          .then((r) => r.arrayBuffer())
-          .then((buf) => {
-            const img = decodeHdr(new Uint8Array(buf));
-            const tex = GlNode.createFloatTexture(inst.gl, inst.isWebGL2, img.width, img.height, img.data);
-            if (tex) inst.textures.set(name, { tex, w: img.width, h: img.height, float: true });
-            inst.dirty = true;
-            GlNode.scheduleRender(inst);
-            return null;
-          })
-          .catch((e) => { console.error("[GL] Failed to load HDR texture:", src, e); return null; });
-      }
-      return GlNode.loadTextureSource(src).then((source) => {
-        if (!source) { console.error("[GL] Failed to load texture:", src); return null; }
-        const tex = GlNode.createTexture(inst.gl, source, linear);
-        if (tex) inst.textures.set(name, { tex, w: source.width, h: source.height });
-        if ("close" in source) source.close(); // free the ImageBitmap after upload
-        inst.dirty = true;
-        GlNode.scheduleRender(inst);
-        return null;
-      });
+  glTexture(name: string, { src: srcV, linear, hdr, store }: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const inst = GlNode.getInstance(context, store);
+    const src = String(srcV);
+    // HDR path: fetch bytes, decode Radiance .hdr to float pixels, upload a
+    // gl.FLOAT equirect texture (values can exceed 1.0). Else the LDR image path.
+    if (hdr === true) {
+      return fetch(src, { mode: "cors" })
+        .then((r) => r.arrayBuffer())
+        .then((buf) => {
+          const img = decodeHdr(new Uint8Array(buf));
+          const tex = GlNode.createFloatTexture(inst.gl, inst.isWebGL2, img.width, img.height, img.data);
+          if (tex) inst.textures.set(name, { tex, w: img.width, h: img.height, float: true });
+          inst.dirty = true;
+          GlNode.scheduleRender(inst);
+          return null;
+        })
+        .catch((e) => { console.error("[GL] Failed to load HDR texture:", src, e); return null; });
+    }
+    return GlNode.loadTextureSource(src).then((source) => {
+      if (!source) { console.error("[GL] Failed to load texture:", src); return null; }
+      const tex = GlNode.createTexture(inst.gl, source, linear === true);
+      if (tex) inst.textures.set(name, { tex, w: source.width, h: source.height });
+      if ("close" in source) source.close(); // free the ImageBitmap after upload
+      inst.dirty = true;
+      GlNode.scheduleRender(inst);
+      return null;
     });
   }
 
@@ -1185,279 +1168,255 @@ export class GlNode extends Node {
 
   // ── glFont (register an MSDF font: atlas texture + parsed metrics) ───────
 
-  glFont(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveFields(def, context, r => {
-      const inst = GlNode.instFor(context, r.store);
-      const name = String(r.$glFont);
-      const atlasName = String(r["atlas"]);     // a registered glTexture name
-      const metricsRaw = r["metrics"];          // parsed BMFont JSON (from a file/fetch node) or a JSON string
+  glFont(name: string, r: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const inst = GlNode.getInstance(context, r.store);
+    const atlasName = String(r["atlas"]);     // a registered glTexture name
+    const metricsRaw = r["metrics"];          // parsed BMFont JSON (from a file/fetch node) or a JSON string
 
-      const texInfo = inst.textures.get(atlasName);
-      if (!texInfo) { console.error(`[GL] glFont '${name}': no texture '${atlasName}' (register it with glTexture first)`); return null; }
-      if (metricsRaw == null) { console.error(`[GL] glFont '${name}': missing 'metrics'`); return null; }
+    const texInfo = inst.textures.get(atlasName);
+    if (!texInfo) { console.error(`[GL] glFont '${name}': no texture '${atlasName}' (register it with glTexture first)`); return null; }
+    if (metricsRaw == null) { console.error(`[GL] glFont '${name}': missing 'metrics'`); return null; }
 
-      const font = parseMsdfFont(metricsRaw as string | Record<string, unknown>);
+    const font = parseMsdfFont(metricsRaw as string | Record<string, unknown>);
 
-      // MSDF reconstruction needs LINEAR filtering on the atlas; the texture may
-      // have been registered with NEAREST, so set it here.
-      const gl = inst.gl;
-      gl.bindTexture(gl.TEXTURE_2D, texInfo.tex);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      gl.bindTexture(gl.TEXTURE_2D, null);
+    // MSDF reconstruction needs LINEAR filtering on the atlas; the texture may
+    // have been registered with NEAREST, so set it here.
+    const gl = inst.gl;
+    gl.bindTexture(gl.TEXTURE_2D, texInfo.tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.bindTexture(gl.TEXTURE_2D, null);
 
-      inst.msdfFonts.set(name, { font, tex: texInfo.tex, w: texInfo.w, h: texInfo.h });
-      return name;
-    });
+    inst.msdfFonts.set(name, { font, tex: texInfo.tex, w: texInfo.w, h: texInfo.h });
+    return name;
   }
 
   // ── glRegisterMesh ───────────────────────────────────────────────────
 
-  glRegisterMesh(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveFields(def, context, r => {
-      const inst = GlNode.instFor(context, r.store);
-      const idRaw = r.$glRegisterMesh;
-      if (idRaw == null) return null;
-      const id = String(idRaw);
+  glRegisterMesh(id: string, r: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const inst = GlNode.getInstance(context, r.store);
+    if (inst.store.meshes.get(id)?.gpu) return id; // already uploaded
 
-      if (inst.store.meshes.get(id)?.gpu) return id; // already uploaded
+    // Auto-register in physics store if not yet present.
+    if (!inst.store.meshes.has(id)) {
+      const entry = buildMeshEntry(r);
+      if (!entry) return null;
+      inst.store.meshes.set(id, entry);
+    }
 
-      // Auto-register in physics store if not yet present.
-      if (!inst.store.meshes.has(id)) {
-        const entry = buildMeshEntry(r);
-        if (!entry) return null;
-        inst.store.meshes.set(id, entry);
+    const entry = inst.store.meshes.get(id)!;
+    if (!entry.positions) return null;
+
+    const gl = inst.gl;
+    const positions = entry.positions;
+    const normals = entry.normals;
+    const uvs = entry.uvs;
+    const vertexCount = positions.length / 3;
+
+    const interleaved = new Float32Array(vertexCount * 8); // pos3 + normal3 + uv2
+    const hasUvs = !!uvs && uvs.length === vertexCount * 2;
+    const hasNormals = !!normals && normals.length === vertexCount * 3;
+    for (let i = 0; i < vertexCount; i++) {
+      const o = i * 8;
+      interleaved[o]     = positions[i * 3];
+      interleaved[o + 1] = positions[i * 3 + 1];
+      interleaved[o + 2] = positions[i * 3 + 2];
+      if (hasNormals) {
+        interleaved[o + 3] = normals![i * 3];
+        interleaved[o + 4] = normals![i * 3 + 1];
+        interleaved[o + 5] = normals![i * 3 + 2];
+      } else {
+        interleaved[o + 3] = 0; interleaved[o + 4] = 1; interleaved[o + 5] = 0;
       }
-
-      const entry = inst.store.meshes.get(id)!;
-      if (!entry.positions) return null;
-
-      const gl = inst.gl;
-      const positions = entry.positions;
-      const normals = entry.normals;
-      const uvs = entry.uvs;
-      const vertexCount = positions.length / 3;
-
-      const interleaved = new Float32Array(vertexCount * 8); // pos3 + normal3 + uv2
-      const hasUvs = !!uvs && uvs.length === vertexCount * 2;
-      const hasNormals = !!normals && normals.length === vertexCount * 3;
-      for (let i = 0; i < vertexCount; i++) {
-        const o = i * 8;
-        interleaved[o]     = positions[i * 3];
-        interleaved[o + 1] = positions[i * 3 + 1];
-        interleaved[o + 2] = positions[i * 3 + 2];
-        if (hasNormals) {
-          interleaved[o + 3] = normals![i * 3];
-          interleaved[o + 4] = normals![i * 3 + 1];
-          interleaved[o + 5] = normals![i * 3 + 2];
-        } else {
-          interleaved[o + 3] = 0; interleaved[o + 4] = 1; interleaved[o + 5] = 0;
-        }
-        if (hasUvs) {
-          interleaved[o + 6] = uvs![i * 2];
-          interleaved[o + 7] = uvs![i * 2 + 1];
-        } else {
-          interleaved[o + 6] = 0; interleaved[o + 7] = 0;
-        }
+      if (hasUvs) {
+        interleaved[o + 6] = uvs![i * 2];
+        interleaved[o + 7] = uvs![i * 2 + 1];
+      } else {
+        interleaved[o + 6] = 0; interleaved[o + 7] = 0;
       }
+    }
 
-      const vbo = gl.createBuffer()!;
-      gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-      gl.bufferData(gl.ARRAY_BUFFER, interleaved, gl.STATIC_DRAW);
+    const vbo = gl.createBuffer()!;
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, interleaved, gl.STATIC_DRAW);
 
-      let ibo: WebGLBuffer | null = null;
-      let indexCount = 0;
-      let indexType: number = gl.UNSIGNED_SHORT;
-      if (entry.indices) {
-        ibo = gl.createBuffer()!;
-        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
-        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, entry.indices, gl.STATIC_DRAW);
-        indexCount = entry.indices.length;
-        // UNSIGNED_INT is WebGL2 / OES_element_index_uint — narrowed type doesn't expose it
-        // through the WebGL1 binding; cast to number.
-        indexType = entry.indices instanceof Uint32Array
-          ? (gl as WebGL2RenderingContext).UNSIGNED_INT
-          : gl.UNSIGNED_SHORT;
-      }
+    let ibo: WebGLBuffer | null = null;
+    let indexCount = 0;
+    let indexType: number = gl.UNSIGNED_SHORT;
+    if (entry.indices) {
+      ibo = gl.createBuffer()!;
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, entry.indices, gl.STATIC_DRAW);
+      indexCount = entry.indices.length;
+      // UNSIGNED_INT is WebGL2 / OES_element_index_uint — narrowed type doesn't expose it
+      // through the WebGL1 binding; cast to number.
+      indexType = entry.indices instanceof Uint32Array
+        ? (gl as WebGL2RenderingContext).UNSIGNED_INT
+        : gl.UNSIGNED_SHORT;
+    }
 
-      const gpu: GpuMesh = { vbo, ibo, vertCount: vertexCount, indexCount, indexType, hasUvs };
-      entry.gpu = gpu;
+    const gpu: GpuMesh = { vbo, ibo, vertCount: vertexCount, indexCount, indexType, hasUvs };
+    entry.gpu = gpu;
 
-      // Kick off a texture load for the baseColor if the mesh advertises a URI.
-      const baseColorUri = entry.material?.baseColorUri;
-      if (baseColorUri && !inst.textures.has(baseColorUri)) {
-        const img = new Image();
-        img.crossOrigin = "anonymous";
-        img.onload = () => {
-          const tex = GlNode.createTexture(inst.gl, img);
-          if (tex) inst.textures.set(baseColorUri, { tex, w: img.width, h: img.height });
-          inst.dirty = true;
-          GlNode.scheduleRender(inst);
-        };
-        img.onerror = () => console.error("[GL] Failed to load mesh texture:", baseColorUri);
-        img.src = baseColorUri;
-      }
+    // Kick off a texture load for the baseColor if the mesh advertises a URI.
+    const baseColorUri = entry.material?.baseColorUri;
+    if (baseColorUri && !inst.textures.has(baseColorUri)) {
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      img.onload = () => {
+        const tex = GlNode.createTexture(inst.gl, img);
+        if (tex) inst.textures.set(baseColorUri, { tex, w: img.width, h: img.height });
+        inst.dirty = true;
+        GlNode.scheduleRender(inst);
+      };
+      img.onerror = () => console.error("[GL] Failed to load mesh texture:", baseColorUri);
+      img.src = baseColorUri;
+    }
 
-      inst.dirty = true;
-      GlNode.scheduleRender(inst);
-      return id;
-    });
+    inst.dirty = true;
+    GlNode.scheduleRender(inst);
+    return id;
   }
 
   // ── glAtlas ───────────────────────────────────────────────────────────
   // Pre-compute UV rects for a spritesheet: { "$glAtlas": "name", "src": "sheet.png", "cols": 8, "rows": 4 }
 
-  glAtlas(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveFields(def, context, r => {
-      const inst = GlNode.instFor(context, r.store);
-      const name = String(r.$glAtlas);
-      const src = String(r["src"]);
-      const cols = Number(r["cols"]) || 1;
-      const rows = Number(r["rows"]) || 1;
-      const img = new Image();
-      img.crossOrigin = "anonymous";
-      return new Promise<NodeValue>((res) => {
-        img.onload = () => {
-          const tex = GlNode.createTexture(inst.gl, img);
-          if (tex) inst.textures.set(name, { tex, w: img.width, h: img.height });
-          const frames: [number, number, number, number][] = [];
-          const uW = 1 / cols, vH = 1 / rows;
-          for (let ri = 0; ri < rows; ri++) {
-            for (let ci = 0; ci < cols; ci++) {
-              frames.push([ci * uW, ri * vH, uW, vH]);
-            }
+  glAtlas(name: string, r: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const inst = GlNode.getInstance(context, r.store);
+    const src = String(r["src"]);
+    const cols = Number(r["cols"]) || 1;
+    const rows = Number(r["rows"]) || 1;
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    return new Promise<unknown>((res) => {
+      img.onload = () => {
+        const tex = GlNode.createTexture(inst.gl, img);
+        if (tex) inst.textures.set(name, { tex, w: img.width, h: img.height });
+        const frames: [number, number, number, number][] = [];
+        const uW = 1 / cols, vH = 1 / rows;
+        for (let ri = 0; ri < rows; ri++) {
+          for (let ci = 0; ci < cols; ci++) {
+            frames.push([ci * uW, ri * vH, uW, vH]);
           }
-          inst.atlases.set(name, { texture: name, frames });
-          inst.dirty = true;
-          GlNode.scheduleRender(inst);
-          res(frames.length);
-        };
-        img.onerror = () => {
-          console.error("[GL] Failed to load atlas texture:", src);
-          res(null);
-        };
-        img.src = src;
-      });
+        }
+        inst.atlases.set(name, { texture: name, frames });
+        inst.dirty = true;
+        GlNode.scheduleRender(inst);
+        res(frames.length);
+      };
+      img.onerror = () => {
+        console.error("[GL] Failed to load atlas texture:", src);
+        res(null);
+      };
+      img.src = src;
     });
   }
 
   // ── glAnimate ──────────────────────────────────────────────────────────
 
-  glAnimate(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveFields(def, context, r => {
-      const inst = GlNode.instFor(context, r.store);
-      const id = String(r.$glAnimate);
-      const slot = inst.store.slot(id);
-      if (slot === -1) return null;
-      const meta = inst.store.meta[slot]!;
-      if (r["stop"]) { meta.anim = undefined; return null; }
-      let frames: [number, number, number, number][];
-      if (r["atlas"] !== undefined) {
-        const atlasName = String(r["atlas"]);
-        const atlas = inst.atlases.get(atlasName);
-        if (!atlas) { console.error("[GL] Atlas not found:", atlasName); return null; }
-        const indices = r["frames"] as number[];
-        frames = indices.map(i => atlas.frames[i] ?? atlas.frames[0]);
-        meta.textureName = atlas.texture;
-      } else {
-        frames = r["frames"] as [number, number, number, number][];
-      }
-      const fps = r["fps"] !== undefined ? Number(r["fps"]) : 12;
-      const loop = r["loop"] !== undefined ? this.toBoolean(r["loop"]) : true;
-      meta.anim = { frames, fps, loop, current: 0, elapsed: 0 };
-      if (frames.length > 0) {
-        const d = inst.store.data;
-        const b = slot * STRIDE;
-        d[b + F_U] = frames[0][0]; d[b + F_V] = frames[0][1];
-        d[b + F_UW] = frames[0][2]; d[b + F_UH] = frames[0][3];
-      }
-      inst.dirty = true;
-      GlNode.scheduleRender(inst);
-      return null;
-    });
+  glAnimate(id: string, r: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const inst = GlNode.getInstance(context, r.store);
+    const slot = inst.store.slot(id);
+    if (slot === -1) return null;
+    const meta = inst.store.meta[slot]!;
+    if (r["stop"]) { meta.anim = undefined; return null; }
+    let frames: [number, number, number, number][];
+    if (r["atlas"] !== undefined) {
+      const atlasName = String(r["atlas"]);
+      const atlas = inst.atlases.get(atlasName);
+      if (!atlas) { console.error("[GL] Atlas not found:", atlasName); return null; }
+      const indices = r["frames"] as number[];
+      frames = indices.map(i => atlas.frames[i] ?? atlas.frames[0]);
+      meta.textureName = atlas.texture;
+    } else {
+      frames = r["frames"] as [number, number, number, number][];
+    }
+    const fps = r["fps"] !== undefined ? Number(r["fps"]) : 12;
+    const loop = r["loop"] !== undefined ? toBooleanValue(r["loop"]) : true;
+    meta.anim = { frames, fps, loop, current: 0, elapsed: 0 };
+    if (frames.length > 0) {
+      const d = inst.store.data;
+      const b = slot * STRIDE;
+      d[b + F_U] = frames[0][0]; d[b + F_V] = frames[0][1];
+      d[b + F_UW] = frames[0][2]; d[b + F_UH] = frames[0][3];
+    }
+    inst.dirty = true;
+    GlNode.scheduleRender(inst);
+    return null;
   }
 
   // ── glFrame — set entity UV from atlas frame index ─────────────────────
   // { "$glFrame": "entityId", "atlas": "name", "frame": 5 }
 
-  glFrame(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveFields(def, context, r => {
-      const inst = GlNode.instFor(context, r.store);
-      const id = String(r.$glFrame);
-      const slot = inst.store.slot(id);
-      if (slot === -1) return null;
-      const atlasName = String(r["atlas"]);
-      const atlas = inst.atlases.get(atlasName);
-      if (!atlas) { console.error("[GL] Atlas not found:", atlasName); return null; }
-      const frame = Number(r["frame"]) | 0;
-      const uv = atlas.frames[frame];
-      if (!uv) return null;
-      const d = inst.store.data;
-      const b = slot * STRIDE;
-      d[b + F_U] = uv[0]; d[b + F_V] = uv[1];
-      d[b + F_UW] = uv[2]; d[b + F_UH] = uv[3];
-      const meta = inst.store.meta[slot]!;
-      meta.textureName = atlas.texture;
-      meta.dirty |= DIRTY_VISUAL;
-      inst.dirty = true;
-      GlNode.scheduleRender(inst);
-      return null;
-    });
+  glFrame(id: string, r: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const inst = GlNode.getInstance(context, r.store);
+    const slot = inst.store.slot(id);
+    if (slot === -1) return null;
+    const atlasName = String(r["atlas"]);
+    const atlas = inst.atlases.get(atlasName);
+    if (!atlas) { console.error("[GL] Atlas not found:", atlasName); return null; }
+    const frame = Number(r["frame"]) | 0;
+    const uv = atlas.frames[frame];
+    if (!uv) return null;
+    const d = inst.store.data;
+    const b = slot * STRIDE;
+    d[b + F_U] = uv[0]; d[b + F_V] = uv[1];
+    d[b + F_UW] = uv[2]; d[b + F_UH] = uv[3];
+    const meta = inst.store.meta[slot]!;
+    meta.textureName = atlas.texture;
+    meta.dirty |= DIRTY_VISUAL;
+    inst.dirty = true;
+    GlNode.scheduleRender(inst);
+    return null;
   }
 
   // ── glTilemap — efficient grid rendering using atlas ──────────────────
   // { "$glTilemap": "level1", "atlas": "tiles", "data": [[1,0,2],[3,1,0]], "tileWidth": 32, "tileHeight": 32 }
 
-  glTilemap(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveFields(def, context, r => {
-      const inst = GlNode.instFor(context, r.store);
-      const name = String(r.$glTilemap);
-      const atlasName = String(r["atlas"]);
-      const atlas = inst.atlases.get(atlasName);
-      if (!atlas) { console.error("[GL] Atlas not found for tilemap:", atlasName); return null; }
-      const data = r["data"] as number[][];
-      const tileW = Number(r["tileWidth"]) || 32;
-      const tileH = Number(r["tileHeight"]) || 32;
-      const z = r["z"] !== undefined ? Number(r["z"]) : -1;
-      const existing = inst.tilemaps.get(name);
-      const vbo = existing?.vbo ?? inst.gl.createBuffer();
-      if (!vbo) return null;
-      const { vertData, vertCount } = GlNode.buildTilemapVBO(data, tileW, tileH, atlas.frames);
-      const gl = inst.gl;
-      gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-      gl.bufferData(gl.ARRAY_BUFFER, vertData, gl.STATIC_DRAW);
-      inst.tilemaps.set(name, { vbo, vertCount, textureName: atlas.texture, z, dirty: false, data, atlas: atlasName, tileW, tileH });
-      inst.dirty = true;
-      GlNode.scheduleRender(inst);
-      return vertCount / 6;
-    });
+  glTilemap(name: string, r: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const inst = GlNode.getInstance(context, r.store);
+    const atlasName = String(r["atlas"]);
+    const atlas = inst.atlases.get(atlasName);
+    if (!atlas) { console.error("[GL] Atlas not found for tilemap:", atlasName); return null; }
+    const data = r["data"] as number[][];
+    const tileW = Number(r["tileWidth"]) || 32;
+    const tileH = Number(r["tileHeight"]) || 32;
+    const z = r["z"] !== undefined ? Number(r["z"]) : -1;
+    const existing = inst.tilemaps.get(name);
+    const vbo = existing?.vbo ?? inst.gl.createBuffer();
+    if (!vbo) return null;
+    const { vertData, vertCount } = GlNode.buildTilemapVBO(data, tileW, tileH, atlas.frames);
+    const gl = inst.gl;
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, vertData, gl.STATIC_DRAW);
+    inst.tilemaps.set(name, { vbo, vertCount, textureName: atlas.texture, z, dirty: false, data, atlas: atlasName, tileW, tileH });
+    inst.dirty = true;
+    GlNode.scheduleRender(inst);
+    return vertCount / 6;
   }
 
   // { "$glTilemapSet": "level1", "x": 3, "y": 2, "tile": 5 }
-  glTilemapSet(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveFields(def, context, r => {
-      const inst = GlNode.instFor(context, r.store);
-      const name = String(r.$glTilemapSet);
-      const tm = inst.tilemaps.get(name);
-      if (!tm) return null;
-      const tx = Number(r["x"]) | 0;
-      const ty = Number(r["y"]) | 0;
-      const tile = Number(r["tile"]) | 0;
-      if (ty >= 0 && ty < tm.data.length && tx >= 0 && tx < (tm.data[0]?.length ?? 0)) {
-        tm.data[ty][tx] = tile;
-        const atlas = inst.atlases.get(tm.atlas);
-        if (atlas) {
-          const { vertData, vertCount } = GlNode.buildTilemapVBO(tm.data, tm.tileW, tm.tileH, atlas.frames);
-          const gl = inst.gl;
-          gl.bindBuffer(gl.ARRAY_BUFFER, tm.vbo);
-          gl.bufferData(gl.ARRAY_BUFFER, vertData, gl.STATIC_DRAW);
-          tm.vertCount = vertCount;
-        }
-        inst.dirty = true;
-        GlNode.scheduleRender(inst);
+  glTilemapSet(name: string, r: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const inst = GlNode.getInstance(context, r.store);
+    const tm = inst.tilemaps.get(name);
+    if (!tm) return null;
+    const tx = Number(r["x"]) | 0;
+    const ty = Number(r["y"]) | 0;
+    const tile = Number(r["tile"]) | 0;
+    if (ty >= 0 && ty < tm.data.length && tx >= 0 && tx < (tm.data[0]?.length ?? 0)) {
+      tm.data[ty][tx] = tile;
+      const atlas = inst.atlases.get(tm.atlas);
+      if (atlas) {
+        const { vertData, vertCount } = GlNode.buildTilemapVBO(tm.data, tm.tileW, tm.tileH, atlas.frames);
+        const gl = inst.gl;
+        gl.bindBuffer(gl.ARRAY_BUFFER, tm.vbo);
+        gl.bufferData(gl.ARRAY_BUFFER, vertData, gl.STATIC_DRAW);
+        tm.vertCount = vertCount;
       }
-      return null;
-    });
+      inst.dirty = true;
+      GlNode.scheduleRender(inst);
+    }
+    return null;
   }
 
   private static buildTilemapVBO(data: number[][], tileW: number, tileH: number, frames: [number, number, number, number][]): { vertData: Float32Array; vertCount: number } {
@@ -1510,215 +1469,191 @@ export class GlNode extends Node {
   // ── glTrail — attach a trail to an entity ─────────────────────────────
   // { "$glTrail": "player", "length": 20, "width": 2, "color": [1,0,0,1] }
 
-  glTrail(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveFields(def, context, r => {
-      const inst = GlNode.instFor(context, r.store);
-      const entityId = String(r.$glTrail);
-      const length = r["length"] !== undefined ? Number(r["length"]) : 20;
-      const width = r["width"] !== undefined ? Number(r["width"]) : 2;
-      const rawColor = (r["color"] ?? [1, 1, 1, 1]) as number[];
-      const color: [number, number, number, number] = [rawColor[0] ?? 1, rawColor[1] ?? 1, rawColor[2] ?? 1, rawColor[3] ?? 1];
-      inst.trails.set(entityId, { entityId, length, width, color, points: new Float32Array(length * 2), head: 0, count: 0 });
-      return null;
-    });
+  glTrail(entityId: string, r: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const inst = GlNode.getInstance(context, r.store);
+    const length = r["length"] !== undefined ? Number(r["length"]) : 20;
+    const width = r["width"] !== undefined ? Number(r["width"]) : 2;
+    const rawColor = (r["color"] ?? [1, 1, 1, 1]) as number[];
+    const color: [number, number, number, number] = [rawColor[0] ?? 1, rawColor[1] ?? 1, rawColor[2] ?? 1, rawColor[3] ?? 1];
+    inst.trails.set(entityId, { entityId, length, width, color, points: new Float32Array(length * 2), head: 0, count: 0 });
+    return null;
   }
 
   // { "$glTrailRemove": "player" }
-  glTrailRemove(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$glTrailRemove, def.store], context, ([v, name]) => {
-      GlNode.instFor(context, name).trails.delete(String(v));
-      return null;
-    });
+  glTrailRemove(entityId: unknown, { store }: Readonly<Record<string, unknown>>, context: Context): unknown {
+    GlNode.getInstance(context, store).trails.delete(String(entityId));
+    return null;
   }
 
   // ── glRaycast — cast a ray and return sorted hits ─────────────────────
   // { "$glRaycast": true, "from": [0, 0, 0], "dir": [1, 0, 0], "mask": ["enemy"] }
 
-  glRaycast(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveFields(def, context, r => {
-      const inst = GlNode.instFor(context, r.store);
-      if (r["from"] == null || r["dir"] == null) return [];
-      const from = toVec(r["from"], SPACE_DIMS), dir = toVec(r["dir"], SPACE_DIMS);
-      const maskArr = r["mask"] !== undefined ? r["mask"] as string[] : null;
-      const maskSet = maskArr ? new Set(maskArr) : null;
-      return raycastStore(inst.store, from[0], from[1], from[2] ?? 0, dir[0], dir[1], dir[2] ?? 0, maskSet);
-    });
+  glRaycast(_value: unknown, r: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const inst = GlNode.getInstance(context, r.store);
+    if (r["from"] == null || r["dir"] == null) return [];
+    const from = toVec(r["from"], SPACE_DIMS), dir = toVec(r["dir"], SPACE_DIMS);
+    const maskArr = r["mask"] !== undefined ? r["mask"] as string[] : null;
+    const maskSet = maskArr ? new Set(maskArr) : null;
+    return raycastStore(inst.store, from[0], from[1], from[2] ?? 0, dir[0], dir[1], dir[2] ?? 0, maskSet);
   }
 
   // ── glText ─────────────────────────────────────────────────────────────
 
-  glText(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveFields(def, context, r => {
-      const inst = GlNode.instFor(context, r.store);
-      const id = String(r.$glText);
-      const text = String(r["text"]);
-      const font = r["font"] ? String(r["font"]) : "16px sans-serif";
-      const fill = r["fill"] ? String(r["fill"]) : "#ffffff";
-      let slot = inst.store.slot(id);
-      if (slot === -1) {
-        const x = r["x"] !== undefined ? Number(r["x"]) : 0;
-        const y = r["y"] !== undefined ? Number(r["y"]) : 0;
-        const z = r["z"] !== undefined ? Number(r["z"]) : 0;
-        const fixed = r["fixed"] !== undefined ? this.toBoolean(r["fixed"]) : true;
-        slot = inst.store.add(id, "quad", "default", ["default"], undefined, {
-          translation: [x, y, z], scale: [1, 1, 1], color: [1, 1, 1, 1], visible: true, fixed,
-        });
-        if (z !== 0) { inst.store.zDirty = true; inst.store.zDirtyCount++; }
-      }
-      const meta = inst.store.meta[slot]!;
-      const d = inst.store.data;
-      const b = slot * STRIDE;
+  glText(id: string, r: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const inst = GlNode.getInstance(context, r.store);
+    const text = String(r["text"]);
+    const font = r["font"] ? String(r["font"]) : "16px sans-serif";
+    const fill = r["fill"] ? String(r["fill"]) : "#ffffff";
+    let slot = inst.store.slot(id);
+    if (slot === -1) {
+      const x = r["x"] !== undefined ? Number(r["x"]) : 0;
+      const y = r["y"] !== undefined ? Number(r["y"]) : 0;
+      const z = r["z"] !== undefined ? Number(r["z"]) : 0;
+      const fixed = r["fixed"] !== undefined ? toBooleanValue(r["fixed"]) : true;
+      slot = inst.store.add(id, "quad", "default", ["default"], undefined, {
+        translation: [x, y, z], scale: [1, 1, 1], color: [1, 1, 1, 1], visible: true, fixed,
+      });
+      if (z !== 0) { inst.store.zDirty = true; inst.store.zDirtyCount++; }
+    }
+    const meta = inst.store.meta[slot]!;
+    const d = inst.store.data;
+    const b = slot * STRIDE;
 
-      // MSDF path: explicit `msdf: "<glFont name>"` → render per frame (crisp at
-      // any scale), no canvas texture. Else the canvas Tier-1 path (`font` is a
-      // CSS font string). The two selectors are separate so there's no ambiguity.
-      const msdfName = r["msdf"] !== undefined ? String(r["msdf"]) : null;
-      const msdfFont = msdfName ? inst.msdfFonts.get(msdfName) : undefined;
-      if (msdfName && msdfFont) {
-        const size = r["size"] !== undefined ? Number(r["size"]) : 32;
-        meta.text = { content: text, font, fill, msdf: { font: msdfName, size } };
-        meta.textureName = undefined;
-        const layout = layoutText(text, msdfFont.font, size);
-        d[b + F_SX] = r["w"] !== undefined ? Number(r["w"]) : layout.width;
-        d[b + F_SY] = r["h"] !== undefined ? Number(r["h"]) : layout.height;
-      } else {
-        if (msdfName) console.error(`[GL] glText '${id}': no MSDF font '${msdfName}' (register it with glFont)`);
-        meta.text = { content: text, font, fill };
-        meta.textureName = `__text_${id}`;
-        renderTextTexture(inst, id, meta, GlNode.createTexture);
-        const texInfo = inst.textures.get(meta.textureName);
-        if (texInfo) {
-          d[b + F_SX] = r["w"] !== undefined ? Number(r["w"]) : texInfo.w;
-          d[b + F_SY] = r["h"] !== undefined ? Number(r["h"]) : texInfo.h;
-        }
+    // MSDF path: explicit `msdf: "<glFont name>"` → render per frame (crisp at
+    // any scale), no canvas texture. Else the canvas Tier-1 path (`font` is a
+    // CSS font string). The two selectors are separate so there's no ambiguity.
+    const msdfName = r["msdf"] !== undefined ? String(r["msdf"]) : null;
+    const msdfFont = msdfName ? inst.msdfFonts.get(msdfName) : undefined;
+    if (msdfName && msdfFont) {
+      const size = r["size"] !== undefined ? Number(r["size"]) : 32;
+      meta.text = { content: text, font, fill, msdf: { font: msdfName, size } };
+      meta.textureName = undefined;
+      const layout = layoutText(text, msdfFont.font, size);
+      d[b + F_SX] = r["w"] !== undefined ? Number(r["w"]) : layout.width;
+      d[b + F_SY] = r["h"] !== undefined ? Number(r["h"]) : layout.height;
+    } else {
+      if (msdfName) console.error(`[GL] glText '${id}': no MSDF font '${msdfName}' (register it with glFont)`);
+      meta.text = { content: text, font, fill };
+      meta.textureName = `__text_${id}`;
+      renderTextTexture(inst, id, meta, GlNode.createTexture);
+      const texInfo = inst.textures.get(meta.textureName);
+      if (texInfo) {
+        d[b + F_SX] = r["w"] !== undefined ? Number(r["w"]) : texInfo.w;
+        d[b + F_SY] = r["h"] !== undefined ? Number(r["h"]) : texInfo.h;
       }
-      inst.dirty = true;
-      GlNode.scheduleRender(inst);
-      return null;
-    });
+    }
+    inst.dirty = true;
+    GlNode.scheduleRender(inst);
+    return null;
   }
 
   // ── glShader ───────────────────────────────────────────────────────────
 
-  glShader(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveFields(def, context, r => {
-      const inst = GlNode.instFor(context, r.store);
-      const name = String(r.$glShader);
-      const vert = r["vert"] ? String(r["vert"]) : VERT_SRC;
-      const frag = r["frag"] ? String(r["frag"]) : FRAG_SRC;
-      const program = GlNode.createProgram(inst.gl, vert, frag, inst.isWebGL2);
-      if (!program) { console.error("[GL] Failed to compile shader:", name); return null; }
-      const gl = inst.gl;
-      const uniforms: Record<string, WebGLUniformLocation | null> = {
-        u_transform: gl.getUniformLocation(program, "u_transform"),
-        u_projection: gl.getUniformLocation(program, "u_projection"),
-        u_color: gl.getUniformLocation(program, "u_color"),
-        u_uvRect: gl.getUniformLocation(program, "u_uvRect"),
-        u_useTexture: gl.getUniformLocation(program, "u_useTexture"),
-        u_texture: gl.getUniformLocation(program, "u_texture"),
-        u_time: gl.getUniformLocation(program, "u_time"),
-        u_resolution: gl.getUniformLocation(program, "u_resolution"),
-        u_view: gl.getUniformLocation(program, "u_view"),
-        u_model: gl.getUniformLocation(program, "u_model"),
-        u_lightDir: gl.getUniformLocation(program, "u_lightDir"),
-        u_ambient: gl.getUniformLocation(program, "u_ambient"),
-      };
-      // Cache the a_position attrib location once (mirrors the default program
-      // at setup) instead of querying it per entity per frame in drawSingleEntity.
-      const aPosition = gl.getAttribLocation(program, "a_position");
-      inst.shaders.set(name, { program, uniforms, aPosition });
-      return null;
-    });
+  glShader(name: string, r: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const inst = GlNode.getInstance(context, r.store);
+    const vert = r["vert"] ? String(r["vert"]) : VERT_SRC;
+    const frag = r["frag"] ? String(r["frag"]) : FRAG_SRC;
+    const program = GlNode.createProgram(inst.gl, vert, frag, inst.isWebGL2);
+    if (!program) { console.error("[GL] Failed to compile shader:", name); return null; }
+    const gl = inst.gl;
+    const uniforms: Record<string, WebGLUniformLocation | null> = {
+      u_transform: gl.getUniformLocation(program, "u_transform"),
+      u_projection: gl.getUniformLocation(program, "u_projection"),
+      u_color: gl.getUniformLocation(program, "u_color"),
+      u_uvRect: gl.getUniformLocation(program, "u_uvRect"),
+      u_useTexture: gl.getUniformLocation(program, "u_useTexture"),
+      u_texture: gl.getUniformLocation(program, "u_texture"),
+      u_time: gl.getUniformLocation(program, "u_time"),
+      u_resolution: gl.getUniformLocation(program, "u_resolution"),
+      u_view: gl.getUniformLocation(program, "u_view"),
+      u_model: gl.getUniformLocation(program, "u_model"),
+      u_lightDir: gl.getUniformLocation(program, "u_lightDir"),
+      u_ambient: gl.getUniformLocation(program, "u_ambient"),
+    };
+    // Cache the a_position attrib location once (mirrors the default program
+    // at setup) instead of querying it per entity per frame in drawSingleEntity.
+    const aPosition = gl.getAttribLocation(program, "a_position");
+    inst.shaders.set(name, { program, uniforms, aPosition });
+    return null;
   }
 
   // ── glBlur ─────────────────────────────────────────────────────────────
 
-  glBlur(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$glBlur, def.store], context, ([v, name]) => {
-      const inst = GlNode.instFor(context, name);
-      const radius = Number(v);
-      inst.blur = radius > 0 ? { radius } : null;
-      inst.dirty = true;
-      GlNode.scheduleRender(inst);
-      return null;
-    });
+  glBlur(radius: number, { store }: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const inst = GlNode.getInstance(context, store);
+    inst.blur = radius > 0 ? { radius } : null;
+    inst.dirty = true;
+    GlNode.scheduleRender(inst);
+    return null;
   }
 
   // ── glTransition ──────────────────────────────────────────────────────
 
-  glTransition(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveFields(def, context, r => {
-      const inst = GlNode.instFor(context, r.store);
-      const duration = r["duration"] !== undefined ? Number(r["duration"]) : 0.5;
-      inst.transition = { type: "fade", duration, elapsed: 0 };
-      inst.dirty = true;
-      GlNode.scheduleRender(inst);
-      return null;
-    });
+  glTransition(_value: unknown, r: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const inst = GlNode.getInstance(context, r.store);
+    const duration = r["duration"] !== undefined ? Number(r["duration"]) : 0.5;
+    inst.transition = { type: "fade", duration, elapsed: 0 };
+    inst.dirty = true;
+    GlNode.scheduleRender(inst);
+    return null;
   }
 
   // ── glTween ────────────────────────────────────────────────────────────
 
-  glTween(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveFields(def, context, r => {
-      const inst = GlNode.instFor(context, r.store);
-      const id = String(r.$glTween);
-      const slot = inst.store.slot(id);
-      if (slot === -1) return null;
-      const duration = r["duration"] !== undefined ? Number(r["duration"]) : 0.3;
-      const easingName = r["easing"] ? String(r["easing"]) : "easeOutQuad";
-      const easing = EASINGS[easingName] ?? EASINGS.linear;
-      const d = inst.store.data;
-      const b = slot * STRIDE;
-      const fields: number[] = [];
-      const starts: number[] = [];
-      const ends: number[] = [];
-      for (const [key, offset] of Object.entries(TWEENABLE_KEYS)) {
-        if (r[key] !== undefined) {
-          fields.push(offset);
-          starts.push(d[b + offset]);
-          ends.push(Number(r[key]));
-        }
+  glTween(id: string, r: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const inst = GlNode.getInstance(context, r.store);
+    const slot = inst.store.slot(id);
+    if (slot === -1) return null;
+    const duration = r["duration"] !== undefined ? Number(r["duration"]) : 0.3;
+    const easingName = r["easing"] ? String(r["easing"]) : "easeOutQuad";
+    const easing = EASINGS[easingName] ?? EASINGS.linear;
+    const d = inst.store.data;
+    const b = slot * STRIDE;
+    const fields: number[] = [];
+    const starts: number[] = [];
+    const ends: number[] = [];
+    for (const [key, offset] of Object.entries(TWEENABLE_KEYS)) {
+      if (r[key] !== undefined) {
+        fields.push(offset);
+        starts.push(d[b + offset]);
+        ends.push(Number(r[key]));
       }
-      if (r["color"] !== undefined) {
-        const c = r["color"] as number[];
-        const colorFields = [F_CR, F_CG, F_CB, F_CA];
-        for (let i = 0; i < 4; i++) {
-          fields.push(colorFields[i]);
-          starts.push(d[b + colorFields[i]]);
-          ends.push(c[i]);
-        }
+    }
+    if (r["color"] !== undefined) {
+      const c = r["color"] as number[];
+      const colorFields = [F_CR, F_CG, F_CB, F_CA];
+      for (let i = 0; i < 4; i++) {
+        fields.push(colorFields[i]);
+        starts.push(d[b + colorFields[i]]);
+        ends.push(c[i]);
       }
-      if (fields.length === 0) return null;
-      cancelConflictingTweens(inst.tweens, slot, fields);
-      // Settles when the tween does, which is what the resolver's global `$then`
-      // waits on; without `$then`, a step list waits here.
-      return new Promise<null>(done => {
-        inst.tweens.push({ slot, fields, starts, ends, duration, elapsed: 0, easing, done: () => done(null) });
-        inst.dirty = true;
-        GlNode.scheduleRender(inst);
-      });
+    }
+    if (fields.length === 0) return null;
+    cancelConflictingTweens(inst.tweens, slot, fields);
+    // Settles when the tween does, which is what the resolver's global `$then`
+    // waits on; without `$then`, a step list waits here.
+    return new Promise<null>(done => {
+      inst.tweens.push({ slot, fields, starts, ends, duration, elapsed: 0, easing, done: () => done(null) });
+      inst.dirty = true;
+      GlNode.scheduleRender(inst);
     });
   }
 
   // ── glSsao (screen-space ambient occlusion) ────────────────────────────
   // Usage: { "$glSsao": true, "radius": 0.5, "bias": 0.025, "intensity": 1.5 }
   //        { "$glSsao": false } to disable
-  glSsao(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveFields(def, context, r => {
-      const inst = GlNode.instFor(context, r.store);
-      const enabled = r.$glSsao;
-      if (!enabled || enabled === "false") { inst.ssao = null; return null; }
-      inst.ssao = {
-        radius: Number(r["radius"] ?? 0.5),
-        bias: Number(r["bias"] ?? 0.025),
-        intensity: Number(r["intensity"] ?? 1.5),
-      };
-      if (!inst.ssaoProg) initSsao(inst, GlNode.createProgram);
-      inst.dirty = true;
-      GlNode.scheduleRender(inst);
-      return null;
-    });
+  glSsao(enabled: unknown, r: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const inst = GlNode.getInstance(context, r.store);
+    if (!enabled || enabled === "false") { inst.ssao = null; return null; }
+    inst.ssao = {
+      radius: Number(r["radius"] ?? 0.5),
+      bias: Number(r["bias"] ?? 0.025),
+      intensity: Number(r["intensity"] ?? 1.5),
+    };
+    if (!inst.ssaoProg) initSsao(inst, GlNode.createProgram);
+    inst.dirty = true;
+    GlNode.scheduleRender(inst);
+    return null;
   }
 
   // ── glParticle (GPU-accelerated stateless particle emitter) ─────────────
@@ -1729,86 +1664,84 @@ export class GlNode extends Node {
   //                         "life": 1.5, "speed": 3, "continuous": true, "rate": 500 }
   // Emit burst: { "$glParticle": "emit", "id": "fire", "x": 0, "y": 0, "z": 0, "count": 100 }
   // Destroy: { "$glParticle": "destroy", "id": "fire" }
-  glParticle(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveFields(def, context, r => {
-      const inst = GlNode.instFor(context, r.store);
-      if (!inst.gpuParticleProg) initGpuParticleProgram(inst, GlNode.createProgram);
-      const gl = inst.gl;
-      const actionStr = String(r.$glParticle);
+  glParticle(action: unknown, r: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const inst = GlNode.getInstance(context, r.store);
+    if (!inst.gpuParticleProg) initGpuParticleProgram(inst, GlNode.createProgram);
+    const gl = inst.gl;
+    const actionStr = String(action);
 
-      if (actionStr === "destroy") {
-        const id = String(r["id"] ?? "default");
-        const em = inst.gpuParticles.get(id);
-        if (em) { gl.deleteBuffer(em.vbo); inst.gpuParticles.delete(id); }
-        return null;
-      }
+    if (actionStr === "destroy") {
+      const id = String(r["id"] ?? "default");
+      const em = inst.gpuParticles.get(id);
+      if (em) { gl.deleteBuffer(em.vbo); inst.gpuParticles.delete(id); }
+      return null;
+    }
 
-      if (actionStr === "emit") {
-        const id = String(r["id"] ?? "default");
-        const emitter = inst.gpuParticles.get(id);
-        if (!emitter) return null;
-        const count = Number(r["count"] ?? 10);
-        const x = r["x"] !== undefined ? Number(r["x"]) : emitter.x;
-        const y = r["y"] !== undefined ? Number(r["y"]) : emitter.y;
-        const z = r["z"] !== undefined ? Number(r["z"]) : emitter.z;
-        emitGpuParticles(inst, emitter, x, y, z, count);
-        inst.dirty = true;
-        GlNode.scheduleRender(inst);
-        return null;
-      }
-
-      const isCreate = actionStr === "create";
-      const id = isCreate ? String(r["id"] ?? "default") : "__burst_" + (++GlNode._burstId);
-      const count = Number(r["count"] ?? (isCreate ? 5000 : 10));
-      const maxP = Number(r["max"] ?? (isCreate ? Math.max(count, 5000) : Math.max(count * 4, 200)));
-      const life = Number(r["life"] ?? 1.0);
-      const grav = (r["gravity"] ?? [0, 0, 0]) as number[];
-      const color = (r["color"] ?? [1, 1, 1, 1]) as number[];
-      const colorEnd = (r["colorEnd"] ?? [color[0], color[1], color[2], 0]) as number[];
-
-      const old = inst.gpuParticles.get(id);
-      if (old) gl.deleteBuffer(old.vbo);
-
-      const vbo = gl.createBuffer()!;
-      const data = new Float32Array(maxP * GPU_PARTICLE_INST_STRIDE);
-      for (let i = 0; i < maxP; i++) data[i * GPU_PARTICLE_INST_STRIDE + 3] = -1e6;
-      gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-      gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
-
-      const emitter: GpuParticleEmitter = {
-        id, maxParticles: maxP, lifetime: life,
-        gravity: [grav[0] ?? 0, grav[1] ?? 0, grav[2] ?? 0],
-        head: 0, data, vbo,
-        x: 0, y: 0, z: 0,
-        speed: Number(r["speed"] ?? 3),
-        spread: Number(r["spread"] ?? Math.PI * 2),
-        dirX: Number(r["dirX"] ?? 0),
-        dirY: Number(r["dirY"] ?? -1),
-        dirZ: Number(r["dirZ"] ?? 0),
-        size: Number(r["size"] ?? 0.3),
-        sizeEnd: r["sizeEnd"] !== undefined ? Number(r["sizeEnd"]) : 0,
-        color: [color[0], color[1], color[2], color[3] ?? 1],
-        colorEnd: [colorEnd[0], colorEnd[1], colorEnd[2], colorEnd[3] ?? 0],
-        continuous: !!r["continuous"],
-        rate: Number(r["rate"] ?? 100),
-        accumulator: 0,
-        texture: r["texture"] ? String(r["texture"]) : null,
-        blend: (r["blend"] ?? "additive") as "additive" | "normal",
-      };
-
-      inst.gpuParticles.set(id, emitter);
-
-      if (!emitter.continuous || !isCreate) {
-        const x = r["x"] !== undefined ? Number(r["x"]) : 0;
-        const y = r["y"] !== undefined ? Number(r["y"]) : 0;
-        const z = r["z"] !== undefined ? Number(r["z"]) : 0;
-        emitGpuParticles(inst, emitter, x, y, z, count);
-      }
-
+    if (actionStr === "emit") {
+      const id = String(r["id"] ?? "default");
+      const emitter = inst.gpuParticles.get(id);
+      if (!emitter) return null;
+      const count = Number(r["count"] ?? 10);
+      const x = r["x"] !== undefined ? Number(r["x"]) : emitter.x;
+      const y = r["y"] !== undefined ? Number(r["y"]) : emitter.y;
+      const z = r["z"] !== undefined ? Number(r["z"]) : emitter.z;
+      emitGpuParticles(inst, emitter, x, y, z, count);
       inst.dirty = true;
       GlNode.scheduleRender(inst);
       return null;
-    });
+    }
+
+    const isCreate = actionStr === "create";
+    const id = isCreate ? String(r["id"] ?? "default") : "__burst_" + (++GlNode._burstId);
+    const count = Number(r["count"] ?? (isCreate ? 5000 : 10));
+    const maxP = Number(r["max"] ?? (isCreate ? Math.max(count, 5000) : Math.max(count * 4, 200)));
+    const life = Number(r["life"] ?? 1.0);
+    const grav = (r["gravity"] ?? [0, 0, 0]) as number[];
+    const color = (r["color"] ?? [1, 1, 1, 1]) as number[];
+    const colorEnd = (r["colorEnd"] ?? [color[0], color[1], color[2], 0]) as number[];
+
+    const old = inst.gpuParticles.get(id);
+    if (old) gl.deleteBuffer(old.vbo);
+
+    const vbo = gl.createBuffer()!;
+    const data = new Float32Array(maxP * GPU_PARTICLE_INST_STRIDE);
+    for (let i = 0; i < maxP; i++) data[i * GPU_PARTICLE_INST_STRIDE + 3] = -1e6;
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
+
+    const emitter: GpuParticleEmitter = {
+      id, maxParticles: maxP, lifetime: life,
+      gravity: [grav[0] ?? 0, grav[1] ?? 0, grav[2] ?? 0],
+      head: 0, data, vbo,
+      x: 0, y: 0, z: 0,
+      speed: Number(r["speed"] ?? 3),
+      spread: Number(r["spread"] ?? Math.PI * 2),
+      dirX: Number(r["dirX"] ?? 0),
+      dirY: Number(r["dirY"] ?? -1),
+      dirZ: Number(r["dirZ"] ?? 0),
+      size: Number(r["size"] ?? 0.3),
+      sizeEnd: r["sizeEnd"] !== undefined ? Number(r["sizeEnd"]) : 0,
+      color: [color[0], color[1], color[2], color[3] ?? 1],
+      colorEnd: [colorEnd[0], colorEnd[1], colorEnd[2], colorEnd[3] ?? 0],
+      continuous: !!r["continuous"],
+      rate: Number(r["rate"] ?? 100),
+      accumulator: 0,
+      texture: r["texture"] ? String(r["texture"]) : null,
+      blend: (r["blend"] ?? "additive") as "additive" | "normal",
+    };
+
+    inst.gpuParticles.set(id, emitter);
+
+    if (!emitter.continuous || !isCreate) {
+      const x = r["x"] !== undefined ? Number(r["x"]) : 0;
+      const y = r["y"] !== undefined ? Number(r["y"]) : 0;
+      const z = r["z"] !== undefined ? Number(r["z"]) : 0;
+      emitGpuParticles(inst, emitter, x, y, z, count);
+    }
+
+    inst.dirty = true;
+    GlNode.scheduleRender(inst);
+    return null;
   }
 
   private static _burstId = 0;
@@ -1819,9 +1752,9 @@ export class GlNode extends Node {
 
   /** The instance drawing the store a step names in `store` (or the only store),
    *  from the resolver's own GlNode. */
-  private static instFor(context: Context, name: unknown): GlInstance {
-    const store = EntityNode.storeFor(context, name);
-    const node = resolverFor(context).nodeFor("glInit");
+  private static getInstance(context: Context, name: unknown): GlInstance {
+    const store = EntityNode.getStore(context, name);
+    const node = getResolver(context).getNode("glInit");
     const inst = node instanceof GlNode ? node.instances.get(store.name) : undefined;
     if (!inst) throw new Error(`The entity store "${store.name}" has no gl canvas: glInit draws one`);
     return inst;

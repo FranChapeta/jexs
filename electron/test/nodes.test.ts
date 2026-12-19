@@ -12,8 +12,8 @@ import { messageBoxOptions, openDialogOptions } from "../src/nodes/Dialog.js";
 /** The shell mounts its page through FileNode, which lives in @jexs/server; this
  *  stands in for the file read so the shell resolves with core alone. */
 class StubFileNode extends Node {
-  get handlerKeys() { return ["file"]; }
-  resolve() { return ""; }
+  static schema = { file: {} };
+  file() { return ""; }
 }
 
 const nodesDir = path.join(import.meta.dirname, "..", "src", "nodes");

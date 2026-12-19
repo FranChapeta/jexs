@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "crypto";
-import { Node, Context, NodeValue, loggerFor, resolve, resolveAll, resolveFields, randomString, isObject, createHttpError } from "@jexs/core";
-import type { JexsNodeSchema } from "@jexs/core";
+import { Node, Context, getLogger, randomString, isObject, createHttpError } from "@jexs/core";
+import type { JexsNodeSchema, Methods, Options } from "@jexs/core";
 import { internalValue, setInternalValue } from "./Session.js";
 import { tokensEqual } from "./Crypto.js";
 
@@ -131,7 +131,7 @@ const OAUTH_REDIRECT_URI = { type: "string" as const, description: "Where the pr
  * { "$oauth": "userInfo", "provider": "google", "accessToken": "..." }
  * { "$oauth": "providers" }
  */
-export class OAuthNode extends Node {
+export class OAuthNode extends Node implements Methods<Schema> {
   static schemaDefs = {
     _oauthTokens: {
       type: "object",
@@ -159,7 +159,7 @@ export class OAuthNode extends Node {
     },
   };
 
-  static schema: JexsNodeSchema = {
+  static schema = {
     oauth: {
       type: "string",
       enum: [
@@ -243,155 +243,141 @@ export class OAuthNode extends Node {
         },
       },
     },
-  };
+  } as const satisfies JexsNodeSchema;
 
   /** This resolver's providers. An instance field, so one resolver's client
    *  secrets are never visible to, or replaced by, another's. */
   private readonly providers: Providers = new Map();
 
-  oauth(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$oauth, context, operation => {
-      switch (String(operation)) {
-        case "configure":
-          return doConfigure(this.providers, def, context);
-        case "authUrl":
-          return doAuthUrl(this.providers, def, context);
-        case "exchange":
-          return doExchange(this.providers, def, context);
-        case "refresh":
-          return doRefresh(this.providers, def, context);
-        case "userInfo":
-          return doUserInfo(this.providers, def, context);
-        case "providers":
-          return doListProviders(this.providers, def, context);
-        default:
-          throw new Error(`$oauth: unknown operation ${JSON.stringify(operation)}`);
-      }
-    });
+  oauth(operation: Schema["oauth"]["enum"][number], o: Options<Schema["oauth"]>, context: Context): unknown {
+    switch (operation) {
+      case "configure":
+        return doConfigure(this.providers, o, context);
+      case "authUrl":
+        return doAuthUrl(this.providers, o, context);
+      case "exchange":
+        return doExchange(this.providers, o, context);
+      case "refresh":
+        return doRefresh(this.providers, o);
+      case "userInfo":
+        return doUserInfo(this.providers, o);
+      case "providers":
+        return o.builtin ? Object.keys(PROVIDERS) : [...this.providers.keys()];
+    }
   }
 }
 
-function doConfigure(providers: Providers, def: Record<string, unknown>, context: Context): unknown {
-  return resolveFields(def, context, r => {
-    const name = String(r.provider);
-    // Required: a credential that resolves to nothing must not become "undefined".
-    if (r.clientId == null || r.clientSecret == null) {
-      throw new Error(`OAuth provider "${name}" needs clientId and clientSecret`);
-    }
-    const clientId = String(r.clientId);
-    const clientSecret = String(r.clientSecret);
-    if (r.tokenAuth != null && !isTokenAuth(r.tokenAuth)) {
-      throw new Error(`OAuth provider "${name}": tokenAuth must be ${TOKEN_AUTH.map(t => `"${t}"`).join(" or ")}`);
-    }
-    const tokenAuth = isTokenAuth(r.tokenAuth) ? r.tokenAuth : undefined;
-    // Where the profile keeps its id, email and name, for this provider's `userInfo`.
-    const fields = Object.fromEntries((["userIdField", "userEmailField", "userNameField"] as const)
-      .filter(key => r[key] != null).map(key => [key, String(r[key])]));
+type Schema = typeof OAuthNode.schema;
 
-    const builtin = PROVIDERS[name.toLowerCase()];
+/** An `$oauth` step's options, resolved. */
+type OAuthOptions = Readonly<Record<string, unknown>>;
 
-    if (builtin) {
-      providers.set(name, {
-        ...builtin,
-        clientId,
-        clientSecret,
-        scopes: r.scopes
-          ? Array.isArray(r.scopes)
-            ? r.scopes.map(String)
-            : [String(r.scopes)]
-          : builtin.scopes,
-        authorizeUrl: r.authorizeUrl ? String(r.authorizeUrl) : builtin.authorizeUrl,
-        tokenUrl: r.tokenUrl ? String(r.tokenUrl) : builtin.tokenUrl,
-        userInfoUrl: r.userInfoUrl ? String(r.userInfoUrl) : builtin.userInfoUrl,
-        tokenAuth: tokenAuth ?? builtin.tokenAuth,
-        ...fields,
-      });
-    } else {
-      const authorizeUrl = r.authorizeUrl ? String(r.authorizeUrl) : "";
-      const tokenUrl = r.tokenUrl ? String(r.tokenUrl) : "";
-      if (!authorizeUrl || !tokenUrl) {
-        throw new Error(
-          `Custom provider "${name}" requires authorizeUrl and tokenUrl`,
-        );
-      }
-      const scopes = r.scopes ?? [];
-      providers.set(name, {
-        clientId,
-        clientSecret,
-        authorizeUrl,
-        tokenUrl,
-        userInfoUrl: r.userInfoUrl ? String(r.userInfoUrl) : undefined,
-        scopes: Array.isArray(scopes) ? scopes.map(String) : [String(scopes)],
-        tokenAuth,
-        ...fields,
-      });
-    }
+function doConfigure(providers: Providers, r: OAuthOptions, context: Context): null {
+  const name = String(r.provider);
+  // Required: a credential that resolves to nothing must not become "undefined".
+  if (r.clientId === undefined || r.clientSecret === undefined) {
+    throw new Error(`OAuth provider "${name}" needs clientId and clientSecret`);
+  }
+  const clientId = String(r.clientId);
+  const clientSecret = String(r.clientSecret);
+  // One of them, as the schema checked it.
+  const tokenAuth = isTokenAuth(r.tokenAuth) ? r.tokenAuth : undefined;
+  // Where the profile keeps its id, email and name, for this provider's `userInfo`.
+  const fields = Object.fromEntries((["userIdField", "userEmailField", "userNameField"] as const)
+    .filter(key => r[key] !== undefined).map(key => [key, String(r[key])]));
 
-    loggerFor(context).info(`[oauth] Configured provider: ${name}`);
-    return null;
-  });
-}
+  const builtin = PROVIDERS[name.toLowerCase()];
 
-function doAuthUrl(providers: Providers, def: Record<string, unknown>, context: Context): unknown {
-  return resolveAll(
-    [def.provider, def.redirectUri, def.scopes ?? null, def.state ?? null, def.prompt ?? null, def.accessType ?? null],
-    context,
-    async ([providerRaw, redirectUriRaw, scopesRaw, stateRaw, promptRaw, accessTypeRaw]) => {
-      const provider = String(providerRaw);
-      const redirectUri = String(redirectUriRaw);
-      const config = providers.get(provider);
-
-      if (!config) throw new Error(`Provider "${provider}" not configured`);
-
-      const params = new URLSearchParams({
-        client_id: config.clientId,
-        redirect_uri: redirectUri,
-        response_type: "code",
-        scope: (scopesRaw
-          ? (Array.isArray(scopesRaw) ? scopesRaw : [scopesRaw]).map(String)
-          : config.scopes
-        ).join(" "),
-      });
-
-      const login: PendingLogin = {
-        state: stateRaw != null ? String(stateRaw) : randomString(32),
-        redirectUri,
-        verifier: randomBytes(32).toString("base64url"),
-      };
-      params.set("state", login.state);
-      params.set("code_challenge", createHash("sha256").update(login.verifier).digest("base64url"));
-      params.set("code_challenge_method", "S256");
-      if (promptRaw != null) params.set("prompt", String(promptRaw));
-      if (accessTypeRaw != null) params.set("access_type", String(accessTypeRaw));
-
-      // The callback must come back to the browser that started the login, so
-      // the login waits in its session, per provider, for `exchange` to finish.
-      await setInternalValue(context, LOGINS, { ...(await pendingLogins(context)), [provider]: login });
-
-      return `${config.authorizeUrl}?${params.toString()}`;
-    },
-  );
-}
-
-function doExchange(providers: Providers, def: Record<string, unknown>, context: Context): unknown {
-  return resolveAll([def.provider ?? null, def.code ?? null, def.state ?? null], context, async ([providerRaw, codeRaw, stateRaw]) => {
-    const query = context.request?.query;
-    const login = await takeLogin(context, providerRaw, stateRaw ?? query?.state);
-    const config = providers.get(login.provider);
-    if (!config) throw new Error(`Provider "${login.provider}" not configured`);
-
-    // A provider redirects with `error` instead of a code when the user declines.
-    const code = codeRaw ?? query?.code;
-    if (code == null || code === "") {
-      throw createHttpError(400, `OAuth login failed: ${String(query?.error ?? "the callback has no code")}`);
-    }
-
-    return tokenRequest(config, "exchange", {
-      grant_type: "authorization_code",
-      code: String(code),
-      redirect_uri: login.redirectUri,
-      code_verifier: login.verifier,
+  if (builtin) {
+    providers.set(name, {
+      ...builtin,
+      clientId,
+      clientSecret,
+      scopes: r.scopes ? scopeList(r.scopes) : builtin.scopes,
+      authorizeUrl: r.authorizeUrl ? String(r.authorizeUrl) : builtin.authorizeUrl,
+      tokenUrl: r.tokenUrl ? String(r.tokenUrl) : builtin.tokenUrl,
+      userInfoUrl: r.userInfoUrl ? String(r.userInfoUrl) : builtin.userInfoUrl,
+      tokenAuth: tokenAuth ?? builtin.tokenAuth,
+      ...fields,
     });
+  } else {
+    const authorizeUrl = r.authorizeUrl ? String(r.authorizeUrl) : "";
+    const tokenUrl = r.tokenUrl ? String(r.tokenUrl) : "";
+    if (!authorizeUrl || !tokenUrl) {
+      throw new Error(
+        `Custom provider "${name}" requires authorizeUrl and tokenUrl`,
+      );
+    }
+    providers.set(name, {
+      clientId,
+      clientSecret,
+      authorizeUrl,
+      tokenUrl,
+      userInfoUrl: r.userInfoUrl ? String(r.userInfoUrl) : undefined,
+      scopes: scopeList(r.scopes ?? []),
+      tokenAuth,
+      ...fields,
+    });
+  }
+
+  getLogger(context).info(`[oauth] Configured provider: ${name}`);
+  return null;
+}
+
+/** A `scopes` sibling, a scope or a list of them, as a list. */
+function scopeList(scopes: unknown): string[] {
+  return Array.isArray(scopes) ? scopes.map(String) : [String(scopes)];
+}
+
+async function doAuthUrl(providers: Providers, r: OAuthOptions, context: Context): Promise<string> {
+  const provider = String(r.provider);
+  const redirectUri = String(r.redirectUri);
+  const config = providers.get(provider);
+
+  if (!config) throw new Error(`Provider "${provider}" not configured`);
+
+  const params = new URLSearchParams({
+    client_id: config.clientId,
+    redirect_uri: redirectUri,
+    response_type: "code",
+    scope: (r.scopes ? scopeList(r.scopes) : config.scopes).join(" "),
+  });
+
+  const login: PendingLogin = {
+    state: r.state !== undefined ? String(r.state) : randomString(32),
+    redirectUri,
+    verifier: randomBytes(32).toString("base64url"),
+  };
+  params.set("state", login.state);
+  params.set("code_challenge", createHash("sha256").update(login.verifier).digest("base64url"));
+  params.set("code_challenge_method", "S256");
+  if (r.prompt !== undefined) params.set("prompt", String(r.prompt));
+  if (r.accessType !== undefined) params.set("access_type", String(r.accessType));
+
+  // The callback must come back to the browser that started the login, so
+  // the login waits in its session, per provider, for `exchange` to finish.
+  await setInternalValue(context, LOGINS, { ...(await pendingLogins(context)), [provider]: login });
+
+  return `${config.authorizeUrl}?${params.toString()}`;
+}
+
+async function doExchange(providers: Providers, r: OAuthOptions, context: Context): Promise<OAuthTokens> {
+  const query = context.request?.query;
+  const login = await takeLogin(context, r.provider, r.state ?? query?.state);
+  const config = providers.get(login.provider);
+  if (!config) throw new Error(`Provider "${login.provider}" not configured`);
+
+  // A provider redirects with `error` instead of a code when the user declines.
+  const code = r.code ?? query?.code;
+  if (code == null || code === "") {
+    throw createHttpError(400, `OAuth login failed: ${String(query?.error ?? "the callback has no code")}`);
+  }
+
+  return tokenRequest(config, "exchange", {
+    grant_type: "authorization_code",
+    code: String(code),
+    redirect_uri: login.redirectUri,
+    code_verifier: login.verifier,
   });
 }
 
@@ -485,56 +471,45 @@ function parseJsonObject(text: string): Record<string, unknown> | null {
   }
 }
 
-function doRefresh(providers: Providers, def: Record<string, unknown>, context: Context): unknown {
-  return resolveAll([def.provider, def.refreshToken], context, async ([providerRaw, refreshTokenRaw]) => {
-    const provider = String(providerRaw);
-    const refreshToken = String(refreshTokenRaw);
-    const config = providers.get(provider);
+function doRefresh(providers: Providers, r: OAuthOptions): Promise<OAuthTokens> {
+  const provider = String(r.provider);
+  const refreshToken = String(r.refreshToken);
+  const config = providers.get(provider);
 
-    if (!config) throw new Error(`Provider "${provider}" not configured`);
+  if (!config) throw new Error(`Provider "${provider}" not configured`);
 
-    return tokenRequest(config, "refresh", { grant_type: "refresh_token", refresh_token: refreshToken }, refreshToken);
-  });
+  return tokenRequest(config, "refresh", { grant_type: "refresh_token", refresh_token: refreshToken }, refreshToken);
 }
 
-function doUserInfo(providers: Providers, def: Record<string, unknown>, context: Context): unknown {
-  return resolveAll([def.provider, def.accessToken], context, async ([providerRaw, accessTokenRaw]) => {
-    const provider = String(providerRaw);
-    const accessToken = String(accessTokenRaw);
-    const config = providers.get(provider);
+async function doUserInfo(providers: Providers, r: OAuthOptions): Promise<Record<string, unknown>> {
+  const provider = String(r.provider);
+  const accessToken = String(r.accessToken);
+  const config = providers.get(provider);
 
-    if (!config) throw new Error(`Provider "${provider}" not configured`);
-    if (!config.userInfoUrl)
-      throw new Error(`Provider "${provider}" has no userInfoUrl`);
+  if (!config) throw new Error(`Provider "${provider}" not configured`);
+  if (!config.userInfoUrl)
+    throw new Error(`Provider "${provider}" has no userInfoUrl`);
 
-    const response = await fetch(config.userInfoUrl, {
-      headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json" },
-    });
-    const text = await response.text();
-    const data = parseJsonObject(text);
-    if (!response.ok || !data) {
-      throw createHttpError(502, `OAuth user info failed: ${text || response.statusText}`);
-    }
-
-    // A dotted path into the profile, as the provider's field names give it.
-    const at = (dotPath: string): unknown =>
-      dotPath.split(".").reduce<unknown>((curr, key) => (isObject(curr) ? curr[key] : undefined), data);
-    const stringOf = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
-    const id = at(config.userIdField ?? "id");
-
-    return {
-      id: id == null ? "" : String(id),
-      email: stringOf(at(config.userEmailField ?? "email")),
-      name: stringOf(at(config.userNameField ?? "name")),
-      picture: stringOf(data.picture ?? data.avatar_url ?? data.avatar),
-      raw: data,
-    };
+  const response = await fetch(config.userInfoUrl, {
+    headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json" },
   });
-}
+  const text = await response.text();
+  const data = parseJsonObject(text);
+  if (!response.ok || !data) {
+    throw createHttpError(502, `OAuth user info failed: ${text || response.statusText}`);
+  }
 
-function doListProviders(providers: Providers, def: Record<string, unknown>, context: Context): unknown {
-  return resolve(def.builtin ?? null, context, builtinRaw => {
-    if (builtinRaw) return Object.keys(PROVIDERS);
-    return [...providers.keys()];
-  });
+  // A dotted path into the profile, as the provider's field names give it.
+  const at = (dotPath: string): unknown =>
+    dotPath.split(".").reduce<unknown>((curr, key) => (isObject(curr) ? curr[key] : undefined), data);
+  const optionalString = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
+  const id = at(config.userIdField ?? "id");
+
+  return {
+    id: id == null ? "" : String(id),
+    email: optionalString(at(config.userEmailField ?? "email")),
+    name: optionalString(at(config.userNameField ?? "name")),
+    picture: optionalString(data.picture ?? data.avatar_url ?? data.avatar),
+    raw: data,
+  };
 }

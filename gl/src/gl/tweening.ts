@@ -3,9 +3,8 @@
  * Extracted from GlNode.ts for modularity.
  */
 
-import { STRIDE, F_CR, F_CG, F_CB, F_CA } from "@jexs/physics";
+import { STRIDE } from "@jexs/physics";
 import type { GlInstance, GlTween } from "./types.js";
-import { EASINGS, TWEENABLE_KEYS } from "./easing.js";
 
 /**
  * Tick all active tweens, settling each one that finishes. Returns whether any
@@ -39,40 +38,6 @@ export function tickTweens(inst: GlInstance, dt: number): boolean {
 export function settleTweens(tweens: GlTween[]): void {
   for (const tw of tweens) tw.done();
   tweens.length = 0;
-}
-
-/**
- * Build tween field arrays from a definition object.
- * Returns null if no tweenable fields were found.
- */
-export function buildTweenFields(
-  d: Float64Array, b: number,
-  def: Record<string, unknown>,
-  resolvedValues: Map<string, number>,
-  resolvedColor: number[] | null,
-): { fields: number[]; starts: number[]; ends: number[] } | null {
-  const fields: number[] = [];
-  const starts: number[] = [];
-  const ends: number[] = [];
-
-  for (const [key, offset] of Object.entries(TWEENABLE_KEYS)) {
-    if (resolvedValues.has(key)) {
-      fields.push(offset);
-      starts.push(d[b + offset]);
-      ends.push(resolvedValues.get(key)!);
-    }
-  }
-
-  if (resolvedColor) {
-    const colorFields = [F_CR, F_CG, F_CB, F_CA];
-    for (let i = 0; i < 4; i++) {
-      fields.push(colorFields[i]);
-      starts.push(d[b + colorFields[i]]);
-      ends.push(resolvedColor[i]);
-    }
-  }
-
-  return fields.length > 0 ? { fields, starts, ends } : null;
 }
 
 /**

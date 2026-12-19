@@ -15,8 +15,7 @@
  * FileNode (server) or FetchNode (core).
  */
 
-import { Node, Context, NodeValue, resolveAll, resolveFields } from "@jexs/core";
-import { EntityStore } from "../EntityStore.js";
+import { Node, Context } from "@jexs/core";
 import { EntityNode, STORE_SIBLING } from "./EntityNode.js";
 import { computeBounds } from "../Bvh.js";
 import type {
@@ -451,7 +450,7 @@ function extractMaterialUris(gltf: Record<string, unknown>, materialIdx: number 
 
   const textures = (gltf.textures as Array<Record<string, unknown>> | undefined) ?? [];
   const images   = (gltf.images   as Array<Record<string, unknown>> | undefined) ?? [];
-  const uriOf = (textureIdx: number | undefined): string | undefined => {
+  const textureUri = (textureIdx: number | undefined): string | undefined => {
     if (textureIdx == null) return undefined;
     const tex = textures[textureIdx];
     if (!tex) return undefined;
@@ -480,8 +479,8 @@ function extractMaterialUris(gltf: Record<string, unknown>, materialIdx: number 
   if (pbr) {
     const baseColorTex = pbr.baseColorTexture as Record<string, unknown> | undefined;
     const mrTex        = pbr.metallicRoughnessTexture as Record<string, unknown> | undefined;
-    out.baseColorUri          = uriOf(baseColorTex?.index as number | undefined);
-    out.metallicRoughnessUri  = uriOf(mrTex?.index as number | undefined);
+    out.baseColorUri          = textureUri(baseColorTex?.index as number | undefined);
+    out.metallicRoughnessUri  = textureUri(mrTex?.index as number | undefined);
     if (Array.isArray(pbr.baseColorFactor) && pbr.baseColorFactor.length === 4) {
       out.baseColorFactor = pbr.baseColorFactor as [number, number, number, number];
     }
@@ -489,9 +488,9 @@ function extractMaterialUris(gltf: Record<string, unknown>, materialIdx: number 
   const normalTex    = m.normalTexture    as Record<string, unknown> | undefined;
   const occTex       = m.occlusionTexture as Record<string, unknown> | undefined;
   const emissiveTex  = m.emissiveTexture  as Record<string, unknown> | undefined;
-  out.normalUri    = uriOf(normalTex?.index    as number | undefined);
-  out.occlusionUri = uriOf(occTex?.index       as number | undefined);
-  out.emissiveUri  = uriOf(emissiveTex?.index  as number | undefined);
+  out.normalUri    = textureUri(normalTex?.index    as number | undefined);
+  out.occlusionUri = textureUri(occTex?.index       as number | undefined);
+  out.emissiveUri  = textureUri(emissiveTex?.index  as number | undefined);
 
   return out;
 }
@@ -724,9 +723,13 @@ export class MeshNode extends Node {
           type: "string",
           description: "Optional id prefix (default random).",
         },
+        basePath: {
+          type: "string",
+          description: "Prefixed to the glTF's relative image URIs.",
+        },
       },
     },
-      meshRegister: {
+    meshRegister: {
       type: "string",
       output: "string",
       outputDescription: "The mesh's id, or `null` when the id is not registered yet and `positions` or `bounds` is missing.",
@@ -738,51 +741,37 @@ export class MeshNode extends Node {
     },
   };
 
-  parseGLB(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$parseGLB, def.name], context, async ([bufRaw, nameRaw]) => {
-      const bytes = toUint8(bufRaw);
-      const { json, bin } = readGlb(bytes);
-      const name = (nameRaw as string | undefined) ?? randomName();
-      await ensureMeshoptDecoder(json); // lazy-load the WASM decoder iff needed
-      return parseGltfJson(json, [], bin, name);
-    });
+  async parseGLB(buf: unknown, { name }: Readonly<Record<string, unknown>>): Promise<unknown> {
+    const { json, bin } = readGlb(toUint8(buf));
+    await ensureMeshoptDecoder(json); // lazy-load the WASM decoder iff needed
+    return parseGltfJson(json, [], bin, (name as string | undefined) ?? randomName());
   }
 
-  parseGLTF(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveFields(def, context, async r => {
-      const arg = r["$parseGLTF"] as Record<string, unknown> | undefined;
-      if (!arg) return null;
-      const json = arg.json as Record<string, unknown>;
-      if (!json) throw new Error("MeshNode parseGLTF: missing `json`");
-      const buffers = (arg.buffers ?? []) as unknown[] | Record<string, unknown>;
-      const name = (r["name"] as string | undefined) ?? randomName();
-      const basePath = (r["basePath"] as string | undefined);
-      await ensureMeshoptDecoder(json); // lazy-load the WASM decoder iff needed
-      return parseGltfJson(json, buffers, null, name, basePath);
-    });
+  async parseGLTF(arg: Record<string, unknown>, { name, basePath }: Readonly<Record<string, unknown>>): Promise<unknown> {
+    const json = arg.json as Record<string, unknown>;
+    if (!json) throw new Error("MeshNode parseGLTF: missing `json`");
+    const buffers = (arg.buffers ?? []) as unknown[] | Record<string, unknown>;
+    await ensureMeshoptDecoder(json); // lazy-load the WASM decoder iff needed
+    return parseGltfJson(json, buffers, null, (name as string | undefined) ?? randomName(), basePath as string | undefined);
   }
 
-  meshRegister(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveFields(def, context, r => {
-      const store = EntityNode.storeFor(context, r.store);
-      const idRaw = r.$meshRegister;
-      if (idRaw == null) return null;
-      const id = String(idRaw);
-      if (store.meshes.has(id)) return id;
-      const entry = buildMeshEntry(r);
-      if (!entry) return null;
-      store.meshes.set(id, entry);
-      return id;
-    });
+  meshRegister(id: string, r: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const store = EntityNode.getStore(context, r.store);
+    if (store.meshes.has(id)) return id;
+    const entry = buildMeshEntry(r);
+    if (!entry) return null;
+    store.meshes.set(id, entry);
+    return id;
   }
 }
 
+// A typed array built from a list converts each item as `Number` does, without `from`'s slow mapping path.
 const floats = (v: unknown): Float32Array | undefined =>
-  v instanceof Float32Array ? v : Array.isArray(v) ? Float32Array.from(v, Number) : undefined;
+  v instanceof Float32Array ? v : Array.isArray(v) ? new Float32Array(v) : undefined;
 
 const indices = (v: unknown): Uint16Array | Uint32Array | undefined =>
   v instanceof Uint16Array || v instanceof Uint32Array ? v
-    : Array.isArray(v) ? (v.some(i => Number(i) > 0xffff) ? Uint32Array.from(v, Number) : Uint16Array.from(v, Number))
+    : Array.isArray(v) ? (v.some(i => Number(i) > 0xffff) ? new Uint32Array(v) : new Uint16Array(v))
     : undefined;
 
 /**

@@ -72,7 +72,7 @@ test("a node that lost first-wins on every key is still disposed", () => {
   const loser = new DisposableNode();
   const resolver = createResolver([winner, loser]);
 
-  assert.equal(resolver.nodeFor("disposable"), winner, "first registration wins");
+  assert.equal(resolver.getNode("disposable"), winner, "first registration wins");
   resolver.destroy();
   assert.equal(loser.disposed, 1, "the shadowed node is disposed too");
 });

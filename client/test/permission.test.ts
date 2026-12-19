@@ -82,7 +82,7 @@ async function read(expr: unknown): Promise<unknown> {
   return resolver(expr, context);
 }
 
-function statusOf(name: string): FakeStatus {
+function fakeStatus(name: string): FakeStatus {
   const status = made.find(s => s.name === name);
   assert.ok(status, `no status was made for ${name}`);
   return status;
@@ -91,10 +91,10 @@ function statusOf(name: string): FakeStatus {
 test("permissionchange reaches an element hydrated before the node loaded, with { name, state }", async () => {
   await read({ $permission: "microphone" });
   await settle();
-  statusOf("microphone").change("granted");
+  fakeStatus("microphone").change("granted");
   await settle();
   assert.deepEqual(context.changed, { name: "microphone", state: "granted" });
-  statusOf("microphone").change("prompt");
+  fakeStatus("microphone").change("prompt");
 });
 
 test("a name gives the same status every time, its state live by path", async () => {
@@ -105,7 +105,7 @@ test("a name gives the same status every time, its state live by path", async ()
   assert.equal(queried.filter(d => d.name === "camera").length, 1, "queried once");
 
   assert.equal(await read([{ $permission: "camera", $as: "cam" }, { $var: "cam.state" }]), "denied");
-  statusOf("camera").change("granted");
+  fakeStatus("camera").change("granted");
   assert.equal(await read([{ $permission: "camera", $as: "cam" }, { $var: "cam.state" }]), "granted");
 });
 
@@ -118,7 +118,8 @@ test("a name the browser doesn't know throws, and is asked again next time", asy
   await assert.rejects(read({ $permission: "telepathy" }), /\$permission: this browser doesn't know the permission "telepathy": 'telepathy' is not a valid enum value/);
   await assert.rejects(read({ $permission: "telepathy" }), /doesn't know the permission/);
   assert.equal(queried.filter(d => d.name === "telepathy").length, 2);
-  await assert.rejects(read({ $permission: 3 }), /\$permission takes a permission's name, such as "microphone", not 3/);
+  await assert.rejects(read({ $permission: [3] }), /\$permission: its value expects a string, got an array/);
+  await assert.rejects(read({ $permission: "" }), /\$permission takes a permission's name, such as "microphone", not ""/);
 });
 
 test("a browser without the Permissions API throws, saying so", async () => {
@@ -133,7 +134,7 @@ test("a browser without the Permissions API throws, saying so", async () => {
 test("each status gets one change listener, which dispose stops", async () => {
   states.notifications = "prompt";
   for (let i = 0; i < 3; i++) await read({ $permission: "notifications" });
-  const status = statusOf("notifications");
+  const status = fakeStatus("notifications");
   assert.equal(status.listeners, 1);
 
   const { PermissionNode } = await import("../src/nodes/Permission.js");

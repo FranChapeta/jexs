@@ -10,6 +10,7 @@ import { DeferNode } from "../src/nodes/Defer.js";
 /** A value that is ready only once a test opens the gate, so a deferred part can be held back. */
 let openGate: (value: string) => void = () => undefined;
 class GateNode extends Node {
+  static schema = { gate: {} };
   gate() {
     return new Promise<string>(resolve => { openGate = resolve; });
   }
@@ -17,8 +18,9 @@ class GateNode extends Node {
 
 /** A stream of the values given, for a stream body. */
 class SourceNode extends Node {
-  source(def: Record<string, unknown>) {
-    const values = Array.isArray(def.$source) ? [...def.$source] : [];
+  static schema = { source: {} };
+  source(given: unknown) {
+    const values = Array.isArray(given) ? [...given] : [];
     return new ReadableStream<unknown>({
       pull(controller) {
         if (values.length > 0) controller.enqueue(values.shift());
@@ -178,7 +180,7 @@ test("a deferred page is compressed and still arrives in parts", async () => {
 test("compress is true or false", async () => {
   const other = createResolver([...coreNodes(), new ServerNode()]);
   try {
-    await assert.rejects(async () => other({ $listen: 0, compress: "yes", do: [] }, {}), /compress "yes" is neither true nor false/);
+    await assert.rejects(async () => other({ $listen: 0, compress: "yes", do: [] }, {}), /\$listen: "compress" expects a boolean, got "yes"/);
   } finally {
     other.destroy();
   }

@@ -1,7 +1,7 @@
-import { Node, resolve } from "@jexs/core";
-import type { Context, JexsNodeSchema, NodeValue } from "@jexs/core";
+import { Node } from "@jexs/core";
+import type { Args, JexsNodeSchema, Methods } from "@jexs/core";
 import type { BridgeSend } from "../events.js";
-import { mediaDevicesOf, mediaError, type MediaWanted } from "../media.js";
+import { getMediaDevices, mediaError, type MediaWanted } from "../media.js";
 import { hasMidiAccess, midiAccess, midiAccessQuietly, midiInputs, watchMidiInputs } from "../midi.js";
 
 const MEDIA_KINDS = ["audioinput", "audiooutput", "videoinput"] as const;
@@ -19,7 +19,7 @@ interface Device {
   label: string;
 }
 
-function copyOf(d: MediaDeviceInfo): Device {
+function copyDevice(d: MediaDeviceInfo): Device {
   return { kind: d.kind, deviceId: d.deviceId, groupId: d.groupId, label: d.label };
 }
 
@@ -43,7 +43,7 @@ function hidden(list: MediaDeviceInfo[], kind: MediaKind): boolean {
 }
 
 /** The kinds `$devices` was given, one or a list of them. */
-function kindsOf(what: unknown): DeviceKind[] {
+function parseKinds(what: unknown): DeviceKind[] {
   const list = Array.isArray(what) ? what : [what];
   return list.map(k => {
     const kind = KINDS.find(known => known === k);
@@ -81,7 +81,7 @@ async function listDevices(kinds: readonly DeviceKind[]): Promise<Device[]> {
  * outputs shown don't ask for the mic.
  */
 async function listMedia(kinds: readonly MediaKind[]): Promise<Device[]> {
-  const media = mediaDevicesOf("devices");
+  const media = getMediaDevices("devices");
   let list = await media.enumerateDevices();
   const wanted: MediaWanted = {
     audio: hidden(list, "audioinput") && (kinds.includes("audioinput") || (kinds.includes("audiooutput") && hidden(list, "audiooutput"))),
@@ -97,10 +97,10 @@ async function listMedia(kinds: readonly MediaKind[]): Promise<Device[]> {
     for (const track of stream.getTracks()) track.stop();
     list = await media.enumerateDevices();
   }
-  return list.filter(d => kinds.some(k => k === d.kind)).map(copyOf);
+  return list.filter(d => kinds.some(k => k === d.kind)).map(copyDevice);
 }
 
-export class DevicesNode extends Node {
+export class DevicesNode extends Node implements Methods<typeof DevicesNode.schema> {
   static schemaDefs = {
     _device: {
       type: "object",
@@ -114,7 +114,7 @@ export class DevicesNode extends Node {
     },
   };
 
-  static schema: JexsNodeSchema = {
+  static schema = {
     devices: {
       type: ["string", "array"],
       enum: [...KINDS],
@@ -129,10 +129,10 @@ export class DevicesNode extends Node {
         "{ \"$tag\": \"body\", \"events\": { \"devicechange\": { \"do\": { \"$setProp\": [\"#status\", \"textContent\", { \"$concat\": [{ \"$var\": \"value.label\" }, { \"$if\": { \"$var\": \"value.connected\" }, \"then\": \" connected\", \"else\": \" disconnected\" }] }] } } } }",
       ],
     },
-  };
+  } as const satisfies JexsNodeSchema;
 
-  devices(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$devices, context, what => listDevices(kindsOf(what)));
+  devices(what: Args<typeof DevicesNode.schema.devices>[0]): Promise<unknown> {
+    return listDevices(parseKinds(what));
   }
 }
 
@@ -160,7 +160,7 @@ function seenNow(media: MediaDeviceInfo[]): Seen {
   const shown = new Set<DeviceKind>(["gamepad"]);
   for (const kind of MEDIA_KINDS) if (!hidden(media, kind)) shown.add(kind);
   if (hasMidiAccess()) shown.add("midiinput");
-  return { devices: [...media.map(copyOf), ...midiInputs(), ...gamepads()], shown };
+  return { devices: [...media.map(copyDevice), ...midiInputs(), ...gamepads()], shown };
 }
 
 /** The devices `from` has and `to` hasn't, of the kinds the page saw in both. */

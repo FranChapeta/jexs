@@ -18,7 +18,7 @@ import path from "node:path";
 import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
 import { createResolver, coreNodes, Context, type Logger } from "@jexs/core";
 import { serverNodes } from "./index.js";
-import { manifestOf } from "./manifest.js";
+import { parseManifest } from "./manifest.js";
 import { loadNodePackages } from "./discover.js";
 import { buildProjectSchema, buildPackageSchemaFile } from "./schema-build.js";
 import { bundleClient } from "./bundle.js";
@@ -48,7 +48,7 @@ function usage(code: number): never {
  * missing its value stops the command with a message naming it instead of
  * being ignored; `--log stdout` and `--log=stdout` both work.
  */
-function flagsOf<T extends ParseArgsOptionsConfig>(command: string, args: string[], options: T) {
+function parseFlags<T extends ParseArgsOptionsConfig>(command: string, args: string[], options: T) {
   try {
     return parseArgs({ args, options, allowPositionals: true });
   } catch (error) {
@@ -68,7 +68,7 @@ function flagsOf<T extends ParseArgsOptionsConfig>(command: string, args: string
 //   --no-flag      -> { flag: false }
 //   value          -> pushed onto `_` (bare positionals, e.g. a project name)
 // All values are strings; the entry coerces (e.g. `{ "$eq": [{ "$var": "args.physics" }, "true"] }`).
-function appArgsOf(argv: string[]): Record<string, unknown> {
+function parseAppArgs(argv: string[]): Record<string, unknown> {
   const out: Record<string, unknown> = { _: [] as string[] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -121,7 +121,7 @@ async function run(args: string[]): Promise<void> {
   const cliArgs = sep === -1 ? args : args.slice(0, sep);
   const appArgs = sep === -1 ? [] : args.slice(sep + 1);
 
-  const { values, positionals } = flagsOf("run", cliArgs, {
+  const { values, positionals } = parseFlags("run", cliArgs, {
     prod: { type: "boolean" },
     watch: { type: "boolean" },
     log: { type: "string", default: "stderr" },
@@ -172,10 +172,10 @@ async function run(args: string[]): Promise<void> {
     // the access time a read updates, when it writes it out, which can be long after the
     // read, so a template restarts the app only when its modification time moved. A
     // platform that names no file restarts.
-    const mtimeOf = (file: string) => { try { return statSync(file).mtimeMs; } catch { return undefined; } };
+    const readMtime = (file: string) => { try { return statSync(file).mtimeMs; } catch { return undefined; } };
     const mtimes = new Map<string, number | undefined>();
     for (const name of readdirSync(watchDir, { recursive: true, encoding: "utf8" })) {
-      if (name.endsWith(".json")) mtimes.set(path.join(watchDir, name), mtimeOf(path.join(watchDir, name)));
+      if (name.endsWith(".json")) mtimes.set(path.join(watchDir, name), readMtime(path.join(watchDir, name)));
     }
     let timer: NodeJS.Timeout | undefined;
     const changed = new Set<string>();
@@ -183,7 +183,7 @@ async function run(args: string[]): Promise<void> {
       if (filename && !filename.toString().endsWith(".json")) return;
       if (filename) {
         const file = path.join(watchDir, filename.toString());
-        const mtime = mtimeOf(file);
+        const mtime = readMtime(file);
         if (mtime === mtimes.get(file)) return;
         mtimes.set(file, mtime);
         changed.add(path.relative(process.cwd(), file));
@@ -210,7 +210,7 @@ async function run(args: string[]): Promise<void> {
   let nodes = await loadNodePackages(process.cwd(), { root: root ?? ".", env: "node" });
   if (nodes.length === 0) nodes = [...coreNodes(), ...serverNodes({ root: root ?? "." })];
   const resolve = createResolver(nodes, { logger: cliLogger(values.log) });
-  const context: Context = { ...entryContext(path.dirname(abs)), env: process.env as Record<string, string>, args: appArgsOf(appArgs) };
+  const context: Context = { ...entryContext(path.dirname(abs)), env: process.env as Record<string, string>, args: parseAppArgs(appArgs) };
   await resolve({ $file: path.basename(abs) }, context);
 }
 
@@ -227,7 +227,7 @@ function resolveEntry(target: string): string {
     process.exit(1);
   }
   const pkg = JSON.parse(readFileSync(pkgJson, "utf8"));
-  const manifest = manifestOf(pkg);
+  const manifest = parseManifest(pkg);
   if (!manifest?.app) {
     process.stderr.write(`jexs run: package "${target}" has no "jexs" app entry in its package.json\n`);
     process.exit(1);
@@ -251,10 +251,10 @@ try {
   if (cmd === "run") {
     await run(rest);
   } else if (cmd === "bundle") {
-    const { values } = flagsOf("bundle", rest, { watch: { type: "boolean" }, compress: { type: "boolean" } });
+    const { values } = parseFlags("bundle", rest, { watch: { type: "boolean" }, compress: { type: "boolean" } });
     await bundleClient(process.cwd(), { watch: values.watch, compress: values.compress });
   } else if (cmd === "schema") {
-    const { values, positionals } = flagsOf("schema", rest, { package: { type: "boolean" } });
+    const { values, positionals } = parseFlags("schema", rest, { package: { type: "boolean" } });
     const dir = positionals[0] ?? process.cwd();
     if (values.package) {
       // A package author's prebuild of the package's own dist/schema.json.

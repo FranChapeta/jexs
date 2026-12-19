@@ -1,8 +1,8 @@
 import { createECDH, hkdfSync } from "node:crypto";
-import { Node, Context, NodeValue, resolveAll, isObject, createHttpError } from "@jexs/core";
+import { Node, Context, isObject, createHttpError } from "@jexs/core";
 import { sendNotification, WebPushError } from "web-push";
 import type { PushSubscription, RequestOptions, Urgency } from "web-push";
-import type { JexsNodeSchema } from "@jexs/core";
+import type { JexsNodeSchema, Methods, Options } from "@jexs/core";
 import { appSecret } from "./Crypto.js";
 
 const URGENCIES: readonly Urgency[] = ["very-low", "low", "normal", "high"];
@@ -38,8 +38,7 @@ function isPushSubscription(value: unknown): value is PushSubscription {
     && isObject(value.keys) && typeof value.keys.p256dh === "string" && typeof value.keys.auth === "string";
 }
 
-export class WebPushNode extends Node {
-  static schema: JexsNodeSchema = {
+const schema = {
     webpush: {
       type: "object",
       output: "null",
@@ -110,63 +109,50 @@ export class WebPushNode extends Node {
         "{ \"$webpushKey\": true }",
       ],
     },
-  };
+} as const satisfies JexsNodeSchema;
 
-  webpush(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll(
-      [
-        def.subject, def.publicKey ?? null, def.privateKey ?? null,
-        def.$webpush,
-        def.title,
-        def.body ?? null, def.icon ?? null, def.badge ?? null, def.data ?? null,
-        def.ttl ?? null, def.urgency ?? null, def.topic ?? null,
-      ],
-      context,
-      async ([subjectRaw, publicKeyRaw, privateKeyRaw, subscriptionRaw, titleRaw, bodyRaw, iconRaw, badgeRaw, dataRaw, ttlRaw, urgencyRaw, topicRaw]) => {
-        const subject = String(subjectRaw ?? "");
-        if (!subject) throw new Error("$webpush needs a `subject`, a `mailto:` or `https:` URL");
-        if ((publicKeyRaw === null) !== (privateKeyRaw === null)) {
-          throw new Error("$webpush takes `publicKey` and `privateKey` together, or neither for the pair the app secret derives");
-        }
-        if (!isPushSubscription(subscriptionRaw)) {
-          throw new Error("$webpush takes a push subscription, `{ endpoint, keys: { p256dh, auth } }`");
-        }
-        const { publicKey, privateKey } = publicKeyRaw === null
-          ? vapidKeys(context)
-          : { publicKey: String(publicKeyRaw), privateKey: String(privateKeyRaw) };
+export class WebPushNode extends Node implements Methods<typeof schema> {
+  static schema = schema;
 
-        const title = String(titleRaw ?? "");
-        const payload: Record<string, unknown> = { title };
-        if (def.body)  payload.body  = String(bodyRaw ?? "");
-        if (def.icon)  payload.icon  = String(iconRaw ?? "");
-        if (def.badge) payload.badge = String(badgeRaw ?? "");
-        if (def.data)  payload.data  = dataRaw;
+  async webpush(subscription: Record<string, unknown>, o: Options<typeof schema.webpush>, context: Context): Promise<null> {
+    if (!o.subject) throw new Error("$webpush needs a `subject`, a `mailto:` or `https:` URL");
+    if ((o.publicKey === undefined) !== (o.privateKey === undefined)) {
+      throw new Error("$webpush takes `publicKey` and `privateKey` together, or neither for the pair the app secret derives");
+    }
+    if (!isPushSubscription(subscription)) {
+      throw new Error("$webpush takes a push subscription, `{ endpoint, keys: { p256dh, auth } }`");
+    }
+    const { publicKey, privateKey } = o.publicKey === undefined || o.privateKey === undefined
+      ? vapidKeys(context)
+      : { publicKey: o.publicKey, privateKey: o.privateKey };
 
-        // The keys travel with this send: `setVapidDetails` would set them for
-        // every resolver in the process, so concurrent sends could swap keys.
-        const options: RequestOptions = { vapidDetails: { subject, publicKey, privateKey } };
-        if (def.ttl)   options.TTL   = Number(ttlRaw);
-        if (urgencyRaw !== null) {
-          const urgency = URGENCIES.find(u => u === urgencyRaw);
-          if (!urgency) throw new Error(`$webpush: \`urgency\` is one of ${URGENCIES.join(", ")}, not ${JSON.stringify(urgencyRaw)}`);
-          options.urgency = urgency;
-        }
-        if (def.topic) options.topic = String(topicRaw);
+    const payload: Record<string, unknown> = { title: o.title ?? "" };
+    if (o.body)  payload.body  = o.body;
+    if (o.icon)  payload.icon  = o.icon;
+    if (o.badge) payload.badge = o.badge;
+    if (o.data !== undefined) payload.data = o.data;
 
-        try {
-          await sendNotification(subscriptionRaw, JSON.stringify(payload), options);
-          return null;
-        } catch (error) {
-          // The push service's own status, so a `$catch` can tell a dead
-          // subscription (404/410) from a passing failure.
-          const status = error instanceof WebPushError ? error.statusCode : 502;
-          throw createHttpError(status, `$webpush failed: ${error instanceof Error ? error.message : String(error)}`);
-        }
-      },
-    );
+    // The keys travel with this send: `setVapidDetails` would set them for
+    // every resolver in the process, so concurrent sends could swap keys.
+    const options: RequestOptions = { vapidDetails: { subject: o.subject, publicKey, privateKey } };
+    if (o.ttl !== undefined) options.TTL = o.ttl;
+    // One of them, as the schema checked it.
+    const urgency = URGENCIES.find(u => u === o.urgency);
+    if (urgency !== undefined) options.urgency = urgency;
+    if (o.topic) options.topic = o.topic;
+
+    try {
+      await sendNotification(subscription, JSON.stringify(payload), options);
+      return null;
+    } catch (error) {
+      // The push service's own status, so a `$catch` can tell a dead
+      // subscription (404/410) from a passing failure.
+      const status = error instanceof WebPushError ? error.statusCode : 502;
+      throw createHttpError(status, `$webpush failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
-  webpushKey(_def: Record<string, unknown>, context: Context): NodeValue {
+  webpushKey(_flag: boolean, _options: unknown, context: Context): string {
     return vapidKeys(context).publicKey;
   }
 }

@@ -9,10 +9,10 @@ const resolve = createResolver([...coreNodes(), ...serverNodes({ root: "." })]);
 after(() => resolve.destroy());
 
 test("an unknown operation is an error", async () => {
-  await assert.rejects(async () => resolve({ $database: "nope" }, {}), /\$database: unknown operation "nope"/);
-  await assert.rejects(async () => resolve({ $oauth: "nope" }, {}), /\$oauth: unknown operation "nope"/);
-  await assert.rejects(async () => resolve({ $tailwind: "nope" }, {}), /\$tailwind: unknown operation "nope"/);
-  await assert.rejects(async () => resolve({ $session: "nope" }, {}), /\$session takes "load", "destroy" or a map/);
+  await assert.rejects(async () => resolve({ $database: "nope" }, {}), /\$database: its value must be one of "connect", .*, got "nope"/);
+  await assert.rejects(async () => resolve({ $oauth: "nope" }, {}), /\$oauth: its value must be one of "configure", .*, got "nope"/);
+  await assert.rejects(async () => resolve({ $tailwind: "nope" }, {}), /\$tailwind: its value must be one of "extract", "add", "compile", "build", "clear", "classes", got "nope"/);
+  await assert.rejects(async () => resolve({ $session: "nope" }, {}), /\$session: its value must be one of "load", "destroy", got "nope"/);
 });
 
 test("a socket op outside a socket's handlers is an error", async () => {

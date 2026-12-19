@@ -1,8 +1,7 @@
-import { Node, Context, NodeValue, isObject, resolve } from "@jexs/core";
-import type { JexsNodeSchema } from "@jexs/core";
+import { Node, isObject } from "@jexs/core";
+import type { JexsNodeSchema, Methods } from "@jexs/core";
 
-export class PushNode extends Node {
-  static schemaDefs = {
+const schemaDefs = {
     _pushSubscription: {
       type: "object",
       description: "A Web Push subscription as the browser serializes it: what the server needs to send to this browser.",
@@ -16,9 +15,9 @@ export class PushNode extends Node {
         },
       },
     },
-  };
+};
 
-  static schema: JexsNodeSchema = {
+const schema = {
     pushSubscribe: {
       type: "string",
       output: { $ref: "#/$defs/_pushSubscription" },
@@ -35,40 +34,39 @@ export class PushNode extends Node {
         "{ \"$pushUnsubscribe\": { \"$var\": \"session.pushSubscription\" } }",
       ],
     },
-  };
+} as const satisfies JexsNodeSchema;
 
-  pushSubscribe(def: Record<string, unknown>, context: Context): NodeValue {
+export class PushNode extends Node implements Methods<typeof schema> {
+  static schema = schema;
+  static schemaDefs = schemaDefs;
+
+  async pushSubscribe(vapidKey: string): Promise<PushSubscriptionJSON> {
     if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
       throw new Error("$pushSubscribe: this browser has no Web Push (it needs a service worker and PushManager)");
     }
-    return resolve(def.$pushSubscribe, context, async vapidKeyRaw => {
-      const vapidKey = String(vapidKeyRaw ?? "");
-      if (!vapidKey) throw new Error("$pushSubscribe needs the server's VAPID public key");
-      const permission = await Notification.requestPermission();
-      if (permission !== "granted") throw new Error(`$pushSubscribe: notification permission is ${permission}`);
-      const registration = await navigator.serviceWorker.ready;
-      const subscription = await registration.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(vapidKey),
-      });
-      return subscription.toJSON();
+    if (!vapidKey) throw new Error("$pushSubscribe needs the server's VAPID public key");
+    const permission = await Notification.requestPermission();
+    if (permission !== "granted") throw new Error(`$pushSubscribe: notification permission is ${permission}`);
+    const registration = await navigator.serviceWorker.ready;
+    const subscription = await registration.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: urlBase64ToUint8Array(vapidKey),
     });
+    return subscription.toJSON();
   }
 
-  pushUnsubscribe(def: Record<string, unknown>, context: Context): NodeValue {
+  async pushUnsubscribe(stored: unknown): Promise<boolean> {
     if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
       throw new Error("$pushUnsubscribe: this browser has no Web Push (it needs a service worker and PushManager)");
     }
-    return resolve(def.$pushUnsubscribe, context, async stored => {
-      if (!isObject(stored) || typeof stored.endpoint !== "string") {
-        throw new Error("$pushUnsubscribe takes the subscription to drop, `{ endpoint, keys }` as `$pushSubscribe` returned it");
-      }
-      const registration = await navigator.serviceWorker.ready;
-      const existing = await registration.pushManager.getSubscription();
-      // A removal, so a subscription that is already gone is reported, not an error.
-      if (!existing || existing.endpoint !== stored.endpoint) return false;
-      return existing.unsubscribe();
-    });
+    if (!isObject(stored) || typeof stored.endpoint !== "string") {
+      throw new Error("$pushUnsubscribe takes the subscription to drop, `{ endpoint, keys }` as `$pushSubscribe` returned it");
+    }
+    const registration = await navigator.serviceWorker.ready;
+    const existing = await registration.pushManager.getSubscription();
+    // A removal, so a subscription that is already gone is reported, not an error.
+    if (!existing || existing.endpoint !== stored.endpoint) return false;
+    return existing.unsubscribe();
   }
 }
 

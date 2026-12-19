@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { Context, createHttpError, isObject, streamOf } from "@jexs/core";
+import { Context, createHttpError, isObject, createStream } from "@jexs/core";
 import { REQUEST_BODY } from "../context.js";
 import { writeArriving } from "../nodes/File.js";
 import { assertValid, requireSchemaNode, validateDetailed } from "../nodes/Schema.js";
@@ -45,7 +45,7 @@ export class RequestBody {
 
   /** `request.body` before anything reads it whole: a form's parts, or any other body's bytes, read only as the stream is read. */
   stream(): ReadableStream<unknown> {
-    return this.raw ??= streamOf<unknown>(this.kind === "form" ? readParts(this.files()) : this.bytes());
+    return this.raw ??= createStream<unknown>(this.kind === "form" ? readParts(this.files()) : this.bytes());
   }
 
   /** The body's bytes as they arrive, failing if the client goes before the end. Leaving early leaves the connection open for the response. */
@@ -132,7 +132,7 @@ export async function readRequestBody(context: Context, where: string, written: 
   const schema = isObject(written.schema) && Object.keys(written.schema).length > 0 ? written.schema : undefined;
   const rules = uploadRules(where, written.upload ?? {});
   const whole = schema && "file" in schema ? fileRule(where, "file", schema.file) : undefined;
-  const checks = checksFor(context, schema, rules);
+  const checks = buildChecks(context, schema, rules);
 
   const source = context[REQUEST_BODY];
   const request = context.request;
@@ -142,7 +142,7 @@ export async function readRequestBody(context: Context, where: string, written: 
   }
   if (written.stream) {
     // A body that isn't a form or a file has nothing to check: it stays the stream it is.
-    request.body = source.kind === "parsed" ? source.stream() : streamOf(streamed(source, rules, whole, checks));
+    request.body = source.kind === "parsed" ? source.stream() : createStream(streamed(source, rules, whole, checks));
     return request.body;
   }
   source.read = true;
@@ -241,7 +241,7 @@ const ABOUT_NAMES = new Set(["additionalProperties", "unevaluatedProperties", "p
  * as its properties, each what `describeFiles` gives, so the schema can
  * require a file, be closed to other fields, and say more of a file itself.
  */
-function checksFor(context: Context, schema: Record<string, unknown> | undefined, rules: Record<string, FileRule>): Checks {
+function buildChecks(context: Context, schema: Record<string, unknown> | undefined, rules: Record<string, FileRule>): Checks {
   if (!schema) return { field: () => undefined, whole: () => undefined };
   const file = { type: "object" };
   const files = Object.fromEntries(Object.entries(rules).map(([field, rule]) =>

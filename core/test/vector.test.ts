@@ -73,9 +73,11 @@ test("dims limits the lengths a vector may have", () => {
   assert.deepEqual(resolve({ $vectorAdd: [[1, 2], [3, 4, 5]], dims: [2, 3] }, {}), [4, 6, 5]);
   assert.throws(() => resolve({ $vectorNormalize: [1, 2, 3, 4], dims: [2, 3] }, {}), /Expected a vector of 2 or 3 numbers, got one of 4/);
   assert.equal(resolve({ $vectorDot: [[1, 2], [3, 4]], dims: { $var: "n" } }, { n: 2 }), 11);
-  for (const dims of [0, -1, 1.5, "2", [], [2, "3"]]) {
+  for (const dims of [0, -1, 1.5, [], [2, "3"]]) {
     assert.throws(() => resolve({ $vectorDot: [[1, 2], [3, 4]], dims }, {}), /dims takes a vector length or a list of them/);
   }
+  assert.equal(resolve({ $vectorDot: [[1, 2], [3, 4]], dims: "2" }, {}), 11);
+  assert.throws(() => resolve({ $vectorDot: [[1, 2], [3, 4]], dims: "two" }, {}), /"dims" expects a number or an array, got "two"/);
 });
 
 test("vectorCross has a cross product only for 2D and 3D vectors", () => {

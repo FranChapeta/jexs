@@ -189,10 +189,9 @@ test("runVar params from a step", () => {
   assert.equal(out, "hi there");
 });
 
-test("runVar params that resolve to a non-object are ignored", () => {
+test("runVar params that resolve to a non-object are refused", () => {
   const steps = [{ $concat: ["x", { $var: "who" }] }];
-  const out = resolver({ $runVar: "steps", params: { $upper: "a" } }, { steps, who: "!" });
-  assert.equal(out, "x!");
+  assert.throws(() => resolver({ $runVar: "steps", params: { $upper: "a" } }, { steps, who: "!" }), /\$runVar: "params" expects an object, got "A"/);
 });
 
 test("setVars from a step writes every key", () => {

@@ -1,11 +1,12 @@
-import { Node, Context, NodeValue, childContext, boundaryContext, ALLOWED_OPS } from "./Node.js";
-import { andThen, inOrder, resolve, resolveAll, isStep, runSteps } from "../Resolver.js";
-import { freezeData, getNestedValue } from "../helpers.js";
-import type { JexsNodeSchema } from "../schema.js";
+import { Node, Context, childContext, boundaryContext, ALLOWED_OPS } from "./Node.js";
+import { andThen, inOrder, isStep, restrictOps, runSteps } from "../Resolver.js";
+import { freezeData, getNestedValue, isObject, isPrototypeKey, toBooleanValue } from "../helpers.js";
+import type { JexsNodeSchema, Methods, Options, Run, StepCompiler } from "../schema.js";
 
-export class VariablesNode extends Node {
-  static schema: JexsNodeSchema = {
+const schema = {
     var: {
+      compile: true,
+      pure: true,
       markdownDescription: "Reads a value from the current context by dot-path. The path itself may be an expression that resolves to a string (e.g. `{ \"$concat\": [...] }`). The value comes back as data: steps stored in it do not run, unless through `$runVar`.",
       outputDescription: "The value stored at the dot-path, whatever type it holds (string, number, boolean, array, object), or `undefined` if any segment of the path is missing.",
       examples: [
@@ -13,7 +14,9 @@ export class VariablesNode extends Node {
       ],
     },
     setVars: {
+      compile: true,
       map: true,
+      lazy: true,
       output: "null",
       markdownDescription: "Resolves each value in the map, in order, and writes the result back into the context (supports dot-paths, e.g. `\"request.body.id\"`). A step in place of the map resolves to an object whose keys are all written.\nPass `\"data\": true` to write the values as data, without resolving them.\nPass `\"$bubble\": true` to write them in an enclosing scope instead (the nearest that has each as its own, else the outermost the write can reach), so they survive after the current file/loop/handler returns.\nPass `\"readonly\": true` to make the values read-only, so no step can change the objects and arrays they hold.",
       outputDescription: "Always `null`. `setVars` is used for its side-effect of writing into the context, which later steps read via `{ \"$var\": \"…\" }`.",
@@ -52,61 +55,157 @@ export class VariablesNode extends Node {
         },
       },
     },
-  };
+} as const satisfies JexsNodeSchema;
 
-  runVar(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$runVar, def.params ?? null, def.allow], context, ([path, params, allow]) => {
-      if (typeof path !== "string" || path === "") {
-        throw new Error("$runVar takes the dot-path of a variable holding steps");
-      }
-      const steps = resolveVariable(path, context);
-      if (steps === undefined) throw new Error(`$runVar: no variable at "${path}"`);
-      const vars = this.isObject(params) ? params : undefined;
-      if (allow === undefined || allow === null) return runSteps(steps, vars ? childContext(context, vars) : context);
-      if (!Array.isArray(allow) || allow.some(op => typeof op !== "string")) throw new Error("$runVar: `allow` takes a list of op names");
-      // A list inside another keeps only what both allow.
-      const outer = context[ALLOWED_OPS] as ReadonlySet<string> | undefined;
-      const allowed = new Set((allow as string[]).map(op => op.replace(/^\$/, "")).filter(op => !outer || outer.has(op)));
-      return runSteps(steps, boundaryContext(context, { ...vars, [ALLOWED_OPS]: allowed }));
-    });
+export class VariablesNode extends Node implements Methods<typeof schema> {
+  static schema = schema;
+
+  runVar(path: string, { params, allow }: Options<typeof schema.runVar>, context: Context): unknown {
+    if (path === "") throw new Error("$runVar takes the dot-path of a variable holding steps");
+    const steps = resolveVariable(path, context);
+    if (steps === undefined) throw new Error(`$runVar: no variable at "${path}"`);
+    const vars = isObject(params) ? params : undefined;
+    if (allow === undefined) return runSteps(steps, vars ? childContext(context, vars) : context);
+    const ops: string[] = [];
+    for (let i = 0; i < allow.length; i++) {
+      const op = allow[i];
+      if (typeof op !== "string") throw new Error("$runVar: `allow` takes a list of op names");
+      ops.push(op.replace(/^\$/, ""));
+    }
+    // A list inside another keeps only what both allow.
+    const outer = context[ALLOWED_OPS] as ReadonlySet<string> | undefined;
+    const allowed = new Set(ops.filter(op => !outer || outer.has(op)));
+    restrictOps(context);
+    return runSteps(steps, boundaryContext(context, { ...vars, [ALLOWED_OPS]: allowed }));
   }
 
-  var(def: Record<string, unknown>, context: Context): NodeValue {
-    const varPath = def.$var;
-    if (typeof varPath === "string") return resolveVariable(varPath, context);
-    return resolve(varPath, context, resolved => {
-      if (typeof resolved !== "string") return undefined;
-      return resolveVariable(resolved, context);
-    });
+  var(c: StepCompiler): Run {
+    const fixed = c.fixed("$var");
+    if (fixed !== undefined) return typeof fixed.value === "string" ? reader(fixed.value) : NOTHING;
+    return new VarAt(c.slot("$var"));
   }
 
-  setVars(def: Record<string, unknown>, context: Context): NodeValue {
-    const vars = def.$setVars;
-    // `$bubble` (the global write modifier) may be an expression: resolve it once,
-    // then coerce with the shared node truthiness rules before writing the entries.
-    return resolveAll([def.$bubble, def.data, def.readonly], context, ([bubbleRaw, dataRaw, readonlyRaw]) => {
-      const bubble = this.toBoolean(bubbleRaw);
-      const readonly = this.toBoolean(readonlyRaw);
-      const write = (key: string, value: unknown) => Node.setContextValue(context, key, readonly ? freezeData(value) : value, bubble);
-      // A step resolves to an object whose keys are all written at once.
-      if (isStep(vars)) {
-        return resolve(vars, context, values => {
-          if (!this.isObject(values)) throw new Error(`$setVars: the step must resolve to an object of names and values, got ${JSON.stringify(values)}`);
-          for (const key of Object.keys(values)) write(key, values[key]);
-          return null;
-        });
-      }
-      if (!this.isObject(vars)) throw new Error(`$setVars takes an object of names and values, got ${JSON.stringify(vars)}`);
-      // A literal map is written in order, so a later value can read an earlier one.
-      const data = this.toBoolean(dataRaw);
-      const keys = Object.keys(vars);
-      return andThen(inOrder(keys.length, i => data ? vars[keys[i]] : resolve(vars[keys[i]], context),
-        (v, i) => { write(keys[i], v); }), () => null);
+  setVars(c: StepCompiler): Run {
+    const vars = c.step.$setVars;
+    const flags = c.slots(["data", "readonly"]);
+    // `$bubble`, the global write modifier, says where the values are written.
+    const bubble = c.value(c.step.$bubble ?? false);
+    // A step resolves to an object whose keys are all written at once.
+    if (isStep(vars)) return new SetVarsFrom(flags, bubble, c.value(vars));
+    if (!isObject(vars)) throw new Error(`$setVars takes an object of names and values, got ${JSON.stringify(vars)}`);
+    const runs = c.fixed("data")?.value === true ? [] : c.values(Object.values(vars));
+    return new SetVars(flags, bubble, vars, Object.keys(vars), runs);
+  }
+}
+
+/** `$setVars`, compiled: its `data` and `readonly` flags and its `$bubble` read as it runs, then its values written (`write`). */
+abstract class Writes implements Run {
+  constructor(private readonly flags: Run<readonly unknown[]>, private readonly bubble: Run) {}
+  run(context: Context): unknown {
+    return andThen(this.flags.run(context), ([data, readonly]) => andThen(this.bubble.run(context), up =>
+      this.write(context, data === true, readonly === true, toBooleanValue(up))));
+  }
+  protected abstract write(context: Context, data: boolean, readonly: boolean, outward: boolean): unknown;
+}
+
+function writeVar(context: Context, key: string, value: unknown, readonly: boolean, outward: boolean): void {
+  Node.setContextValue(context, key, readonly ? freezeData(value) : value, outward);
+}
+
+/** `$setVars` with a step in place of the map: every key of the object it makes written at once. */
+class SetVarsFrom extends Writes {
+  constructor(flags: Run<readonly unknown[]>, bubble: Run, private readonly values: Run) {
+    super(flags, bubble);
+  }
+  protected write(context: Context, _data: boolean, readonly: boolean, outward: boolean): unknown {
+    return andThen(this.values.run(context), v => {
+      if (!isObject(v)) throw new Error(`$setVars: the step must resolve to an object of names and values, got ${JSON.stringify(v)}`);
+      for (const key of Object.keys(v)) writeVar(context, key, v[key], readonly, outward);
+      return null;
     });
+  }
+}
+
+/** `$setVars` with a literal map: written in order, so a later value can read an earlier one. */
+class SetVars extends Writes {
+  constructor(
+    flags: Run<readonly unknown[]>,
+    bubble: Run,
+    private readonly vars: Readonly<Record<string, unknown>>,
+    private readonly keys: readonly string[],
+    /** The values compiled, by key; none when `data` is written out as true. */
+    private readonly runs: readonly Run[],
+  ) {
+    super(flags, bubble);
+  }
+  protected write(context: Context, data: boolean, readonly: boolean, outward: boolean): unknown {
+    const { vars, keys, runs } = this;
+    return andThen(inOrder(keys.length, at => {
+      if (!data) return runs[at].run(context);
+      // Data is written as a copy, so changing the variable never changes the
+      // template it is written in.
+      const value = vars[keys[at]];
+      return value !== null && typeof value === "object" ? structuredClone(value) : value;
+    }, (v, at) => { writeVar(context, keys[at], v, readonly, outward); }), () => null);
+  }
+}
+
+/** `$var` with a path an expression gives: read as it arrives. */
+class VarAt implements Run {
+  constructor(private readonly path: Run) {}
+  run(context: Context): unknown {
+    return andThen(this.path.run(context), p => (typeof p === "string" ? resolveVariable(p, context) : undefined));
+  }
+}
+
+const NOTHING: Run = { run: () => undefined };
+
+/** A variable read by its name. */
+class NameReader implements Run {
+  constructor(private readonly name: string) {}
+  run(context: Context): unknown {
+    return context[this.name];
+  }
+}
+
+/** What `resolveVariable` reads, the path split once: undefined past a missing or non-object segment. */
+class PathReader implements Run {
+  private readonly first: string;
+  private readonly rest: readonly string[];
+  constructor(parts: readonly string[]) {
+    this.first = parts[0];
+    this.rest = parts.slice(1);
+  }
+  run(context: Context): unknown {
+    const { rest } = this;
+    let current: unknown = context[this.first];
+    for (let i = 0; i < rest.length; i++) {
+      if (current === null || typeof current !== "object") return undefined;
+      current = (current as Record<string, unknown>)[rest[i]];
+    }
+    return current;
   }
 }
 
 export function resolveVariable(path: string, context: Context): unknown {
   if (!path) return undefined;
   return getNestedValue(context, path);
+}
+
+/** A reader for each path a template writes out, made once. Bounded like `splitPath`'s cache: there are few. */
+const readers = new Map<string, Run>();
+
+function reader(path: string): Run {
+  let read = readers.get(path);
+  if (read === undefined) {
+    if (readers.size >= 1000) readers.clear();
+    readers.set(path, read = makeReader(path));
+  }
+  return read;
+}
+
+function makeReader(path: string): Run {
+  const parts = path.split(".");
+  if (path === "" || parts.some(isPrototypeKey)) return NOTHING;
+  return parts.length === 1 ? new NameReader(path) : new PathReader(parts);
 }

@@ -3,7 +3,7 @@
  * Extracted from GlNode.ts for modularity.
  */
 
-import { EntityStore, STRIDE, F_TX, F_TY, F_SX, F_SY, F_TZ, F_SZ } from "@jexs/physics";
+import { STRIDE, F_TX, F_TY, F_SX, F_SY, F_TZ, F_SZ } from "@jexs/physics";
 import type { GlCamera, GlInstance } from "./types.js";
 
 const DEG2RAD = Math.PI / 180;

@@ -9,8 +9,8 @@ import { createResolver } from "@jexs/core";
 import type { Context } from "@jexs/core";
 import { bundleFile, loadNodePackages, entryContext, safeRelative } from "@jexs/server";
 import {
-  allowedKeysFor, openWindow, pageForWindowName, reopenPrimary, shellTemplate, targetWindow,
-  windowNameOf, wrapPage,
+  listAllowedKeys, openWindow, pageForWindowName, reopenPrimary, shellTemplate, targetWindow,
+  getWindowName, wrapPage,
 } from "./nodes/Window.js";
 import { BROWSER_DIR, MAIN_TEMPLATE, TEMPLATES_DIR } from "./paths.js";
 import { hasTray } from "./nodes/Tray.js";
@@ -65,12 +65,12 @@ async function main(): Promise<void> {
     // fall back to the template root.
     let base = dir;
     if (base === undefined) {
-      const page = pageForWindowName(windowNameOf(win));
+      const page = pageForWindowName(getWindowName(win));
       base = page === undefined ? templatesDir : path.dirname(path.join(templatesDir, page));
     }
     const ctx = entryContext(base);
     if (win) {
-      const name = windowNameOf(win);
+      const name = getWindowName(win);
       if (name) ctx.windowName = name;
       ctx.windowId = win.id;
     }
@@ -117,9 +117,9 @@ async function main(): Promise<void> {
   // Everything that crosses the process boundary, in both directions.
   await installBridge({
     resolver,
-    contextFor: (win) => mainContext(win),
-    windowFor: (context) => targetWindow(undefined, context),
-    allowedFor: (win) => allowedKeysFor(win),
+    getContext: (win) => mainContext(win),
+    getWindow: (context) => targetWindow(undefined, context),
+    allowedFor: (win) => listAllowedKeys(win),
   });
 
   if (devMode) enableDevMode(templatesDir);

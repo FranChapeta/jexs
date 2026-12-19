@@ -246,7 +246,7 @@ after(() => resolve.destroy());
 
 test("url and the discrete endpoint properties are alternatives, not layers", async () => {
   await assert.rejects(
-    async () => connect({ $database: "connect", connection: "c1", url: "postgres://h/d", host: "elsewhere" }),
+    async () => connect({ $database: "connect", connection: "c1", url: "postgres://h/d", host: "elsewhere", db: "d" }),
     /already carries the endpoint/,
   );
   await assert.rejects(
@@ -287,7 +287,7 @@ test("raw works with bindings omitted, present, or wrong", async () => {
   // A non-array, and a bad element, are both named against the step.
   await assert.rejects(
     async () => run({ sql: "select ? as n", bindings: "7" }),
-    /"bindings" must be an array/,
+    /\$database: "bindings" expects an array, got "7"/,
   );
   await assert.rejects(
     async () => run({ sql: "select ? as n", bindings: [{ a: 1 }] }),
@@ -379,7 +379,7 @@ test("cacheConnect refuses an unknown driver instead of falling back to memory",
 
   await assert.rejects(
     async () => run({ "$cacheConnect": "redys" }),
-    /Unknown cache driver "redys" \(expected memory, redis, memcached\)/,
+    /\$cacheConnect: its value must be one of "redis", "memory", "memcached", got "redys"/,
   );
   assert.equal(await run({ "$cacheConnect": "memory" }), "memory");
   cacheResolve.destroy();

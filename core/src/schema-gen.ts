@@ -18,8 +18,9 @@ import type { Node } from "./nodes/Node.js";
 import { GLOBAL_KEYS, KEY_PREFIX } from "./Resolver.js";
 import { isObject } from "./helpers.js";
 import type {
-  JexsMethodSchema, JexsNodeSchema, JexsPropertySchema, JexsType,
+  JexsMethodSchema, JexsPropertySchema, JexsType,
 } from "./schema.js";
+import { knownValues, variantKeyValue, variantMode } from "./schema.js";
 
 // ── Shared $defs and refs ──────────────────────────────────────────────────────
 
@@ -514,27 +515,12 @@ interface VariantGroup {
 }
 
 /** A scope's direct children: its own variants, then its siblings'. */
-function childrenOf(scope: Scope): Scope[] {
+function listChildren(scope: Scope): Scope[] {
   return [scope.variants, ...scope.siblingVariants.values()].flatMap(g => g.scopes);
 }
 
-/** The values a property can hold, where they can be listed: its `enum`, or
- *  `true` and `false` for a boolean, which works as that enum would. */
-function knownValues(spec: JexsPropertySchema): readonly unknown[] | undefined {
-  return spec.enum ?? (spec.type === "boolean" ? [true, false] : undefined);
-}
-
-/**
- * The one place the discriminator mode is decided: a property whose values can
- * be listed (an `enum`, or a boolean) has variant keys that are values,
- * otherwise they name siblings tested for presence.
- */
-function variantMode(spec: JexsPropertySchema): "sibling" | "value" {
-  return spec.variantBy ?? (knownValues(spec) ? "value" : "sibling");
-}
-
 function normalizeMethod(methodKey: string, method: JexsMethodSchema): Scope {
-  return scopeOf(methodKey, method, KEY_PREFIX + methodKey, [], null, false, methodKey);
+  return buildScope(methodKey, method, KEY_PREFIX + methodKey, [], null, false, methodKey);
 }
 
 const JEXS_TYPES: readonly JexsType[] = ["string", "number", "boolean", "array", "object", "null"];
@@ -603,7 +589,7 @@ function routeName(schema: JexsMethodSchema): string | undefined {
 
 /** `subject` is the property this scope's own variants test, or null when the
  *  scope is a value (which has no property of its own to test). */
-function scopeOf(
+function buildScope(
   name: string,
   schema: JexsMethodSchema,
   subject: string | null,
@@ -671,27 +657,19 @@ function childScopes(
     const { when, cond } = within(parent, test);
     // A trigger is a real sibling, so the variants nested under it test IT.
     const trigger = mode === "sibling";
-    return scopeOf(key, variant, trigger ? key : null, when, cond, trigger, methodKey);
+    return buildScope(key, variant, trigger ? key : null, when, cond, trigger, methodKey);
   });
   return { owner, subject, parent, scopes, covering: covers ? present : null };
 }
 
-/** The value a value-mode variant key stands for: the known value it spells (an
- *  `enum` entry, or a boolean's `true` or `false`), so a boolean or number matches
- *  its real value, or, where the values cannot be listed, the key converted by
- *  the property's `type`. */
+/** `variantKeyValue`, refusing a key that spells none of the listed values. */
 function variantValue(owner: JexsPropertySchema, key: string, subject: string, methodKey: string): unknown {
-  const values = knownValues(owner);
-  if (values) {
-    const hit = values.find(e => String(e) === key);
-    if (hit === undefined) {
-      const which = owner.enum ? "enum values" : "values (true, false)";
-      throw new Error(`"${methodKey}": variant "${key}" of "${subject}" is not one of its ${which}. Variants selected by a sibling's presence need \`variantBy: "sibling"\` here.`);
-    }
-    return hit;
+  const value = variantKeyValue(owner, key);
+  if (value === undefined && knownValues(owner)) {
+    const which = owner.enum ? "enum values" : "values (true, false)";
+    throw new Error(`"${methodKey}": variant "${key}" of "${subject}" is not one of its ${which}. Variants selected by a sibling's presence need \`variantBy: "sibling"\` here.`);
   }
-  if (owner.type === "number" && key.trim() !== "" && Number.isFinite(Number(key))) return Number(key);
-  return key;
+  return value;
 }
 
 /**
@@ -711,7 +689,7 @@ function testCond(test: WhenTest): EmittedSchema {
 /** Every scope under `scope` (not `scope` itself), parents before children. */
 function descendants(scope: Scope): Scope[] {
   const out: Scope[] = [];
-  for (const child of childrenOf(scope)) out.push(child, ...descendants(child));
+  for (const child of listChildren(scope)) out.push(child, ...descendants(child));
   return out;
 }
 
@@ -937,7 +915,7 @@ export interface SiblingDoc {
  * `allOf` branches, a description-less stub left in `properties`), so reading it
  * back out would be a lossy round trip.
  */
-function siblingDocsOf(
+function buildSiblingDocs(
   methodKey: string,
   root: Scope,
   commonSiblings: Record<string, JexsPropertySchema> | undefined,
@@ -966,7 +944,7 @@ function siblingDocsOf(
       const values = valueDocs(scope.siblingVariants.get(name)?.scopes ?? []);
       add(name, prop, scope.when, values ? { values } : {});
     }
-    for (const v of childrenOf(scope)) {
+    for (const v of listChildren(scope)) {
       // A trigger is the sibling that selects its operation, so the operation is
       // documented here, on it, once: `{ "$file": "x.json", "write": … }`. It
       // applies wherever its own test (the last) is evaluated.
@@ -982,7 +960,7 @@ function siblingDocsOf(
         });
       }
     }
-    for (const child of childrenOf(scope)) walk(child);
+    for (const child of listChildren(scope)) walk(child);
   };
   walk(root);
 
@@ -1057,7 +1035,6 @@ export function buildPackageSchema(
     // If the Node declares commonSiblings, auto-create a `_<NodeName>Siblings`
     // $defs entry from it. byKey emission below picks it up via nodeSiblingsRef.
     const nodeCommonSiblings = cls.commonSiblings;
-    const methodKeys = Object.keys(schema);
     if (nodeCommonSiblings && Object.keys(nodeCommonSiblings).length > 0) {
       const siblingsDefName = `_${nodeClass}Siblings`;
       const expandedProps: Record<string, EmittedSchema> = {};
@@ -1089,7 +1066,7 @@ export function buildPackageSchema(
       byKey[methodKey] = entry;
       keyNode[methodKey] = nodeClass;
       (byNode[nodeClass] ??= []).push(methodKey);
-      const docs = siblingDocsOf(methodKey, root, nodeCommonSiblings);
+      const docs = buildSiblingDocs(methodKey, root, nodeCommonSiblings);
       if (docs.length > 0) siblingDocs[methodKey] = docs;
     }
 
@@ -1545,7 +1522,7 @@ export function mergePackageSchemas(packages: PackageSchema[], opts: SchemaBuild
   // that lists its types or defs under `anyOf` takes a step any of them takes,
   // through one variant, so a step is checked once rather than once per member.
   // Any other def is how one that tells steps from data on its own keeps doing so.
-  const typeOf = (def: unknown): JexsType | undefined =>
+  const defType = (def: unknown): JexsType | undefined =>
     isObject(def) ? OUTPUT_TYPES.find(t => t === def.type) : undefined;
   const ofDef = (name: string, type: JexsType) => (o: string): boolean => o === type || o === `${type}:${name}`;
   // The outputs one `anyOf` member takes: a type whatever the shape, a def its own.
@@ -1553,16 +1530,16 @@ export function mergePackageSchemas(packages: PackageSchema[], opts: SchemaBuild
     if (!isObject(m)) return undefined;
     if (typeof m.$ref === "string") {
       const def = nodeDefName(m.$ref);
-      const type = def !== undefined ? typeOf(extraDefs[def]) : undefined;
+      const type = def !== undefined ? defType(extraDefs[def]) : undefined;
       return def !== undefined && type !== undefined ? ofDef(def, type) : undefined;
     }
-    const type = typeOf(m);
+    const type = defType(m);
     return type !== undefined ? o => o.split(":")[0] === type : undefined;
   };
   for (const name of needs.defs) {
     const def = extraDefs[name];
     if (def === undefined) continue;
-    const type = typeOf(def);
+    const type = defType(def);
     if (type !== undefined) {
       // A subset of its type's steps, so it extends the type's variant and lists
       // only the keys it decides differently.

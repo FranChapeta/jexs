@@ -1,8 +1,8 @@
 import {
-  Node, Context, NodeValue, childContext, GLOBAL_KEYS, isOwnedKey, resolve, resolveFields, runStepsDetached, isObject,
+  Node, Context, childContext, GLOBAL_KEYS, isOwnedKey, resolve, runStepsDetached, isObject,
 } from "@jexs/core";
-import type { JexsNodeSchema } from "@jexs/core";
-import { targetWindow, windowNameOf } from "./Window.js";
+import type { JexsNodeSchema, Methods, Options } from "@jexs/core";
+import { targetWindow, getWindowName } from "./Window.js";
 
 /**
  * Roles Electron implements natively. A role item needs no `do` — the OS wires
@@ -24,11 +24,6 @@ const SCALAR_FIELDS = ["label", "accelerator", "role", "type", "checked", "enabl
 /** Per-window menus, so macOS can swap the app menu as focus moves. */
 const menuByWindow = new Map<string, Electron.Menu>();
 let focusHookInstalled = false;
-
-/** Test seam. */
-export function resetMenus(): void {
-  menuByWindow.clear();
-}
 
 /**
  * Turn a JSON item tree into an Electron menu template.
@@ -72,9 +67,11 @@ export async function buildMenuTemplate(
     const steps = raw.do ?? null;
     const submenu = raw.submenu;
 
+    // The scalars name no op, so they resolve to a record of each resolved.
     const scalars: Record<string, unknown> = {};
     for (const key of SCALAR_FIELDS) if (key in raw) scalars[key] = raw[key];
-    const r = await resolveFields(scalars, context, (resolved) => resolved);
+    const resolved = await resolve(scalars, context);
+    const r = isObject(resolved) ? resolved : {};
 
     const item: Electron.MenuItemConstructorOptions = {};
     if (typeof r.label === "string") item.label = r.label;
@@ -100,15 +97,7 @@ export async function buildMenuTemplate(
   return out;
 }
 
-/**
- * Native application and window menus.
- *
- * A menu is a native JSON config rather than HTML because macOS puts the
- * application menu in the system menu bar, outside the window, where HTML cannot
- * reach. Defining menus in HTML as well would mean authoring every menu twice.
- */
-export class MenuNode extends Node {
-  static schemaDefs = {
+const schemaDefs = {
     _menuItem: {
       type: "object",
       properties: {
@@ -130,11 +119,14 @@ export class MenuNode extends Node {
       },
       additionalProperties: false,
     },
-  };
+};
 
-  static schema: JexsNodeSchema = {
+const schema = {
     menu: {
       type: "array",
+      // The tree reaches `buildMenuTemplate` as written: resolving its items would
+      // destroy their `do` steps. It resolves the container and each item's scalars.
+      lazy: true,
       items: { $ref: "#/$defs/_menuItem" },
       output: "null",
       markdownDescription:
@@ -150,57 +142,64 @@ export class MenuNode extends Node {
         },
       },
     },
-  };
+} as const satisfies JexsNodeSchema;
 
-  // NOT a blanket resolveFields: `do` and `submenu` must reach buildMenuTemplate
-  // raw. Only the target window resolves here; item scalars resolve per item.
-  menu(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.window ?? null, context, async (target) => {
-      const { Menu, app } = await import("electron");
+/**
+ * Native application and window menus.
+ *
+ * A menu is a native JSON config rather than HTML because macOS puts the
+ * application menu in the system menu bar, outside the window, where HTML cannot
+ * reach. Defining menus in HTML as well would mean authoring every menu twice.
+ */
+export class MenuNode extends Node implements Methods<typeof schema> {
+  static schema = schema;
+  static schemaDefs = schemaDefs;
 
-      const template = await buildMenuTemplate(def.$menu, context, (raw, steps, item, win) => {
-        // Electron hands the click the window whose menu it was, so a nested DOM
-        // op targets the right renderer with no author effort.
-        const extra: Record<string, unknown> = {
-          menuLabel: item.label,
-          menuId: item.id,
-          menuChecked: item.checked,
-        };
-        const name = windowNameOf(win ?? null);
-        if (name) extra.windowName = name;
-        // A click fires long after the step that built the menu returned, so
-        // the resolver is no longer around this call. runStepsDetached keeps the
-        // item's own `$catch` working and stops a synchronous throw escaping.
-        void runStepsDetached(steps, childContext(context, extra), { step: raw, logAs: `[MenuNode] "${String(item.label ?? item.id ?? "item")}" failed:` });
-      });
+  async menu(items: unknown, { window: target }: Options<typeof schema.menu>, context: Context): Promise<null> {
+    const { Menu, app } = await import("electron");
 
-      const menu = Menu.buildFromTemplate(template);
-      const name = typeof target === "string" && target !== "" ? target : null;
-
-      if (!name) {
-        Menu.setApplicationMenu(menu);
-        return null;
-      }
-
-      menuByWindow.set(name, menu);
-      const win = targetWindow(name, context);
-
-      if (process.platform === "darwin") {
-        // The menu bar belongs to the app, not the window, so a per-window menu
-        // can only mean "swap it in while that window is focused".
-        if (win?.isFocused()) Menu.setApplicationMenu(menu);
-        if (!focusHookInstalled) {
-          focusHookInstalled = true;
-          app.on("browser-window-focus", (_event, focused) => {
-            const focusedName = windowNameOf(focused);
-            const forWindow = focusedName ? menuByWindow.get(focusedName) : undefined;
-            if (forWindow) Menu.setApplicationMenu(forWindow);
-          });
-        }
-      } else {
-        win?.setMenu(menu);
-      }
-      return null;
+    const template = await buildMenuTemplate(items, context, (raw, steps, item, win) => {
+      // Electron hands the click the window whose menu it was, so a nested DOM
+      // op targets the right renderer with no author effort.
+      const extra: Record<string, unknown> = {
+        menuLabel: item.label,
+        menuId: item.id,
+        menuChecked: item.checked,
+      };
+      const name = getWindowName(win ?? null);
+      if (name) extra.windowName = name;
+      // A click fires long after the step that built the menu returned, so
+      // the resolver is no longer around this call. runStepsDetached keeps the
+      // item's own `$catch` working and stops a synchronous throw escaping.
+      void runStepsDetached(steps, childContext(context, extra), { step: raw, logAs: `[MenuNode] "${String(item.label ?? item.id ?? "item")}" failed:` });
     });
+
+    const menu = Menu.buildFromTemplate(template);
+    const name = target !== undefined && target !== "" ? target : null;
+
+    if (!name) {
+      Menu.setApplicationMenu(menu);
+      return null;
+    }
+
+    menuByWindow.set(name, menu);
+    const win = targetWindow(name, context);
+
+    if (process.platform === "darwin") {
+      // The menu bar belongs to the app, not the window, so a per-window menu
+      // can only mean "swap it in while that window is focused".
+      if (win?.isFocused()) Menu.setApplicationMenu(menu);
+      if (!focusHookInstalled) {
+        focusHookInstalled = true;
+        app.on("browser-window-focus", (_event, focused) => {
+          const focusedName = getWindowName(focused);
+          const forWindow = focusedName ? menuByWindow.get(focusedName) : undefined;
+          if (forWindow) Menu.setApplicationMenu(forWindow);
+        });
+      }
+    } else {
+      win?.setMenu(menu);
+    }
+    return null;
   }
 }

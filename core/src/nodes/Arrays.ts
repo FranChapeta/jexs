@@ -1,28 +1,33 @@
-import { Node, Context } from "./Node.js";
-import { resolve, resolveAll } from "../Resolver.js";
-import { getNestedValue, isNumberArray, type NumberArray } from "../helpers.js";
+import { Node, toArray, type Context } from "./Node.js";
+import { getNestedValue, isNumberArray, isObject, toStrings, type NumberArray } from "../helpers.js";
 import { nextRandom } from "./Math.js";
-import type { JexsNodeSchema, JexsPropertySchema } from "../schema.js";
+import type { JexsNodeSchema, JexsPropertySchema, List, Methods, Options } from "../schema.js";
 
-const ORDERS = ["asc", "desc"] as const;
-
-const ORDER: JexsPropertySchema = {
+const ORDER = {
   type: "string",
-  enum: [...ORDERS],
+  enum: ["asc", "desc"],
+  default: "asc",
   description: "Sort direction: `\"asc\"` (default) or `\"desc\"`.",
-};
+} as const satisfies JexsPropertySchema;
 
-export class ArrayNode extends Node {
-  static schema: JexsNodeSchema = {
+const CLONE = {
+  type: "boolean",
+  default: false,
+  description: "Change a shallow copy and return it, leaving the source array unchanged (default `false`).",
+} as const satisfies JexsPropertySchema;
+
+const schema = {
     first: {
-      markdownDescription: "Returns the first element of an array.",
+      pure: true,
+      markdownDescription:"Returns the first element of an array.",
       outputDescription: "The first element (any type), or `undefined` if the array is empty.",
       examples: [
         "{ \"$first\": { \"$var\": \"items\" } }",
       ],
     },
     last: {
-      markdownDescription: "Returns the last element of an array.",
+      pure: true,
+      markdownDescription:"Returns the last element of an array.",
       outputDescription: "The last element (any type), or `undefined` if the array is empty.",
       examples: [
         "{ \"$last\": { \"$var\": \"items\" } }",
@@ -30,28 +35,37 @@ export class ArrayNode extends Node {
     },
     count: {
       output: "number",
-      markdownDescription: "Returns the number of items in an array. For a string's length use `length`; for an object's keys, count its `keys`.",
+      pure: true,
+      markdownDescription:"Returns the number of items in an array. For a string's length use `length`; for an object's keys, count its `keys`.",
       examples: [
         "{ \"$count\": { \"$var\": \"items\" } }",
       ],
     },
     reverse: {
+      edits: true,
       output: "array",
-      markdownDescription: "Reverses an array **in place** and returns it. Pass `clone: true` to reverse a copy and leave the source unchanged.",
+      pure: true,
+      markdownDescription:"Reverses an array **in place** and returns it. Pass `clone: true` to reverse a copy and leave the source unchanged.",
       examples: [
         "{ \"$reverse\": { \"$var\": \"items\" } }",
       ],
+      siblings: { clone: CLONE },
     },
     unique: {
+      edits: true,
       output: "array",
-      markdownDescription: "Removes duplicate values using strict equality.",
+      pure: true,
+      markdownDescription:"Removes duplicate values using strict equality.",
       examples: [
         "{ \"$unique\": [1, 2, 2, 3] }",
       ],
+      siblings: { clone: CLONE },
     },
     flatten: {
+      edits: true,
       output: "array",
-      markdownDescription: "Flattens a nested array, all the way down unless `depth` limits it. With `depth: 1` it concatenates a list of arrays.",
+      pure: true,
+      markdownDescription:"Flattens a nested array, all the way down unless `depth` limits it. With `depth: 1` it concatenates a list of arrays.",
       examples: [
         "{ \"$flatten\": [[1, [2, [3]]]] }",
         "{ \"$flatten\": [{ \"$var\": \"a\" }, { \"$var\": \"b\" }], \"depth\": 1 }",
@@ -61,40 +75,50 @@ export class ArrayNode extends Node {
           type: "number",
           description: "How many levels of nesting to flatten (default: all of them).",
         },
+        clone: CLONE,
       },
     },
     sort: {
+      edits: true,
       output: "array",
-      markdownDescription: "Sorts an array (numbers numerically, strings lexicographically), ascending unless `order` is `\"desc\"`.",
+      pure: true,
+      markdownDescription:"Sorts an array (numbers numerically, strings lexicographically), ascending unless `order` is `\"desc\"`.",
       examples: [
         "{ \"$sort\": [3, 1, 2] }",
         "{ \"$sort\": { \"$var\": \"scores\" }, \"order\": \"desc\" }",
       ],
       siblings: {
         order: ORDER,
+        clone: CLONE,
       },
     },
     shuffle: {
+      edits: true,
       output: "array",
-      markdownDescription: "Randomly reorders an array **in place** (Fisher-Yates) and returns it. Draws from the seeded RNG when `randomSeed` has been set (reproducible), otherwise `Math.random`. Pass `clone: true` to shuffle a copy and leave the source unchanged.",
+      pure: true,
+      markdownDescription:"Randomly reorders an array **in place** (Fisher-Yates) and returns it. Draws from the seeded RNG when `randomSeed` has been set (reproducible), otherwise `Math.random`. Pass `clone: true` to shuffle a copy and leave the source unchanged.",
       examples: [
         "{ \"$shuffle\": { \"$var\": \"deck\" } }",
       ],
+      siblings: { clone: CLONE },
     },
     sortBy: {
+      edits: true,
       tuple: 2,
       prefixItems: [
         { type: "array", description: "The array of objects to sort." },
         { type: "string", description: "The key (dot-path) to sort by." },
       ],
       output: "array",
-      markdownDescription: "Sorts an array of objects by a key (dot-path), ascending unless `order` is `\"desc\"`.",
+      pure: true,
+      markdownDescription:"Sorts an array of objects by a key (dot-path), ascending unless `order` is `\"desc\"`.",
       examples: [
         "{ \"$sortBy\": [{ \"$var\": \"users\" }, \"name\"], \"order\": \"desc\" }",
         "{ \"$sortBy\": [{ \"$var\": \"posts\" }, \"author.name\"] }",
       ],
       siblings: {
         order: ORDER,
+        clone: CLONE,
       },
     },
     pluck: {
@@ -104,7 +128,8 @@ export class ArrayNode extends Node {
         { type: "string", description: "The key (dot-path) to extract from each object." },
       ],
       output: "array",
-      markdownDescription: "Extracts the value of a key (dot-path) from each object in an array.",
+      pure: true,
+      markdownDescription:"Extracts the value of a key (dot-path) from each object in an array.",
       outputDescription: "An array of each object's value at the key, with `undefined` in slots where the object lacks it.",
       examples: [
         "{ \"$pluck\": [{ \"$var\": \"users\" }, \"name\"] }",
@@ -121,64 +146,81 @@ export class ArrayNode extends Node {
         { type: "number", description: "End index (exclusive). Defaults to the end of the array." },
       ],
       output: "array",
-      markdownDescription: "Returns a portion of an array.",
+      pure: true,
+      markdownDescription:"Returns a portion of an array.",
       examples: [
         "{ \"$slice\": [{ \"$var\": \"items\" }, 0, 5] }",
       ],
     },
     push: {
+      edits: true,
       tuple: 2,
       prefixItems: [
-        { type: "array", description: "The array to append to (mutated in place)." },
+        { type: "array", required: true, description: "The array to append to (mutated in place)." },
         { description: "The item to append." },
       ],
       output: "array",
-      markdownDescription: "Appends an item to an array **in place** and returns that array. The array referenced by the first argument is mutated, so point it at a `var` (e.g. `{ \"$var\": \"items\" }`), not a literal. If the first argument is not an array, returns a new single-element array. For a non-mutating append pass `clone: true`.",
+      pure: true,
+      markdownDescription:"Appends an item to an array **in place** and returns that array. The array referenced by the first argument is mutated, so point it at a `var` (e.g. `{ \"$var\": \"items\" }`), not a literal. If the first argument is not an array, returns a new single-element array. For a non-mutating append pass `clone: true`.",
       outputDescription: "The same (now longer) array; or a new `[item]` when the target is not an array.",
       examples: [
         "{ \"$push\": [{ \"$var\": \"items\" }, \"new\"] }",
       ],
+      siblings: { clone: CLONE },
     },
     unshift: {
+      edits: true,
       tuple: 2,
       prefixItems: [
         { type: "array", description: "The array to prepend to (mutated in place)." },
         { description: "The item to prepend." },
       ],
       output: "array",
-      markdownDescription: "Prepends an item to an array **in place** and returns that array. Mutates the array referenced by the first argument, so point it at a `var`, not a literal. If the first argument is not an array, returns a new single-element array.",
+      pure: true,
+      markdownDescription:"Prepends an item to an array **in place** and returns that array. Mutates the array referenced by the first argument, so point it at a `var`, not a literal. If the first argument is not an array, returns a new single-element array.",
       outputDescription: "The same (now longer) array; or a new `[item]` when the target is not an array.",
       examples: [
         "{ \"$unshift\": [{ \"$var\": \"items\" }, \"first\"] }",
       ],
+      siblings: { clone: CLONE },
     },
     pop: {
-      markdownDescription: "Removes the **last** element of an array **in place** and returns it.",
+      edits: true,
+      pure: true,
+      markdownDescription:"Removes the **last** element of an array **in place** and returns it.",
       outputDescription: "The removed element (any type), or `undefined` if the array is empty or not an array.",
       examples: [
         "{ \"$pop\": { \"$var\": \"items\" } }",
       ],
+      siblings: { clone: CLONE },
     },
     shift: {
-      markdownDescription: "Removes the **first** element of an array **in place** and returns it.",
+      edits: true,
+      pure: true,
+      markdownDescription:"Removes the **first** element of an array **in place** and returns it.",
       outputDescription: "The removed element (any type), or `undefined` if the array is empty or not an array.",
       examples: [
         "{ \"$shift\": { \"$var\": \"items\" } }",
       ],
+      siblings: { clone: CLONE },
     },
     remove: {
+      edits: true,
       tuple: 2,
       prefixItems: [
         { type: "array", description: "The array to remove from (mutated in place)." },
         { type: "number", description: "Index of the element to remove." },
       ],
-      markdownDescription: "Removes the element at an index **in place** and returns it. (For predicate/value removal use `filter`.)",
+      pure: true,
+      markdownDescription:"Removes the element at an index **in place** and returns it. (For predicate/value removal use `filter`.)",
       outputDescription: "The removed element (any type), or `undefined` if the index is out of range.",
       examples: [
         "{ \"$remove\": [{ \"$var\": \"items\" }, 2] }",
       ],
+      siblings: { clone: CLONE },
     },
     insert: {
+      edits: true,
       tuple: 3,
       prefixItems: [
         { type: "array", description: "The array to insert into (mutated in place)." },
@@ -186,13 +228,16 @@ export class ArrayNode extends Node {
         { description: "The value to insert." },
       ],
       output: "array",
-      markdownDescription: "Inserts a value at an index **in place** (clamped to the array bounds) and returns the array.",
+      pure: true,
+      markdownDescription:"Inserts a value at an index **in place** (clamped to the array bounds) and returns the array.",
       outputDescription: "The same (now longer) array.",
       examples: [
         "{ \"$insert\": [{ \"$var\": \"items\" }, 0, \"first\"] }",
       ],
+      siblings: { clone: CLONE },
     },
     move: {
+      edits: true,
       tuple: 3,
       prefixItems: [
         { type: "array", description: "The array to reorder (mutated in place)." },
@@ -200,11 +245,13 @@ export class ArrayNode extends Node {
         { type: "number", description: "Destination index (`to`, clamped to bounds)." },
       ],
       output: "array",
-      markdownDescription: "Moves the element at `from` to index `to` **in place** and returns the array. Out-of-range `from` is a no-op; `to` is clamped to bounds.",
+      pure: true,
+      markdownDescription:"Moves the element at `from` to index `to` **in place** and returns the array. Out-of-range `from` is a no-op; `to` is clamped to bounds.",
       outputDescription: "The same array, reordered.",
       examples: [
         "{ \"$move\": [{ \"$var\": \"items\" }, 2, 0] }",
       ],
+      siblings: { clone: CLONE },
     },
     includes: {
       tuple: 2,
@@ -213,7 +260,8 @@ export class ArrayNode extends Node {
         { description: "The value to find." },
       ],
       output: "boolean",
-      markdownDescription: "Checks if an array contains a value (strict equality): `[arr, value]`. To test objects by a key, use `find`.",
+      pure: true,
+      markdownDescription:"Checks if an array contains a value (strict equality): `[arr, value]`. To test objects by a key, use `find`.",
       examples: [
         "{ \"$includes\": [{ \"$var\": \"roles\" }, \"admin\"] }",
       ],
@@ -225,7 +273,8 @@ export class ArrayNode extends Node {
         { description: "The value to find; an object or element is found only as that same one, not an equal copy." },
       ],
       output: "number",
-      markdownDescription: "Finds the first index of a value in an array (strict equality): `[arr, value]`. To find an object by a key, `find` it and pass what it returns.",
+      pure: true,
+      markdownDescription:"Finds the first index of a value in an array (strict equality): `[arr, value]`. To find an object by a key, `find` it and pass what it returns.",
       outputDescription: "The index, or `-1` when the value is not there.",
       examples: [
         "{ \"$indexOf\": [{ \"$var\": \"tags\" }, \"draft\"] }",
@@ -238,7 +287,8 @@ export class ArrayNode extends Node {
         { type: "array", description: "The array to read from." },
         { type: "number", description: "The index to read; a negative one counts from the end (`-1` is the last element)." },
       ],
-      markdownDescription: "Returns the element at a given index. A negative index counts back from the end.",
+      pure: true,
+      markdownDescription:"Returns the element at a given index. A negative index counts back from the end.",
       outputDescription: "The element at the index (any type), or `undefined` if out of range.",
       examples: [
         "{ \"$index\": [{ \"$var\": \"items\" }, 2] }",
@@ -256,7 +306,8 @@ export class ArrayNode extends Node {
         { type: "number", description: "Step between values (default 1)." },
       ],
       output: { type: "array", items: { type: "number" } },
-      markdownDescription: "Generates a numeric sequence. Inclusive on both ends.",
+      pure: true,
+      markdownDescription:"Generates a numeric sequence. Inclusive on both ends.",
       examples: [
         "{ \"$range\": [1, 5] }",
       ],
@@ -264,7 +315,8 @@ export class ArrayNode extends Node {
     join: {
       type: "array",
       output: "string",
-      markdownDescription: "Joins an array into a string with a separator (default `\",\"`).",
+      pure: true,
+      markdownDescription:"Joins an array into a string with a separator (default `\",\"`).",
       examples: [
         "{ \"$join\": [\"a\", \"b\", \"c\"], \"separator\": \" - \" }",
       ],
@@ -279,7 +331,8 @@ export class ArrayNode extends Node {
     listFormat: {
       type: "array",
       output: "string",
-      markdownDescription: "Joins an array into a locale-aware list string via `Intl.ListFormat`. Each element is coerced to a string.",
+      pure: true,
+      markdownDescription:"Joins an array into a locale-aware list string via `Intl.ListFormat`. Each element is coerced to a string.",
       outputDescription: "A single string, e.g. `[\"a\", \"b\", \"c\"]` -> `\"a, b, and c\"` (defaults: `conjunction`, `long`).",
       examples: [
         "{ \"$listFormat\": [\"a\", \"b\", \"c\"] }",
@@ -312,240 +365,157 @@ export class ArrayNode extends Node {
         },
       },
     },
-  };
+} as const satisfies JexsNodeSchema;
 
-  static commonSiblings: Record<string, JexsPropertySchema> = {
-    clone: {
-      type: "boolean",
-      description: "Operate on a shallow copy and return it, leaving the source array unchanged (default `false`). Applies to the mutating/reordering verbs (`sort`, `reverse`, `unique`, `flatten`, `shuffle`, `push`, `unshift`, `pop`, `shift`, `remove`, `insert`, `move`); the pure verbs (`slice`, `pluck`, `sortBy`, …) always return a new array regardless.",
-    },
-  };
+export class ArrayNode extends Node implements Methods<typeof schema> {
+  static schema = schema;
 
-  first(def: Record<string, unknown>, c: Context) {
-    return resolve(def.$first, c, v => (isNumberArray(v) ? v : this.toArray(v))[0]);
+  first(v: unknown): unknown {
+    return (isNumberArray(v) ? v : toArray(v))[0];
   }
 
-  last(def: Record<string, unknown>, c: Context) {
-    return resolve(def.$last, c, v => { const a = isNumberArray(v) ? v : this.toArray(v); return a[a.length - 1]; });
+  last(v: unknown): unknown {
+    const a = isNumberArray(v) ? v : toArray(v);
+    return a[a.length - 1];
   }
 
-  count(def: Record<string, unknown>, c: Context) {
-    return resolve(def.$count, c, value => {
-      if (Array.isArray(value) || isNumberArray(value)) return value.length;
-      throw new Error("count takes an array: use `length` for a string, and count the `keys` of an object");
-    });
+  count(value: unknown): number {
+    if (Array.isArray(value) || isNumberArray(value)) return value.length;
+    throw new Error("count takes an array: use `length` for a string, and count the `keys` of an object");
   }
 
-  reverse(def: Record<string, unknown>, c: Context) {
-    return resolveAll([def.$reverse, def.clone], c, ([v, cl]) => reorderable(v, this.toBoolean(cl), "reverse").reverse());
+  reverse(v: unknown, { clone }: Options<typeof schema.reverse>): List {
+    return reorderable(v, clone, "reverse").reverse();
   }
 
-  unique(def: Record<string, unknown>, c: Context) {
-    return resolveAll([def.$unique, def.clone], c, ([v, cl]) => {
-      const clone = this.toBoolean(cl);
-      if (isNumberArray(v) && !clone) refuseTyped("unique");
-      const u = [...new Set(this.toArray(v))];
-      if (clone || !Array.isArray(v)) return u;
-      editable(v, "unique").splice(0, v.length, ...u);
-      return v;
-    });
+  unique(v: unknown, { clone }: Options<typeof schema.unique>): unknown[] {
+    if (isNumberArray(v) && !clone) refuseTyped("unique");
+    const u = [...new Set(toArray(v))];
+    if (clone || !Array.isArray(v)) return u;
+    editable(v, "unique").splice(0, v.length, ...u);
+    return v;
   }
 
-  flatten(def: Record<string, unknown>, c: Context) {
-    return resolveAll([def.$flatten, def.clone, def.depth], c, ([v, cl, depthRaw]) => {
-      const clone = this.toBoolean(cl);
-      const depth = depthRaw == null ? Infinity : this.toNumber(depthRaw);
-      if (!(depth >= 0)) throw new Error(`flatten depth must be a number of levels, not ${JSON.stringify(depthRaw)}`);
-      if (isNumberArray(v) && !clone) refuseTyped("flatten");
-      const f = this.toArray(v).flat(depth);
-      if (clone || !Array.isArray(v)) return f;
-      editable(v, "flatten").splice(0, v.length, ...f);
-      return v;
-    });
+  flatten(v: unknown, { clone, depth = Infinity }: Options<typeof schema.flatten>): unknown[] {
+    if (!(depth >= 0)) throw new Error(`flatten depth must be a number of levels, not ${JSON.stringify(depth)}`);
+    if (isNumberArray(v) && !clone) refuseTyped("flatten");
+    const f = toArray(v).flat(depth);
+    if (clone || !Array.isArray(v)) return f;
+    editable(v, "flatten").splice(0, v.length, ...f);
+    return v;
   }
 
-  sort(def: Record<string, unknown>, c: Context) {
-    return resolveAll([def.$sort, def.clone, def.order], c, ([v, cl, order]) => {
-      const direction = this.getOption(order, ORDERS, "sort order") === "desc" ? -1 : 1;
-      const list = reorderable(v, this.toBoolean(cl), "sort");
-      const by = (a: unknown, b: unknown) => compareValues(a, b) * direction;
-      return isNumberArray(list) ? list.sort(by) : list.sort(by);
-    });
+  sort(v: unknown, { order, clone }: Options<typeof schema.sort>): List {
+    const direction = order === "desc" ? -1 : 1;
+    const list = reorderable(v, clone, "sort");
+    const by = (a: unknown, b: unknown) => compareValues(a, b) * direction;
+    return isNumberArray(list) ? list.sort(by) : list.sort(by);
   }
 
-  shuffle(def: Record<string, unknown>, c: Context) {
-    return resolveAll([def.$shuffle, def.clone], c, ([v, cl]) => shuffleInPlace(reorderable(v, this.toBoolean(cl), "shuffle"), c));
+  shuffle(v: unknown, { clone }: Options<typeof schema.shuffle>, context: Context): List {
+    return shuffleInPlace(reorderable(v, clone, "shuffle"), context);
   }
 
-  sortBy(def: Record<string, unknown>, c: Context) {
-    return resolveAll([def.$sortBy, def.clone, def.order], c, ([args, cl, order]) => {
-      const a = this.toArray(args);
-      const list = reorderable(a[0], this.toBoolean(cl), "sortBy");
-      const key = this.toString(a[1]);
-      const direction = this.getOption(order, ORDERS, "sort order") === "desc" ? -1 : 1;
-      const by = (x: unknown, y: unknown) => compareValues(getNestedValue(x, key), getNestedValue(y, key)) * direction;
-      return isNumberArray(list) ? list.sort(by) : list.sort(by);
-    });
+  sortBy(source: List, key: string, { order, clone }: Options<typeof schema.sortBy>): List {
+    const list = reorderable(source, clone, "sortBy");
+    const direction = order === "desc" ? -1 : 1;
+    const by = (x: unknown, y: unknown) => compareValues(getNestedValue(x, key), getNestedValue(y, key)) * direction;
+    return isNumberArray(list) ? list.sort(by) : list.sort(by);
   }
 
-  pluck(def: Record<string, unknown>, c: Context) {
-    return resolve(def.$pluck, c, args => {
-      const a = this.toArray(args);
-      const arr = this.toArray(a[0]);
-      const key = this.toString(a[1]);
-      return arr.map(item => this.isObject(item) ? getNestedValue(item, key) : undefined);
-    });
+  pluck(source: List, key: string): unknown[] {
+    const out = new Array<unknown>(source.length);
+    for (let i = 0; i < source.length; i++) {
+      const item = source[i];
+      out[i] = isObject(item) ? getNestedValue(item, key) : undefined;
+    }
+    return out;
   }
 
-  slice(def: Record<string, unknown>, c: Context) {
-    return resolve(def.$slice, c, args => {
-      const a = this.toArray(args);
-      const start = this.toNumber(a[1]);
-      const end = a.length > 2 ? this.toNumber(a[2]) : undefined;
-      if (isNumberArray(a[0])) return copySlice.call(a[0], start, end);
-      return this.toArray(a[0]).slice(start, end);
-    });
+  slice(source: List, start: number, end: number | undefined): List {
+    return isNumberArray(source) ? copySlice.call(source, start, end) : source.slice(start, end);
   }
 
-  push(def: Record<string, unknown>, c: Context) {
-    return resolveAll([def.$push, def.clone], c, ([args, cl]) => {
-      const clone = this.toBoolean(cl);
-      const a = this.toArray(args);
-      const item = a.length > 1 ? a[1] : undefined;
-      if (!Array.isArray(a[0]) && !isNumberArray(a[0])) return [item];
-      const arr = mutArr(a[0], clone, "push");
-      arr.push(item);
-      return arr;
-    });
+  push(target: List, item: unknown, { clone }: Options<typeof schema.push>): unknown[] {
+    const arr = mutArr(target, clone, "push");
+    arr.push(item);
+    return arr;
   }
 
-  unshift(def: Record<string, unknown>, c: Context) {
-    return resolveAll([def.$unshift, def.clone], c, ([args, cl]) => {
-      const clone = this.toBoolean(cl);
-      const a = this.toArray(args);
-      const item = a.length > 1 ? a[1] : undefined;
-      if (!Array.isArray(a[0]) && !isNumberArray(a[0])) return [item];
-      const arr = mutArr(a[0], clone, "unshift");
-      arr.unshift(item);
-      return arr;
-    });
+  unshift(target: List, item: unknown, { clone }: Options<typeof schema.unshift>): unknown[] {
+    const arr = mutArr(target, clone, "unshift");
+    arr.unshift(item);
+    return arr;
   }
 
-  pop(def: Record<string, unknown>, c: Context) {
-    return resolveAll([def.$pop, def.clone], c, ([v, cl]) => {
-      const clone = this.toBoolean(cl);
-      if (isNumberArray(v)) return clone ? v[v.length - 1] : refuseTyped("pop");
-      if (!Array.isArray(v)) return undefined;
-      return clone ? v[v.length - 1] : editable(v, "pop").pop();
-    });
+  pop(v: unknown, { clone }: Options<typeof schema.pop>): unknown {
+    if (isNumberArray(v)) return clone ? v[v.length - 1] : refuseTyped("pop");
+    if (!Array.isArray(v)) return undefined;
+    return clone ? v[v.length - 1] : editable(v, "pop").pop();
   }
 
-  shift(def: Record<string, unknown>, c: Context) {
-    return resolveAll([def.$shift, def.clone], c, ([v, cl]) => {
-      const clone = this.toBoolean(cl);
-      if (isNumberArray(v)) return clone ? v[0] : refuseTyped("shift");
-      if (!Array.isArray(v)) return undefined;
-      return clone ? v[0] : editable(v, "shift").shift();
-    });
+  shift(v: unknown, { clone }: Options<typeof schema.shift>): unknown {
+    if (isNumberArray(v)) return clone ? v[0] : refuseTyped("shift");
+    if (!Array.isArray(v)) return undefined;
+    return clone ? v[0] : editable(v, "shift").shift();
   }
 
-  remove(def: Record<string, unknown>, c: Context) {
-    return resolveAll([def.$remove, def.clone], c, ([args, cl]) => {
-      const clone = this.toBoolean(cl);
-      const a = this.toArray(args);
-      const arr = a[0];
-      if (isNumberArray(arr) && !clone) refuseTyped("remove");
-      if (!Array.isArray(arr) && !isNumberArray(arr)) return undefined;
-      const i = this.toNumber(a[1]);
-      if (i < 0 || i >= arr.length) return undefined;
-      return Array.isArray(arr) && !clone ? editable(arr, "remove").splice(i, 1)[0] : arr[i];
-    });
+  remove(arr: List, at: number, { clone }: Options<typeof schema.remove>): unknown {
+    if (isNumberArray(arr) && !clone) refuseTyped("remove");
+    if (at < 0 || at >= arr.length) return undefined;
+    return Array.isArray(arr) && !clone ? editable(arr, "remove").splice(at, 1)[0] : arr[at];
   }
 
-  insert(def: Record<string, unknown>, c: Context) {
-    return resolveAll([def.$insert, def.clone], c, ([args, cl]) => {
-      const clone = this.toBoolean(cl);
-      const a = this.toArray(args);
-      if (!Array.isArray(a[0]) && !isNumberArray(a[0])) return a[0];
-      const arr = mutArr(a[0], clone, "insert");
-      const i = Math.max(0, Math.min(this.toNumber(a[1]), arr.length));
-      arr.splice(i, 0, a[2]);
-      return arr;
-    });
+  insert(target: List, at: number, item: unknown, { clone }: Options<typeof schema.insert>): unknown[] {
+    const arr = mutArr(target, clone, "insert");
+    arr.splice(Math.max(0, Math.min(at, arr.length)), 0, item);
+    return arr;
   }
 
-  move(def: Record<string, unknown>, c: Context) {
-    return resolveAll([def.$move, def.clone], c, ([args, cl]) => {
-      const clone = this.toBoolean(cl);
-      const a = this.toArray(args);
-      if (!Array.isArray(a[0]) && !isNumberArray(a[0])) return a[0];
-      const list = reorderable(a[0], clone, "move");
-      const from = Math.trunc(this.toNumber(a[1]));
-      if (from < 0 || from >= list.length) return list;
-      const to = Math.trunc(Math.max(0, Math.min(this.toNumber(a[2]), list.length - 1)));
-      if (isNumberArray(list)) {
-        // The numbers between shift over by one, the length staying as it is.
-        const item = list[from];
-        if (from < to) list.copyWithin(from, from + 1, to + 1);
-        else list.copyWithin(to + 1, to, from);
-        list[to] = item;
-        return list;
-      }
-      const [item] = list.splice(from, 1);
-      list.splice(to, 0, item);
+  move(source: List, fromRaw: number, toRaw: number, { clone }: Options<typeof schema.move>): List {
+    const list = reorderable(source, clone, "move");
+    const from = Math.trunc(fromRaw);
+    if (from < 0 || from >= list.length) return list;
+    const to = Math.trunc(Math.max(0, Math.min(toRaw, list.length - 1)));
+    if (isNumberArray(list)) {
+      // The numbers between shift over by one, the length staying as it is.
+      const item = list[from];
+      if (from < to) list.copyWithin(from, from + 1, to + 1);
+      else list.copyWithin(to + 1, to, from);
+      list[to] = item;
       return list;
-    });
+    }
+    const [item] = list.splice(from, 1);
+    list.splice(to, 0, item);
+    return list;
   }
 
-  includes(def: Record<string, unknown>, c: Context) {
-    return resolve(def.$includes, c, args => {
-      const a = this.toArray(args);
-      return this.toArray(a[0]).includes(a[1]);
-    });
+  includes(source: List, value: unknown): boolean {
+    return Array.prototype.includes.call(source, value);
   }
 
-  indexOf(def: Record<string, unknown>, c: Context) {
-    return resolve(def.$indexOf, c, args => {
-      const a = this.toArray(args);
-      return this.toArray(a[0]).indexOf(a[1]);
-    });
+  indexOf(source: List, value: unknown): number {
+    return Array.prototype.indexOf.call(source, value);
   }
 
-  index(def: Record<string, unknown>, c: Context) {
-    return resolve(def.$index, c, args => {
-      const a = this.toArray(args);
-      return Array.prototype.at.call(isNumberArray(a[0]) ? a[0] : this.toArray(a[0]), this.toNumber(a[1]));
-    });
+  index(source: List, at: number): unknown {
+    return Array.prototype.at.call(source, at);
   }
 
-  range(def: Record<string, unknown>, c: Context) {
-    return resolve(def.$range, c, args => {
-      const a = this.toArray(args);
-      const start = this.toNumber(a[0]);
-      const end = this.toNumber(a[1]);
-      const step = a.length > 2 ? this.toNumber(a[2]) : 1;
-      if (step === 0) throw new Error("$range step must not be 0");
-      const result: number[] = [];
-      if (step > 0) { for (let i = start; i <= end; i += step) result.push(i); }
-      else { for (let i = start; i >= end; i += step) result.push(i); }
-      return result;
-    });
+  range(start: number, end: number, step = 1): number[] {
+    if (step === 0) throw new Error("$range step must not be 0");
+    const result: number[] = [];
+    if (step > 0) { for (let n = start; n <= end; n += step) result.push(n); }
+    else { for (let n = start; n >= end; n += step) result.push(n); }
+    return result;
   }
 
-  join(def: Record<string, unknown>, c: Context) {
-    return resolveAll([def.$join, def.separator], c, ([items, separator]) =>
-      this.toArray(items).map(v => this.toString(v)).join(this.toString(separator ?? ",")),
-    );
+  join(list: List, { separator }: Options<typeof schema.join>): string {
+    return toStrings(list).join(separator);
   }
 
-  listFormat(def: Record<string, unknown>, c: Context) {
-    return resolveAll([def.$listFormat, def.locale, def.type, def.style], c, ([value, locale, type, style]) => {
-      const opts: Intl.ListFormatOptions = {};
-      if (type != null) opts.type = this.toString(type) as Intl.ListFormatType;
-      if (style != null) opts.style = this.toString(style) as Intl.ListFormatStyle;
-      const list = new Intl.ListFormat(locale != null ? this.toString(locale) : undefined, opts);
-      return list.format(this.toArray(value).map(v => this.toString(v)));
-    });
+  listFormat(list: List, { locale, type, style }: Options<typeof schema.listFormat>): string {
+    return new Intl.ListFormat(locale, { type, style }).format(toStrings(list));
   }
 }
 
@@ -553,7 +523,7 @@ export class ArrayNode extends Node {
 // `slice` gives a view of the same memory.
 const copySlice: (this: NumberArray, start?: number, end?: number) => NumberArray = Object.getPrototypeOf(Int8Array.prototype).slice;
 
-/** The array to edit in place — the source itself, or a shallow copy when
+/** The array to edit in place: the source itself, or a shallow copy when
  *  `clone`. A non-array is wrapped into a fresh array (nothing to mutate). A
  *  typed array's length is fixed, so one is lengthened or shortened only as a
  *  copy, an array of its numbers. */
@@ -565,7 +535,7 @@ function mutArr(value: unknown, clone: boolean, op: string): unknown[] {
 
 /** The list to reorder: as `mutArr`, but a typed array, whose numbers can move
  *  though its length can't change, is reordered itself, or a typed copy of it. */
-function reorderable(value: unknown, clone: boolean, op: string): unknown[] | NumberArray {
+function reorderable(value: unknown, clone: boolean, op: string): List {
   if (isNumberArray(value)) return clone ? copySlice.call(value) : value;
   return mutArr(value, clone, op);
 }
@@ -588,7 +558,7 @@ function compareValues(a: unknown, b: unknown): number {
 }
 
 /** Fisher-Yates shuffle in place, drawing from this resolver's (seedable) RNG. */
-function shuffleInPlace<T extends unknown[] | NumberArray>(arr: T, context: Context): T {
+function shuffleInPlace<T extends List>(arr: T, context: Context): T {
   for (let i = arr.length - 1; i > 0; i--) {
     const j = Math.floor(nextRandom(context) * (i + 1));
     [arr[i], arr[j]] = [arr[j], arr[i]];

@@ -1,4 +1,4 @@
-import { createResolver, coreNodes, isObject, matchesSegments, segmentsOf } from "@jexs/core";
+import { createResolver, coreNodes, isObject, matchesSegments, splitSegments } from "@jexs/core";
 import { SW_EVENT, ServiceWorkerNode, swScope } from "./nodes/ServiceWorker.js";
 
 export interface ServiceWorkerOptions {
@@ -98,7 +98,7 @@ export function startServiceWorker(input: unknown, options: ServiceWorkerOptions
       const { request } = event;
       if (request.method !== "GET") return;
       const url = new URL(request.url);
-      const path = segmentsOf(url.pathname);
+      const path = splitSegments(url.pathname);
       const route = config.routes.find(r => r.patterns.some(p => (p.origin ?? origin) === url.origin && matchesSegments(p.segments, path)));
       if (route) event.respondWith(answer(route, event, cache));
     });
@@ -167,7 +167,7 @@ function compilePath(path: string, where: string): PathPattern {
   } else if (!path.startsWith("/")) {
     fail(`${where}: path "${path}" must start with "/" or be an absolute URL.`);
   }
-  const segments = segmentsOf(pathname);
+  const segments = splitSegments(pathname);
   const rest = segments.indexOf("**");
   if (rest !== -1 && rest !== segments.length - 1) fail(`${where}: "**" takes the rest of the path, so it must come last in "${path}".`);
   return { origin, segments };

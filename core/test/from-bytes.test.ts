@@ -6,7 +6,7 @@ const resolve = createResolver(coreNodes());
 const encoder = new TextEncoder();
 
 /** A stream of the given values, one per read. */
-function streamOf(values: unknown[]): ReadableStream<unknown> {
+function createStream(values: unknown[]): ReadableStream<unknown> {
   const left = [...values];
   return new ReadableStream({ pull(c) { if (left.length > 0) c.enqueue(left.shift()); else c.close(); } });
 }
@@ -23,17 +23,17 @@ test("$fromBytes reads bytes as the UTF-8 text they are", async () => {
 test("$fromBytes reads a stream of bytes whole, a character split across two values kept whole", async () => {
   const bytes = encoder.encode("Señor café");
   const cut = bytes.indexOf(0xc3) + 1;
-  assert.equal(await resolve(gather, { source: streamOf([bytes.subarray(0, cut), bytes.subarray(cut)]) }), "Señor café");
-  assert.equal(await resolve(gather, { source: streamOf([]) }), "");
+  assert.equal(await resolve(gather, { source: createStream([bytes.subarray(0, cut), bytes.subarray(cut)]) }), "Señor café");
+  assert.equal(await resolve(gather, { source: createStream([]) }), "");
 });
 
 test("$streamSplit reads a stream's text as it arrives, the way $fromBytes reads it whole", async () => {
   const bytes = encoder.encode("Señor café");
   const cut = bytes.indexOf(0xc3) + 1;
-  assert.equal(await resolve(split, { source: streamOf([bytes.subarray(0, cut), bytes.subarray(cut)]) }), "Señor café");
+  assert.equal(await resolve(split, { source: createStream([bytes.subarray(0, cut), bytes.subarray(cut)]) }), "Señor café");
 });
 
 test("$fromBytes takes nothing but bytes: any other value, or a stream that holds one, is an error", async () => {
   await assert.rejects(Promise.resolve().then(() => resolve({ $fromBytes: "text" }, {})), /takes bytes/);
-  await assert.rejects(Promise.resolve(resolve(gather, { source: streamOf([encoder.encode("a"), "b"]) })), /stream of bytes held string/);
+  await assert.rejects(Promise.resolve(resolve(gather, { source: createStream([encoder.encode("a"), "b"]) })), /stream of bytes held string/);
 });

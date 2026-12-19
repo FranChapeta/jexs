@@ -39,11 +39,17 @@ test("$randomString draws only from `chars`, every one of them in time", () => {
 test("$randomString refuses chars that are not 1 to 256 characters of a string", () => {
   assert.throws(() => resolve({ $randomString: 4, chars: "" }, {}), /from 1 to 256 characters, got 0/);
   assert.throws(() => resolve({ $randomString: 4, chars: "x".repeat(257) }, {}), /got 257/);
-  assert.throws(() => resolve({ $randomString: 4, chars: ["a", "b"] }, {}), /chars must be a string/);
+  assert.throws(() => resolve({ $randomString: 4, chars: ["a", "b"] }, {}), /"chars" expects a string, got an array/);
 });
 
 test("$randomString refuses a length that is not a whole number", () => {
-  for (const bad of [-1, 2.5, "8", null]) {
+  for (const bad of [-1, 2.5]) {
     assert.throws(() => resolve({ $randomString: bad }, {}), /\$randomString takes a length/, JSON.stringify(bad));
   }
+  assert.throws(() => resolve({ $randomString: "many" }, {}), /\$randomString: its value expects a number, got "many"/);
+});
+
+test("$randomString reads a length written as text, and a missing one is 32", () => {
+  assert.equal(String(resolve({ $randomString: "8" }, {})).length, 8);
+  assert.equal(String(resolve({ $randomString: { $var: "missing" } }, {})).length, 32);
 });

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Node, createResolver, coreNodes, resolve as resolveValue } from "../src/index.js";
-import type { Context, JexsNodeSchema } from "../src/index.js";
+import { Node, createResolver, coreNodes } from "../src/index.js";
+import type { JexsNodeSchema } from "../src/index.js";
 
 // The resolver the steps below run in; contexts are adopted at its entry points.
 const resolve = createResolver(coreNodes());
@@ -97,9 +97,9 @@ test("filter, find and reduce take their array from an expression", () => {
 });
 
 test("filter, find and reduce need a `do`", () => {
-  assert.throws(() => resolve({ $filter: [1] }, {}), /filter needs a `do` condition/);
-  assert.throws(() => resolve({ $find: [1] }, {}), /find needs a `do` condition/);
-  assert.throws(() => resolve({ $reduce: [1] }, {}), /reduce needs a `do` reducer/);
+  assert.throws(() => resolve({ $filter: [1] }, {}), /\$filter needs a `do`/);
+  assert.throws(() => resolve({ $find: [1] }, {}), /\$find needs a `do`/);
+  assert.throws(() => resolve({ $reduce: [1] }, {}), /\$reduce needs a `do`/);
 });
 
 test("return: short-circuits a step array", () => {
@@ -167,17 +167,15 @@ function workResolver() {
   const seen = { running: 0, peak: 0, started: [] as unknown[] };
   const node = new (class extends Node {
     static schema: JexsNodeSchema = { work: { type: "object" } };
-    work(def: Record<string, unknown>, context: Context) {
-      return resolveValue(def.$work, context, raw => {
-        const { value, ms, fail } = raw as { value: unknown; ms: number; fail?: boolean };
-        seen.started.push(value);
-        seen.running++;
-        seen.peak = Math.max(seen.peak, seen.running);
-        return new Promise((ok, no) => setTimeout(() => {
-          seen.running--;
-          if (fail) no(new Error(`failed ${String(value)}`)); else ok(value);
-        }, ms));
-      });
+    work(raw: Record<string, unknown>) {
+      const { value, ms, fail } = raw as { value: unknown; ms: number; fail?: boolean };
+      seen.started.push(value);
+      seen.running++;
+      seen.peak = Math.max(seen.peak, seen.running);
+      return new Promise((ok, no) => setTimeout(() => {
+        seen.running--;
+        if (fail) no(new Error(`failed ${String(value)}`)); else ok(value);
+      }, ms));
     }
   })();
   return { run: createResolver([...coreNodes(), node]), seen };
@@ -231,11 +229,17 @@ test("map parallel: the first error fails it, and no item starts after it", asyn
 test("map, foreach and filter parallel: an empty array, and a value that is not true or a whole number", async () => {
   assert.deepEqual(await resolve({ $map: [], parallel: 2, do: { $var: "item" } }, {}), []);
   assert.deepEqual(await resolve({ $filter: [], parallel: 2, do: { $var: "item" } }, {}), []);
-  for (const parallel of [0, -1, 1.5, "2"]) {
+  for (const parallel of [0, -1, 1.5]) {
     for (const op of ["$map", "$foreach", "$filter"]) {
       await assert.rejects(async () => resolve({ [op]: [1], parallel, do: { $var: "item" } }, {}), /parallel takes true or a whole number/);
     }
   }
+  for (const op of ["$map", "$foreach", "$filter"]) {
+    await assert.rejects(async () => resolve({ [op]: [1], parallel: "many", do: { $var: "item" } }, {}), /"parallel" expects a boolean or a number, got "many"/);
+  }
+  // Text is read as a number before a flag: "1" runs one at a time, not all at once.
+  assert.deepEqual(await resolve({ $map: [1, 2], parallel: "1", do: { $var: "item" } }, {}), [1, 2]);
+  assert.deepEqual(await resolve({ $map: [1, 2], parallel: "true", do: { $var: "item" } }, {}), [1, 2]);
   assert.deepEqual(resolve({ $map: [1, 2], parallel: false, do: { $var: "item" } }, {}), [1, 2]);
 });
 
@@ -377,6 +381,23 @@ test("a stream is read once, and the other array ops refuse one", async () => {
   await assert.rejects(async () => resolve({ $foreach: { $var: "src" }, do: { $var: "item" } }, ctx), /already being read/);
   const other = { src: source([1]).stream };
   await assert.rejects(async () => resolve({ $first: { $var: "src" } }, other), /A stream is read with/);
+});
+
+// A body of pure ops shares one scope across items, but a $map or $filter over
+// a stream runs its body as the stream is read, after the round that made it:
+// each stream must still read the item it was made for.
+test("map and filter over a stream, inside a loop, read the item they were made in", async () => {
+  const streams = () => ({ streams: [source(["a", "b"]).stream, source(["c", "d"]).stream] });
+  const mapped = await resolve({
+    $map: { $var: "streams" }, item: "s", index: "i",
+    do: { $map: { $var: "s" }, item: "x", do: { $concat: [{ $var: "i" }, ":", { $var: "x" }] } },
+  }, streams()) as unknown[];
+  assert.deepEqual(await Promise.all(mapped.map(readAll)), [["0:a", "0:b"], ["1:c", "1:d"]]);
+  const filtered = await resolve({
+    $map: { $var: "streams" }, item: "s", index: "i",
+    do: { $filter: { $var: "s" }, item: "x", do: { $eq: [{ $var: "i" }, 0] } },
+  }, streams()) as unknown[];
+  assert.deepEqual(await Promise.all(filtered.map(readAll)), [["a", "b"], []]);
 });
 
 test("a stream from $stream feeds the iteration ops", async () => {

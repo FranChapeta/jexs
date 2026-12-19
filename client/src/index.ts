@@ -178,7 +178,7 @@ export function boot({ nodes = [], root = document, global = true, serviceWorker
       const announce = host.announce.bind(host);
       const own = (ks: Iterable<string>) => [...ks].filter((k) => !toHost.claims(k));
       const steps = (ks: string[]) =>
-        stepFields(ks.map((k) => resolver.nodeFor(k)).filter((n): n is Node => n !== undefined));
+        stepFields(ks.map((k) => resolver.getNode(k)).filter((n): n is Node => n !== undefined));
       const ownKeys = own(resolver.keys);
       announce(ownKeys, steps(ownKeys));
       // registerNode can run at any time (a lazy module loading, a plugin), so

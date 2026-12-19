@@ -35,7 +35,7 @@ const ENVS: readonly JexsEnv[] = ["node", "browser", "both"];
  * that is there but malformed throws, naming the package: read any other way,
  * its nodes would load where they don't belong, or not at all, without a word.
  */
-export function manifestOf(pkgJson: unknown): JexsManifest | null {
+export function parseManifest(pkgJson: unknown): JexsManifest | null {
   if (!pkgJson || typeof pkgJson !== "object") return null;
   const { jexs: raw, name } = pkgJson as { jexs?: unknown; name?: unknown };
   if (raw === undefined || raw === null) return null;

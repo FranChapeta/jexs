@@ -8,8 +8,8 @@ import zlib from "node:zlib";
 import { createHash } from "node:crypto";
 import { pipeline, type Duplex } from "node:stream";
 import { WebSocketServer } from "ws";
-import { Context, ELEMENT_MARKUP, Html, Node, NodeValue, OPEN_STREAMS, TRANSLATE, boundaryContext, createHttpError, escapeHtml, isHttpError, isObject, isStep, loggerFor, matchesSegments, resolve, resolveAll, resolveFields, runSteps, segmentsOf, typeOfName } from "@jexs/core";
-import type { ElementMarkup, JexsNodeSchema } from "@jexs/core";
+import { Context, ELEMENT_MARKUP, Html, Node, OPEN_STREAMS, TRANSLATE, boundaryContext, escapeHtml, isHttpError, isObject, isStep, getLogger, matchesSegments, resolve, runSteps, splitSegments, typeOfName } from "@jexs/core";
+import type { ElementMarkup, JexsNodeSchema, Methods, Options } from "@jexs/core";
 import { COOKIES, CSRF_TOKEN, DEFERRED, REQUEST_BODY, SESSION, SESSION_COOKIES, UPGRADE, type Deferred } from "../context.js";
 import { RequestBody, readRequestBody } from "../request/body.js";
 import { DEFAULT_MAX_SIZE } from "../request/parts.js";
@@ -155,7 +155,7 @@ function staticRules(raw: unknown): StaticRule[] {
       throw new Error(`${where}: path ${JSON.stringify(rule.path)} is neither a path starting with "/" nor a list of them`);
     }
     const patterns = paths.map(p => {
-      const segments = segmentsOf(p);
+      const segments = splitSegments(p);
       const rest = segments.indexOf("**");
       if (rest !== -1 && rest !== segments.length - 1) throw new Error(`${where}: "**" takes the rest of the path, so it must come last in "${p}"`);
       return segments;
@@ -242,12 +242,12 @@ function getBaseUrl(listener: Listener, req?: http.IncomingMessage): string {
  * base, `//admin/x` would be the host `admin` and the path `/x`, and `//` would
  * throw. The origin is a fixed one, so the Host header plays no part in it.
  */
-function requestUrlOf(req: http.IncomingMessage): URL {
+function parseRequestUrl(req: http.IncomingMessage): URL {
   const target = req.url || "/";
   return target.startsWith("/") ? new URL(`http://localhost${target}`) : new URL(target, "http://localhost");
 }
 
-function requestPathOf(url: URL): string {
+function normalizePath(url: URL): string {
   const collapsed = url.pathname.replace(/\/{2,}/g, "/");
   return collapsed.length > 1 && collapsed.endsWith("/") ? collapsed.slice(0, -1) : collapsed;
 }
@@ -332,16 +332,16 @@ async function handleUpgrade(
   const wss = (listener.wss ??= new WebSocketServer({ noServer: true, maxPayload: listener.maxMessageSize }));
   const upgrade = { req, socket, head, wss, accepted: false };
   try {
-    const url = requestUrlOf(req);
+    const url = parseRequestUrl(req);
     // The same context a request gets, so the steps that route one route the other.
     const context = requestContext(listener, req, {
-      method: "WS", path: requestPathOf(url), query: Object.fromEntries(url.searchParams),
+      method: "WS", path: normalizePath(url), query: Object.fromEntries(url.searchParams),
     }, null, { [COOKIES]: [], [UPGRADE]: upgrade });
 
     await runSteps(listener.steps, context);
     if (!upgrade.accepted) socket.destroy();
   } catch (error) {
-    loggerFor(listener.startupContext).error("[server] WebSocket upgrade error:", error);
+    getLogger(listener.startupContext).error("[server] WebSocket upgrade error:", error);
     if (!upgrade.accepted) socket.destroy();
   }
 }
@@ -362,7 +362,7 @@ async function handleRequest(
       sendResponse(res, { response: "Cross-site request refused", responseStatus: 403 });
       return;
     }
-    const url = requestUrlOf(req);
+    const url = parseRequestUrl(req);
     // A browser's form sends only GET and POST, so a POST may name the method
     // it stands for in its URL (`?_method=PUT`), where `$tag` puts it for a
     // form written with PUT, PATCH or DELETE. It is no part of the query the
@@ -372,14 +372,14 @@ async function handleRequest(
       if (["PUT", "PATCH", "DELETE"].includes(named)) method = named;
       url.searchParams.delete("_method");
     }
-    const requestPath = requestPathOf(url);
+    const requestPath = normalizePath(url);
     const query = Object.fromEntries(url.searchParams);
 
     // The service worker is generated, not a file: its bytes carry the config.
     if (method === "GET" && listener.sw !== null && requestPath === listener.sw.path) {
       const script = await serviceWorkerScript(listener.sw.config, listener.sw.dir);
       const headers = {
-        "Cache-Control": cacheControlFor(requestPath, true),
+        "Cache-Control": chooseCacheControl(requestPath, true),
         "Service-Worker-Allowed": "/",
         ETag: bodyTag(script, null),
       };
@@ -402,7 +402,7 @@ async function handleRequest(
     // their contents, so they are kept for good.
     const translations = method === "GET" || method === "HEAD" ? listener.translations.get(requestPath) : undefined;
     if (translations) {
-      const headers = { "Cache-Control": cacheControlFor(requestPath, false, true) };
+      const headers = { "Cache-Control": chooseCacheControl(requestPath, false, true) };
       await sendResponse(res, { response: translations, responseType: "json", responseHeaders: headers }, [], listener);
       return;
     }
@@ -453,7 +453,7 @@ async function handleRequest(
     // status left to change. Log and close, rather than raise a second error
     // about headers already sent and lose the real one.
     if (res.headersSent) {
-      loggerFor(listener.startupContext).error("[server] Request error after the response started:", error);
+      getLogger(listener.startupContext).error("[server] Request error after the response started:", error);
       res.end();
       return;
     }
@@ -461,7 +461,7 @@ async function handleRequest(
       sendResponse(res, { response: error.message || `HTTP ${error.status}`, responseStatus: error.status });
       return;
     }
-    loggerFor(listener.startupContext).error("[server] Request error:", error);
+    getLogger(listener.startupContext).error("[server] Request error:", error);
     sendResponse(res, { response: "Internal Server Error", responseStatus: 500 });
   } finally {
     // What no step read of the body is left unread.
@@ -499,7 +499,7 @@ const NOT_FOUND = { response: new Html("<h1>404 Not Found</h1>"), responseStatus
  * stream, and as JSON otherwise, unless the type says how; a redirect sends it
  * as the `Location`. A blob, a file or a `ReadableStream` is sent as it is read.
  */
-function replyFor(value: unknown): Reply {
+function toReply(value: unknown): Reply {
   const { response: body, responseStatus, responseType, responseHeaders }: Record<string, unknown> =
     value == null ? NOT_FOUND : isObject(value) && "response" in value && !isStep(value) ? value : { response: value };
   // A blob or file is sent as its bytes are read, like a stream.
@@ -659,13 +659,13 @@ async function sendStaticFile(
   const isServiceWorker = path.basename(filePath) === "sw.js";
   const compressible = PRECOMPRESSED_EXTENSIONS.has(ext);
   const copy = compressible ? await compressedCopy(req, filePath, stat) : null;
-  const etag = etagFor(stat, copy?.encoding);
+  const etag = makeEtag(stat, copy?.encoding);
   const headers: Record<string, string> = {
     "Content-Type": typeOfName(ext) ?? "application/octet-stream",
-    "Cache-Control": cacheControlFor(requestPath, isServiceWorker, contentNamed),
+    "Cache-Control": chooseCacheControl(requestPath, isServiceWorker, contentNamed),
   };
   if (isServiceWorker) headers["Service-Worker-Allowed"] = "/";
-  const segments = segmentsOf(requestPath);
+  const segments = splitSegments(requestPath);
   const rule = rules.find(({ patterns }) => patterns.some(pattern => matchesSegments(pattern, segments)));
   for (const [name, value] of Object.entries(rule?.headers ?? {})) {
     const key = headerKey(headers, name.toLowerCase());
@@ -750,7 +750,7 @@ async function compressedCopy(
 // from the stat alone without reading the file. That is exactly what makes it
 // weak: two writes in the same millisecond that keep the length are one tag.
 // Each encoding of the file is its own representation, so its own tag.
-function etagFor(stat: fs.Stats, encoding?: string): string {
+function makeEtag(stat: fs.Stats, encoding?: string): string {
   const tag = `${stat.size.toString(16)}-${stat.mtime.getTime().toString(16)}`;
   return `W/"${encoding ? `${tag}-${encoding}` : tag}"`;
 }
@@ -809,7 +809,7 @@ function withoutWeakPrefix(tag: string): string {
 }
 
 /**
- * Send the response for `value`, as `replyFor` makes it. An HTML page with
+ * Send the response for `value`, as `toReply` makes it. An HTML page with
  * deferred parts is streamed: the page with their placeholders first, then each
  * part as it resolves, in whatever order they finish.
  *
@@ -825,13 +825,13 @@ function sendResponse(
   listener?: Listener,
   session?: SessionState,
 ): void | Promise<void> {
-  const { status, headers, body, stream } = replyFor(value);
+  const { status, headers, body, stream } = toReply(value);
   keepFromSharedCaches(res, headers);
   if (stream) {
     res.writeHead(status, headers);
     return sendStream(res, stream, headers["Content-Type"] ?? "", listener?.streamIdleTimeout ?? 0);
   }
-  const accepted = listener?.compress ? compressionFor(res, status, headers) : null;
+  const accepted = listener?.compress ? chooseCompression(res, status, headers) : null;
   if (deferred.length === 0 || headers["Content-Type"] !== HTML) {
     const bytes = Buffer.from(body);
     const encoding = bytes.length < MIN_COMPRESSED_SIZE ? null : accepted;
@@ -860,7 +860,7 @@ function sendResponse(
   res.writeHead(status, encoding === null ? headers : { ...headers, "Content-Encoding": encoding });
   // Each write is flushed through the compressor as it is made: held back
   // until its buffer fills, the page would no longer arrive in parts.
-  const out = encoding === null ? null : compressorFor(encoding);
+  const out = encoding === null ? null : createCompressor(encoding);
   if (out) pipeline(out, res, () => undefined);
   const write = (chunk: string): void => {
     if (!out) res.write(chunk);
@@ -931,7 +931,7 @@ function compressBody(bytes: Buffer, encoding: string): Promise<Buffer> {
     : gzipAsync(bytes);
 }
 
-function compressorFor(encoding: string): zlib.BrotliCompress | zlib.Gzip {
+function createCompressor(encoding: string): zlib.BrotliCompress | zlib.Gzip {
   return encoding === "br" ? zlib.createBrotliCompress({ params: BROTLI_PARAMS }) : zlib.createGzip();
 }
 
@@ -942,7 +942,7 @@ function compressorFor(encoding: string): zlib.BrotliCompress | zlib.Gzip {
  * asked not to be transformed. Every response that could have gone either way
  * gets `Vary: Accept-Encoding`, so a cache keeps the two apart.
  */
-function compressionFor(res: http.ServerResponse, status: number, headers: Record<string, string>): string | null {
+function chooseCompression(res: http.ServerResponse, status: number, headers: Record<string, string>): string | null {
   if (res.req.method === "HEAD" || status === 204 || status === 206 || status === 304) return null;
   if (!COMPRESSIBLE_TYPE.test(headers[headerKey(headers, "content-type") ?? ""] ?? "")) return null;
   if (headerKey(headers, "content-encoding") !== undefined || headerKey(headers, "content-length") !== undefined) return null;
@@ -1157,7 +1157,7 @@ function pageTranslations(listener: Listener, servePath: string): (language: str
 //   performance, short enough that an unhashed CSS or image update propagates
 //   within an hour. Outside production it is re-checked on every load (a 304
 //   while unchanged), so a rebuilt stylesheet shows on reload.
-function cacheControlFor(requestPath: string, isServiceWorker: boolean, contentNamed = false): string {
+function chooseCacheControl(requestPath: string, isServiceWorker: boolean, contentNamed = false): string {
   if (isServiceWorker) return "public, max-age=0, must-revalidate";
   if (contentNamed || requestPath.includes("/chunks/")) return "public, max-age=31536000, immutable";
   return isProduction() ? "public, max-age=3600" : "no-cache";
@@ -1171,7 +1171,7 @@ function resolveClientBrowserDir(): string | null {
   return null;
 }
 
-export class ServerNode extends Node {
+export class ServerNode extends Node implements Methods<Schema> {
   /**
    * Live listeners, per node and so per resolver: a port is held until something
    * closes it, and only the resolver that opened one should be able to. An
@@ -1201,9 +1201,10 @@ export class ServerNode extends Node {
     this.listeners.length = 0;
   }
 
-  static schema: JexsNodeSchema = {
+  static schema = {
     listen: {
       type: "number",
+      default: 3000,
       output: "number",
       outputDescription: "The port it listens on: the one given, or the free port the OS picked for `0`.",
       markdownDescription: "Starts an HTTP listener on the given port (default 3000; `0` picks any free port). Pass per-request steps in `\"do\"`.\nSet `\"client\": true` (or a path string) to auto-serve the `@jexs/client` browser bundle\nand inject the script tag into rendered `<head>` elements.\nSet `\"sw\"` (with `\"client\"`) to run a service worker: what it precaches, how it answers requests (`routes`), and the steps it resolves per event (`events`).\n\n**Multiple ports.** Bind more ports by adding more `{ \"$listen\": ..., \"do\": [...] }` steps. Each is an independent listener with its own `do` pipeline, `client`, `sw`, `maxBodySize` and `maxMessageSize`.\n\n**Cross-site requests.** A POST, PUT, PATCH or DELETE, or a WebSocket upgrade, that a browser sends from another site's page is refused with 403 before any step runs, since it would carry the user's cookies. Requests from outside a browser (webhooks, scripts) are not affected. Allow other origins with `trustedOrigins`.\n\n**Per-request `do` execution.** The steps run in order in a fresh scope of their own, as any step list does: `$as` and `$setVars` write into it for later steps, and a step resolving to `{ \"$return\": X }` ends the list early with `X`.\n\n**Shared data.** Each request reads the variables of the scope `$listen` ran in, and cannot rebind them: its writes, `$bubble` included, stay in the request. The objects and arrays those variables hold are shared by every request, though, so write data no request should change with `\"readonly\": true` on its `$setVars`, which makes it read-only.\n\n**The request.** The steps read it as `request`: `method` (for a POST whose URL names another as `_method`, that one: PUT, PATCH or DELETE, which a browser's form cannot send itself, so `$tag` writes `?_method=PUT` into the `action` of a form written with one of them; the name is left out of `query`), `path` (as the router matches it: runs of `/` are one, with no trailing `/`), `query`, `headers`, `cookies` (the session's HttpOnly cookie left out, of the `cookie` header too), `ip` (the client's address, from `X-Forwarded-For` with `trustProxy`), `body` (once read whole, JSON or a form's fields, parsed by its content type, else its text; before that a stream of it) and `rawBody` (the body as the text it came as, for checking a webhook's signature with `$hmac`), beside `baseUrl`, the URL the app is reached at. The request is routed and checked by its head, and its body is left on the connection until a step reads it: one no step reads is never parsed, and what was sent of it is discarded once the request is answered. So put what decides who may send a body (the session, a route) ahead of the steps that read it. A body is read one of two ways. Whole: `$requestBody` reads it, checks it and makes it `request.body`, and `$routes` does the same for the handler it reaches, so steps after either read `request.body` as what was sent. Or as a stream, which is what `request.body` is until then, for `$foreach`, `$reduce` or `$find` to read as it arrives: a multipart form's parts in the order they were sent, a text field as `{ field, value }` and a file as `{ field, name, type, stream }` with its bytes still arriving (a `$file` `write` of its `stream` keeps it), and any other body's bytes, which `$fromBytes` reads as text. Nothing read that way is checked, neither a file's type nor its size: the steps reading the stream check what they take. To split a stream of bytes into lines, JSON values or events, give it to `$streamSplit`; for a form's parts checked as they arrive, give a route's handler `stream: true`. A WebSocket upgrade runs the same steps, with `method` `\"WS\"`, for `$socketAccept` to take it. No step can bind `request` or `session` to another value, or change `method`, `ip`, `headers` or `cookies`, which the session's checks and database validators rely on; the rest of `request` (`path`, `query`, `body`, `params`, and keys of its own) is the steps' to change.\n\n**The response.** What the steps yield, `$return`'s value or the last step's, is the response. HTML (what `$tag` and `$html` return) is sent as `text/html`, a string as `text/plain`, a blob or file as the bytes it holds, nothing at all as a 404, and any other value as JSON. For full control yield a response object, one with a `response`:\n- `response`: the body (string, any JSON value for `responseType: \"json\"`, a blob or file, or a `ReadableStream`, such as `$fetch` with `stream` resolves to). For `responseType: \"redirect\"` it is the `Location` URL.\n- `responseStatus`: HTTP status code (default `200`, or `302` for a redirect).\n- `responseType`: `\"html\"` | `\"json\"` | `\"text\"` | `\"sse\"` (`text/event-stream`) | `\"ndjson\"` (`application/x-ndjson`) | `\"redirect\"` | a literal MIME string (e.g. `\"image/png\"`). When omitted it is inferred: markup → `html`, a string → `text`, a blob or file → its own `type`, a stream → `application/octet-stream`, otherwise `json`.\n- `responseHeaders`: extra response headers.\n\nIts other keys are not sent. A blob or file (from `$blob`, or a `$fetch` with `raw`) is sent as its bytes are read, so one of any size is sent without being held in memory, with its `size` as the `Content-Length`. Its name is not sent: to have a browser save it under one, set `Content-Disposition` in `responseHeaders` (`\"attachment; filename=\\\"report.pdf\\\"\"`). Inside a value sent as JSON, a blob or file shows as its `name`, `type` and `size`, never its bytes. To send a value that has a `response` of its own (a row with a `response` column, say) as data, yield it as a response object's `response`.\n\n**Streaming.** A `ReadableStream` body is sent as it is read, each value as it arrives: bytes as they are, and other values framed for the type, a `data:` event of JSON each for `sse`, a JSON line each for `ndjson`, and otherwise a string as it is and anything else as JSON. Strings go out with nothing between them, so lines a `$streamSplit` gave are relayed as `ndjson` to keep each apart, or the upstream bytes as they came, with a `$fetch`'s `raw`. So `{ \"response\": { \"$fetch\": \"https://api.example.com/v1/chat\", \"method\": \"POST\", \"body\": ..., \"stream\": true }, \"responseType\": \"sse\" }` relays an upstream event stream, its API key kept on the server, and a page reads it with `$fetch` and `onMessage`. An `sse` response is sent uncached and unbuffered by proxies, with a comment every 15 seconds to keep it open while quiet. A client that disconnects cancels the stream, which aborts the upstream request, and a stream that fails cuts the connection, so the client's `$fetch` fails rather than seeing a complete response. A response fed by later steps is a `$stream`: the steps return it while steps running on with `$then` write to it with `$streamWrite` and end it with `$streamClose`.\n\nA request's streams live as long as it does: when it ends, any stream it made that nothing is reading (a `$fetch` stream left in a variable, a `$stream` never sent) is cancelled, so its upstream request aborts and a `$streamWrite` waiting on it throws. A stream being read, by steps still running after the response has gone out, is left to them. A stream response that writes nothing for `streamIdleTimeout` (five minutes by default; the `sse` comments do not count) is cut, and a stream inside a value sent as JSON is an error rather than `{}`.",
@@ -1285,6 +1286,8 @@ export class ServerNode extends Node {
           description: "Other origins whose pages may send POST, PUT, PATCH and DELETE requests and open WebSockets here, e.g. `\"https://admin.example.com\"`. `\"*\"` allows every origin, for an API that authenticates without cookies.",
         },
         sw: {
+          // Read by its own rules below: a step in its place gives the config, and `events` stay steps.
+          lazy: true,
           type: "object",
           description: "Service worker config. The settings resolve once, when the listener starts; `events` pass through as steps for the worker. The server serves `<client path>/sw.js`, which starts the worker runtime with the config inline, and the client script registers it. Requires `client`.",
           properties: {
@@ -1336,6 +1339,8 @@ export class ServerNode extends Node {
     },
     requestBody: {
       $ref: "#/$defs/_jsonSchema",
+      // The schema is taken as written, like a route's `body`: its own `$ref` and `$defs` are no steps.
+      lazy: true,
       markdownDescription: "Reads the request's body whole, checks it as it is read, makes it `request.body` and resolves to it. The value is the JSON Schema it is checked against, written out as it is (`{}` or `true` to take any body): a failure is a 400 that lists what failed. A route does the same for the handler it reaches, with the handler's `body` and `upload`, so a step in a route's `do` reads `request.body` without this. Use it in `$listen`'s steps where there is no router, after the checks that decide who may send a body.\nThe body is parsed by its content type: JSON, a urlencoded form's fields, else its text (a text, XML, YAML or CSP report body), within `$listen`'s `maxBodySize`, with `request.rawBody` its text as it came. A request without a body gives `{}`. A body read whole already, by a route or an earlier `$requestBody`, is checked as it stands.\nA multipart form (taken with POST, PUT or PATCH) gives its fields, text and files alike: each field `upload` names holds the file that came, or a list of them where its rule's `max` is more than 1. The form is read once, as one run of fields in the order they were sent, a file being a field like any other, and each is checked on its own as it comes against what the schema says of it: a text field before the file after it is read, and a file, as `{ name, type, size }`, before it is kept. What the schema asks of the form as a whole (`required`) is checked once it has all arrived, so the schema can require a file and say more of it.\nA file is a file value, as `$blob` makes one: a blob with a `name`, `type` and `size`, which the `$blob` ops read. It is kept in a file of the request's own until the request is done, and removed then: a `$file` `write` of it (`{ \"$file\": \"/uploads/a.png\", \"write\": { \"$var\": \"request.body.photo\" } }`) is what keeps it for good, on disk under a name the steps build, with its path, `name`, `type` and `size` in a database row. With `memory: true` in its field's rule it is held in memory instead of in a file, for a small one (an avatar, a thumbnail). Either way `$blobBytes` gives its bytes and `$fromBytes` its text, for a step that needs them all at once (parsing an import, a small file kept in the row itself), and it is sent on as it is as a `$fetch` `body`.\nEach rule in `upload` takes `types` (media types such as `\"image/png\"` or `\"image/*\"`; any when absent), `maxSize` in bytes (default 10 MB), `max`, how many files the field may send (default 1), and `memory`. A file in a field without a rule, or past its `max`, is refused with 400, one over `maxSize` with 413, and one whose type isn't among `types` with 415. The type is read from the file's first bytes for the formats they show (images, PDF, ZIP and the office formats inside one, audio, video, fonts, executables), whatever the browser said, so a file can't pass for an image by saying it is one; for other formats the browser's type is taken. SVG, a format that can hold scripts, is taken only where `types` names `image/svg+xml`, never by `image/*`. A refusal stops reading, before the steps after this one run.\nA body of a type that isn't parsed (anything but JSON, a form, text, XML, YAML or a CSP report: `image/png`, `application/pdf`, `application/octet-stream`) is itself a file, as `fetch(url, { method: \"PUT\", body: file })` sends one. It is taken by a `file` rule in the schema, `{ \"file\": { \"types\": [\"image/*\"] } }`, a rule as `upload` gives a field, and refused with 415 without one. The file is then the body itself, kept the same way, with the request's type and the name a `Content-Disposition` header gives, else `\"\"`, so take the name from the URL.\nTo take each file as it arrives, with nothing kept in between, give a route's handler `stream: true`, or read `request.body` as the stream it is before anything reads it whole.",
       outputDescription: "The body as read: JSON, a form's fields with its files among them, or its text; `{}` for a request without one, and the file for one that is itself a file.",
       examples: [
@@ -1345,10 +1350,10 @@ export class ServerNode extends Node {
         "[{ \"$requestBody\": {}, \"upload\": { \"avatar\": { \"types\": [\"image/png\", \"image/jpeg\"], \"maxSize\": 65536, \"memory\": true } } }, { \"$queryUpdate\": \"users\", \"where\": { \"id\": { \"$var\": \"session.user_id\" } }, \"data\": { \"avatar\": { \"$blobBytes\": { \"$var\": \"request.body.avatar\" } } } }]",
       ],
       siblings: {
-        upload: { $ref: "#/$defs/_upload", description: "The file fields a multipart form may send, each with its rules. A file in a field it doesn't name, and any file without it, is refused with 400." },
+        upload: { $ref: "#/$defs/_upload", lazy: true, description: "The file fields a multipart form may send, each with its rules. A file in a field it doesn't name, and any file without it, is refused with 400." },
       },
     },
-  };
+  } as const satisfies JexsNodeSchema;
 
   static schemaDefs = {
     _fileRule: {
@@ -1391,165 +1396,154 @@ export class ServerNode extends Node {
     },
   };
 
-  listen(def: Record<string, unknown>, context: Context): NodeValue {
-    const steps = def.do;
+  async listen(requested: number, o: Options<Schema["listen"]>, context: Context): Promise<number> {
+    const { do: steps, host, trustProxy, system, client, requestTimeout, streamIdleTimeout, compress } = o;
     if (!Array.isArray(steps)) throw new Error('$listen needs "do": an array of the steps each request runs');
+    // `0` asks the OS for any free port; the step returns the one it got.
+    if (!Number.isInteger(requested) || requested < 0 || requested > 65535) {
+      throw new Error(`$listen: ${JSON.stringify(requested)} is not a port number`);
+    }
+    const originsRaw = o.trustedOrigins;
+    if (originsRaw !== undefined && !Array.from(originsRaw).every(origin => typeof origin === "string")) {
+      throw new Error(`$listen: trustedOrigins ${JSON.stringify(originsRaw)} is not a list of origins`);
+    }
+    if (typeof client === "string" && !client.startsWith("/")) {
+      throw new Error(`$listen: client ${JSON.stringify(client)} is neither true nor a path starting with "/"`);
+    }
+    if (!Number.isInteger(requestTimeout) || requestTimeout < 0) {
+      throw new Error(`$listen: requestTimeout ${JSON.stringify(requestTimeout)} is not a whole number of milliseconds`);
+    }
+    if (!Number.isInteger(streamIdleTimeout) || streamIdleTimeout < 0) {
+      throw new Error(`$listen: streamIdleTimeout ${JSON.stringify(streamIdleTimeout)} is not a whole number of milliseconds`);
+    }
+    const staticHeaders = staticRules(o.staticHeaders ?? null);
 
-    const options = [def.maxBodySize, def.maxMessageSize, def.trustedOrigins, def.host, def.trustProxy, def.system, def.client, def.requestTimeout, def.streamIdleTimeout, def.compress, def.staticHeaders].map(o => o ?? null);
-    return resolveAll([def.$listen, ...options], context, async ([portRaw, maxBodyRaw, maxMessageRaw, originsRaw, hostRaw, trustProxy, system, client, timeoutRaw, idleRaw, compress, staticHeadersRaw]) => {
-      // `0` asks the OS for any free port; the step returns the one it got.
-      const requested = portRaw == null || portRaw === "" ? 3000 : Number(portRaw);
-      if (!Number.isInteger(requested) || requested < 0 || requested > 65535) {
-        throw new Error(`$listen: ${JSON.stringify(portRaw)} is not a port number`);
-      }
-      if (hostRaw !== null && typeof hostRaw !== "string") {
-        throw new Error(`$listen: host ${JSON.stringify(hostRaw)} is not an address`);
-      }
-      const host = hostRaw ?? "0.0.0.0";
-      if (originsRaw !== null && !(Array.isArray(originsRaw) && originsRaw.every(o => typeof o === "string"))) {
-        throw new Error(`$listen: trustedOrigins ${JSON.stringify(originsRaw)} is not a list of origins`);
-      }
-      if (client !== null && typeof client !== "boolean" && !(typeof client === "string" && client.startsWith("/"))) {
-        throw new Error(`$listen: client ${JSON.stringify(client)} is neither true nor a path starting with "/"`);
-      }
-      const requestTimeout = timeoutRaw === null ? 300_000 : Number(timeoutRaw);
-      if (!Number.isInteger(requestTimeout) || requestTimeout < 0) {
-        throw new Error(`$listen: requestTimeout ${JSON.stringify(timeoutRaw)} is not a whole number of milliseconds`);
-      }
-      const streamIdleTimeout = idleRaw === null ? 300_000 : Number(idleRaw);
-      if (!Number.isInteger(streamIdleTimeout) || streamIdleTimeout < 0) {
-        throw new Error(`$listen: streamIdleTimeout ${JSON.stringify(idleRaw)} is not a whole number of milliseconds`);
-      }
-      if (compress !== null && typeof compress !== "boolean") {
-        throw new Error(`$listen: compress ${JSON.stringify(compress)} is neither true nor false`);
-      }
-      const staticHeaders = staticRules(staticHeadersRaw);
+    const listener: Listener = {
+      httpServer: null as unknown as http.Server, // assigned below
+      port: requested, // the bound port once listening
+      steps,
+      startupContext: context,
+      maxBodySize: 1_048_576, // 1 MB default
+      maxMessageSize: 65_536, // 64 KiB default
+      streamIdleTimeout,
+      compress: compress !== false,
+      wss: null,
+      staticDirs: new Map(),
+      bundleDir: null,
+      staticHeaders,
+      sw: null,
+      translations: new Map(),
+      publicDir: path.resolve(process.cwd(), "public"),
+      trustedOrigins: originsRaw === undefined ? [] : Array.from(originsRaw, String),
+      trustProxy: trustProxy === true,
+      system: system === true,
+    };
 
-      const listener: Listener = {
-        httpServer: null as unknown as http.Server, // assigned below
-        port: requested, // the bound port once listening
-        steps,
-        startupContext: context,
-        maxBodySize: 1_048_576, // 1 MB default
-        maxMessageSize: 65_536, // 64 KiB default
-        streamIdleTimeout,
-        compress: compress !== false,
-        wss: null,
-        staticDirs: new Map(),
-        bundleDir: null,
-        staticHeaders,
-        sw: null,
-        translations: new Map(),
-        publicDir: path.resolve(process.cwd(), "public"),
-        trustedOrigins: originsRaw ?? [],
-        trustProxy: trustProxy === true,
-        system: system === true,
-      };
+    for (const name of ["maxBodySize", "maxMessageSize"] as const) {
+      const bytes = o[name];
+      if (bytes === undefined) continue;
+      if (!Number.isInteger(bytes) || bytes <= 0) {
+        throw new Error(`$listen: ${name} ${JSON.stringify(bytes)} is not a positive whole number of bytes`);
+      }
+      listener[name] = bytes;
+    }
 
-      for (const [name, raw] of [["maxBodySize", maxBodyRaw], ["maxMessageSize", maxMessageRaw]] as const) {
-        if (raw === null) continue;
-        const bytes = Number(raw);
-        if (!Number.isInteger(bytes) || bytes <= 0) {
-          throw new Error(`$listen: ${name} ${JSON.stringify(raw)} is not a positive whole number of bytes`);
+    // Client bundle auto-serving
+    const servePath = typeof client === "string" ? client : "/jexs";
+    let browserDir: string | null = null;
+    if (client) {
+      browserDir = resolveClientBrowserDir();
+      if (browserDir) {
+        serveStaticDir(listener, servePath, browserDir);
+        listener.bundleDir = browserDir;
+      } else {
+        getLogger(context).warn("[server] no browser bundle at ./dist/browser — run `jexs bundle` to build the client (with any browser nodes); it will not be served until then");
+      }
+    }
+
+    // Service worker: its runtime ships in the browser bundle, and the client
+    // script registers it, so it needs `client`. The settings resolve here,
+    // once. `events` is a map of steps for the worker, so a literal map passes
+    // through untouched; a step producing one resolves to it. A step in place of
+    // the whole config resolves to it, and that config is data: nothing in it
+    // is resolved again.
+    if (o.sw !== undefined) {
+      const fromStep = isStep(o.sw);
+      const sw = fromStep ? await resolve(o.sw, context) : o.sw;
+      if (!isObject(sw) || Object.keys(sw).length === 0) {
+        throw new Error('$listen "sw" takes a config, e.g. { "precache": ["/offline.html"], "routes": [...], "events": {...} }');
+      }
+      if (!client) {
+        throw new Error('$listen "sw" needs "client": the service worker runtime ships in the browser bundle');
+      }
+      if (browserDir) {
+        const { events, ...settings } = sw;
+        // Written out, the config names no op, so it resolves to a record of its fields resolved.
+        const resolved = fromStep ? settings : await resolve(settings, context);
+        const eventMap = !fromStep && isStep(events) ? await resolve(events, context) : events;
+        if (eventMap != null && (!isObject(eventMap) || isStep(eventMap))) {
+          throw new Error('$listen "sw.events" must be, or resolve to, a map of event names to steps');
         }
-        listener[name] = bytes;
+        const config = eventMap == null || !isObject(resolved) ? resolved : { ...resolved, events: eventMap };
+        listener.sw = { path: `${servePath}/sw.js`, config: JSON.stringify(config), dir: browserDir };
       }
+    }
 
-      // Client bundle auto-serving
-      const servePath = typeof client === "string" ? client : "/jexs";
-      let browserDir: string | null = null;
-      if (client) {
-        browserDir = resolveClientBrowserDir();
-        if (browserDir) {
-          serveStaticDir(listener, servePath, browserDir);
-          listener.bundleDir = browserDir;
-        } else {
-          loggerFor(context).warn("[server] no browser bundle at ./dist/browser — run `jexs bundle` to build the client (with any browser nodes); it will not be served until then");
-        }
-      }
+    // Set once the listener's settings hold, so a `$listen` that fails leaves no markup behind.
+    context[ELEMENT_MARKUP] = elementMarkup(listener, servePath);
 
-      // Service worker: its runtime ships in the browser bundle, and the client
-      // script registers it, so it needs `client`. The settings resolve here,
-      // once. `events` is a map of steps for the worker, so a literal map passes
-      // through untouched; a step producing one resolves to it. A step in place of
-      // the whole config resolves to it, and that config is data: nothing in it
-      // is resolved again.
-      if (def.sw !== undefined) {
-        const fromStep = isStep(def.sw);
-        const sw = fromStep ? await resolve(def.sw, context) : def.sw;
-        if (!this.isObject(sw) || Object.keys(sw).length === 0) {
-          throw new Error('$listen "sw" takes a config, e.g. { "precache": ["/offline.html"], "routes": [...], "events": {...} }');
-        }
-        if (!client) {
-          throw new Error('$listen "sw" needs "client": the service worker runtime ships in the browser bundle');
-        }
-        if (browserDir) {
-          const { events, ...settings } = sw;
-          const resolved = fromStep ? settings : await resolveFields(settings, context, r => r);
-          const eventMap = !fromStep && isStep(events) ? await resolve(events, context) : events;
-          if (eventMap != null && (!this.isObject(eventMap) || isStep(eventMap))) {
-            throw new Error('$listen "sw.events" must be, or resolve to, a map of event names to steps');
-          }
-          const config = eventMap == null ? resolved : { ...resolved, events: eventMap };
-          listener.sw = { path: `${servePath}/sw.js`, config: JSON.stringify(config), dir: browserDir };
-        }
-      }
+    // Node looks for requests past their time every 30 seconds; a shorter limit is looked for as often as it is long.
+    const httpServer = http.createServer(
+      // Without a limit Node drops its 60-second limit on the headers too, which stays.
+      { requestTimeout, headersTimeout: Math.min(60_000, requestTimeout || 60_000), connectionsCheckingInterval: Math.min(30_000, requestTimeout || 30_000) },
+      (req, res) => handleRequest(req, res, listener),
+    );
+    listener.httpServer = httpServer;
 
-      // Set once the listener's settings hold, so a `$listen` that fails leaves no markup behind.
-      context[ELEMENT_MARKUP] = elementMarkup(listener, servePath);
-
-      // Node looks for requests past their time every 30 seconds; a shorter limit is looked for as often as it is long.
-      const httpServer = http.createServer(
-        // Without a limit Node drops its 60-second limit on the headers too, which stays.
-        { requestTimeout, headersTimeout: Math.min(60_000, requestTimeout || 60_000), connectionsCheckingInterval: Math.min(30_000, requestTimeout || 30_000) },
-        (req, res) => handleRequest(req, res, listener),
-      );
-      listener.httpServer = httpServer;
-
-      httpServer.on("upgrade", (req, socket, head) => {
-        handleUpgrade(req, socket, head, listener);
-      });
-
-      this.listeners.push(listener);
-
-      // Bind, and let the step fail rather than killing the process: a port clash
-      // is this listener's failure, not the program's. Another resolver here may
-      // be serving happily, and the author can react with a `$catch` like any
-      // other step error.
-      try {
-        await new Promise<void>((res, rej) => {
-          httpServer.once("listening", () => res());
-          httpServer.once("error", rej);
-          httpServer.listen(requested, host);
-        });
-      } catch (err) {
-        const idx = this.listeners.indexOf(listener);
-        if (idx !== -1) this.listeners.splice(idx, 1);
-        const e = err as NodeJS.ErrnoException;
-        throw e.code === "EADDRINUSE" ? new Error(`Port ${requested} is already in use.`) : e;
-      }
-      const address = httpServer.address();
-      const port = typeof address === "object" && address ? address.port : requested;
-      listener.port = port;
-
-      // Bound. Anything from here is a runtime fault on a step that has already
-      // returned, so it can only be logged — swap the bind's rejecting handler
-      // (the only one attached) for one that says so.
-      httpServer.removeAllListeners("error");
-      httpServer.on("error", (err: Error) => {
-        loggerFor(context).error("[server] Server error:", err.message);
-      });
-
-      // A wildcard address is no page to open, so it shows as localhost, as other dev servers print it.
-      const shown = host === "0.0.0.0" || host === "::" ? "localhost" : host.includes(":") ? `[${host}]` : host;
-      loggerFor(context).info(`Jexs running at http://${shown}:${port}`);
-
-      return port;
+    httpServer.on("upgrade", (req, socket, head) => {
+      handleUpgrade(req, socket, head, listener);
     });
+
+    this.listeners.push(listener);
+
+    // Bind, and let the step fail rather than killing the process: a port clash
+    // is this listener's failure, not the program's. Another resolver here may
+    // be serving happily, and the author can react with a `$catch` like any
+    // other step error.
+    try {
+      await new Promise<void>((res, rej) => {
+        httpServer.once("listening", () => res());
+        httpServer.once("error", rej);
+        httpServer.listen(requested, host);
+      });
+    } catch (err) {
+      const idx = this.listeners.indexOf(listener);
+      if (idx !== -1) this.listeners.splice(idx, 1);
+      const e = err as NodeJS.ErrnoException;
+      throw e.code === "EADDRINUSE" ? new Error(`Port ${requested} is already in use.`) : e;
+    }
+    const address = httpServer.address();
+    const port = typeof address === "object" && address ? address.port : requested;
+    listener.port = port;
+
+    // Bound. Anything from here is a runtime fault on a step that has already
+    // returned, so it can only be logged — swap the bind's rejecting handler
+    // (the only one attached) for one that says so.
+    httpServer.removeAllListeners("error");
+    httpServer.on("error", (err: Error) => {
+      getLogger(context).error("[server] Server error:", err.message);
+    });
+
+    // A wildcard address is no page to open, so it shows as localhost, as other dev servers print it.
+    const shown = host === "0.0.0.0" || host === "::" ? "localhost" : host.includes(":") ? `[${host}]` : host;
+    getLogger(context).info(`Jexs running at http://${shown}:${port}`);
+
+    return port;
   }
 
-  requestBody(def: Record<string, unknown>, context: Context): NodeValue {
-    // The schema is taken as written, like a route's `body`: its own `$ref` and `$defs` are no steps.
-    return readRequestBody(context, "$requestBody", { schema: def.$requestBody, upload: def.upload });
+  requestBody(schema: unknown, { upload }: Options<Schema["requestBody"]>, context: Context): unknown {
+    return readRequestBody(context, "$requestBody", { schema, upload });
   }
 }
+
+type Schema = typeof ServerNode.schema;

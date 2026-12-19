@@ -1,7 +1,7 @@
-import { Node, Context, NodeValue } from "./Node.js";
-import { resolveFields, isStep } from "../Resolver.js";
+import { Node, type Context } from "./Node.js";
+import { GLOBAL_STEP_KEYS, andThen, isStep, place, settle } from "../Resolver.js";
 import { isObject } from "../helpers.js";
-import type { JexsMethodSchema, JexsPropertySchema } from "../schema.js";
+import type { JexsMethodSchema, JexsPropertySchema, Run, StepCompiler } from "../schema.js";
 
 /**
  * How one of an op's fields holds steps the op runs itself: the field IS steps
@@ -67,29 +67,39 @@ export class ProxyNode extends Node {
     return this.keys.has(key);
   }
 
-  resolve(def: unknown, context: Context, op?: string): NodeValue {
-    // The resolver only ever dispatches a non-null, non-array object — it
-    // returns early for everything else before reaching the key map — so this
-    // guards direct callers rather than a real dispatch path. There is nothing
-    // meaningful to forward, since a call is by definition a keyed object.
-    if (!isObject(def)) return undefined;
-
+  compileOp(op: string, compiler: StepCompiler): Run {
+    const { step } = compiler;
     // Fields holding steps the remote op runs go over as written: a steps field
     // always, a field with steps inside unless it is a step producing the field
     // (a `$var` holding menu items), which resolves here like any value.
-    const fields = op === undefined ? undefined : this.steps.get(op);
+    const fields = this.steps.get(op);
     const raw = fields === undefined ? [] : Object.keys(fields).filter(key =>
-      key in def && (fields[key] === "steps" || !isStep(def[key])));
-    const local = raw.length === 0 ? def : Object.fromEntries(Object.entries(def).filter(([key]) => !raw.includes(key)));
+      key in step && (fields[key] === "steps" || !isStep(step[key])));
+    // The global step keys (`$as`, `$catch`, `$then`) stay out of the call: the
+    // resolver applies them to the returned promise in THIS thread. That is what
+    // makes a remote call behave exactly like a local one: the remote is only a
+    // value producer.
+    const keys = Object.keys(step).filter(key => !raw.includes(key) && !GLOBAL_STEP_KEYS.has(key));
+    return new Forward(this.forward, step, keys, compiler.values(keys.map(key => step[key])), raw);
+  }
+}
 
-    // `resolveFields` leaves the global step keys (`$as`, `$catch`, `$then`) out of
-    // the call; the resolver applies them to the returned promise in THIS thread.
-    // That is what makes a remote call behave exactly like a local one: the remote
-    // is only a value producer.
-    return resolveFields(local, context, call => {
-      for (const key of raw) call[key] = def[key];
-      return Promise.resolve(this.forward(call, context));
-    });
+/** A call forwarded: the fields it resolves here (`keys`, by `runs`) and those it sends as written (`raw`). */
+class Forward implements Run {
+  constructor(
+    private readonly send: (call: Record<string, unknown>, context: Context) => unknown,
+    private readonly step: Record<string, unknown>,
+    private readonly keys: readonly string[],
+    private readonly runs: readonly Run[],
+    private readonly raw: readonly string[],
+  ) {}
+  run(context: Context): unknown {
+    const { step, keys, runs, raw } = this;
+    const call: Record<string, unknown> = {};
+    let pending: Promise<unknown>[] | null = null;
+    for (let i = 0; i < keys.length; i++) pending = place(call, keys[i], runs[i].run(context), pending);
+    for (const key of raw) call[key] = step[key];
+    return andThen(settle(pending, call), made => Promise.resolve(this.send(made, context)));
   }
 }
 
@@ -142,20 +152,30 @@ function withoutScopes(prop: JexsPropertySchema): Record<string, unknown> {
   return shape;
 }
 
-/** Whether a schema fragment is steps, holds steps somewhere inside, or neither. */
+/** Whether a schema fragment is steps, holds steps somewhere inside, or neither.
+ *  A lazy slot that holds none (a branch its op runs as it chooses) is steps. */
 function stepKind(fragment: Record<string, unknown>, defs: Record<string, unknown>): StepField | null {
-  if (fragment.steps === true || fragment.$ref === "#/$defs/steps") return "steps";
-  return holdsSteps(fragment, defs, new Set()) ? "nested" : null;
+  if (isSteps(fragment)) return "steps";
+  if (holdsInside(fragment, defs, new Set())) return "nested";
+  return fragment.lazy === true ? "steps" : null;
+}
+
+function isSteps(fragment: Record<string, unknown>): boolean {
+  return fragment.steps === true || fragment.$ref === "#/$defs/steps";
 }
 
 function holdsSteps(value: unknown, defs: Record<string, unknown>, seen: Set<string>): boolean {
   if (Array.isArray(value)) return value.some(v => holdsSteps(v, defs, seen));
   if (!isObject(value)) return false;
-  if (value.steps === true || value.$ref === "#/$defs/steps") return true;
-  const name = typeof value.$ref === "string" && value.$ref.startsWith("#/$defs/") ? value.$ref.slice(8) : null;
+  return isSteps(value) || value.lazy === true || holdsInside(value, defs, seen);
+}
+
+/** Whether the definition a fragment refs, or anything in it, is steps. */
+function holdsInside(fragment: Record<string, unknown>, defs: Record<string, unknown>, seen: Set<string>): boolean {
+  const name = typeof fragment.$ref === "string" && fragment.$ref.startsWith("#/$defs/") ? fragment.$ref.slice(8) : null;
   if (name !== null && name in defs && !seen.has(name)) {
     seen.add(name);
     if (holdsSteps(defs[name], defs, seen)) return true;
   }
-  return Object.values(value).some(v => holdsSteps(v, defs, seen));
+  return Object.values(fragment).some(v => holdsSteps(v, defs, seen));
 }

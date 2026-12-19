@@ -21,7 +21,7 @@ test("normalize: form sibling selects the decomposition", () => {
 });
 
 test("normalize: an unknown form is refused", () => {
-  assert.throws(() => resolve({ $normalize: "x", form: "bogus" }, {}), /Invalid normalize form "bogus"/);
+  assert.throws(() => resolve({ $normalize: "x", form: "bogus" }, {}), /\$normalize: "form" must be one of "NFC", "NFD", "NFKC", "NFKD", got "bogus"/);
 });
 
 test("normalize: no form is NFC", () => {

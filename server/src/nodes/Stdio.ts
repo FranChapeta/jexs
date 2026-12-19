@@ -1,5 +1,5 @@
-import { Node, Context, NodeValue, Html, childContext, loggerFor, resolve, runStepsDetached } from "@jexs/core";
-import type { JexsNodeSchema } from "@jexs/core";
+import { Node, Context, Html, childContext, getLogger, runStepsDetached } from "@jexs/core";
+import type { JexsNodeSchema, Methods, Options, Step } from "@jexs/core";
 import { createInterface } from "node:readline";
 
 // Module-level on purpose, not instance fields: there is exactly one process
@@ -54,8 +54,7 @@ function getReader(): LineReader {
   return reader;
 }
 
-export class StdioNode extends Node {
-  static schema: JexsNodeSchema = {
+const schema = {
     stdioListen: {
       type: "boolean",
       output: "null",
@@ -66,6 +65,7 @@ export class StdioNode extends Node {
       siblings: {
         onMessage: {
           steps: true,
+          required: true,
           description: "Steps run per NDJSON line with `message` in context, in a scope of their own: `$bubble` writes to the scope `stdioListen` ran in.",
         },
         onClose: {
@@ -97,18 +97,17 @@ export class StdioNode extends Node {
         "{ \"$stdioClose\": true }",
       ],
     },
-  };
+} as const satisfies JexsNodeSchema;
 
-  stdioListen(def: Record<string, unknown>, context: Context): NodeValue {
-    const log = loggerFor(context);
-    if (def.onMessage === undefined) throw new Error('$stdioListen needs "onMessage" steps');
+export class StdioNode extends Node implements Methods<typeof schema> {
+  static schema = schema;
+
+  stdioListen(_listen: boolean, { onMessage: steps, onClose: closeSteps }: Options<typeof schema.stdioListen>, context: Context, step: Step): null {
+    const log = getLogger(context);
     if (stdinAttached || reader) {
       throw new Error("$stdioListen: stdin is already read by an earlier stdioListen or stdioPrompt");
     }
     stdinAttached = true;
-
-    const steps = def.onMessage;
-    const closeSteps = def.onClose ?? null;
 
     let buffer = "";
 
@@ -131,31 +130,29 @@ export class StdioNode extends Node {
           continue;
         }
 
-        void runStepsDetached(steps, childContext(context, { message }), { step: def, logAs: "[StdioNode] onMessage error:" });
+        void runStepsDetached(steps, childContext(context, { message }), { step, logAs: "[StdioNode] onMessage error:" });
       }
     });
 
     process.stdin.on("close", () => {
-      if (closeSteps) void runStepsDetached(closeSteps, childContext(context), { step: def, logAs: "[StdioNode] onClose error:" });
+      if (closeSteps !== undefined) void runStepsDetached(closeSteps, childContext(context), { step, logAs: "[StdioNode] onClose error:" });
     });
 
     process.stdin.resume();
     return null;
   }
 
-  stdioWrite(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$stdioWrite, context, value => {
-      process.stdout.write(encode(value) + "\n");
-      return null;
-    });
+  stdioWrite(value: unknown): null {
+    process.stdout.write(encode(value) + "\n");
+    return null;
   }
 
-  stdioPrompt(def: Record<string, unknown>, context: Context): NodeValue {
+  stdioPrompt(text: unknown): Promise<string> {
     if (stdinAttached) throw new Error("$stdioPrompt: stdin is read by stdioListen, so it cannot prompt");
-    return resolve(def.$stdioPrompt, context, text => getReader().ask(String(text)));
+    return getReader().ask(String(text));
   }
 
-  stdioClose(): NodeValue {
+  stdioClose(): null {
     if (reader) {
       reader.close();
       reader = null;

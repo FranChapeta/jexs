@@ -64,7 +64,7 @@ export function stopTrack(track: MediaStreamTrack): void {
 export type MediaWanted = { audio: boolean; video: boolean };
 
 /** `navigator.mediaDevices`, or an error saying why the page has none. */
-export function mediaDevicesOf(op: string): MediaDevices {
+export function getMediaDevices(op: string): MediaDevices {
   const devices = typeof navigator === "undefined" ? undefined : navigator.mediaDevices;
   if (devices) return devices;
   if (globalThis.isSecureContext === false) {
@@ -74,7 +74,7 @@ export function mediaDevicesOf(op: string): MediaDevices {
 }
 
 /** "microphone", "camera", or "microphone and camera". */
-function nameOf(wanted: MediaWanted): string {
+function describeWanted(wanted: MediaWanted): string {
   return [wanted.audio && "microphone", wanted.video && "camera"].filter(Boolean).join(" and ");
 }
 
@@ -94,7 +94,7 @@ function whereToAllow(wanted: MediaWanted): string {
 
 /** A `getUserMedia` failure as a message naming what failed and what to do. */
 export function mediaError(op: string, wanted: MediaWanted, err: unknown): Error {
-  const what = nameOf(wanted);
+  const what = describeWanted(wanted);
   const name = err instanceof Error ? err.name : "";
   const detail = err instanceof Error ? err.message : String(err);
   let message: string;

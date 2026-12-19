@@ -1,34 +1,37 @@
-import { Node, Context, NodeValue, ELEMENT_MARKUP, type Translation } from "./Node.js";
-import { andThen, loggerFor, resolve, resolveAll, isOwnedKey, isStep } from "../Resolver.js";
-import { Html, escapeHtml, escapeScriptJson, isObject, markupOf, safeAttr, toBooleanValue } from "../helpers.js";
-import type { JexsNodeSchema, JexsPropertySchema } from "../schema.js";
+import { Node, ELEMENT_MARKUP, type Context, type Translation } from "./Node.js";
+import { andThen, getLogger, isOwnedKey, isStep, place, settle } from "../Resolver.js";
+import { Html, escapeHtml, escapeScriptJson, isObject, isUrlAttribute, toMarkup, safeAttr, toBooleanValue } from "../helpers.js";
+import type { JexsNodeSchema, JexsPropertySchema, Methods, Run, Step, StepCompiler } from "../schema.js";
 import { displayText, elementTranslation, isTextAttr, sentenceKey, translateSentence, translateString } from "../translate.js";
 
 // Compact attribute-schema builders for the per-tag variants below. HTML
 // attributes are stringly-typed: a boolean attribute's PRESENCE is what counts
 // (`open`, `open=""`, `open="open"` are all valid), and numeric attributes are
 // often written as strings (`width="100"`). So `bool`/`num` accept the string
-// form too — the type is an authoring hint, not a hard constraint — to avoid
-// false positives on valid templates.
+// form too: the type is an authoring hint, not a hard constraint, to avoid
+// false positives on valid templates. Each is a `hint`, so the runtime renders
+// whatever an attribute holds.
 type A = JexsPropertySchema;
-const str = (description: string): A => ({ type: "string", description });
-const bool = (description: string): A => ({ type: ["boolean", "string"], description });
-const num = (description: string): A => ({ type: ["number", "string"], description });
-const en = (values: string[], description: string): A => ({ type: "string", enum: values, description });
+const str = (description: string): A => ({ type: "string", description, hint: true });
+const bool = (description: string): A => ({ type: ["boolean", "string"], description, hint: true });
+const num = (description: string): A => ({ type: ["number", "string"], description, hint: true });
+const en = (values: string[], description: string): A => ({ type: "string", enum: values, description, hint: true });
 /** A per-tag variant: just the element-specific attributes (output inherits the
- *  method's `"string"`). */
-const tag = (siblings: Record<string, A>) => ({ siblings });
+ *  method's `"string"`), each a hint. */
+const tag = (siblings: Record<string, A>) => ({
+  siblings: Object.fromEntries(Object.entries(siblings).map(([name, schema]) => [name, { ...schema, hint: true }])),
+});
 
-// HTML global attributes — valid on every element, so they live on the method
+// HTML global attributes: valid on every element, so they live on the method
 // (not per-variant). `class`/`style` accept their special shapes.
 const GLOBAL: Record<string, A> = {
-  content: { description: "Children of the element: text, a step, or an array mixing them. Text is escaped, so it shows as written; a step's value renders as markup only when it is HTML (`$tag`, `$html`), and any other string it returns as text." },
+  content: { lazy: true, description: "Children of the element: text, a step, or an array mixing them. Text is escaped, so it shows as written; a step's value renders as markup only when it is HTML (`$tag`, `$html`), and any other string it returns as text." },
   translate: en(["yes", "no"], "`\"no\"` keeps `$translate` from translating this element's text and everything inside it, `$translateText` included: code samples, names, brands. `\"yes\"` translates again inside a `\"no\"`, as HTML has it. Under a `$translate`, an element that switches it renders its content in a scope of its own, as a loop's body does. Rendered as the HTML attribute, which translation tools read too."),
-  events:  { $ref: "#/$defs/_eventMap", description: "DOM event handlers, keyed by event name: `{ \"$tag\": \"button\", \"events\": { \"click\": { \"do\": [...] } } }`, or a step that resolves to such a map, read as data. Two names are not DOM events: `mount` runs once when the element is hydrated, and `sw-message` runs for each message the service worker posts (`$swPost`), with the message as `value`." },
-  params:  { map: true, description: "Variables for the handlers of this element and of the elements inside it, read when an event fires: a row's `{ \"path\": ... }` is `{ \"$var\": \"path\" }` in them, the nearest element's `params` winning. Rendered as the `data-jexs-params` attribute, which `$setAttr` rewrites (with an object) when the row moves." },
-  class:   { type: ["string", "array", "object"], items: { type: "string" }, description: "Class list: a string, array, or `{ className: bool }` map." },
+  events:  { $ref: "#/$defs/_eventMap", lazy: true, description: "DOM event handlers, keyed by event name: `{ \"$tag\": \"button\", \"events\": { \"click\": { \"do\": [...] } } }`, or a step that resolves to such a map, read as data. Two names are not DOM events: `mount` runs once when the element is hydrated, and `sw-message` runs for each message the service worker posts (`$swPost`), with the message as `value`." },
+  params:  { map: true, hint: true, description: "Variables for the handlers of this element and of the elements inside it, read when an event fires: a row's `{ \"path\": ... }` is `{ \"$var\": \"path\" }` in them, the nearest element's `params` winning. Rendered as the `data-jexs-params` attribute, which `$setAttr` rewrites (with an object) when the row moves." },
+  class:   { type: ["string", "array", "object"], items: { type: "string" }, hint: true, description: "Class list: a string, array, or `{ className: bool }` map." },
   id:      str("Element id."),
-  style:   { type: ["object", "string"], description: "Inline style: a camel/kebab-case object, or a string." },
+  style:   { type: ["object", "string"], hint: true, description: "Inline style: a camel/kebab-case object, or a string." },
   title:   str("Advisory title (tooltip)."),
   role:    str("ARIA role."),
   hidden:  bool("Hide the element."),
@@ -38,24 +41,20 @@ const GLOBAL: Record<string, A> = {
   draggable: bool("Whether the element is draggable."),
   spellcheck: bool("Enable spellchecking."),
   slot:    str("Slot name (web components)."),
-  contenteditable: { type: ["boolean", "string"], description: "Whether the element is editable." },
+  contenteditable: { type: ["boolean", "string"], hint: true, description: "Whether the element is editable." },
 };
 
-/** Siblings the element reads itself rather than rendering as attributes. The `$`
- *  keys (the op, and the global step keys) belong to the resolver and never render. */
-const RESERVED_KEYS = new Set(["content", "events"]);
 const SELF_CLOSING = new Set([
   "area", "base", "br", "col", "embed", "hr", "img", "input",
   "link", "meta", "source", "track", "wbr",
 ]);
 
-export class ElementNode extends Node {
-  // An `events` value is a MAP of event-name → handler, so each handler's shape
-  // (`do` steps, `preventDefault`, `stopPropagation`) is documented via
-  // additionalProperties rather than mis-routed through exprFlat (event names
-  // aren't handler keys, so the generic map helper gives no completion). A step
-  // in its place resolves to the map, so it is checked as one with an object output.
-  static schemaDefs: Record<string, Record<string, unknown>> = {
+// An `events` value is a MAP of event-name → handler, so each handler's shape
+// (`do` steps, `preventDefault`, `stopPropagation`) is documented via
+// additionalProperties rather than mis-routed through exprFlat (event names
+// aren't handler keys, so the generic map helper gives no completion). A step
+// in its place resolves to the map, so it is checked as one with an object output.
+const schemaDefs: Record<string, Record<string, unknown>> = {
     _eventMap: {
       if: { type: "object", propertyNames: { not: { pattern: "^\\$" } } },
       then: { type: "object", additionalProperties: { $ref: "#/$defs/_eventHandler" } },
@@ -100,10 +99,12 @@ export class ElementNode extends Node {
         else: {},
       },
     },
-  };
+};
 
-  static schema: JexsNodeSchema = {
+const schema = {
     tag: {
+      compile: true,
+      pure: true,
       type: "string",
       output: "string",
       // value-mode WITHOUT an enum: known tags surface their HTML attributes via
@@ -157,64 +158,329 @@ export class ElementNode extends Node {
         "{ \"$html\": { \"$file\": \"partials/footer.html\" } }",
       ],
     },
-  };
+} as const satisfies JexsNodeSchema;
 
-  tag(def: Record<string, unknown>, context: Context): NodeValue {
-    return renderElement(def, context);
+export class ElementNode extends Node implements Methods<typeof schema> {
+  static schema = schema;
+  static schemaDefs = schemaDefs;
+
+  /**
+   * An element, compiled: its attributes and children compiled once, each run
+   * resolving only what steps make. Its attributes are the step's keys but its
+   * op, `events` and (on an element with children) `content`, in the order
+   * written; their translation reads them as written too.
+   */
+  tag(c: StepCompiler): Run {
+    const { step } = c;
+    const fixed = c.fixed("$tag");
+    const known = fixed === undefined ? undefined : String(fixed.value);
+    // Self-closing tags can't have children: for them, `content` is the real
+    // HTML attribute (`<meta name="description" content="...">`). The tag a step
+    // names is known only as it runs, so its `content` is compiled both ways.
+    const hasContent = step.content !== undefined;
+    const contentAttr = hasContent && (known === undefined || SELF_CLOSING.has(known));
+    const contentKids = hasContent && (known === undefined || !SELF_CLOSING.has(known));
+    const keys = Object.keys(step).filter(k => !isOwnedKey(k) && k !== "events" && (k !== "content" || contentAttr));
+    return new CompiledElement(
+      step,
+      known,
+      known === undefined ? c.slot("$tag") : null,
+      compileAttrs(c, known, keys, step),
+      contentKids ? compileContent(c, step.content) : null,
+      contentKids && (known === undefined || known === "style" || known === "script") ? c.value(step.content) : null,
+      compileEvents(c, step.events),
+    );
   }
 
-  html(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$html, context, value => {
-      if (value instanceof Html) return value;
-      if (typeof value !== "string") throw new Error(`$html takes a string of markup, got ${Array.isArray(value) ? "an array" : value === null ? "null" : typeof value}`);
-      return new Html(value);
-    });
+  html(markup: string): Html {
+    return new Html(markup);
   }
 }
 
-function renderElement(def: Record<string, unknown>, context: Context): unknown {
-  return resolve(def.$tag, context, tagRaw => {
-    const tag = String(tagRaw);
-    const isSelfClosing = SELF_CLOSING.has(tag);
-    // Self-closing tags can't have children — for them, `content` is the real
-    // HTML attribute (e.g. `<meta name="description" content="...">`), not a
-    // reserved children key.
-    const attrs = Object.entries(def).filter(([k]) => (isSelfClosing && k === "content") || (!RESERVED_KEYS.has(k) && !isOwnedKey(k)));
-    // A literal events map hands only its handlers' options to the resolver, so
-    // their steps stay steps for the client to run. A step resolves to the map,
-    // which is data.
-    const literal = isStep(def.events) ? null : handlersOf(def.events);
-    // Written-out options resolve to themselves, so they are read as they are;
-    // only a step among them sends them through the resolver.
-    const resolveOptions = literal?.some(hasStepOption) ?? false;
-    // Everything the element is built from is resolved once, together: the
-    // attributes, then the handlers' options (or the step making the map).
-    const inputs: unknown[] = attrs.map(([, v]) => v);
-    if (resolveOptions && literal) pushOptions(inputs, literal);
-    else if (!literal) inputs.push(def.events);
-    const translateAt = attrs.findIndex(([k]) => k === "translate");
+/**
+ * An attribute rendered as its element runs: one whose value a step makes,
+ * text a translation reads, or a URL that may warn. The others of a known tag
+ * are rendered as it compiles (see `Layout`).
+ */
+class AttrPart {
+  constructor(
+    readonly key: string,
+    /** What makes its value; null when written out, read from the step. */
+    readonly make: Run | null,
+    /** Text a translation reads (`isTextAttr`). */
+    readonly text: boolean,
+    /** Text written out, rendered for no translation in effect; else null. */
+    readonly plain: string | null,
+    /** A URL attribute, whose script URL is refused with a warning. */
+    readonly url: boolean,
+  ) {}
+}
 
-    return resolveAll(inputs, context, values => {
-      // `translate` switches translation off or on for the element and what is inside it.
-      const { translation, scope } = elementTranslation(context, translateAt >= 0 ? values[translateAt] : undefined);
-      translateAttrs(tag, attrs, values, translation);
-      const at = attrs.length;
-      const handlers = literal ?? handlersOf(values[at]);
-      const events = eventsAttr(handlers, resolveOptions ? values : null, at);
-      // HTML5 doctype on the root <html> tag — otherwise the browser falls into
-      // quirks mode (and Lighthouse flags it). Only the root html tag triggers
-      // this; nested htmls (if anyone ever has them) get the same prefix harmlessly.
-      const prefix = tag === "html" ? "<!DOCTYPE html>" : "";
-      const [names, given] = tag === "form" ? formMethod(attrs, values.slice(0, at)) : [attrs, values];
-      const open = `${prefix}<${tag}${attrsString(names, given, context)}${events}>`;
-      if (isSelfClosing) return new Html(open);
-      // What the host serving the page adds inside it (`ELEMENT_MARKUP`), reading its attributes as they render.
-      const add = context[ELEMENT_MARKUP]?.get(tag);
-      const close = (content: string) =>
-        new Html(`${open}${add ? add(name => given[names.findIndex(([k]) => k === name)], context) : ""}${content}</${tag}>`);
-      return renderBody(tag, def, scope, translation, close);
-    });
+/**
+ * `text` as one flat string. Strings joined with `+` or a template are ropes in
+ * V8, every piece kept alongside the whole; for markup an element keeps as long
+ * as it lives, one string is much smaller. Joining two halves makes one, where
+ * a slice or a one-item join hands the rope back.
+ */
+function flat(text: string): string {
+  return text.length < 2 ? text : [text.slice(0, 1), text.slice(1)].join("");
+}
+
+/**
+ * How an element's attributes render, decided as it compiles:
+ * - a string: all of them, rendered once;
+ * - a `Layout`: rendered attributes and `AttrPart`s, in the order written;
+ * - `Dynamic`: each as the element runs, for a tag a step names, a form (whose
+ *   method can move into its action), or one whose `translate`, or whose
+ *   `meta` name or `input` type, a step makes, as other attributes read those.
+ */
+type Attrs = string | Layout | Dynamic;
+type Layout = readonly (string | AttrPart)[];
+
+/** The attributes rendered as the element runs, by key: null for a scalar written out, read from the step. */
+class Dynamic {
+  constructor(readonly keys: readonly string[], readonly makes: readonly (Run | null)[]) {}
+}
+
+const IGNORE = (): void => {};
+
+function compileAttrs(c: StepCompiler, tag: string | undefined, keys: string[], step: Step): Attrs {
+  if (tag !== undefined && tag !== "form" && !holdsStep(step.translate)
+    && !(tag === "meta" && (holdsStep(step.name) || holdsStep(step.property)))
+    && !(tag === "input" && holdsStep(step.type))) {
+    return buildLayout(c, tag, keys, step);
+  }
+  const makes = keys.map(key => {
+    const value = step[key];
+    return value === null || typeof value !== "object" ? null : c.value(value);
   });
+  // Copied, since `filter` leaves room to spare in what it returns, and the element keeps it.
+  return new Dynamic(keys.slice(), makes);
+}
+
+/** A known tag's attributes: runs of those written out rendered into one string each, the rest `AttrPart`s; a string when all are rendered. */
+function buildLayout(c: StepCompiler, tag: string, keys: readonly string[], step: Step): Attrs {
+  const read = (name: string): unknown => step[name];
+  const layout: (string | AttrPart)[] = [];
+  let rendered = "";
+  for (const key of keys) {
+    const written = step[key];
+    const fixed = !holdsStep(written);
+    const text = isTextAttr(tag, key, read);
+    if (fixed && !text) {
+      let warned = false;
+      const markup = attrString(key, written, () => { warned = true; });
+      if (!warned) {
+        rendered += markup;
+        continue;
+      }
+    }
+    if (rendered !== "") layout.push(flat(rendered));
+    rendered = "";
+    const plain = text && fixed && !Array.isArray(written) ? flat(attrString(key, written, IGNORE)) : null;
+    layout.push(new AttrPart(key, fixed ? null : c.value(written), text, plain, isUrlAttribute(key)));
+  }
+  if (layout.length === 0) return flat(rendered);
+  if (rendered !== "") layout.push(flat(rendered));
+  // Copied, since `push` leaves room to spare, and the element keeps it.
+  return layout.slice();
+}
+
+/**
+ * The attributes as rendered, for what reads them after (a `<script>`'s type,
+ * the host's markup): null when they are as written, a `Layout`'s values by
+ * place, or a `Dynamic` element's names and values.
+ */
+type Rendered = null | readonly unknown[] | { names: readonly [string, unknown][]; values: readonly unknown[] };
+
+const toHtml = (markup: string): Html => new Html(markup);
+
+/**
+ * An element, compiled: its attributes and children compiled once, each run
+ * resolving only what steps make. A record its runs read, rather than closures
+ * over it, so an element costs its fields and no more.
+ */
+class CompiledElement implements Run, Render {
+  constructor(
+    private readonly step: Step,
+    /** The tag, when the step writes it out. */
+    private readonly known: string | undefined,
+    /** What names the tag, when a step does. */
+    private readonly tagName: Run | null,
+    private readonly attrs: Attrs,
+    private readonly children: Render | null,
+    /** The content as a value, for a `<style>` or a `<script>`. */
+    private readonly contentValue: Run | null,
+    private readonly events: Events,
+  ) {}
+
+  /** The element as a value: its markup, as `Html`. */
+  run(context: Context): unknown {
+    const markup = this.render(context);
+    return markup instanceof Promise ? markup.then(toHtml) : new Html(markup);
+  }
+
+  /**
+   * The element's markup. Inside another element, what that one renders as its
+   * child: markup this renderer made, so it needs no `Html` around it to tell
+   * it from text.
+   */
+  render(context: Context): string | Promise<string> {
+    const { known, attrs, events } = this;
+    const eventsAttr = typeof events === "string" ? events : events(context);
+    if (attrs instanceof Dynamic) {
+      const tagName = this.tagName === null ? known : this.tagName.run(context);
+      if (tagName instanceof Promise || eventsAttr instanceof Promise) {
+        return Promise.all([tagName, eventsAttr]).then(([name, a]) => this.dynamic(attrs, String(name), a, context));
+      }
+      return this.dynamic(attrs, String(tagName), eventsAttr, context);
+    }
+    // Attributes laid out as the element compiled are a known tag's.
+    const tag = String(known);
+    return eventsAttr instanceof Promise ? eventsAttr.then(a => this.written(tag, attrs, a, context)) : this.written(tag, attrs, eventsAttr, context);
+  }
+
+  /** A known tag's element, its attributes rendered as it compiled, or laid out (`Layout`). */
+  private written(tag: string, attrs: string | Layout, eventsAttr: string, context: Context): string | Promise<string> {
+    const { translation, scope } = elementTranslation(context, this.step.translate);
+    if (typeof attrs === "string") return this.finish(tag, attrs + eventsAttr, null, scope, translation, context);
+    const values = this.layoutValues(attrs, context);
+    if (values instanceof Promise) {
+      return values.then(v => this.finish(tag, this.layoutAttrs(attrs, v, translation, context) + eventsAttr, v, scope, translation, context));
+    }
+    return this.finish(tag, this.layoutAttrs(attrs, values, translation, context) + eventsAttr, values, scope, translation, context);
+  }
+
+  /** The values of a layout's parts, by place: what each makes, or as written. */
+  private layoutValues(layout: Layout, context: Context): unknown[] | Promise<unknown[]> {
+    const { step } = this;
+    const out = new Array<unknown>(layout.length);
+    let pending: Promise<unknown>[] | null = null;
+    for (let i = 0; i < layout.length; i++) {
+      const part = layout[i];
+      if (typeof part === "string") continue;
+      pending = place(out, i, part.make === null ? step[part.key] : part.make.run(context), pending);
+    }
+    return settle(pending, out);
+  }
+
+  /** A layout rendered: what it rendered as it compiled, and each part's value, translated where it is text. */
+  private layoutAttrs(layout: Layout, values: unknown[], translation: Translation | undefined, context: Context): string {
+    const { step } = this;
+    let out = "";
+    let warn: ((message: string) => void) | null = null;
+    for (let i = 0; i < layout.length; i++) {
+      const part = layout[i];
+      if (typeof part === "string") {
+        out += part;
+        continue;
+      }
+      if (part.text) {
+        if (translation === undefined && part.plain !== null) {
+          out += part.plain;
+          continue;
+        }
+        const written = step[part.key];
+        if (translation !== undefined || Array.isArray(written)) values[i] = displayText(written, values[i], translation);
+      }
+      out += attrString(part.key, values[i], part.url ? (warn ??= message => getLogger(context).warn(`$tag: ${message}`)) : IGNORE);
+    }
+    return out;
+  }
+
+  /** An element whose tag a step names, a form, or one whose attributes read each other as they render: every attribute rendered as it runs. */
+  private dynamic(attrs: Dynamic, tag: string, eventsAttr: string, context: Context): string | Promise<string> {
+    const values = this.dynamicValues(attrs, SELF_CLOSING.has(tag), context);
+    if (values instanceof Promise) return values.then(v => this.dynamicAttrs(attrs, tag, v, eventsAttr, context));
+    return this.dynamicAttrs(attrs, tag, values, eventsAttr, context);
+  }
+
+  /** The attributes' values, by key; `content` left out on an element with children. */
+  private dynamicValues({ keys, makes }: Dynamic, selfClosing: boolean, context: Context): unknown[] | Promise<unknown[]> {
+    const { step } = this;
+    const out = new Array<unknown>(keys.length);
+    let pending: Promise<unknown>[] | null = null;
+    for (let i = 0; i < keys.length; i++) {
+      if (keys[i] === "content" && !selfClosing) continue;
+      const make = makes[i];
+      pending = place(out, i, make === null ? step[keys[i]] : make.run(context), pending);
+    }
+    return settle(pending, out);
+  }
+
+  private dynamicAttrs({ keys }: Dynamic, tag: string, values: readonly unknown[], eventsAttr: string, context: Context): string | Promise<string> {
+    const { step } = this;
+    const isSelfClosing = SELF_CLOSING.has(tag);
+    const attrs: [string, unknown][] = [];
+    const given: unknown[] = [];
+    for (let i = 0; i < keys.length; i++) {
+      if (keys[i] === "content" && !isSelfClosing) continue;
+      attrs.push([keys[i], step[keys[i]]]);
+      given.push(values[i]);
+    }
+    // `translate` switches translation off or on for the element and what is inside it.
+    const translateAt = attrs.findIndex(([k]) => k === "translate");
+    const { translation, scope } = elementTranslation(context, translateAt < 0 ? undefined : given[translateAt]);
+    translateAttrs(tag, attrs, given, translation);
+    const [names, written] = tag === "form" ? formMethod(attrs, given) : [attrs, given];
+    const attrsText = attrsString(names, written, message => getLogger(context).warn(`$tag: ${message}`));
+    return this.finish(tag, attrsText + eventsAttr, { names, values: written }, scope, translation, context);
+  }
+
+  /** The element from its opening tag's attributes: closed around its content, unless it closes itself. */
+  private finish(
+    tag: string, attrsText: string, rendered: Rendered, scope: Context, translation: Translation | undefined, context: Context,
+  ): string | Promise<string> {
+    // HTML5 doctype on the root <html> tag, otherwise the browser falls into
+    // quirks mode (and Lighthouse flags it).
+    const open = `${tag === "html" ? "<!DOCTYPE html>" : ""}<${tag}${attrsText}>`;
+    if (SELF_CLOSING.has(tag)) return open;
+    const type = tag === "script" ? this.attr(tag, rendered, "type") : undefined;
+    const body = renderBody(tag, type, this.children, this.contentValue, this.step.content, scope, translation);
+    if (body instanceof Promise) return body.then(content => this.close(tag, open, rendered, content, context));
+    return this.close(tag, open, rendered, body, context);
+  }
+
+  /** The element closed around its content, with what the host serving the page adds inside it (`ELEMENT_MARKUP`), read after the content renders. */
+  private close(tag: string, open: string, rendered: Rendered, content: string, context: Context): string {
+    const add = context[ELEMENT_MARKUP]?.get(tag);
+    if (add === undefined) return `${open}${content}</${tag}>`;
+    return `${open}${add(name => this.attr(tag, rendered, name), context)}${content}</${tag}>`;
+  }
+
+  /** An attribute's value as the element renders it. */
+  private attr(tag: string, rendered: Rendered, name: string): unknown {
+    if (rendered !== null && "names" in rendered) {
+      const at = rendered.names.findIndex(([k]) => k === name);
+      return at < 0 ? undefined : rendered.values[at];
+    }
+    const { attrs, step } = this;
+    if (rendered !== null && Array.isArray(attrs)) {
+      const at = attrs.findIndex(part => typeof part !== "string" && part.key === name);
+      if (at >= 0) return rendered[at];
+    }
+    return isAttribute(tag, name) ? step[name] : undefined;
+  }
+}
+
+/** Whether a key of a `$tag` step is one of its element's attributes. */
+function isAttribute(tag: string, key: string): boolean {
+  return !isOwnedKey(key) && key !== "events" && (key !== "content" || SELF_CLOSING.has(tag));
+}
+
+/** Whether a value written in a template has a step anywhere in it. */
+function holdsStep(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(holdsStep);
+  if (!isObject(value)) return false;
+  return isStep(value) || Object.values(value).some(holdsStep);
+}
+
+/** Each of `runs` run in `context`, sync-first: their values, or a promise of them once all are in. */
+function gather(runs: readonly Run[], context: Context): unknown[] | Promise<unknown[]> {
+  const out = new Array<unknown>(runs.length);
+  let pending: Promise<unknown>[] | null = null;
+  for (let i = 0; i < runs.length; i++) pending = place(out, i, runs[i].run(context), pending);
+  return settle(pending, out);
 }
 
 /**
@@ -233,38 +499,38 @@ function translateAttrs(tag: string, attrs: [string, unknown][], values: unknown
 }
 
 /**
- * Resolve an element's children and pass them to `close`.
+ * Render an element's children: the markup inside it.
  *
  * <style>/<script> are raw-text elements: their content is CSS/JS, not HTML
  * children, so it skips escaping and i18n translation. <style> resolves its
  * content and compiles a CSS-in-JSON object to a stylesheet; a <script> with a
  * JSON `type` serializes its content to escaped JSON (see below); every other
- * <script> (and any other raw-text tag) is emitted verbatim.
+ * <script> (and any other raw-text tag) is emitted verbatim. `value` resolves
+ * the content for those; `children` renders it for any other element.
  */
-function renderBody(tag: string, def: Record<string, unknown>, context: Context, translation: Translation | undefined, close: (content: string) => Html): unknown {
+function renderBody(
+  tag: string, type: unknown, children: Render | null, value: Run | null, written: unknown,
+  context: Context, translation: Translation | undefined,
+): string | Promise<string> {
   if (tag === "style") {
-    return resolve(def.content, context, val =>
-      close((isObject(val) ? compileCss(val) : String(val ?? "")).replace(STYLE_END, "<\\/style")));
+    return andThen(value === null ? undefined : value.run(context), val =>
+      (isObject(val) ? compileCss(val) : String(val ?? "")).replace(STYLE_END, "<\\/style"));
   }
   if (tag === "script") {
-    // Resolve `type` first (it may be an expression), then decide how to treat
-    // the content. A JSON data block (type `application/json` or any `+json`
-    // media type, e.g. `application/ld+json`) carries data, not executable JS:
-    // resolve its content and serialize to JSON, escaping the characters that
-    // would let a value break out of the <script> — the HTML tokenizer ends the
-    // element at a literal "</script>" regardless of the `type`. Every other
-    // script keeps the raw-text contract (content emitted verbatim, and only
-    // when it is already a string).
-    return resolve(def.type, context, rawType => {
-      const type = typeof rawType === "string" ? rawType.toLowerCase() : "";
-      if (type === "application/json" || type.endsWith("+json")) {
-        return resolve(def.content, context, val =>
-          close(val == null ? "" : escapeScriptJson(typeof val === "string" ? val : JSON.stringify(val))));
-      }
-      return close(typeof def.content === "string" ? def.content : String(def.content ?? ""));
-    });
+    // A JSON data block (type `application/json` or any `+json` media type, e.g.
+    // `application/ld+json`) carries data, not executable JS: resolve its content
+    // and serialize to JSON, escaping the characters that would let a value break
+    // out of the <script>, since the HTML tokenizer ends the element at a literal
+    // "</script>" regardless of the `type`. Every other script keeps the raw-text
+    // contract (content emitted verbatim, and only when it is already a string).
+    const kind = typeof type === "string" ? type.toLowerCase() : "";
+    if (kind === "application/json" || kind.endsWith("+json")) {
+      return andThen(value === null ? undefined : value.run(context), val =>
+        val == null ? "" : escapeScriptJson(typeof val === "string" ? val : JSON.stringify(val)));
+    }
+    return typeof written === "string" ? written : String(written ?? "");
   }
-  return andThen(renderContent(def.content, context, translation), close);
+  return children === null ? "" : children.render(context, translation);
 }
 
 interface EventHandler {
@@ -289,7 +555,7 @@ const HANDLER_OPTIONS = ["target", "preventDefault", "stopPropagation", "throttl
 
 /** A `throttle` or `debounce` in ms, or undefined for none (absent or 0).
  *  `throttle` also takes `"frame"`. */
-function pacingOf(type: string, name: "throttle" | "debounce", value: unknown): number | "frame" | undefined {
+function parsePacing(type: string, name: "throttle" | "debounce", value: unknown): number | "frame" | undefined {
   if (value === null || value === undefined || value === 0) return undefined;
   if (name === "throttle" && value === "frame") return value;
   if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
@@ -308,7 +574,7 @@ interface EventEntry {
 
 const NO_HANDLERS: readonly EventEntry[] = Object.freeze([]);
 
-function handlersOf(events: unknown): readonly EventEntry[] {
+function parseHandlers(events: unknown): readonly EventEntry[] {
   if (!isObject(events)) return NO_HANDLERS;
   return Object.entries(events).map(([type, handler]) => ({ type, handler, options: isObject(handler) && "do" in handler ? handler : null }));
 }
@@ -318,21 +584,39 @@ function hasStepOption({ options: h }: EventEntry): boolean {
   return h !== null && HANDLER_OPTIONS.some(key => isStep(h[key]));
 }
 
-/** Push each entry's options onto `out`, in HANDLER_OPTIONS order: never the handler itself, which holds steps. */
-function pushOptions(out: unknown[], handlers: readonly EventEntry[]): void {
-  for (const { options: h } of handlers) for (const key of HANDLER_OPTIONS) out.push(h?.[key]);
+/** An element's `data-jexs-events` attribute: the attribute itself when nothing in it is a step, else what makes it. */
+type Events = string | ((context: Context) => string | Promise<string>);
+
+/**
+ * An element's `events`, compiled to its `data-jexs-events` attribute. A literal
+ * map hands only its handlers' options to the resolver, so their steps stay steps
+ * for the client to run, and with no step among the options the attribute is
+ * made now, once. A step in its place resolves to the map, which is data.
+ */
+function compileEvents(c: StepCompiler, events: unknown): Events {
+  if (events === undefined) return "";
+  if (isStep(events)) {
+    const map = c.value(events);
+    return context => andThen(map.run(context), v => eventsAttr(parseHandlers(v), null));
+  }
+  const handlers = parseHandlers(events);
+  if (!handlers.some(hasStepOption)) return flat(eventsAttr(handlers, null));
+  const options: Run[] = [];
+  for (const { options: h } of handlers) for (const key of HANDLER_OPTIONS) options.push(c.value(h?.[key]));
+  return context => andThen(gather(options, context), values => eventsAttr(handlers, values));
 }
 
 /**
  * The `data-jexs-events` attribute for `handlers`; `do` and `$catch` stay steps
- * for the client to run. Their options' values are read from `values` at `at`
- * when they were resolved, else from the handlers as written.
+ * for the client to run. Their options' values are read from `values`, in
+ * HANDLER_OPTIONS order for each, when they were resolved, else from the
+ * handlers as written.
  */
-function eventsAttr(handlers: readonly EventEntry[], values: unknown[] | null, at: number): string {
+function eventsAttr(handlers: readonly EventEntry[], values: readonly unknown[] | null): string {
   if (handlers.length === 0) return "";
   const eventsArr = handlers.map(({ type, handler, options: h }, i): EventHandler => {
     if (!h) return { type, do: handler };
-    const o = at + i * HANDLER_OPTIONS.length;
+    const o = i * HANDLER_OPTIONS.length;
     const option = (k: number) => values ? values[o + k] : h[HANDLER_OPTIONS[k]];
     const target = option(0);
     const evt: EventHandler = { type, do: h.do };
@@ -342,8 +626,8 @@ function eventsAttr(handlers: readonly EventEntry[], values: unknown[] | null, a
     }
     if (toBooleanValue(option(1))) evt.preventDefault = true;
     if (toBooleanValue(option(2))) evt.stopPropagation = true;
-    const throttle = pacingOf(type, "throttle", option(3));
-    const debounce = pacingOf(type, "debounce", option(4));
+    const throttle = parsePacing(type, "throttle", option(3));
+    const debounce = parsePacing(type, "debounce", option(4));
     if (throttle !== undefined && debounce !== undefined) {
       throw new Error(`$tag: the "${type}" handler takes throttle or debounce, not both`);
     }
@@ -388,53 +672,49 @@ function formMethod(entries: [string, unknown][], values: unknown[]): [[string, 
   return [names, given];
 }
 
-/** The attributes `entries` name, given their values (the first `entries.length` of `resolved`). */
-function attrsString(entries: [string, unknown][], resolved: unknown[], context: Context): string {
-  const parts: string[] = [];
-  for (let i = 0; i < entries.length; i++) {
-    const [key] = entries[i];
-    const given = resolved[i];
+/** The attributes `entries` name, given their values (the first `entries.length` of `resolved`); `warn` hears of a URL made safe. */
+function attrsString(entries: readonly [string, unknown][], resolved: readonly unknown[], warn: (message: string) => void): string {
+  let out = "";
+  for (let i = 0; i < entries.length; i++) out += attrString(entries[i][0], resolved[i], warn);
+  return out;
+}
 
-    if (given === false || given === null || given === undefined) continue;
-    if (given === true) { parts.push(key); continue; }
-    // Markup is text, with no element yet to hold the Blob's URL or let it go.
-    if (typeof Blob !== "undefined" && given instanceof Blob) {
-      throw new Error(`$tag: an attribute takes text, and \`${key}\` was given a Blob; to give an element a Blob's URL, set it with $setProp once the element is on the page`);
-    }
-    const value = safeAttr(key, given, message => loggerFor(context).warn(`$tag: ${message}`));
+/** One attribute as it renders in an opening tag, its leading space included; "" when it renders as nothing. */
+function attrString(key: string, given: unknown, warn: (message: string) => void): string {
+  if (given === false || given === null || given === undefined) return "";
+  if (given === true) return ` ${key}`;
+  // Markup is text, with no element yet to hold the Blob's URL or let it go.
+  if (typeof Blob !== "undefined" && given instanceof Blob) {
+    throw new Error(`$tag: an attribute takes text, and \`${key}\` was given a Blob; to give an element a Blob's URL, set it with $setProp once the element is on the page`);
+  }
+  const value = safeAttr(key, given, warn);
 
-    if (key === "params") {
-      if (!isObject(value)) throw new Error(`$tag: params must be an object of variables, got ${Array.isArray(value) ? "an array" : typeof value}`);
-      parts.push(`data-jexs-params="${escapeHtml(JSON.stringify(value))}"`);
-      continue;
-    }
-
-    if (key === "class" && (Array.isArray(value) || isObject(value))) {
-      const classes = Array.isArray(value)
-        ? value.filter(Boolean).map(String).join(" ")
-        : Object.entries(value)
-            .filter(([, v]) => v)
-            .map(([k]) => k)
-            .join(" ");
-      if (classes) parts.push(`class="${escapeHtml(classes)}"`);
-      continue;
-    }
-
-    if (key === "style" && isObject(value)) {
-      const style = Object.entries(value)
-        .filter(([, v]) => v != null)
-        .map(([k, v]) => `${camelToKebab(k)}: ${v}`)
-        .join("; ");
-      if (style) parts.push(`style="${escapeHtml(style)}"`);
-      continue;
-    }
-
-    // An object or array is data an attribute carries as JSON (a `data-*` one, say).
-    const text = typeof value === "object" && !(value instanceof Html) ? JSON.stringify(value) : String(value);
-    parts.push(`${key}="${escapeHtml(text)}"`);
+  if (key === "params") {
+    if (!isObject(value)) throw new Error(`$tag: params must be an object of variables, got ${Array.isArray(value) ? "an array" : typeof value}`);
+    return ` data-jexs-params="${escapeHtml(JSON.stringify(value))}"`;
   }
 
-  return parts.length > 0 ? " " + parts.join(" ") : "";
+  if (key === "class" && (Array.isArray(value) || isObject(value))) {
+    const classes = Array.isArray(value)
+      ? value.filter(Boolean).map(String).join(" ")
+      : Object.entries(value)
+          .filter(([, v]) => v)
+          .map(([k]) => k)
+          .join(" ");
+    return classes ? ` class="${escapeHtml(classes)}"` : "";
+  }
+
+  if (key === "style" && isObject(value)) {
+    const style = Object.entries(value)
+      .filter(([, v]) => v != null)
+      .map(([k, v]) => `${camelToKebab(k)}: ${v}`)
+      .join("; ");
+    return style ? ` style="${escapeHtml(style)}"` : "";
+  }
+
+  // An object or array is data an attribute carries as JSON (a `data-*` one, say).
+  const text = typeof value === "object" && !(value instanceof Html) ? JSON.stringify(value) : String(value);
+  return ` ${key}="${escapeHtml(text)}"`;
 }
 
 // `/g` consts used only with String.replace (lastIndex-safe); never call .test/.exec.
@@ -465,13 +745,49 @@ function compileCss(obj: Record<string, unknown>): string {
   return [decls.join(" "), ...rules].filter(Boolean).join(" ");
 }
 
-/** Render an element's children: its strings are text, escaped, and what its
- *  steps return renders as `markupOf` does. `translation` is the `$translate` in
- *  effect, none where `translate="no"` holds. */
-function renderContent(content: unknown, context: Context, translation: Translation | undefined): string | Promise<string> {
-  if (content === undefined || content === null) return "";
-  if (Array.isArray(content)) return renderItems(content, context, translation);
-  return renderItem(content, context, translation);
+/**
+ * An element's children, compiled: their markup in a context, under the
+ * `$translate` in effect (none where `translate="no"` holds). Each kind is a
+ * small class, so a child costs its fields and shares its method.
+ */
+interface Render {
+  render(context: Context, translation: Translation | undefined): string | Promise<string>;
+}
+
+/** Markup that is the same on every run: a number, a flag, `$html`, nothing. */
+class Fixed implements Render {
+  constructor(private readonly markup: string) {}
+  render(): string {
+    return this.markup;
+  }
+}
+
+const NOTHING: Render = new Fixed("");
+
+/** Text written in the template: escaped, or the translation in effect's, escaped. */
+class Text implements Render {
+  private readonly markup: string;
+  constructor(private readonly written: string) {
+    this.markup = escapeHtml(written);
+  }
+  render(_context: Context, translation: Translation | undefined): string {
+    return translation === undefined ? this.markup : escapeHtml(translateString(this.written, translation));
+  }
+}
+
+/**
+ * What a step returns, as markup (`toMarkup`). It is a value, not resolved
+ * again: an object it returns (a template held in a variable, a request's body)
+ * renders as nothing rather than running the steps inside it, and a stored
+ * template runs through `$runVar`. Its text is data, and an element it returns is
+ * already translated: text a step builds or chooses is translated where it is
+ * written, by `$translateText`.
+ */
+class Made implements Render {
+  constructor(private readonly make: Run) {}
+  render(context: Context): string | Promise<string> {
+    return andThen(this.make.run(context), toMarkup);
+  }
 }
 
 /**
@@ -482,35 +798,70 @@ function renderContent(content: unknown, context: Context, translation: Translat
  * before the items' markup goes in. The items are data (a name, a count); an
  * element among them translates its own text.
  */
-function renderItems(items: unknown[], context: Context, translation: Translation | undefined): string | Promise<string> {
-  const sentence = translation ? sentenceKey(items) : undefined;
-  if (translation && sentence !== undefined) {
-    const parts = items.filter(item => typeof item !== "string").map(item => renderItem(item, context, translation));
-    return resolveAll(parts, context, rendered => translateSentence(translation, sentence, rendered.map(String), escapeHtml));
+class Items implements Render {
+  /** The sentence the items make, read the first time a translation asks for it: null until then, undefined when they make none. */
+  private sentence: string | undefined | null = null;
+
+  constructor(
+    /** The items as written, which make the sentence. */
+    private readonly items: readonly unknown[],
+    private readonly renders: readonly Render[],
+    /** The renders of the items that are not text: what goes in the sentence's places. */
+    private readonly places: readonly Render[],
+  ) {}
+
+  render(context: Context, translation: Translation | undefined): string | Promise<string> {
+    if (translation === undefined) return this.all(context, translation);
+    if (this.sentence === null) this.sentence = sentenceKey(this.items);
+    const key = this.sentence;
+    if (key === undefined) return this.all(context, translation);
+    const { places } = this;
+    const parts = new Array<unknown>(places.length);
+    let pending: Promise<unknown>[] | null = null;
+    for (let i = 0; i < places.length; i++) pending = place(parts, i, places[i].render(context, translation), pending);
+    const done = (): string => translateSentence(translation, key, parts.map(String), escapeHtml);
+    return pending === null ? done() : Promise.all(pending).then(done);
   }
-  return resolveAll(items.map(item => renderItem(item, context, translation)), context, parts => parts.join(""));
+
+  /** Joined as they come; from the first that waits, the rest start at once and are joined once all are in. */
+  private all(context: Context, translation: Translation | undefined): string | Promise<string> {
+    const { renders } = this;
+    let out = "";
+    for (let i = 0; i < renders.length; i++) {
+      const r = renders[i].render(context, translation);
+      if (typeof r !== "string") {
+        const rest: (string | Promise<string>)[] = [r];
+        for (let j = i + 1; j < renders.length; j++) rest.push(renders[j].render(context, translation));
+        return Promise.all(rest).then(parts => out + parts.join(""));
+      }
+      out += r;
+    }
+    return out;
+  }
 }
 
-/** Render one child. */
-function renderItem(item: unknown, context: Context, translation: Translation | undefined): string | Promise<string> {
-  if (item === null || item === undefined) return "";
-  if (typeof item === "number" || typeof item === "boolean") return String(item);
+/** Compile an element's children: its strings are text, escaped, and what its
+ *  steps return renders as `toMarkup` does. */
+function compileContent(c: StepCompiler, content: unknown): Render {
+  if (Array.isArray(content)) return compileItems(c, content);
+  return compileItem(c, content);
+}
 
-  if (typeof item === "string") {
-    return escapeHtml(translateString(item, translation));
-  }
+function compileItems(c: StepCompiler, items: readonly unknown[]): Render {
+  const renders = items.map(item => compileItem(c, item));
+  // Copied, since `filter` leaves room to spare in what it returns, and the element keeps it.
+  return new Items(items, renders, renders.filter((_, i) => typeof items[i] !== "string").slice());
+}
 
-  if (Array.isArray(item)) {
-    return renderItems(item, context, translation);
-  }
-
-  if (item instanceof Html) return item.markup;
-  if (typeof item !== "object") return "";
-
-  // What the step returns is a value, not resolved again: an object it returns
-  // (a template held in a variable, a request's body) renders as nothing rather
-  // than running the steps inside it. A stored template runs through `$runVar`.
-  // Its text is data, and an element it returns is already translated: text a
-  // step builds or chooses is translated where it is written, by `$translateText`.
-  return resolve(item, context, markupOf);
+/** Compile one child. */
+function compileItem(c: StepCompiler, item: unknown): Render {
+  if (item === null || item === undefined) return NOTHING;
+  if (typeof item === "number" || typeof item === "boolean") return new Fixed(String(item));
+  if (typeof item === "string") return new Text(item);
+  if (Array.isArray(item)) return compileItems(c, item);
+  if (item instanceof Html) return new Fixed(item.markup);
+  if (typeof item !== "object") return NOTHING;
+  // An element renders straight into its parent: its markup needs no `Html` to tell it from text.
+  const make = c.value(item);
+  return make instanceof CompiledElement ? make : new Made(make);
 }

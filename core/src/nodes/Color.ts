@@ -1,41 +1,41 @@
-import { Node, Context } from "./Node.js";
 import { toNumberValue, toArrayValue } from "../helpers.js";
-import { resolveAll } from "../Resolver.js";
-import type { JexsNodeSchema, JexsPropertySchema } from "../schema.js";
+import { Node } from "./Node.js";
+import type { JexsNodeSchema, JexsPropertySchema, Methods } from "../schema.js";
 
-export class ColorNode extends Node {
-  static commonSiblings: Record<string, JexsPropertySchema> = {
-    format: {
-      type: "string",
-      enum: [
-        "rgb",
-        "hsl",
-      ],
-      description: "Color space of array inputs, and the space color-returning ops emit in (default `\"rgb\"`). Hex strings parse regardless.",
-    },
-  };
+const FORMAT = {
+  format: {
+    type: "string",
+    enum: [
+      "rgb",
+      "hsl",
+    ],
+    default: "rgb",
+    description: "Color space of array inputs, and the space color-returning ops emit in (default `\"rgb\"`). Hex strings parse regardless.",
+  },
+} as const satisfies Record<string, JexsPropertySchema>;
 
-  static schemaDefs = {
-    _color: {
-      type: "array",
-      items: { $ref: "#/$defs/numOrExpr" },
-      minItems: 3,
-      maxItems: 4,
-      description: "A color as numbers: rgb `[r, g, b, a]` with each 0..1, or hsl `[h, s, l, a]` with h 0-360, s and l 0-100, and alpha 0..1 (1 when left out). Ops that return a color always include alpha.",
-    },
-    _colorValue: {
-      anyOf: [
-        { type: "string", description: "A hex color: `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa`." },
-        { $ref: "#/$defs/_color" },
-      ],
-    },
-  };
+const schemaDefs = {
+  _color: {
+    type: "array",
+    items: { $ref: "#/$defs/numOrExpr" },
+    minItems: 3,
+    maxItems: 4,
+    description: "A color as numbers: rgb `[r, g, b, a]` with each 0..1, or hsl `[h, s, l, a]` with h 0-360, s and l 0-100, and alpha 0..1 (1 when left out). Ops that return a color always include alpha.",
+  },
+  _colorValue: {
+    anyOf: [
+      { type: "string", description: "A hex color: `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa`." },
+      { $ref: "#/$defs/_color" },
+    ],
+  },
+};
 
-  static schema: JexsNodeSchema = {
+const schema = {
     toRgb: {
       $ref: "#/$defs/_colorValue",
       output: { $ref: "#/$defs/_color" },
-      markdownDescription: "Parses a color into an rgb array `[r, g, b, a]` (components 0..1). Accepts a hex string (`#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`) or an array interpreted per `format`.",
+      pure: true,
+      markdownDescription:"Parses a color into an rgb array `[r, g, b, a]` (components 0..1). Accepts a hex string (`#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`) or an array interpreted per `format`.",
       examples: [
         "{ \"$toRgb\": \"#3366ff\" }",
         "{ \"$toRgb\": [210, 100, 50], \"format\": \"hsl\" }",
@@ -44,7 +44,8 @@ export class ColorNode extends Node {
     toHsl: {
       $ref: "#/$defs/_colorValue",
       output: { $ref: "#/$defs/_color" },
-      markdownDescription: "Converts a color to an hsl array `[h, s, l, a]` (h 0-360, s/l 0-100). Accepts a hex string or an array interpreted per `format`.",
+      pure: true,
+      markdownDescription:"Converts a color to an hsl array `[h, s, l, a]` (h 0-360, s/l 0-100). Accepts a hex string or an array interpreted per `format`.",
       examples: [
         "{ \"$toHsl\": \"#3366ff\" }",
       ],
@@ -52,7 +53,8 @@ export class ColorNode extends Node {
     toHex: {
       $ref: "#/$defs/_colorValue",
       output: "string",
-      markdownDescription: "Converts a color to a hex string. Emits `#rrggbb`, or `#rrggbbaa` when alpha is below 1.",
+      pure: true,
+      markdownDescription:"Converts a color to a hex string. Emits `#rrggbb`, or `#rrggbbaa` when alpha is below 1.",
       examples: [
         "{ \"$toHex\": [0.2, 0.4, 1] }",
       ],
@@ -64,7 +66,8 @@ export class ColorNode extends Node {
         { type: "number", description: "Amount to lighten (0..1 fraction of the full range)." },
       ],
       output: { $ref: "#/$defs/_color" },
-      markdownDescription: "Raises a color's HSL lightness by `amount` (a 0..1 fraction of the full range; `0.1` adds 10 lightness points). Tuple form `[color, amount]`. Returns a color in the `format` space.",
+      pure: true,
+      markdownDescription:"Raises a color's HSL lightness by `amount` (a 0..1 fraction of the full range; `0.1` adds 10 lightness points). Tuple form `[color, amount]`. Returns a color in the `format` space.",
       examples: [
         "{ \"$lighten\": [\"#3366ff\", 0.2] }",
       ],
@@ -76,7 +79,8 @@ export class ColorNode extends Node {
         { type: "number", description: "Amount to darken (0..1 fraction of the full range)." },
       ],
       output: { $ref: "#/$defs/_color" },
-      markdownDescription: "Lowers a color's HSL lightness by `amount` (a 0..1 fraction of the full range). Tuple form `[color, amount]`. Returns a color in the `format` space.",
+      pure: true,
+      markdownDescription:"Lowers a color's HSL lightness by `amount` (a 0..1 fraction of the full range). Tuple form `[color, amount]`. Returns a color in the `format` space.",
       examples: [
         "{ \"$darken\": [\"#3366ff\", 0.2] }",
       ],
@@ -89,7 +93,8 @@ export class ColorNode extends Node {
         { type: "number", description: "Blend fraction `t` (0..1)." },
       ],
       output: { $ref: "#/$defs/_color" },
-      markdownDescription: "Blends two colors component-wise by fraction `t` (0 = all `a`, 1 = all `b`). Tuple form `[a, b, t]`. The blend runs in the `format` space and returns a color there. In `hsl` the hue is interpolated naively (it does not take the shortest arc around the wheel), so `rgb` is the safer default.",
+      pure: true,
+      markdownDescription:"Blends two colors component-wise by fraction `t` (0 = all `a`, 1 = all `b`). Tuple form `[a, b, t]`. The blend runs in the `format` space and returns a color there. In `hsl` the hue is interpolated naively (it does not take the shortest arc around the wheel), so `rgb` is the safer default.",
       examples: [
         "{ \"$mix\": [\"#ff0000\", \"#0000ff\", 0.5] }",
       ],
@@ -97,7 +102,8 @@ export class ColorNode extends Node {
     luminance: {
       $ref: "#/$defs/_colorValue",
       output: "number",
-      markdownDescription: "WCAG relative luminance of a color, 0 (black) to 1 (white).",
+      pure: true,
+      markdownDescription:"WCAG relative luminance of a color, 0 (black) to 1 (white).",
       examples: [
         "{ \"$luminance\": \"#3366ff\" }",
       ],
@@ -109,89 +115,71 @@ export class ColorNode extends Node {
         { $ref: "#/$defs/_colorValue", description: "Second color: a hex string or an array in the `format` space." },
       ],
       output: "number",
-      markdownDescription: "WCAG contrast ratio between two colors: `(Llighter + 0.05) / (Ldarker + 0.05)`, from 1 (identical) to 21 (black on white). Tuple form `[a, b]`, where order does not matter.",
+      pure: true,
+      markdownDescription:"WCAG contrast ratio between two colors: `(Llighter + 0.05) / (Ldarker + 0.05)`, from 1 (identical) to 21 (black on white). Tuple form `[a, b]`, where order does not matter.",
       examples: [
         "{ \"$contrast\": [\"#000000\", \"#ffffff\"] }",
       ],
     },
-  };
+} as const satisfies JexsNodeSchema;
 
-  toRgb(def: Record<string, unknown>, c: Context) {
-    return resolveAll([def.$toRgb, def.format], c, ([input, formatArg]) =>
-      toRgba(input, fmt(formatArg)));
+/** The `format` every op takes. */
+interface Formatted { readonly format: string }
+
+export class ColorNode extends Node implements Methods<typeof schema, typeof FORMAT> {
+  static schema = schema;
+  static commonSiblings = FORMAT;
+  static schemaDefs = schemaDefs;
+
+  toRgb(color: unknown, { format }: Formatted): Rgba {
+    return toRgba(color, format);
   }
 
-  toHsl(def: Record<string, unknown>, c: Context) {
-    return resolveAll([def.$toHsl, def.format], c, ([input, formatArg]) => {
-      const [r, g, b, a] = toRgba(input, fmt(formatArg));
-      const [h, s, l] = rgbToHsl(r, g, b);
-      return [h, s, l, a];
-    });
+  toHsl(color: unknown, { format }: Formatted): number[] {
+    const [r, g, b, a] = toRgba(color, format);
+    const [h, s, l] = rgbToHsl(r, g, b);
+    return [h, s, l, a];
   }
 
-  toHex(def: Record<string, unknown>, c: Context) {
-    return resolveAll([def.$toHex, def.format], c, ([input, formatArg]) =>
-      toHexString(toRgba(input, fmt(formatArg))));
+  toHex(color: unknown, { format }: Formatted): string {
+    return toHexString(toRgba(color, format));
   }
 
-  lighten(def: Record<string, unknown>, c: Context) {
-    return adjustLightness(def.$lighten, def.format, c, 1);
+  lighten(color: unknown, amount: number, { format }: Formatted): number[] {
+    return adjustLightness(color, amount, format, 1);
   }
 
-  darken(def: Record<string, unknown>, c: Context) {
-    return adjustLightness(def.$darken, def.format, c, -1);
+  darken(color: unknown, amount: number, { format }: Formatted): number[] {
+    return adjustLightness(color, amount, format, -1);
   }
 
-  mix(def: Record<string, unknown>, c: Context) {
-    return resolveAll([def.$mix, def.format], c, ([args, formatArg]) => {
-      const format = fmt(formatArg);
-      const a = this.toArray(args);
-      const ca = toSpace(a[0], format);
-      const cb = toSpace(a[1], format);
-      const t = this.toNumber(a[2]);
-      return ca.map((v, i) => v + (cb[i] - v) * t);
-    });
+  mix(a: unknown, b: unknown, t: number, { format }: Formatted): number[] {
+    const ca = toSpace(a, format);
+    const cb = toSpace(b, format);
+    return ca.map((v, at) => v + (cb[at] - v) * t);
   }
 
-  luminance(def: Record<string, unknown>, c: Context) {
-    return resolveAll([def.$luminance, def.format], c, ([input, formatArg]) =>
-      relLuminance(toRgba(input, fmt(formatArg))));
+  luminance(color: unknown, { format }: Formatted): number {
+    return relLuminance(toRgba(color, format));
   }
 
-  contrast(def: Record<string, unknown>, c: Context) {
-    return resolveAll([def.$contrast, def.format], c, ([args, formatArg]) => {
-      const format = fmt(formatArg);
-      const a = this.toArray(args);
-      const la = relLuminance(toRgba(a[0], format));
-      const lb = relLuminance(toRgba(a[1], format));
-      const light = Math.max(la, lb);
-      const dark = Math.min(la, lb);
-      return (light + 0.05) / (dark + 0.05);
-    });
+  contrast(a: unknown, b: unknown, { format }: Formatted): number {
+    const la = relLuminance(toRgba(a, format));
+    const lb = relLuminance(toRgba(b, format));
+    const light = Math.max(la, lb);
+    const dark = Math.min(la, lb);
+    return (light + 0.05) / (dark + 0.05);
   }
-
 }
 
 type Rgba = [number, number, number, number];
 
-function adjustLightness(arg: unknown, formatRaw: unknown, c: Context, sign: number) {
-  return resolveAll([arg, formatRaw], c, ([args, formatArg]) => {
-    const format = fmt(formatArg);
-    const a = toArrayValue(args);
-    const rgba = toRgba(a[0], format);
-    const amount = toNumberValue(a[1]);
-    const hsl = rgbToHsl(rgba[0], rgba[1], rgba[2]);
-    const l = Math.max(0, Math.min(100, hsl[2] + sign * amount * 100));
-    const [r, g, b] = hslToRgb(hsl[0], hsl[1], l);
-    return emitColor([r, g, b, rgba[3]], format);
-  });
-}
-
-/** The `format` sibling's color space (default `"rgb"`). */
-function fmt(value: unknown): "rgb" | "hsl" {
-  if (value === undefined) return "rgb";
-  if (value === "rgb" || value === "hsl") return value;
-  throw new Error(`Invalid color format "${String(value)}": expected rgb, hsl`);
+function adjustLightness(color: unknown, amount: number, format: string, sign: number): number[] {
+  const rgba = toRgba(color, format);
+  const hsl = rgbToHsl(rgba[0], rgba[1], rgba[2]);
+  const l = Math.max(0, Math.min(100, hsl[2] + sign * amount * 100));
+  const [r, g, b] = hslToRgb(hsl[0], hsl[1], l);
+  return emitColor([r, g, b, rgba[3]], format);
 }
 
 /** Any color input -> rgba (all components 0..1). Strings parse as hex;

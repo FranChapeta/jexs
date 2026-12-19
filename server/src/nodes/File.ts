@@ -4,16 +4,9 @@ import { randomUUID } from "crypto";
 import { createWriteStream, openAsBlob } from "fs";
 import { Readable } from "stream";
 import { pipeline } from "stream/promises";
-import { Node, Context, NodeValue, Html, resolve, resolveAll, runSteps, childContext, isObject, typeOfName } from "@jexs/core";
-import type { JexsNodeSchema } from "@jexs/core";
+import { Node, Context, Html, runSteps, childContext, isObject, typeOfName } from "@jexs/core";
+import type { JexsNodeSchema, Methods, Options, Step } from "@jexs/core";
 import { fromRequest } from "../request/parts.js";
-
-function toBoolean(value: unknown): boolean {
-  if (typeof value === "boolean") return value;
-  if (typeof value === "number") return value !== 0;
-  if (typeof value === "string") return value !== "" && value !== "0" && value.toLowerCase() !== "false";
-  return value !== null && value !== undefined;
-}
 
 // The directory of the file currently being resolved. Tracked under a private
 // symbol on the context — NOT a readable `$var`: templates can't read it via
@@ -71,8 +64,8 @@ export function safeRelative(root: string, pathname: string): string | null {
   return rel;
 }
 
-export class FileNode extends Node {
-  static schema: JexsNodeSchema = {
+export class FileNode extends Node implements Methods<Schema> {
+  static schema = {
     file: {
       type: "string",
       output: "any",
@@ -213,7 +206,7 @@ export class FileNode extends Node {
         "{ \"$disk\": true }",
       ],
     },
-  };
+  } as const satisfies JexsNodeSchema;
 
   private rootAbs: string;
 
@@ -224,88 +217,68 @@ export class FileNode extends Node {
     this.rootAbs = path.resolve(root);
   }
 
-  file(def: Record<string, unknown>, context: Context): NodeValue {
-    if ("write" in def) return writeFile(def, context, this.rootAbs, "write");
-    if ("append" in def) return writeFile(def, context, this.rootAbs, "append");
-    if ("copy" in def) return transferFile(def, context, this.rootAbs, "copy");
-    if ("move" in def) return transferFile(def, context, this.rootAbs, "move");
-    return loadFile(def, context, this.rootAbs);
+  // The action is what the step writes: `write`, `append`, `copy`, `move`, or none to load.
+  file(filePath: string, o: Options<Schema["file"]>, context: Context, step: Step): Promise<unknown> {
+    if (step.write !== undefined) return writeFile(filePath, o.write, context, this.rootAbs, "write");
+    if (step.append !== undefined) return writeFile(filePath, o.append, context, this.rootAbs, "append");
+    if (o.copy !== undefined) return transferFile(filePath, o.copy, context, this.rootAbs, "copy");
+    if (o.move !== undefined) return transferFile(filePath, o.move, context, this.rootAbs, "move");
+    return loadFile(filePath, o, context, this.rootAbs);
   }
 
-  fileExists(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$fileExists, context, filePathValue =>
-      fs.stat(resolvePath(filePathValue, this.rootAbs, getFileDir(context))).then(() => true, () => false));
+  fileExists(filePath: string, _options: unknown, context: Context): Promise<boolean> {
+    return fs.stat(resolvePath(filePath, this.rootAbs, getFileDir(context))).then(() => true, () => false);
   }
 
-  fileStat(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$fileStat, context, async filePathValue => {
-      const filePath = resolvePath(filePathValue, this.rootAbs, getFileDir(context));
-      const info = await fs.stat(filePath);
-      return {
-        size: info.size,
-        type: info.isFile() ? typeOfFile(filePath) : undefined,
-        modified: info.mtime.toISOString(),
-        created: info.birthtime.toISOString(),
-        isFile: info.isFile(),
-        isDirectory: info.isDirectory(),
-      };
-    });
+  async fileStat(value: string, _options: unknown, context: Context): Promise<Record<string, unknown>> {
+    const filePath = resolvePath(value, this.rootAbs, getFileDir(context));
+    const info = await fs.stat(filePath);
+    return {
+      size: info.size,
+      type: info.isFile() ? typeOfFile(filePath) : undefined,
+      modified: info.mtime.toISOString(),
+      created: info.birthtime.toISOString(),
+      isFile: info.isFile(),
+      isDirectory: info.isDirectory(),
+    };
   }
 
-  fileDelete(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$fileDelete, context, async filePathValue => {
-      // An absent file is reported rather than an error: a cleanup step should be
-      // repeatable, and "it is not there" is the outcome the caller wanted. No
-      // `recursive`, so a directory is an error rather than a silent tree wipe.
-      try {
-        await fs.rm(resolvePath(filePathValue, this.rootAbs, getFileDir(context)));
-        return true;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-        throw error;
-      }
-    });
+  async fileDelete(filePath: string, _options: unknown, context: Context): Promise<boolean> {
+    // An absent file is reported rather than an error: a cleanup step should be
+    // repeatable, and "it is not there" is the outcome the caller wanted. No
+    // `recursive`, so a directory is an error rather than a silent tree wipe.
+    try {
+      await fs.rm(resolvePath(filePath, this.rootAbs, getFileDir(context)));
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw error;
+    }
   }
 
-  directoryCreate(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$directoryCreate, context, async dirPathValue => {
-      await fs.mkdir(resolvePath(dirPathValue, this.rootAbs, getFileDir(context)), { recursive: true });
-      return null;
-    });
+  async directoryCreate(dirPath: string, _options: unknown, context: Context): Promise<null> {
+    await fs.mkdir(resolvePath(dirPath, this.rootAbs, getFileDir(context)), { recursive: true });
+    return null;
   }
 
-  directory(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll(
-      [def.$directory, def.recursive ?? null, def.extension ?? null, def.subdirectories ?? null],
-      context,
-      async ([dirPathValue, recursiveRaw, extensionValue, subdirsRaw]) => {
-        const recursive = toBoolean(recursiveRaw);
-        const subdirs = toBoolean(subdirsRaw);
-        const dirPath = resolvePath(dirPathValue, this.rootAbs, getFileDir(context));
-        const entries = await listDir(dirPath, recursive, subdirs);
-        if (!extensionValue) return entries;
-        const exts = Array.isArray(extensionValue)
-          ? extensionValue.map((e) => String(e))
-          : [String(extensionValue)];
-        return entries.filter((e) => exts.some((ext) => e.name.endsWith(`.${ext}`)));
-      },
-    );
+  async directory(value: string, { recursive, extension, subdirectories }: Options<Schema["directory"]>, context: Context): Promise<unknown[]> {
+    const dirPath = resolvePath(value, this.rootAbs, getFileDir(context));
+    const entries = await listDir(dirPath, recursive === true, subdirectories === true);
+    if (!extension) return entries;
+    const exts = Array.isArray(extension) ? extension.map(String) : [String(extension)];
+    return entries.filter((e) => exts.some((ext) => e.name.endsWith(`.${ext}`)));
   }
 
-  disk(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$disk, context, diskPath => {
-      const target = diskPath && diskPath !== true ? String(diskPath) : process.cwd();
-
-      // Async statfs keeps the event loop free during the syscall; the resolve
-      // family propagates the returned promise.
-      return fs.statfs(target).then(stats => {
-        const total = stats.bsize * stats.blocks;
-        const free = stats.bsize * stats.bavail;
-        return { total, free, used: total - free };
-      });
-    });
+  async disk(diskPath: string | boolean): Promise<Record<string, number>> {
+    const target = diskPath && diskPath !== true ? diskPath : process.cwd();
+    const stats = await fs.statfs(target);
+    const total = stats.bsize * stats.blocks;
+    const free = stats.bsize * stats.bavail;
+    return { total, free, used: total - free };
   }
 }
+
+type Schema = typeof FileNode.schema;
 
 // Resolve a path the way a filesystem/URL does: a leading `/` is anchored at the
 // resolver root; everything else is relative to the file currently loading (the
@@ -337,84 +310,76 @@ function typeOfFile(filePath: string): string {
   return typeOfName(filePath) ?? "application/octet-stream";
 }
 
-function loadFile(
-  def: Record<string, unknown>,
+async function loadFile(
+  value: string,
+  { raw, data, params }: { readonly raw?: boolean; readonly data?: boolean; readonly params?: Record<string, unknown> },
   context: Context,
   rootAbs: string,
-): unknown {
-  return resolveAll([def.$file, def.raw ?? null, def.data ?? null], context, async ([filePathValue, rawRaw, dataRaw]) => {
-    const raw = toBoolean(rawRaw);
-    const data = toBoolean(dataRaw);
-    const filePath = resolvePath(filePathValue, rootAbs, getFileDir(context));
-    if (raw) {
-      // Stat first: it says what is wrong with a path, where `openAsBlob` only says it failed.
-      if (!(await fs.stat(filePath)).isFile()) throw new Error(`$file: ${filePath} is not a file`);
-      return new File([await openAsBlob(filePath)], path.basename(filePath), { type: typeOfFile(filePath) });
-    }
-    const kind = classifyExt(filePath);
+): Promise<unknown> {
+  const filePath = resolvePath(value, rootAbs, getFileDir(context));
+  if (raw) {
+    // Stat first: it says what is wrong with a path, where `openAsBlob` only says it failed.
+    if (!(await fs.stat(filePath)).isFile()) throw new Error(`$file: ${filePath} is not a file`);
+    return new File([await openAsBlob(filePath)], path.basename(filePath), { type: typeOfFile(filePath) });
+  }
+  const kind = classifyExt(filePath);
 
-    // A read failure carries the path in fs's own message (ENOENT: ..., open '<path>').
-    if (kind === "binary") return fs.readFile(filePath);
-    const content = await fs.readFile(filePath, "utf-8");
-    if (kind === "text") return content;
+  // A read failure carries the path in fs's own message (ENOENT: ..., open '<path>').
+  if (kind === "binary") return fs.readFile(filePath);
+  const content = await fs.readFile(filePath, "utf-8");
+  if (kind === "text") return content;
 
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(content as string);
-    } catch (error) {
-      throw new Error(`$file: ${filePath} is not valid JSON: ${(error as Error).message}`);
-    }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(content as string);
+  } catch (error) {
+    throw new Error(`$file: ${filePath} is not valid JSON: ${(error as Error).message}`);
+  }
 
-    if (data) return parsed;
+  if (data) return parsed;
 
-    // Run the loaded file's steps in a child scope of the caller's that records
-    // ITS directory, so nested relative `{ file }` / `{ directory }` loads resolve
-    // against this file (not the caller's). Params, if any, are the scope's own
-    // too. A `$bubble` inside the file writes past it, into the caller's scopes.
-    const fileDir = path.dirname(filePath);
-    let fileContext: Context = childContext(context, { [FILE_DIR]: fileDir });
-    if (def.params !== undefined) {
-      // A map, or a step resolving to one, resolved in the caller's scope.
-      const params = await resolve(def.params, context);
-      if (isObject(params)) fileContext = childContext(context, { [FILE_DIR]: fileDir, ...params });
-    }
+  // Run the loaded file's steps in a child scope of the caller's that records
+  // ITS directory, so nested relative `{ file }` / `{ directory }` loads resolve
+  // against this file (not the caller's). Params, if any, are the scope's own
+  // too. A `$bubble` inside the file writes past it, into the caller's scopes.
+  // `params`, a map or a step resolving to one, resolved in the caller's scope.
+  const fileDir = path.dirname(filePath);
+  const fileContext: Context = childContext(context, { [FILE_DIR]: fileDir, ...(isObject(params) ? params : {}) });
 
-    // From here, anything that throws is application code — let it propagate.
-    // An array runs as steps and anything else resolves as one expression, in
-    // the file's own scope. `data: true` short-circuits this and returns the
-    // parsed JSON as is: the knob for pure data and for definition trees (e.g.
-    // routes) that should be walked, not eagerly evaluated by the resolver.
-    return (await runSteps(parsed, fileContext)) ?? null;
-  });
+  // From here, anything that throws is application code — let it propagate.
+  // An array runs as steps and anything else resolves as one expression, in
+  // the file's own scope. `data: true` short-circuits this and returns the
+  // parsed JSON as is: the knob for pure data and for definition trees (e.g.
+  // routes) that should be walked, not eagerly evaluated by the resolver.
+  return (await runSteps(parsed, fileContext)) ?? null;
 }
 
-function writeFile(
-  def: Record<string, unknown>,
+async function writeFile(
+  value: string,
+  data: unknown,
   context: Context,
   rootAbs: string,
   mode: "write" | "append",
-): unknown {
-  return resolveAll([def.$file, def[mode]], context, async ([filePathValue, data]) => {
-    const filePath = resolvePath(filePathValue, rootAbs, getFileDir(context));
-    // An upload's name is the client's to choose, so a path built from it must not climb out of the root.
-    if (isObject(data) && fromRequest.has(data) && !filePath.startsWith(rootAbs + path.sep)) {
-      throw new Error(`$file: an upload can only be written inside the resolver root, not to ${filePath}`);
-    }
-    if (data instanceof ReadableStream && data.locked) {
-      throw new Error("$file: this stream was read already. A stream is read once, so copy the file that write made");
-    }
-    if (data instanceof Blob || data instanceof ReadableStream) {
-      await writeArriving(filePath, streamChunks(data instanceof Blob ? data.stream() : data), mode === "append");
-    } else if (data instanceof Uint8Array || typeof data === "string" || data instanceof Html) {
-      const content = data instanceof Uint8Array ? data : String(data);
-      await (mode === "append" ? fs.appendFile(filePath, content) : fs.writeFile(filePath, content));
-    } else if (mode === "append") {
-      await fs.appendFile(filePath, JSON.stringify(data ?? null) + "\n");
-    } else {
-      await fs.writeFile(filePath, JSON.stringify(data, null, 2));
-    }
-    return null;
-  });
+): Promise<null> {
+  const filePath = resolvePath(value, rootAbs, getFileDir(context));
+  // An upload's name is the client's to choose, so a path built from it must not climb out of the root.
+  if (isObject(data) && fromRequest.has(data) && !filePath.startsWith(rootAbs + path.sep)) {
+    throw new Error(`$file: an upload can only be written inside the resolver root, not to ${filePath}`);
+  }
+  if (data instanceof ReadableStream && data.locked) {
+    throw new Error("$file: this stream was read already. A stream is read once, so copy the file that write made");
+  }
+  if (data instanceof Blob || data instanceof ReadableStream) {
+    await writeArriving(filePath, streamChunks(data instanceof Blob ? data.stream() : data), mode === "append");
+  } else if (data instanceof Uint8Array || typeof data === "string" || data instanceof Html) {
+    const content = data instanceof Uint8Array ? data : String(data);
+    await (mode === "append" ? fs.appendFile(filePath, content) : fs.writeFile(filePath, content));
+  } else if (mode === "append") {
+    await fs.appendFile(filePath, JSON.stringify(data ?? null) + "\n");
+  } else {
+    await fs.writeFile(filePath, JSON.stringify(data, null, 2));
+  }
+  return null;
 }
 
 /**
@@ -465,34 +430,33 @@ async function* streamChunks(stream: ReadableStream<unknown>): AsyncGenerator<Ui
  * file rather than reading it. A failed stat is the ANSWER for `exists`; for
  * `stat` it is a real failure, and throws.
  */
-function transferFile(
-  def: Record<string, unknown>,
+async function transferFile(
+  fromValue: string,
+  toValue: string,
   context: Context,
   rootAbs: string,
   mode: "copy" | "move",
-): unknown {
-  return resolveAll([def.$file, def[mode]], context, async ([fromValue, toValue]) => {
-    const fileDir = getFileDir(context);
-    const from = resolvePath(fromValue, rootAbs, fileDir);
-    // The destination resolves by the same rules as the source, so a relative
-    // target lands next to the file that asked for the move, not next to `from`.
-    const to = resolvePath(toValue, rootAbs, fileDir);
+): Promise<null> {
+  const fileDir = getFileDir(context);
+  const from = resolvePath(fromValue, rootAbs, fileDir);
+  // The destination resolves by the same rules as the source, so a relative
+  // target lands next to the file that asked for the move, not next to `from`.
+  const to = resolvePath(toValue, rootAbs, fileDir);
 
-    if (mode === "copy") {
-      await fs.copyFile(from, to);
-      return null;
-    }
-    try {
-      await fs.rename(from, to);
-    } catch (error) {
-      // EXDEV: rename cannot cross a drive or mount point, which on a desktop
-      // is an ordinary move (C: to D:, or onto a USB stick) rather than a bug.
-      if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
-      await fs.copyFile(from, to);
-      await fs.rm(from, { force: true });
-    }
+  if (mode === "copy") {
+    await fs.copyFile(from, to);
     return null;
-  });
+  }
+  try {
+    await fs.rename(from, to);
+  } catch (error) {
+    // EXDEV: rename cannot cross a drive or mount point, which on a desktop
+    // is an ordinary move (C: to D:, or onto a USB stick) rather than a bug.
+    if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
+    await fs.copyFile(from, to);
+    await fs.rm(from, { force: true });
+  }
+  return null;
 }
 
 async function listDir(

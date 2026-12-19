@@ -57,7 +57,7 @@ const pluralRules = new Map<string, Intl.PluralRules | null>();
 const MAX_PLURAL_RULES = 64;
 
 /** The plural rules of `language` for numbers shown with `decimals` decimals. */
-function rulesFor(language: string, decimals: number): Intl.PluralRules | null {
+function getPluralRules(language: string, decimals: number): Intl.PluralRules | null {
   const key = `${language} ${decimals}`;
   let rules = pluralRules.get(key);
   if (rules === undefined) {
@@ -79,7 +79,7 @@ function rulesFor(language: string, decimals: number): Intl.PluralRules | null {
  */
 function pluralForm(language: string, count: string): string {
   const decimals = count.split(".")[1]?.length ?? 0;
-  return rulesFor(language, decimals)?.select(Number(count)) ?? "other";
+  return getPluralRules(language, decimals)?.select(Number(count)) ?? "other";
 }
 
 /** Every plural form, in CLDR's order, which older engines' Intl does not keep. */
@@ -87,7 +87,7 @@ const PLURAL_FORMS = ["zero", "one", "two", "few", "many", "other"];
 
 /** The plural forms `language` has, `["other"]` where Intl has no rules for it. */
 export function pluralForms(language: string): string[] {
-  const forms: readonly string[] = rulesFor(language, 0)?.resolvedOptions().pluralCategories ?? ["other"];
+  const forms: readonly string[] = getPluralRules(language, 0)?.resolvedOptions().pluralCategories ?? ["other"];
   return PLURAL_FORMS.filter(form => forms.includes(form));
 }
 

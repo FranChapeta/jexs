@@ -261,9 +261,9 @@ test("a captured track's settings are read by path, fresh each time", async () =
 
 test("mediaCapture refuses another kind's settings and a kind it doesn't know, and says where to allow a refusal", async () => {
   const { run } = setup();
-  await assert.rejects(async () => run({ $mediaCapture: "audio", width: 640 }), /\$mediaCapture: `width` isn't a setting of an audio capture; it takes `device`, `onEnd`, `echoCancellation`/);
-  await assert.rejects(async () => run({ $mediaCapture: "screen" }), /\$mediaCapture takes "audio" or "video", not "screen"/);
-  await assert.rejects(async () => run({ $mediaCapture: "video", facingMode: "back" }), /`facingMode` is "user" or "environment"/);
+  await assert.rejects(async () => run({ $mediaCapture: "audio", width: 640 }), /\$mediaCapture: "width" applies only with "\$mediaCapture": "video"/);
+  await assert.rejects(async () => run({ $mediaCapture: "screen" }), /\$mediaCapture: its value must be one of "audio", "video", got "screen"/);
+  await assert.rejects(async () => run({ $mediaCapture: "video", facingMode: "back" }), /\$mediaCapture: "facingMode" must be one of "user", "environment", got "back"/);
   refuseWith = "NotAllowedError";
   await assert.rejects(async () => run({ $mediaCapture: "video" }), /\$mediaCapture: access to the camera was refused\. Allow it in the site's settings/);
   refuseWith = "NotFoundError";
@@ -338,7 +338,7 @@ test("an encoded recording refuses a type it can't record, raw settings, and int
   const { run, context } = setup();
   context.mic = new FakeTrack("audio");
   await assert.rejects(async () => run({ $mediaRecord: { $var: "mic" }, mimeType: "audio/flac" }), /can't record "audio\/flac"; it can record "audio\/webm;codecs=opus", "video\/webm;codecs=vp8,opus"/);
-  await assert.rejects(async () => run({ $mediaRecord: { $var: "mic" }, sampleRate: 16000 }), /`sampleRate` is for a raw recording, not an encoded one/);
+  await assert.rejects(async () => run({ $mediaRecord: { $var: "mic" }, sampleRate: 16000 }), /\$mediaRecord: "sampleRate" applies only with "raw": true/);
   await assert.rejects(async () => run({ $mediaRecord: { $var: "mic" }, interval: 100 }), /`interval` paces `onChunk`, so it needs one/);
   await assert.rejects(async () => run({ $mediaRecord: "mic" }), /takes a track, a stream, an audio node or output, or a list of them, not "mic"/);
 });
@@ -501,7 +501,7 @@ test("a raw recording takes one audio source and refuses encoded settings", asyn
   context.cam = new FakeTrack("video");
   await assert.rejects(async () => run({ $mediaRecord: [{ $var: "mic" }, { $var: "mic" }], raw: true }), /takes one audio source; mix several into one node/);
   await assert.rejects(async () => run({ $mediaRecord: { $var: "cam" }, raw: true }), /a raw recording is of audio, and that has only video/);
-  await assert.rejects(async () => run({ $mediaRecord: { $var: "mic" }, raw: true, mimeType: "audio/webm;codecs=opus" }), /`mimeType` is for an encoded recording, not a raw one/);
+  await assert.rejects(async () => run({ $mediaRecord: { $var: "mic" }, raw: true, mimeType: "audio/webm;codecs=opus" }), /\$mediaRecord: "mimeType" applies only with "raw": false/);
   await assert.rejects(async () => run({ $mediaRecord: { $var: "mic" }, raw: true, channels: 1.5 }), /`channels` is a whole number from 1 to 32/);
 });
 

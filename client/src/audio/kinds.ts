@@ -129,7 +129,7 @@ function channelCount(side: "output" | "input"): Setting {
   return { description: `How many channels, one ${side} each (default \`6\`).`, fixed: true, schema: { type: "number" } };
 }
 
-function channelsOf(given: Record<string, unknown>): number {
+function readChannels(given: Record<string, unknown>): number {
   return given.channels === undefined ? 6 : checkNumber("audio", "channels", given.channels, CHANNELS);
 }
 
@@ -335,13 +335,13 @@ const KINDS: Readonly<Record<string, Kind>> = {
   },
   split: {
     markdownDescription: "Splits channels apart: `split.outputs.N` is channel N, a source for another node, such as one input of an audio interface. The split itself is no source.",
-    make: (ctx, given) => ctx.createChannelSplitter(channelsOf(given)),
+    make: (ctx, given) => ctx.createChannelSplitter(readChannels(given)),
     settings: { channels: channelCount("output") },
     ports: "outputs",
   },
   merge: {
     markdownDescription: "Merges sources into the channels of one output: entry N of its `sources` feeds channel N, and may be a list of its own.",
-    make: (ctx, given) => ctx.createChannelMerger(channelsOf(given)),
+    make: (ctx, given) => ctx.createChannelMerger(readChannels(given)),
     settings: { channels: channelCount("input") },
     ports: "inputs",
   },

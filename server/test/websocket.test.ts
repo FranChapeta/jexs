@@ -86,7 +86,8 @@ test("two resolvers' sockets do not share rooms", async () => {
 test("a connection's handlers share its id and what they bubble, and onClose gets the close code", { timeout: 5000 }, async () => {
   const closes: unknown[] = [];
   class SeenNode extends Node {
-    seen(def: Record<string, unknown>, context: Context) {
+    static schema = { seen: {} };
+    seen(_value: unknown, _options: unknown, context: Context) {
       closes.push({ id: context.id, code: context.code, reason: context.reason, name: context.name, reply: context.reply });
       return null;
     }
@@ -125,8 +126,9 @@ test("a connection's handlers share its id and what they bubble, and onClose get
 test("a connection's messages are handled in the order they came, after onOpen, and onClose after them", { timeout: 5000 }, async () => {
   const seen: unknown[] = [];
   class SeenNode extends Node {
-    seen(def: Record<string, unknown>, context: Context) {
-      seen.push(def.$seen === true ? (context.message as { name: string }).name : def.$seen);
+    static schema = { seen: {} };
+    seen(value: unknown, _options: unknown, context: Context) {
+      seen.push(value === true ? (context.message as { name: string }).name : value);
       return null;
     }
   }

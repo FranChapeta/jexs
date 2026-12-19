@@ -1,6 +1,5 @@
-import { Node, Context, NodeValue, childContext, runStepsDetached } from "@jexs/core";
-import { resolve, resolveAll } from "@jexs/core";
-import type { JexsNodeSchema } from "@jexs/core";
+import { Node, Context, childContext, runStepsDetached } from "@jexs/core";
+import type { JexsNodeSchema, Methods, Options, Step } from "@jexs/core";
 
 /** The connection a step means when it names none. */
 const DEFAULT = "default";
@@ -16,7 +15,7 @@ interface Conn {
   url: string;
   socket: WebSocket | null;
   /** The connect step's def and context, replayed on every reconnect. */
-  def: Record<string, unknown>;
+  def: Step;
   context: Context;
   /** What the connect step asked the socket for, which every reconnect asks again. */
   protocols?: string | string[];
@@ -93,7 +92,7 @@ function run(conn: Conn, key: string, extra: Record<string, unknown>): void {
   void runStepsDetached(body, childContext(conn.context, extra), { step: conn.def, logAs: `[Jexs WS] ${key} error:` });
 }
 
-export class WsNode extends Node {
+export class WsNode extends Node implements Methods<Schema> {
   /**
    * Connections by name, so a page can hold more than one: a chat feed and a
    * live-updates channel are different sockets with different handlers, and the
@@ -107,7 +106,7 @@ export class WsNode extends Node {
   /** Registered on first connect, removed on dispose. */
   visibilityHandler: (() => void) | null = null;
 
-  static schema: JexsNodeSchema = {
+  static schema = {
     wsConnect: {
       type: "string",
       output: "null",
@@ -192,86 +191,75 @@ export class WsNode extends Node {
         "{ \"$wsStatus\": \"feed\" }",
       ],
     },
-  };
+  } as const satisfies JexsNodeSchema;
 
-  wsConnect(def: Record<string, unknown>, context: Context): NodeValue {
-    // Named values rather than the whole `def`: the `on-*` siblings are step
-    // arrays, and resolving those would run the handlers here at connect time.
-    return resolveAll(
-      [def.$wsConnect, def.name, def.retry, def.protocols, def.binaryType],
+  wsConnect(urlRaw: string, { name: nameRaw, retry, protocols: protocolsRaw, binaryType: binaryTypeRaw }: Options<Schema["wsConnect"]>, context: Context, def: Step): unknown {
+    const name = nameRaw || DEFAULT;
+    // One of them, as the schema checked it.
+    const binaryType = BINARY_TYPES.find(t => t === binaryTypeRaw);
+    const protocols = protocolsRaw === undefined
+      ? undefined
+      : Array.isArray(protocolsRaw) ? protocolsRaw.map(String) : String(protocolsRaw);
+
+    // A second connect under the same name replaces the first, rather than
+    // leaking a socket nothing can reach any more.
+    closeConnection(this, name, 1000, "replaced");
+
+    const conn: Conn = {
+      node: this,
+      name,
+      url: absoluteUrl(urlRaw),
+      socket: null,
+      def,
       context,
-      ([urlRaw, nameRaw, retry, protocolsRaw, binaryTypeRaw]) => {
-        const name = this.toString(nameRaw) || DEFAULT;
-        const binaryType = this.getOption(binaryTypeRaw, BINARY_TYPES, "ws binaryType");
-        const protocols = protocolsRaw == null
-          ? undefined
-          : Array.isArray(protocolsRaw) ? protocolsRaw.map(String) : String(protocolsRaw);
+      protocols,
+      binaryType,
+      hasOpened: false,
+      closing: false,
+      retries: retryCount(retry),
+      attempts: 0,
+      delay: 1000,
+      timer: null,
+      queue: [],
+    };
+    this.connections.set(name, conn);
+    return openSocket(conn);
+  }
 
-        // A second connect under the same name replaces the first, rather than
-        // leaking a socket nothing can reach any more.
-        closeConnection(this, name, 1000, "replaced");
+  wsSend(data: unknown, { name: nameRaw }: Options<Schema["wsSend"]>): null {
+    const name = nameRaw || DEFAULT;
+    const conn = this.connections.get(name);
+    const frame = typeof data === "string" ? data
+      : isBinary(data) ? data
+      : JSON.stringify(data);
 
-        const conn: Conn = {
-          node: this,
-          name,
-          url: absoluteUrl(this.toString(urlRaw)),
-          socket: null,
-          def,
-          context,
-          protocols,
-          binaryType,
-          hasOpened: false,
-          closing: false,
-          retries: retryCount(retry),
-          attempts: 0,
-          delay: 1000,
-          timer: null,
-          queue: [],
-        };
-        this.connections.set(name, conn);
-        return openSocket(conn);
-      },
+    if (!conn || !conn.socket) {
+      throw new Error(`wsSend has no "${name}" connection: run wsConnect first`);
+    }
+    // Opening is a race worth waiting out; closed is a mistake worth reporting.
+    if (conn.socket.readyState === WebSocket.CONNECTING) {
+      conn.queue.push(frame);
+      return null;
+    }
+    if (conn.socket.readyState !== WebSocket.OPEN) {
+      throw new Error(`wsSend cannot use the "${name}" connection: it is ${getStatus(this, name)}`);
+    }
+    conn.socket.send(frame);
+    return null;
+  }
+
+  wsClose(name: string, { code, reason }: Options<Schema["wsClose"]>): null {
+    closeConnection(
+      this,
+      connectionName("wsClose", name),
+      code ?? 1000,
+      reason ?? "",
     );
+    return null;
   }
 
-  wsSend(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$wsSend, def.name], context, ([data, nameRaw]) => {
-      const name = this.toString(nameRaw) || DEFAULT;
-      const conn = this.connections.get(name);
-      const frame = typeof data === "string" ? data
-        : isBinary(data) ? data
-        : JSON.stringify(data);
-
-      if (!conn || !conn.socket) {
-        throw new Error(`wsSend has no "${name}" connection: run wsConnect first`);
-      }
-      // Opening is a race worth waiting out; closed is a mistake worth reporting.
-      if (conn.socket.readyState === WebSocket.CONNECTING) {
-        conn.queue.push(frame);
-        return null;
-      }
-      if (conn.socket.readyState !== WebSocket.OPEN) {
-        throw new Error(`wsSend cannot use the "${name}" connection: it is ${statusOf(this, name)}`);
-      }
-      conn.socket.send(frame);
-      return null;
-    });
-  }
-
-  wsClose(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$wsClose, def.code, def.reason], context, ([name, code, reason]) => {
-      closeConnection(
-        this,
-        connectionName("wsClose", name),
-        code == null ? 1000 : this.toNumber(code),
-        reason == null ? "" : this.toString(reason),
-      );
-      return null;
-    });
-  }
-
-  wsStatus(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$wsStatus, context, name => statusOf(this, connectionName("wsStatus", name)));
+  wsStatus(name: string): string {
+    return getStatus(this, connectionName("wsStatus", name));
   }
 
   /**
@@ -384,7 +372,7 @@ function closeConnection(node: WsNode, name: string, code: number, reason: strin
   node.connections.delete(name);
 }
 
-function statusOf(node: WsNode, name: string = DEFAULT): string {
+function getStatus(node: WsNode, name: string = DEFAULT): string {
   const socket = node.connections.get(name)?.socket;
   if (!socket) return node.connections.has(name) ? "closed" : "none";
   switch (socket.readyState) {
@@ -419,3 +407,5 @@ function initVisibility(node: WsNode): void {
   };
   document.addEventListener("visibilitychange", node.visibilityHandler);
 }
+
+type Schema = typeof WsNode.schema;

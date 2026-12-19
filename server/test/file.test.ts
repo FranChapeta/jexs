@@ -198,7 +198,7 @@ test("append adds to the end of a file, making it if there is none: text and byt
 });
 
 /** A stream of the given values, one per read; an `Error` among them fails it there. */
-function streamOf(values: unknown[]): ReadableStream<unknown> {
+function createStream(values: unknown[]): ReadableStream<unknown> {
   const left = [...values];
   return new ReadableStream({
     pull(controller) {
@@ -212,11 +212,11 @@ function streamOf(values: unknown[]): ReadableStream<unknown> {
 const write = (step: Record<string, unknown>, source: ReadableStream<unknown>) => Promise.resolve(resolve(step, { source }));
 
 test("write and append take a stream, writing its bytes and text as they arrive", async () => {
-  await write({ $file: "/stream.txt", write: { $var: "source" } }, streamOf([Buffer.from("one,"), "two,", new Uint8Array([0x33])]));
+  await write({ $file: "/stream.txt", write: { $var: "source" } }, createStream([Buffer.from("one,"), "two,", new Uint8Array([0x33])]));
   assert.equal(await fs.readFile(abs("stream.txt"), "utf8"), "one,two,3");
-  await write({ $file: "/stream.txt", append: { $var: "source" } }, streamOf([",four"]));
+  await write({ $file: "/stream.txt", append: { $var: "source" } }, createStream([",four"]));
   assert.equal(await fs.readFile(abs("stream.txt"), "utf8"), "one,two,3,four");
-  await write({ $file: "/empty.txt", write: { $var: "source" } }, streamOf([]));
+  await write({ $file: "/empty.txt", write: { $var: "source" } }, createStream([]));
   assert.equal(await fs.readFile(abs("empty.txt"), "utf8"), "");
 });
 
@@ -227,7 +227,7 @@ test("write and append take a blob or file, writing the bytes it holds", async (
 });
 
 test("a stream is read once: writing one that was read already is an error that says so", async () => {
-  const source = streamOf(["once"]);
+  const source = createStream(["once"]);
   await write({ $file: "/once.txt", write: { $var: "source" } }, source);
   await assert.rejects(write({ $file: "/again.txt", write: { $var: "source" } }, source), /read already/);
   await assert.rejects(fs.stat(abs("again.txt")));
@@ -235,9 +235,9 @@ test("a stream is read once: writing one that was read already is an error that 
 
 test("a stream that fails partway, or holds what is no file's content, leaves the file as it was", async () => {
   await fs.writeFile(abs("kept.txt"), "old");
-  await assert.rejects(write({ $file: "/kept.txt", write: { $var: "source" } }, streamOf(["new", new Error("cut off")])), /cut off/);
-  await assert.rejects(write({ $file: "/kept.txt", append: { $var: "source" } }, streamOf(["more", new Error("cut off")])), /cut off/);
-  await assert.rejects(write({ $file: "/kept.txt", write: { $var: "source" } }, streamOf(["new", { field: "title" }])), /holds bytes or text, not object/);
+  await assert.rejects(write({ $file: "/kept.txt", write: { $var: "source" } }, createStream(["new", new Error("cut off")])), /cut off/);
+  await assert.rejects(write({ $file: "/kept.txt", append: { $var: "source" } }, createStream(["more", new Error("cut off")])), /cut off/);
+  await assert.rejects(write({ $file: "/kept.txt", write: { $var: "source" } }, createStream(["new", { field: "title" }])), /holds bytes or text, not object/);
   assert.equal(await fs.readFile(abs("kept.txt"), "utf8"), "old");
   assert.deepEqual((await fs.readdir(root)).filter(name => name.endsWith(".part")), []);
 });

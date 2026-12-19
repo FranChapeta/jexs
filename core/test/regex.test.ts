@@ -64,9 +64,9 @@ test("replace: regex replacements insert numbered and named captures", () => {
 });
 
 test("a g, y or unknown flag is refused, pointing at all", () => {
-  assert.throws(() => resolve({ $replace: ["a", "a", "b"], regex: true, flags: "g" }, {}), /Invalid regex flags "g" in \$replace: .*"all"/);
-  assert.throws(() => resolve({ $match: ["a", "a"], flags: "y" }, {}), /Invalid regex flags "y" in \$match/);
-  assert.throws(() => resolve({ $match: ["a", "a"], flags: "ii" }, {}), /Invalid regex flags "ii"/);
+  assert.throws(() => resolve({ $replace: ["a", "a", "b"], regex: true, flags: "g" }, {}), /\$replace: "flags" "g" is not valid\. .*`all`/);
+  assert.throws(() => resolve({ $match: ["a", "a"], flags: "y" }, {}), /\$match: "flags" "y" is not valid/);
+  assert.throws(() => resolve({ $match: ["a", "a"], flags: "ii" }, {}), /"flags" "ii" is not valid/);
 });
 
 test("an invalid pattern throws with the op name instead of matching literally", () => {

@@ -1,7 +1,7 @@
 import fs from "fs/promises";
 import path from "path";
-import { Node, Context, NodeValue, loggerFor, resolve, resolveAll, isObject } from "@jexs/core";
-import type { JexsNodeSchema } from "@jexs/core";
+import { Node, Context, getLogger, isObject } from "@jexs/core";
+import type { JexsNodeSchema, Methods, Options } from "@jexs/core";
 
 const inputCss = "input.css";
 const outputCss = "public/styles.css";
@@ -49,10 +49,7 @@ interface TailwindState {
   css: string | null;
 }
 
-export class TailwindNode extends Node {
-  private readonly state: TailwindState = { registry: new Set(), compiler: null, css: null };
-
-  static schema: JexsNodeSchema = {
+const schema = {
     tailwind: {
       type: "string",
       enum: [
@@ -108,31 +105,34 @@ export class TailwindNode extends Node {
         },
       },
     },
-  };
+} as const satisfies JexsNodeSchema;
 
-  tailwind(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$tailwind, context, operation => {
-      switch (String(operation)) {
-        case "extract":
-          return doExtract(def, context);
-        case "add":
-          return doAdd(this.state, def, context);
-        case "compile":
-          return this.state.registry.size === 0 ? "" : stylesheet(this.state);
-        case "build":
-          return doBuild(this.state, def, context);
-        case "clear":
-          this.state.registry.clear();
-          this.state.css = null;
-          return null;
-        case "classes":
-          return [...this.state.registry];
-        default:
-          throw new Error(`$tailwind: unknown operation ${JSON.stringify(operation)}`);
-      }
-    });
+export class TailwindNode extends Node implements Methods<typeof schema> {
+  static schema = schema;
+
+  private readonly state: TailwindState = { registry: new Set(), compiler: null, css: null };
+
+  tailwind(operation: typeof schema.tailwind.enum[number], { data, classes }: Options<typeof schema.tailwind>, context: Context): unknown {
+    switch (operation) {
+      case "extract":
+        return data ? extractClasses(data) : [];
+      case "add":
+        if (classes !== undefined) register(this.state, Array.from(classes, String));
+        if (data) register(this.state, extractClasses(data));
+        return null;
+      case "compile":
+        return this.state.registry.size === 0 ? "" : stylesheet(this.state);
+      case "build":
+        if (data) register(this.state, extractClasses(data));
+        return build(this.state, context);
+      case "clear":
+        this.state.registry.clear();
+        this.state.css = null;
+        return null;
+      case "classes":
+        return [...this.state.registry];
+    }
   }
-
 }
 
 /** The Tailwind classes a template uses, from its `class` values. */
@@ -167,7 +167,7 @@ async function loadCompiler(): Promise<TailwindCompiler> {
 }
 
 /** The resolver's compiler, loaded on the first call; a failed load is retried on the next. */
-function compilerFor(state: TailwindState): Promise<TailwindCompiler> {
+function getCompiler(state: TailwindState): Promise<TailwindCompiler> {
   state.compiler ??= loadCompiler().catch(err => {
     state.compiler = null;
     throw err;
@@ -178,7 +178,7 @@ function compilerFor(state: TailwindState): Promise<TailwindCompiler> {
 /** The stylesheet for the registered classes, built once per set of classes. */
 async function stylesheet(state: TailwindState): Promise<string> {
   if (state.css !== null) return state.css;
-  const compiler = await compilerFor(state);
+  const compiler = await getCompiler(state);
   // Built after the await, from the classes as they stand then, so the result is never stale.
   state.css = compiler.build([...state.registry]);
   return state.css;
@@ -191,30 +191,16 @@ function register(state: TailwindState, classes: Iterable<string>): void {
   if (state.registry.size !== before) state.css = null;
 }
 
-function doExtract(def: Record<string, unknown>, context: Context): unknown {
-  return resolve(def.data, context, data => (data ? extractClasses(data) : []));
-}
-
-function doAdd(state: TailwindState, def: Record<string, unknown>, context: Context): unknown {
-  return resolveAll([def.classes ?? null, def.data ?? null], context, ([classesRaw, dataRaw]) => {
-    if (def.classes && Array.isArray(classesRaw)) register(state, classesRaw.map(String));
-    if (def.data && dataRaw) register(state, extractClasses(dataRaw));
+/** Write the stylesheet for the registered classes to `public/styles.css`. */
+async function build(state: TailwindState, context: Context): Promise<null> {
+  if (state.registry.size === 0) {
+    getLogger(context).info("[tailwind] No classes registered, skipping");
     return null;
-  });
-}
-
-function doBuild(state: TailwindState, def: Record<string, unknown>, context: Context): unknown {
-  return resolve(def.data ?? null, context, async dataRaw => {
-    if (def.data && dataRaw) register(state, extractClasses(dataRaw));
-    if (state.registry.size === 0) {
-      loggerFor(context).info("[tailwind] No classes registered, skipping");
-      return null;
-    }
-    await fs.mkdir(path.dirname(outputCss), { recursive: true });
-    await fs.writeFile(outputCss, await stylesheet(state));
-    loggerFor(context).info(`[tailwind] CSS written to ${outputCss}`);
-    return null;
-  });
+  }
+  await fs.mkdir(path.dirname(outputCss), { recursive: true });
+  await fs.writeFile(outputCss, await stylesheet(state));
+  getLogger(context).info(`[tailwind] CSS written to ${outputCss}`);
+  return null;
 }
 
 function traverse(value: unknown, classes: Set<string>): void {

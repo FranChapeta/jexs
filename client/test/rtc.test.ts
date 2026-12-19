@@ -299,7 +299,7 @@ test("signal names its peer as the value, and refuses without one", async () => 
   await listen(ctx);
   await assert.rejects(
     async () => { await resolve({ "$rtcSignal": undefined, data: OFFER }, ctx); },
-    /rtcSignal needs the peer the payload came from/,
+    /\$rtcSignal needs its value/,
   );
 });
 
@@ -408,7 +408,7 @@ test("coalesce by a field keeps the newest of each value, and lets a message wit
   peer.channel("fast").deliver({ n: 4 });
   await frame();
   assert.deepEqual(ctx.seen, [4, 3, 2]);
-  await assert.rejects(async () => { await listen(base(), { coalesce: 5 }); }, /rtc coalesce is true, false or a field name, not 5/);
+  await assert.rejects(async () => { await listen(base(), { coalesce: [5] }); }, /\$rtc: "coalesce" expects a boolean or a string, got an array/);
 });
 
 test("send refuses an unknown peer and an unlisted channel", async () => {
@@ -420,7 +420,7 @@ test("send refuses an unknown peer and an unlisted channel", async () => {
   );
   await assert.rejects(
     async () => { await resolve({ "$rtcSend": "nobody", data: { a: 1 }, channel: "reliable" }, ctx); },
-    /Invalid rtc channel "reliable"/,
+    /\$rtcSend: "channel" must be one of "data", "fast", got "reliable"/,
   );
 });
 
@@ -481,7 +481,7 @@ test("two meshes keep their own handlers, ICE servers and peers", async () => {
 test("listen without onSignal is refused: an offer would have nowhere to go", async () => {
   await assert.rejects(
     async () => { await resolve({ $rtc: "listen" }, base()); },
-    /rtc "listen" needs "onSignal"/,
+    /\$rtc needs an `onSignal` with "\$rtc": "listen"/,
   );
 });
 

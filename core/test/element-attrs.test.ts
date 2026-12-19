@@ -39,3 +39,27 @@ test("srcdoc takes its value as content does: HTML as markup, a string as text",
   assert.equal(await render({ $tag: "iframe", srcdoc: { $var: "doc" } }, { doc: "<script>x</script>" }), `<iframe srcdoc="&amp;lt;script&amp;gt;x&amp;lt;/script&amp;gt;"></iframe>`);
   assert.equal(await render({ $tag: "iframe", srcdoc: { $tag: "b", content: ["hi"] } }), `<iframe srcdoc="&lt;b&gt;hi&lt;/b&gt;"></iframe>`);
 });
+
+// Attributes written out are rendered as the element compiles, the others as it
+
+// runs; either way they come out in the order written.
+
+test("written-out and made attributes render in the order written, text ones translated", async () => {
+
+  const input = { $tag: "input", class: "f", value: { $var: "v" }, name: "t", placeholder: "Title", "data-n": { $var: "n" } };
+
+  assert.equal(await render(input, { v: "A&B", n: 2 }), `<input class="f" value="A&amp;B" name="t" placeholder="Title" data-n="2">`);
+
+  const translated = [{ $translate: "es", dictionary: { Title: "Título" } }, input];
+
+  assert.equal(await render(translated, { v: "x", n: 1 }), `<input class="f" value="x" name="t" placeholder="Título" data-n="1">`);
+
+  assert.equal(await render({ $tag: "img", alt: "Title", src: "/a.png" }), `<img alt="Title" src="/a.png">`);
+
+  warnings.length = 0;
+
+  assert.equal(await render({ $tag: "a", href: { $var: "u" }, class: "l" }, { u: "javascript:x" }), `<a href="${BLOCKED_URL}" class="l"></a>`);
+
+  assert.equal(warnings.length, 1);
+
+});

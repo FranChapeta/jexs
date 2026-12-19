@@ -117,15 +117,15 @@ test("lazy keys and their loaders are per resolver", async () => {
 
   assert.equal(await a({ $op: 1 }, {}), "A");
   assert.deepEqual(loaded, ["A"], "only the resolver that was used loaded its module");
-  assert.equal(a.nodeFor("op") !== undefined, true);
-  assert.equal(b.nodeFor("op"), undefined, "the other resolver still has it only as lazy");
+  assert.equal(a.getNode("op") !== undefined, true);
+  assert.equal(b.getNode("op"), undefined, "the other resolver still has it only as lazy");
 
   assert.equal(await b({ $op: 1 }, {}), "B");
 });
 
-// TimerNode keys its registries by a template-supplied id, so two resolvers
-// running the same app would otherwise collide, and either teardown would stop
-// both. The registries are instance fields, and instances are per resolver.
+// Timers are kept by a template-supplied id, so two resolvers running the same
+// app would otherwise collide, and either teardown would stop both. The timers
+// are the Timer set's state, which each resolver makes its own.
 test("timers belong to their own resolver and survive another's teardown", async () => {
   const ctxA: Context = { hits: 0 };
   const ctxB: Context = { hits: 0 };

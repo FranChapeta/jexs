@@ -108,6 +108,11 @@ const settle = () => new Promise(r => setImmediate(r));
 
 const context: Record<string, unknown> = {};
 const resolver = createResolver(coreNodes(), { context });
+
+// The element handling devicechange, for every test that reads what it receives.
+// The bridge holds an element only weakly, so it is held here: one only a test
+// held could be collected before the tests after it run.
+const watcher = new FakeElement();
 registerDomLazy(resolver);
 registerBridges();
 after(() => resolver.destroy());
@@ -136,7 +141,6 @@ test("devicechange listens at nothing until an element handles it, then sends ea
   await settle();
   assert.equal(mediaDevices.listeners, 0, "no element handles it yet");
 
-  const watcher = new FakeElement();
   watcher.setAttribute("data-jexs-events", JSON.stringify([
     { type: "devicechange", do: [{ $push: [{ $var: "changes" }, { $var: "value" }] }] },
   ]));
@@ -315,8 +319,8 @@ test("gamepads are listed without asking, after the media devices, and come and 
 
 test("a kind it doesn't know, and a page without media devices, throw", async () => {
   reset();
-  await assert.rejects(read({ $devices: "speakers" }), /\$devices takes a kind of device or a list of them, each "audioinput", "audiooutput", "videoinput", "midiinput" or "gamepad", not "speakers"/);
-  await assert.rejects(read({ $devices: true }), /not true/);
+  await assert.rejects(async () => read({ $devices: "speakers" }), /\$devices: its value must be one of "audioinput", "audiooutput", "videoinput", "midiinput", "gamepad", got "speakers"/);
+  await assert.rejects(async () => read({ $devices: true }), /\$devices: its value must be one of .*, got "true"/);
   await assert.rejects(read({ $devices: ["audioinput", "mic"] }), /not "mic"/);
   assert.equal(asked.length, 0, "a bad kind in a list asks for none of it");
 

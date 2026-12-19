@@ -45,7 +45,7 @@ test("joining elements into a string gives text", async () => {
 test("$html trusts a string as markup, and only a string", async () => {
   assert.equal(await render({ $tag: "p", content: { $html: { $var: "s" } } }, { s: "<b>x</b>" }), "<p><b>x</b></p>");
   assert.ok(resolve({ $html: "<i></i>" }, {}) instanceof Html);
-  assert.throws(() => resolve({ $html: { $var: "o" } }, { o: { a: 1 } }), /\$html takes a string of markup, got object/);
+  assert.throws(() => resolve({ $html: { $var: "o" } }, { o: { a: 1 } }), /\$html: its value expects a string, got an object/);
 });
 
 test("$typeof tells HTML from a string, and HTML reads as its markup", async () => {

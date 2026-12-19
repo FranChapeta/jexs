@@ -1,5 +1,5 @@
-import { Node, childContext, isOwnedKey, resolve, resolveAll, runSteps } from "@jexs/core";
-import type { Context, JexsNodeSchema, JexsPropertySchema, NodeValue } from "@jexs/core";
+import { Node, childContext, resolveAll, runSteps } from "@jexs/core";
+import type { Context, JexsNodeSchema, JexsPropertySchema, Methods, Options, Step } from "@jexs/core";
 import {
   AUDIO_GRAPH, AUDIO_OWNER, AudioGraph, AudioHandle, inferGraph, makeAudio, type Fed,
 } from "../audio/graph.js";
@@ -16,17 +16,17 @@ const BITRATES = { min: 6000, max: 512000, integer: true };
 
 const LATENCY_HINTS = ["interactive", "balanced", "playback"] as const;
 
-/** The siblings a `$audio` step resolves apart from the rest. */
-const INPUT_KEYS = new Set(["graph", "sources", "params"]);
-
 /** Siblings every `$audio` takes, whatever the kind. A clip's are here too, as
- *  a clip is an expression, which no variant can select. */
+ *  a clip is an expression, which no variant can select. `sources` and `params`
+ *  come as written, to resolve once the graph is known. */
 const AUDIO_SIBLINGS: Record<string, JexsPropertySchema> = {
   sources: {
+    lazy: true,
     markdownDescription: "What feeds the node, mixed: audio nodes, a split's channels (`split.outputs.0`), outputs (their whole mix), mic or camera tracks, streams, `<audio>`/`<video>` elements, and nodes of another graph, one or a list. A nested `$audio` here is made first and joins this node's graph. For a `merge`, entry N feeds channel N.\n\nThe handle's `sources` is this list, live: `$push`, `$remove` and `$setVars` on it connect and disconnect, and a source that ends (a clip played out, a track stopped or unplugged) leaves it. Nothing is heard unless it reaches the `sources` of an output, from `$audioOutput`.",
   },
   params: {
     type: "object",
+    lazy: true,
     markdownDescription: "What modulates the node's params, by name, as `sources` feeds its input: `{ \"gain\": [{ \"$var\": \"lfo\" }] }` adds the LFO's signal to `gain`'s value. The handle's `params.gain` is that list, live.",
   },
   graph: {
@@ -71,12 +71,15 @@ function chosenGraph(raw: unknown, context: Context): AudioGraph | undefined {
  * `owned`. What those steps write with `$as` is copied back out, so a nested
  * `$as` names its handle beside the outer step, as written.
  */
-function resolveFed(def: Record<string, unknown>, context: Context, graph: AudioGraph | undefined, owned: AudioHandle[], then: (fed: Fed) => NodeValue): NodeValue {
-  if (def.sources === undefined && def.params === undefined) return then({});
+function resolveFed(
+  written: { sources?: unknown; params?: unknown }, context: Context, graph: AudioGraph | undefined, owned: AudioHandle[],
+  then: (fed: Fed) => unknown,
+): unknown {
+  if (written.sources === undefined && written.params === undefined) return then({});
   const extra: Record<PropertyKey, unknown> = { [AUDIO_OWNER]: owned };
   if (graph) extra[AUDIO_GRAPH] = graph;
   const scope = childContext(context, extra);
-  return resolveAll([def.sources, def.params], scope, ([sources, params]) => {
+  return resolveAll([written.sources, written.params], scope, ([sources, params]) => {
     for (const key of Object.keys(scope)) Node.setContextValue(context, key, scope[key]);
     return then({ sources, params });
   });
@@ -100,24 +103,7 @@ function wake(graph: AudioGraph): void {
   }
 }
 
-export class WebAudioNode extends Node {
-  /** The realtime graphs this node built, for `dispose` to close. A render's
-   *  graph never escapes it, and a graph keeps no list of its nodes: closing
-   *  its context frees them all. */
-  readonly graphs = new Set<AudioGraph>();
-
-  /** The default graph, built on first use and again after it is stopped. */
-  defaultGraph: AudioGraph | null = null;
-
-  /** `worklet` is where Jexs's audio worklet is served (or a function that finds
-   *  it, as `boot()`'s does), which a clip played with
-   *  `preservesPitch`, a `pitchShift` node and a node's `loudness` run on;
-   *  without it they throw. */
-  constructor(readonly worklet?: WorkletSource) {
-    super();
-  }
-
-  static schemaDefs = {
+const schemaDefs = {
     _audioClip: {
       type: "object",
       description: "A clip: decoded audio, the browser's `AudioBuffer`, held whole in memory. Its fields are read by path.",
@@ -239,9 +225,9 @@ export class WebAudioNode extends Node {
       type: "object",
       description: "A `MediaStream`: live audio or video, as a value. Its tracks are not reached by path; it goes where streams go (a node's `sources`, rtc, an element's `srcObject`).",
     },
-  };
+};
 
-  static schema: JexsNodeSchema = {
+const schema = {
     audio: {
       // A kind by name, or a clip, which only an expression gives.
       type: ["string", "object"],
@@ -269,10 +255,11 @@ export class WebAudioNode extends Node {
         "{ \"$audioOutput\": true, \"sampleRate\": 16000, \"$as\": \"speech\" }",
       ],
       siblings: {
-        sources: { markdownDescription: "What to play, added to what the output plays already: what a node's `sources` takes, one or a list. A nested `$audio` here is made in the output's graph." },
+        sources: { lazy: true, markdownDescription: "What to play, added to what the output plays already: what a node's `sources` takes, one or a list. A nested `$audio` here is made in the output's graph." },
         sampleRate: { type: "number", description: "Samples per second (default: the output device's)." },
         latencyHint: {
           type: ["string", "number"],
+          enum: LATENCY_HINTS,
           description: "`\"interactive\"` (the default, for live input), `\"balanced\"`, `\"playback\"` (steadier, for listening), or a latency in seconds.",
         },
         sink: { type: "string", description: "The output device's `deviceId`, from `$devices`. Chromium only for now: elsewhere it throws." },
@@ -329,147 +316,26 @@ export class WebAudioNode extends Node {
         channels: { type: "number", description: "How many channels (default `2`)." },
       },
     },
-  };
+} as const satisfies JexsNodeSchema;
 
-  audio(def: Record<string, unknown>, context: Context): NodeValue {
-    // `sources` and `params` resolve after the rest, in a scope carrying the
-    // graph, so nested `$audio` steps go into it and are made first.
-    const keys = Object.keys(def).filter(key => !isOwnedKey(key) && !INPUT_KEYS.has(key));
-    return resolveAll([def.$audio, def.graph, ...keys.map(key => def[key])], context, ([what, graphRaw, ...values]) => {
-      const given = Object.fromEntries(keys.map((key, i) => [key, values[i]]));
-      const graph = chosenGraph(graphRaw, context);
-      const owned: AudioHandle[] = [];
-      return resolveFed(def, context, graph, owned, fed => {
-        const into = graph ?? inferGraph(fed) ?? getDefaultGraph(this);
-        wake(into);
-        const make = (): AudioHandle => {
-          const handle = makeAudio(into, what, given, fed, owned);
-          const owner: unknown = Reflect.get(context, AUDIO_OWNER);
-          if (Array.isArray(owner)) owner.push(handle);
-          return handle;
-        };
-        // A clip played with its speed and pitch apart, and a kind such as
-        // `pitchShift`, run on the audio worklet, loaded first.
-        const use = isClip(what)
-          ? given.preservesPitch === true ? "a clip with `preservesPitch`" : undefined
-          : typeof what === "string" && onWorklet(what) ? `a \`${what}\` node` : undefined;
-        if (use === undefined) return make();
-        if (this.worklet === undefined) throw new Error(`$audio: ${use} needs the audio worklet's URL, given as \`new WebAudioNode(url)\`; \`boot()\` gives it`);
-        return loadWorklet(into.context(), this.worklet, `$audio: ${use}`).then(make);
-      });
-    });
-  }
+export class WebAudioNode extends Node implements Methods<typeof schema> {
+  static schema = schema;
+  static schemaDefs = schemaDefs;
 
-  audioOutput(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$audioOutput, def.sampleRate, def.latencyHint, def.sink], context, ([value, rate, hint, sink]) => {
-      if (value !== true) throw new Error(`$audioOutput takes \`true\`, with its options as siblings, not ${describe(value)}`);
-      const inherited: unknown = Reflect.get(context, AUDIO_GRAPH);
-      const render = inherited instanceof AudioGraph && inherited.isRender() ? inherited : undefined;
-      const fresh = rate !== undefined || hint !== undefined || sink !== undefined;
-      if (render && fresh) throw new Error("$audioOutput: inside $audioRender, the output is the render's; leave out `sampleRate`, `latencyHint` and `sink`");
-      const fill = (graph: AudioGraph): NodeValue => {
-        wake(graph);
-        // A new output that can't take its sources is let go with the step.
-        const fail = (err: unknown): never => {
-          if (fresh) graph.close();
-          throw err;
-        };
-        try {
-          const done = resolveFed({ sources: def.sources }, context, graph, [], ({ sources }) => {
-            if (sources !== undefined) graph.sources = [...graph.sources, ...(Array.isArray(sources) ? sources : [sources])];
-            return graph;
-          });
-          return done instanceof Promise ? done.catch(fail) : done;
-        } catch (err) {
-          return fail(err);
-        }
-      };
-      const options: AudioContextOptions = {};
-      const sampleRate = checkOptionalNumber("audioOutput", "sampleRate", rate, SAMPLE_RATES);
-      if (sampleRate !== undefined) options.sampleRate = sampleRate;
-      if (typeof hint === "number") options.latencyHint = hint;
-      else if (hint !== undefined) options.latencyHint = this.getOption(hint, LATENCY_HINTS, "$audioOutput latencyHint");
-      const made = fresh ? newOutput(this, options, sink) : render ?? getDefaultGraph(this);
-      return made instanceof Promise ? made.then(fill) : fill(made);
-    });
-  }
+  /** The realtime graphs this node built, for `dispose` to close. A render's
+   *  graph never escapes it, and a graph keeps no list of its nodes: closing
+   *  its context frees them all. */
+  readonly graphs = new Set<AudioGraph>();
 
-  audioDecode(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$audioDecode, def.sampleRate], context, async ([value, rate]) => {
-      const sampleRate = checkOptionalNumber("audioDecode", "sampleRate", rate, SAMPLE_RATES) ?? 48000;
-      const bytes = await toArrayBuffer(value);
-      try {
-        return withFields(await new OfflineAudioContext(1, 1, sampleRate).decodeAudioData(bytes));
-      } catch (err) {
-        throw new Error(`$audioDecode could not decode the bytes: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
-      }
-    });
-  }
+  /** The default graph, built on first use and again after it is stopped. */
+  defaultGraph: AudioGraph | null = null;
 
-  audioEncode(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$audioEncode, def.format, def.bits, def.bitrate], context, ([clip, formatRaw, bitsRaw, bitrateRaw]) => {
-      if (!isClip(clip)) throw new Error(`$audioEncode takes a clip (from $audioDecode, $audioRender or a capture), not ${describe(clip)}`);
-      const format = formatRaw === undefined ? "wav" : ENCODE_FORMATS.find(f => f === formatRaw);
-      if (format === undefined) throw new Error(`$audioEncode: \`format\` is ${ENCODE_FORMATS.map(f => `"${f}"`).join(", ")}, not ${describe(formatRaw)}`);
-      if (format === "wav") {
-        if (bitrateRaw !== undefined) throw new Error("$audioEncode: a WAV isn't compressed, so it takes `bits` rather than `bitrate`");
-        const bits = bitsRaw === undefined ? 16 : WAV_BITS.find(b => b === bitsRaw);
-        if (bits === undefined) throw new Error(`$audioEncode: \`bits\` is 16, 24 or 32, not ${describe(bitsRaw)}`);
-        return encodeWav(clip, bits);
-      }
-      if (bitsRaw !== undefined) throw new Error(`$audioEncode: ${format} is compressed, so it takes \`bitrate\` rather than \`bits\``);
-      return encodeCompressed(clip, format, checkOptionalNumber("audioEncode", "bitrate", bitrateRaw, BITRATES));
-    });
-  }
-
-  audioFormats(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$audioFormats], context, () => encodableFormats());
-  }
-
-  audioRender(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$audioRender, def.sampleRate, def.channels, def.every], context, async ([lengthRaw, rateRaw, channelsRaw, everyRaw]) => {
-      // The op's own value, so it is named as one rather than as a sibling.
-      const length = typeof lengthRaw === "number" || typeof lengthRaw === "string" ? Number(lengthRaw) : NaN;
-      if (!(length > 0 && Number.isFinite(length))) throw new Error(`$audioRender takes a length in seconds, above 0, not ${describe(lengthRaw)}`);
-      const sampleRate = checkOptionalNumber("audioRender", "sampleRate", rateRaw, SAMPLE_RATES) ?? 48000;
-      const channels = checkOptionalNumber("audioRender", "channels", channelsRaw, CHANNELS) ?? 2;
-      if (def.do === undefined) throw new Error("$audioRender needs `do`: the steps building what is rendered");
-      if (everyRaw !== undefined && def.onTick === undefined) throw new Error("$audioRender: `every` is how often `onTick` runs, so it needs `onTick`");
-      // At least 10 ms apart, so no two runs fall in the same block of samples, where the render can't be held twice.
-      const every = checkOptionalNumber("audioRender", "every", everyRaw, { min: 0.01 }) ?? 1;
-      const ctx = new OfflineAudioContext(channels, Math.max(1, Math.round(length * sampleRate)), sampleRate);
-      const graph = new AudioGraph(ctx);
-      const scope = childContext(context, { [AUDIO_GRAPH]: graph });
-      try {
-        await runSteps(def.do, scope);
-        // A render already going can't be stopped, so a run that fails lets the rest render, and the render throws its error once done.
-        let failure: { error: unknown } | undefined;
-        const tick = async (): Promise<void> => {
-          if (failure) return;
-          try {
-            await runSteps(def.onTick, childContext(scope, { time: ctx.currentTime }));
-          } catch (error) {
-            failure = { error };
-          }
-        };
-        if (def.onTick !== undefined) {
-          await tick();
-          for (let i = 1; i * every < length; i++) {
-            ctx.suspend(i * every)
-              .then(tick)
-              .then(() => ctx.resume())
-              .catch((error: unknown) => {
-                failure ??= { error };
-              });
-          }
-        }
-        const clip = withFields(await ctx.startRendering());
-        if (failure) throw failure.error;
-        return clip;
-      } finally {
-        graph.close();
-      }
-    });
+  /** `worklet` is where Jexs's audio worklet is served (or a function that finds
+   *  it, as `boot()`'s does), which a clip played with
+   *  `preservesPitch`, a `pitchShift` node and a node's `loudness` run on;
+   *  without it they throw. */
+  constructor(readonly worklet?: WorkletSource) {
+    super();
   }
 
   /** Close every graph this node built. Called by `resolver.destroy()`. */
@@ -477,15 +343,142 @@ export class WebAudioNode extends Node {
     // Each one closing leaves the set, so the set ends empty.
     for (const graph of [...this.graphs]) graph.close();
   }
+
+  audio(what: string | Record<string, unknown>, { sources, params, graph: chosen, ...settings }: Options<typeof schema.audio>, context: Context): unknown {
+    // The settings the step gives: every declared one is in the options,
+    // undefined when left out.
+    const given = Object.fromEntries(Object.entries(settings).filter(([, v]) => v !== undefined));
+    const graph = chosenGraph(chosen, context);
+    const owned: AudioHandle[] = [];
+    // `sources` and `params` resolve after the rest, in a scope carrying the
+    // graph, so nested `$audio` steps go into it and are made first.
+    return resolveFed({ sources, params }, context, graph, owned, fed => {
+      const into = graph ?? inferGraph(fed) ?? defaultGraph(this);
+      wake(into);
+      const make = (): AudioHandle => {
+        const handle = makeAudio(into, what, given, fed, owned);
+        const owner: unknown = Reflect.get(context, AUDIO_OWNER);
+        if (Array.isArray(owner)) owner.push(handle);
+        return handle;
+      };
+      // A clip played with its speed and pitch apart, and a kind such as
+      // `pitchShift`, run on the audio worklet, loaded first.
+      const use = isClip(what)
+        ? given.preservesPitch === true ? "a clip with `preservesPitch`" : undefined
+        : typeof what === "string" && onWorklet(what) ? `a \`${what}\` node` : undefined;
+      if (use === undefined) return make();
+      if (this.worklet === undefined) throw new Error(`$audio: ${use} needs the audio worklet's URL, given as \`new WebAudioNode(url)\`; \`boot()\` gives it`);
+      return loadWorklet(into.context(), this.worklet, `$audio: ${use}`).then(make);
+    });
+  }
+
+  audioOutput(value: boolean, { sources, sampleRate: rate, latencyHint: hint, sink }: Options<typeof schema.audioOutput>, context: Context): unknown {
+    if (value !== true) throw new Error(`$audioOutput takes \`true\`, with its options as siblings, not ${describe(value)}`);
+    const inherited: unknown = Reflect.get(context, AUDIO_GRAPH);
+    const render = inherited instanceof AudioGraph && inherited.isRender() ? inherited : undefined;
+    const fresh = rate !== undefined || hint !== undefined || sink !== undefined;
+    if (render && fresh) throw new Error("$audioOutput: inside $audioRender, the output is the render's; leave out `sampleRate`, `latencyHint` and `sink`");
+    const fill = (graph: AudioGraph): unknown => {
+      wake(graph);
+      // A new output that can't take its sources is let go with the step.
+      const fail = (err: unknown): never => {
+        if (fresh) graph.close();
+        throw err;
+      };
+      try {
+        const done = resolveFed({ sources }, context, graph, [], ({ sources: fed }) => {
+          if (fed !== undefined) graph.sources = [...graph.sources, ...(Array.isArray(fed) ? fed : [fed])];
+          return graph;
+        });
+        return done instanceof Promise ? done.catch(fail) : done;
+      } catch (err) {
+        return fail(err);
+      }
+    };
+    const options: AudioContextOptions = {};
+    const sampleRate = checkOptionalNumber("audioOutput", "sampleRate", rate, SAMPLE_RATES);
+    if (sampleRate !== undefined) options.sampleRate = sampleRate;
+    // A word is one of the hints, as the schema checked it.
+    const latencyHint = typeof hint === "number" ? hint : LATENCY_HINTS.find(h => h === hint);
+    if (latencyHint !== undefined) options.latencyHint = latencyHint;
+    const made = fresh ? newOutput(this, options, sink) : render ?? defaultGraph(this);
+    return made instanceof Promise ? made.then(fill) : fill(made);
+  }
+
+  async audioDecode(value: unknown, { sampleRate: rate }: Options<typeof schema.audioDecode>): Promise<unknown> {
+    const sampleRate = checkOptionalNumber("audioDecode", "sampleRate", rate, SAMPLE_RATES) ?? 48000;
+    const bytes = await toArrayBuffer(value);
+    try {
+      return withFields(await new OfflineAudioContext(1, 1, sampleRate).decodeAudioData(bytes));
+    } catch (err) {
+      throw new Error(`$audioDecode could not decode the bytes: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+    }
+  }
+
+  // `bits` and `bitrate` are told apart by what the step writes: `bits` has a
+  // default, which a compressed format must not be refused for.
+  audioEncode(clip: unknown, { format, bits, bitrate }: Options<typeof schema.audioEncode>, _context: Context, step: Step): unknown {
+    if (!isClip(clip)) throw new Error(`$audioEncode takes a clip (from $audioDecode, $audioRender or a capture), not ${describe(clip)}`);
+    if (format === "wav") {
+      if (step.bitrate !== undefined) throw new Error("$audioEncode: a WAV isn't compressed, so it takes `bits` rather than `bitrate`");
+      return encodeWav(clip, bits);
+    }
+    if (step.bits !== undefined) throw new Error(`$audioEncode: ${format} is compressed, so it takes \`bitrate\` rather than \`bits\``);
+    return encodeCompressed(clip, format, checkOptionalNumber("audioEncode", "bitrate", bitrate, BITRATES));
+  }
+
+  audioFormats(): unknown {
+    return encodableFormats();
+  }
+
+  async audioRender(length: number, { do: steps, onTick, every: everyRaw, sampleRate: rateRaw, channels: channelsRaw }: Options<typeof schema.audioRender>, context: Context): Promise<unknown> {
+    if (!(length > 0 && Number.isFinite(length))) throw new Error(`$audioRender takes a length in seconds, above 0, not ${describe(length)}`);
+    const sampleRate = checkOptionalNumber("audioRender", "sampleRate", rateRaw, SAMPLE_RATES) ?? 48000;
+    const channels = checkOptionalNumber("audioRender", "channels", channelsRaw, CHANNELS) ?? 2;
+    if (everyRaw !== undefined && onTick === undefined) throw new Error("$audioRender: `every` is how often `onTick` runs, so it needs `onTick`");
+    // At least 10 ms apart, so no two runs fall in the same block of samples, where the render can't be held twice.
+    const every = checkOptionalNumber("audioRender", "every", everyRaw, { min: 0.01 }) ?? 1;
+    const ctx = new OfflineAudioContext(channels, Math.max(1, Math.round(length * sampleRate)), sampleRate);
+    const graph = new AudioGraph(ctx);
+    const scope = childContext(context, { [AUDIO_GRAPH]: graph });
+    try {
+      await runSteps(steps, scope);
+      // A render already going can't be stopped, so a run that fails lets the rest render, and the render throws its error once done.
+      let failure: { error: unknown } | undefined;
+      const tick = async (): Promise<void> => {
+        if (failure) return;
+        try {
+          await runSteps(onTick, childContext(scope, { time: ctx.currentTime }));
+        } catch (error) {
+          failure = { error };
+        }
+      };
+      if (onTick !== undefined) {
+        await tick();
+        for (let i = 1; i * every < length; i++) {
+          ctx.suspend(i * every)
+            .then(tick)
+            .then(() => ctx.resume())
+            .catch((error: unknown) => {
+              failure ??= { error };
+            });
+        }
+      }
+      const clip = withFields(await ctx.startRendering());
+      if (failure) throw failure.error;
+      return clip;
+    } finally {
+      graph.close();
+    }
+  }
 }
 
 // The helpers below take the node rather than living on it: every method on a
 // Node registers as a dispatch key, so only the ops and `dispose` can be methods.
 
 /** A new output with the options of a `$audioOutput` step, ready once its device is. */
-function newOutput(node: WebAudioNode, options: AudioContextOptions, sink: unknown): AudioGraph | Promise<AudioGraph> {
-  if (sink !== undefined && typeof sink !== "string") throw new Error(`$audioOutput: \`sink\` is an output device's deviceId from $devices, not ${describe(sink)}`);
-  const graph = buildGraph(node, options);
+function newOutput(audio: WebAudioNode, options: AudioContextOptions, sink: string | undefined): AudioGraph | Promise<AudioGraph> {
+  const graph = buildGraph(audio, options);
   if (sink === undefined) return graph;
   const ctx = graph.context();
   const setSinkId: unknown = Reflect.get(ctx, "setSinkId");
@@ -500,20 +493,20 @@ function newOutput(node: WebAudioNode, options: AudioContextOptions, sink: unkno
 }
 
 /** A realtime graph the node keeps until it closes, by `$mediaStop` or `dispose`. */
-function buildGraph(node: WebAudioNode, options?: AudioContextOptions): AudioGraph {
+function buildGraph(audio: WebAudioNode, options?: AudioContextOptions): AudioGraph {
   const graph = new AudioGraph(new AudioContext(options), {
-    worklet: node.worklet,
+    worklet: audio.worklet,
     onClose: () => {
-      node.graphs.delete(graph);
-      if (node.defaultGraph === graph) node.defaultGraph = null;
+      audio.graphs.delete(graph);
+      if (audio.defaultGraph === graph) audio.defaultGraph = null;
     },
   });
-  node.graphs.add(graph);
+  audio.graphs.add(graph);
   return graph;
 }
 
 /** The default graph, built on first use and again after it was stopped. */
-function getDefaultGraph(node: WebAudioNode): AudioGraph {
-  if (!node.defaultGraph || node.defaultGraph.closed) node.defaultGraph = buildGraph(node);
-  return node.defaultGraph;
+function defaultGraph(audio: WebAudioNode): AudioGraph {
+  if (!audio.defaultGraph || audio.defaultGraph.closed) audio.defaultGraph = buildGraph(audio);
+  return audio.defaultGraph;
 }

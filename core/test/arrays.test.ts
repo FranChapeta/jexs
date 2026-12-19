@@ -14,11 +14,9 @@ test("push: mutates the referenced array in place and returns it", () => {
   assert.equal(out, ctx.items);                // returns the same reference
 });
 
-test("push: returns a new single-element array when target is not an array", () => {
-  const ctx: Record<string, unknown> = {};
-  const out = resolve({ $push: [{ $var: "missing" }, "x"] }, ctx);
-  assert.deepEqual(out, ["x"]);
-  assert.equal(ctx.missing, undefined);        // nothing to mutate; not written back
+test("push: a target that is missing or null is refused, not made a new array", () => {
+  assert.throws(() => resolve({ $push: [{ $var: "missing" }, "x"] }, {}), /\$push: operand 1 expects an array, got nothing/);
+  assert.throws(() => resolve({ $push: [null, "x"] }, {}), /\$push: operand 1 expects an array, got null/);
 });
 
 test("unshift: prepends in place", () => {
@@ -79,7 +77,7 @@ test("sortBy: sorts objects by a dot-path, in the `order` given", () => {
 });
 
 test("an order other than asc or desc throws", () => {
-  assert.throws(() => resolve({ $sort: [2, 1], order: "down" }, {}), /Invalid sort order "down"/);
+  assert.throws(() => resolve({ $sort: [2, 1], order: "down" }, {}), /\$sort: "order" must be one of "asc", "desc", got "down"/);
 });
 
 test("includes: tests an array for a value", () => {

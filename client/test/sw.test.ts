@@ -155,7 +155,7 @@ async function bodyOf(event: FetchEvent): Promise<string> {
   return (await event.response).text();
 }
 
-const cacheOf = (version = 1) => {
+const openCache = (version = 1) => {
   const cache = stores.get(`jexs-${version}`);
   assert.ok(cache, `expected cache jexs-${version}`);
   return cache;
@@ -187,7 +187,7 @@ test("install precaches, skips waiting only when asked, then runs its steps", as
   windows = [{ url: abs("/"), focused: false, navigatedTo: null, inbox: [], controlled: true }];
   startServiceWorker({ precache: ["/", "/app.css"], events: { install: { "$swPost": "installed" } } }, { version: "a" });
   await dispatch(new ExtendableEvent("install")).done();
-  assert.equal(await (await cacheOf("a").match("/app.css"))?.text(), "cached /app.css");
+  assert.equal(await (await openCache("a").match("/app.css"))?.text(), "cached /app.css");
   assert.equal(skipped, false);
   assert.deepEqual(windows[0].inbox, ["installed"]);
 
@@ -276,13 +276,13 @@ test("cache-first serves the cache, and caches what the network returns", async 
 test("a route's fallback is precached without being listed", async () => {
   startServiceWorker({ routes: [OFFLINE] });
   await dispatch(new ExtendableEvent("install")).done();
-  assert.equal(await (await cacheOf().match("/offline.html"))?.text(), "cached /offline.html");
+  assert.equal(await (await openCache().match("/offline.html"))?.text(), "cached /offline.html");
 });
 
 test("a URL named by precache and as a fallback, spelled differently, is cached once", async () => {
   startServiceWorker({ precache: [abs("/offline.html"), "/"], routes: [OFFLINE, { ...OFFLINE, path: "/docs/**" }] });
   await dispatch(new ExtendableEvent("install")).done();
-  assert.equal(await (await cacheOf().match("/offline.html"))?.text(), "cached /offline.html");
+  assert.equal(await (await openCache().match("/offline.html"))?.text(), "cached /offline.html");
 });
 
 test("network-first falls back to cache, then to `fallback`, then to 503", async () => {
@@ -302,7 +302,7 @@ test("a failed response is passed through but not cached", async () => {
   startServiceWorker({ routes: [{ path: "/**", strategy: "network-first" }] });
   network = async () => new Response("nope", { status: 500 });
   assert.equal((await (await fetchVia("/x")).response)?.status, 500);
-  assert.equal(await cacheOf().match("/x"), undefined);
+  assert.equal(await openCache().match("/x"), undefined);
 });
 
 test("stale-while-revalidate serves the cache and refreshes it", async () => {
@@ -310,7 +310,7 @@ test("stale-while-revalidate serves the cache and refreshes it", async () => {
   await fetchVia("/data.json");
   network = async () => new Response("fresh");
   assert.equal(await bodyOf(await fetchVia("/data.json")), "network /data.json");
-  assert.equal(await (await cacheOf().match("/data.json"))?.text(), "fresh");
+  assert.equal(await (await openCache().match("/data.json"))?.text(), "fresh");
 });
 
 test("push data is JSON when it parses, text otherwise, null when absent", async () => {

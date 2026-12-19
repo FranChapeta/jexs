@@ -79,7 +79,7 @@ function dequeued(encoder: AudioEncoder): Promise<void> {
   });
 }
 
-function bytesOf(source: AllowSharedBufferSource): Uint8Array<ArrayBuffer> {
+function getBytes(source: AllowSharedBufferSource): Uint8Array<ArrayBuffer> {
   return ArrayBuffer.isView(source) ? new Uint8Array(source.buffer, source.byteOffset, source.byteLength).slice() : new Uint8Array(source).slice();
 }
 
@@ -94,7 +94,7 @@ async function runEncoder(clip: AudioBuffer, config: AudioEncoderConfig, clock: 
       chunk.copyTo(data);
       encoded.packets.push({ data, samples: Math.round((chunk.duration ?? 0) * clock / 1e6) });
       const description = meta?.decoderConfig?.description;
-      if (description && !encoded.description) encoded.description = bytesOf(description);
+      if (description && !encoded.description) encoded.description = getBytes(description);
     },
     error: err => { failed = err; },
   });

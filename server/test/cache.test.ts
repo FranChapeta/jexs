@@ -24,7 +24,7 @@ test("two resolvers keep separate caches", async () => {
 
     await b.resolver({ $cache: "clear" }, {});
     assert.equal(await a.resolver({ "$cacheGet": "greeting" }, {}), "hi");
-    assert.notEqual(CacheNode.cacheFor(a.context), CacheNode.cacheFor(b.context));
+    assert.notEqual(CacheNode.getCache(a.context), CacheNode.getCache(b.context));
   } finally {
     a.resolver.destroy();
     b.resolver.destroy();
@@ -189,11 +189,11 @@ test("cacheSet needs a value and returns it, and a mistake in a step is no HTTP 
     await resolver({ "$cacheConnect": "memory" }, {});
     assert.deepEqual(await resolver({ "$cacheSet": "user", value: { id: 1 } }, {}), { id: 1 });
     assert.deepEqual(await resolver({ "$cacheGet": "user" }, {}), { id: 1 });
-    await assert.rejects(async () => resolver({ "$cacheSet": "user" }, {}), /\$cacheSet needs a `value` to store/);
+    await assert.rejects(async () => resolver({ "$cacheSet": "user" }, {}), /\$cacheSet needs a `value`/);
 
     const plain = (message: RegExp) => (e: Error & { status?: number }) => e.status === undefined && message.test(e.message);
-    await assert.rejects(async () => resolver({ $cache: "dump" }, {}), plain(/unknown operation "dump"/));
-    await assert.rejects(async () => resolver({ "$cacheConnect": "mongo" }, {}), plain(/Unknown cache driver "mongo"/));
+    await assert.rejects(async () => resolver({ $cache: "dump" }, {}), plain(/\$cache: its value must be one of "close", "clear", "stats", got "dump"/));
+    await assert.rejects(async () => resolver({ "$cacheConnect": "mongo" }, {}), plain(/\$cacheConnect: its value must be one of "redis", "memory", "memcached", got "mongo"/));
     await assert.rejects(async () => resolver({ "$cacheConnect": "memory", checkPeriod: -1 }, {}), /checkPeriod -1 is not a number of milliseconds/);
     // `0` turns the sweep off rather than falling back to the default.
     assert.equal(await resolver({ "$cacheConnect": "memory", connection: "unswept", checkPeriod: 0 }, {}), "memory");

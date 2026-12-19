@@ -168,9 +168,7 @@ describe("describe_op", () => {
     assert.match(text, /@jexs\/core/);
   });
 
-  test("includes siblings inherited from the node's commonSiblings", async () => {
-    // `clone` reaches `sort` through a `$ref` into `$defs`, not through its own
-    // `properties`, so it is the regression guard for resolving shared siblings.
+  test("includes a sibling the op shares with others (`clone`)", async () => {
     const { text } = await callTool("describe_op", { op: "sort" });
     assert.match(text, /clone/);
   });

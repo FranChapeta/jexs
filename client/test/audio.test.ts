@@ -434,7 +434,7 @@ test("audioEncode with bits writes 24-bit PCM, or 32-bit floats as the clip hold
   assert.equal(view32.getUint32(4, true), view32.byteLength - 8);
   assert.deepEqual([0, 1, 2].map(i => view32.getFloat32(58 + i * 4, true)), Array.from(c.data[0]), "the samples exactly");
 
-  await assert.rejects(async () => createResolverRun({ "$audioEncode": { $var: "c" }, bits: 8 }, { c }), /`bits` is 16, 24 or 32, not 8/);
+  await assert.rejects(async () => createResolverRun({ "$audioEncode": { $var: "c" }, bits: 8 }, { c }), /\$audioEncode: "bits" must be one of 16, 24, 32, got 8/);
 });
 
 /**
@@ -524,7 +524,7 @@ test("audioEncode at a rate the Opus encoder won't take gives it the clip at 48 
 test("audioEncode refuses a format it doesn't know, siblings of another format, and what the browser can't encode", () => withEncoder(async () => {
   const c = clip(2, 100, 48000);
   const run = (step: Record<string, unknown>) => createResolverRun({ "$audioEncode": { $var: "c" }, ...step }, { c });
-  await assert.rejects(async () => run({ format: "mp3" }), /`format` is "wav", "opus", "aac", not "mp3"/);
+  await assert.rejects(async () => run({ format: "mp3" }), /\$audioEncode: "format" must be one of "wav", "opus", "aac", got "mp3"/);
   await assert.rejects(async () => run({ format: "opus", bits: 24 }), /opus is compressed, so it takes `bitrate` rather than `bits`/);
   await assert.rejects(async () => run({ bitrate: 128000 }), /a WAV isn't compressed, so it takes `bits` rather than `bitrate`/);
   await assert.rejects(async () => run({ format: "aac", bitrate: 1 }), /`bitrate`/);
@@ -582,7 +582,7 @@ test("a clip's at, offset, duration, loop and rate reach the source", async () =
 test("loop and a convolver's normalize take true or false, nothing else", async () => {
   const { run, context } = setup();
   context.song = clip();
-  await assert.rejects(async () => run({ "$audio": { $var: "song" }, loop: "yes" }), /`loop` is true or false, not "yes"/);
+  await assert.rejects(async () => run({ "$audio": { $var: "song" }, loop: "yes" }), /\$audio: "loop" expects a boolean, got "yes"/);
   await run({ "$audio": "convolver", normalize: false, $as: "room" });
   assert.equal(Reflect.get(nodeOf("convolver"), "normalize"), false);
   await assert.rejects(async () => run({ "$setVars": { "room.normalize": 1 } }), /`normalize` is true or false, not 1/);
@@ -654,7 +654,7 @@ test("a node made with once is released with the last of its sources, leaving th
   await assert.rejects(async () => run({ "$audio": "oscillator", once: true }), /`once` isn't a setting of a `oscillator` node/);
   context.kick = clip();
   await assert.rejects(async () => run({ "$audio": { $var: "kick" }, once: true }), /`once` isn't a setting of a clip/);
-  await assert.rejects(async () => run({ "$audio": "gain", once: "yes" }), /`once` is true or false, not "yes"/);
+  await assert.rejects(async () => run({ "$audio": "gain", once: "yes" }), /\$audio: "once" expects a boolean, got "yes"/);
 });
 
 test("live media goes in sources rather than being a node, and a clip is a node rather than a source", async () => {
@@ -718,10 +718,10 @@ test("a fixed setting reads back and refuses to change", async () => {
 
 test("an unknown kind lists the kinds, and an unknown setting the node's", async () => {
   const { run } = setup();
-  await assert.rejects(async () => run({ "$audio": "reverb" }), /"reverb" is not a kind of audio node\. The kinds are gain, oscillator/);
-  await assert.rejects(async () => run({ "$audio": "constructor" }), /"constructor" is not a kind of audio node/);
-  await assert.rejects(async () => run({ "$audio": "gain", frequency: 5 }), /`frequency` isn't a setting of a `gain` node; it takes `gain`/);
-  await assert.rejects(async () => run({ "$audio": "iir", feedback: [1] }), /an? `iir` node needs `feedforward`/);
+  await assert.rejects(async () => run({ "$audio": "reverb" }), /\$audio: its value must be one of "gain", "oscillator", .*, got "reverb"/);
+  await assert.rejects(async () => run({ "$audio": "constructor" }), /\$audio: its value must be one of .*, got "constructor"/);
+  await assert.rejects(async () => run({ "$audio": "gain", frequency: 5 }), /\$audio: "frequency" applies only with "\$audio": "oscillator" or "filter"/);
+  await assert.rejects(async () => run({ "$audio": "iir", feedback: [1] }), /\$audio needs a `feedforward` with "\$audio": "iir"/);
 });
 
 test("an oscillator starts at at, stops after duration, and is released when it ends", async () => {
@@ -837,7 +837,7 @@ test("an iir filter takes its coefficients at full precision", async () => {
 test("a number's error names what was given as other errors do", async () => {
   const { run, context } = setup();
   context.file = new Blob(["x"]);
-  await assert.rejects(async () => run({ "$audio": "filter", frequency: { $var: "file" } }), /`frequency` is a number, not a Blob/);
+  await assert.rejects(async () => run({ "$audio": "filter", frequency: { $var: "file" } }), /\$audio: "frequency" expects a number or an array, got a Blob/);
 });
 
 test("a compressor's reduction reads from the node", async () => {
@@ -920,7 +920,7 @@ test("an output's volume, muted and taps are the whole mix's, and it feeds a nod
   await run({ "$audio": "gain", sources: [{ $var: "out" }], $as: "meter" });
   assert.deepEqual(level.targets().includes(nodeOf("gain", 2)), true, "the mix feeds the node");
   assert.equal((context.meter as AudioHandle).graph, out, "and the node joins its graph");
-  await assert.rejects(async () => run({ "$audioOutput": "yes" }), /\$audioOutput takes `true`/);
+  await assert.rejects(async () => run({ "$audioOutput": "yes" }), /\$audioOutput: its value expects a boolean, got "yes"/);
 });
 
 test("the README's channel strip: the mic heard dry and through the reverb, the LFO on the master's gain", async () => {
@@ -1426,7 +1426,7 @@ test("an element feeds one node per graph at a time, and its source node is reus
 
 test("a value that is no kind and no clip says what $audio takes", async () => {
   const { run } = setup();
-  await assert.rejects(async () => run({ "$audio": { $var: "nothing" } }), /\$audio takes a kind of node or a clip, not undefined/);
+  await assert.rejects(async () => run({ "$audio": { $var: "nothing" } }), /\$audio: its value expects a string or an object, got nothing/);
 });
 
 // ── Graphs ──────────────────────────────────────────────────────────────────
@@ -1443,11 +1443,10 @@ test("audioOutput: true is the default output each time; options make another, i
   assert.equal((context.tone as AudioHandle).graph, speech, "a nested node is made in the output's graph");
   assert.deepEqual([...speech.sources], [context.tone]);
   await assert.rejects(async () => run({ "$audioOutput": true, sink: "headphones" }), /can't send an output to another device/);
-  await assert.rejects(async () => run({ "$audioOutput": true, latencyHint: "fast" }), /Invalid \$audioOutput latencyHint "fast"/);
-  await assert.rejects(async () => run({ "$audioOutput": true, sink: 3 }), /`sink` is an output device's deviceId from \$devices, not 3/);
-  // An option given as null is a wrong value, not one left out.
-  await assert.rejects(async () => run({ "$audioOutput": true, sampleRate: null }), /`sampleRate` is a number from 3000 to 768000, not null/);
-  await assert.rejects(async () => run({ "$audioRender": 1, channels: null, do: [] }), /`channels` is a whole number from 1 to 32, not null/);
+  await assert.rejects(async () => run({ "$audioOutput": true, latencyHint: "fast" }), /\$audioOutput: "latencyHint" must be one of "interactive", "balanced", "playback", got "fast"/);
+  await assert.rejects(async () => run({ "$audioOutput": true, sink: [3] }), /\$audioOutput: "sink" expects a string, got an array/);
+  // An option given as null is one left out.
+  await assert.doesNotReject(async () => run({ "$audioOutput": true, sampleRate: null }));
 
   await assert.rejects(async () => run({ "$audioOutput": true, sampleRate: 8000, sources: ["nope"] }), /`sources` takes audio nodes/);
   assert.equal(FakeAudioContext.made.at(-1)!.state, "closed", "a new output that can't take its sources is let go");
@@ -1570,7 +1569,7 @@ test("inside a render, params are exact, and live sources and realtime graphs ar
     async () => run({ "$audioRender": 1, do: { "$audioOutput": true, sink: "headphones" } }),
     /inside \$audioRender, the output is the render's/,
   );
-  await assert.rejects(async () => run({ "$audioRender": 1 }), /\$audioRender needs `do`/);
+  await assert.rejects(async () => run({ "$audioRender": 1 }), /\$audioRender needs a `do`/);
   await assert.rejects(async () => run({ "$audioRender": 0, do: [] }), /a length in seconds, above 0/);
 });
 

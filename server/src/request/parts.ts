@@ -1,5 +1,5 @@
 import type http from "node:http";
-import { SNIFF_BYTES, acceptType, blobRule, createHttpError, isObject, positiveInteger, streamOf, type BlobRule } from "@jexs/core";
+import { SNIFF_BYTES, acceptType, blobRule, createHttpError, isObject, positiveInteger, createStream, type BlobRule } from "@jexs/core";
 import { dispositionParams, multipartBoundary, readMultipart } from "../multipart.js";
 
 /** A file's largest size when its rule gives none: 10 MB. */
@@ -167,7 +167,7 @@ async function readFile(part: SentFile, rule: FileRule): Promise<{ file: Arrivin
     if (head.length > 0) yield head;
     for (let chunk = await arrive(); chunk; chunk = await arrive()) yield chunk;
   };
-  const file: ArrivingFile = { field: part.field, name: part.name, type, stream: streamOf(chunks()) };
+  const file: ArrivingFile = { field: part.field, name: part.name, type, stream: createStream(chunks()) };
   sizes.set(file, () => size);
   fromRequest.add(file.stream);
   return {

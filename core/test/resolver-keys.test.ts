@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   Node, ProxyNode, createResolver, coreNodes, stepFields,
 } from "../src/index.js";
-import type { Context, JexsNodeSchema, NodeValue } from "../src/index.js";
+import type { Context, JexsNodeSchema } from "../src/index.js";
 
 class LateNode extends Node {
   static schema: JexsNodeSchema = { lateop: { output: "string" } };
@@ -251,16 +251,16 @@ test("addKeys adopts a key's step fields with it", async () => {
 test("loading a lazy module reports its keys, whose step fields are then readable", async () => {
   class Lazy extends Node {
     static schema: JexsNodeSchema = { later: { siblings: { do: { steps: true } } } };
-    later(): NodeValue { return "loaded"; }
+    later(): unknown { return "loaded"; }
   }
   const resolver = createResolver(coreNodes());
   resolver.registerLazy(["later"], r => r.registerNode(new Lazy()));
-  assert.deepEqual(stepFields([resolver.nodeFor("later")].filter((n): n is Node => n !== undefined)), {});
+  assert.deepEqual(stepFields([resolver.getNode("later")].filter((n): n is Node => n !== undefined)), {});
 
   const added: string[][] = [];
   resolver.onKeysChange(keys => added.push([...keys]));
   assert.equal(await resolver({ $later: true }, {}), "loaded");
 
   assert.deepEqual(added, [["later"]]);
-  assert.deepEqual(stepFields([resolver.nodeFor("later")!]), { later: { do: "steps" } });
+  assert.deepEqual(stepFields([resolver.getNode("later")!]), { later: { do: "steps" } });
 });

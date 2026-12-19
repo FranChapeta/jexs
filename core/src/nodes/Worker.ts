@@ -1,8 +1,8 @@
-import { Node, Context, NodeValue } from "./Node.js";
-import { resolve, resolverFor } from "../Resolver.js";
+import { Node, type Context } from "./Node.js";
+import { getResolver } from "../Resolver.js";
 import { collectTransferables } from "../helpers.js";
 import { WorkerPool, type TaskWorkerLike } from "../workerPool.js";
-import type { JexsNodeSchema } from "../schema.js";
+import type { JexsNodeSchema, Methods, Options } from "../schema.js";
 
 /** One request/response over a thread, matched by `rid`. The worker entry posts
  *  back `{ rid, result }` or `{ rid, error }`. */
@@ -19,9 +19,10 @@ interface ThreadState {
  *  it. Override per-step with `idle` (0 = reap now; large = long-lived). */
 const DEFAULT_IDLE_MS = 10_000;
 
-export class WorkerNode extends Node {
-  static schema: JexsNodeSchema = {
+const schema = {
     thread: {
+      type: "string",
+      default: "default",
       output: "any",
       markdownDescription: "Runs the `do` steps on another thread (off the main thread), keeping the main thread responsive. The value names the thread: the SAME name shares one warm worker (work time-shares that one CPU), DIFFERENT names run on parallel threads. `params` is the only data that crosses and becomes the worker's context (`x`); `ArrayBuffer`s in `params` transfer zero-copy (and detach on the sender). The node resolves to the worker's result, so run N at once with `{ $foreach, parallel: true, do: { $thread } }`, or add the universal `$then` to make the call FIRE-AND-FORGET (returns immediately; `$then` runs on the main thread with `result`). Note: a worker has no DOM/`window`/`localStorage`/WebGL, so it is for compute, `fetch`, and crypto. `thread` is a MAIN-thread node: don't nest it inside another `thread`'s `do` (it isn't available there). For parallelism use sibling threads from the main thread, e.g. `{ $foreach, parallel: true, do: { $thread } }`.",
       outputDescription: "The worker's result (a Promise the resolver awaits), copied across as data: HTML a worker renders arrives as `{ \"markup\": ... }`, so pass it through `$html` on this side (`{ \"$html\": { \"$var\": \"result.markup\" } }`). Errors run the `$catch` array with `error` bound, like any node.",
@@ -39,11 +40,15 @@ export class WorkerNode extends Node {
         },
         idle: {
           type: "number",
+          default: DEFAULT_IDLE_MS,
           description: "Milliseconds to keep the thread warm after its last step before reaping it (default 10000). `0` reaps immediately; a large value keeps a long-lived thread.",
         },
       },
     },
-  };
+} as const satisfies JexsNodeSchema;
+
+export class WorkerNode extends Node implements Methods<typeof schema> {
+  static schema = schema;
 
   private readonly makeWorker: (() => TaskWorkerLike) | null;
 
@@ -66,27 +71,16 @@ export class WorkerNode extends Node {
     });
   }
 
-  thread(def: Record<string, unknown>, context: Context): NodeValue {
-    const threadVal = def.$thread;
-    if (Array.isArray(threadVal)) throw new Error("$thread takes the thread's name, with its steps in `do`");
-    const name = typeof threadVal === "string" ? threadVal : "default";
-    const steps = def.do;
-    const idleMs = def.idle != null ? Number(def.idle) : DEFAULT_IDLE_MS;
-
-    // Resolve `params` on the main thread so `{$var:$x}` etc. become concrete
-    // before they cross. The resolved object is the payload AND the worker's
-    // context. Bare shorthand (no params) → empty context.
-    return resolve(def.params ?? {}, context, (paramsRaw) => {
-      const params = this.isObject(paramsRaw) ? paramsRaw : {};
-
-      // Fallback: no worker available → run inline on the main thread so the same
-      // JSON works everywhere. Otherwise return the worker's Promise — the caller
-      // may await it, collect it, or make it fire-and-forget via the universal
-      // `$then` (which the resolver applies to this result).
-      // A copy, so attaching it to the resolver leaves the caller's object alone.
-      if (!this.makeWorker) return resolverFor(context)(steps, { ...params });
-      return dispatchThread(this.pool, this.makeWorker, name, steps, params, idleMs);
-    });
+  // `params` resolves on this thread, so `{ "$var": ... }` and the like are
+  // concrete before they cross: the object is the payload AND the worker's
+  // context, empty when there are none.
+  thread(name: string, { params = {}, do: steps, idle }: Options<typeof schema.thread>, context: Context): unknown {
+    // No worker available: run inline on this thread, so the same JSON works
+    // everywhere. Otherwise the worker's Promise, which the caller may await,
+    // collect, or leave running with the universal `$then`. A copy of `params`,
+    // so attaching it to the resolver leaves the caller's object alone.
+    if (!this.makeWorker) return getResolver(context)(steps, { ...params });
+    return dispatchThread(this.pool, this.makeWorker, name, steps, params, idle);
   }
 }
 

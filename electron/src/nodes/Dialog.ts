@@ -1,5 +1,5 @@
-import { Node, Context, NodeValue, resolveFields, isObject } from "@jexs/core";
-import type { JexsNodeSchema } from "@jexs/core";
+import { Node, isObject } from "@jexs/core";
+import type { JexsNodeSchema, Methods, Options } from "@jexs/core";
 
 /** Element type of OpenDialogOptions.properties (the string-literal union). */
 type OpenProp = NonNullable<Electron.OpenDialogOptions["properties"]>[number];
@@ -53,12 +53,7 @@ export function messageBoxOptions(r: Record<string, unknown>): Electron.MessageB
   return opts;
 }
 
-/**
- * Native file / message dialogs. The primary value is the dialog title / the
- * message; every other option is a flat sibling (no nested options object).
- */
-export class DialogNode extends Node {
-  static schema: JexsNodeSchema = {
+const schema = {
     dialogOpen: {
       type: "string",
       output: { type: "array", items: { type: "string" } },
@@ -116,32 +111,32 @@ export class DialogNode extends Node {
         detail: { type: "string", description: "Extra detail text below the message." },
       },
     },
-  };
+} as const satisfies JexsNodeSchema;
 
-  // Siblings arrive unresolved, so resolve the whole def before building options.
-  dialogOpen(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveFields(def, context, async (r) => {
-      const { dialog } = await import("electron");
-      const res = await dialog.showOpenDialog(openDialogOptions(r));
-      return res.filePaths as NodeValue;
-    });
+/**
+ * Native file / message dialogs. The primary value is the dialog title / the
+ * message; every other option is a flat sibling (no nested options object).
+ */
+export class DialogNode extends Node implements Methods<typeof schema> {
+  static schema = schema;
+
+  async dialogOpen(title: string, o: Options<typeof schema.dialogOpen>): Promise<string[]> {
+    const { dialog } = await import("electron");
+    const res = await dialog.showOpenDialog(openDialogOptions({ ...o, $dialogOpen: title }));
+    return res.filePaths;
   }
 
-  dialogSave(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveFields(def, context, async (r) => {
-      const { dialog } = await import("electron");
-      const res = await dialog.showSaveDialog(saveDialogOptions(r));
-      // "" rather than null on cancel, so `empty` works and a path is always a
-      // string — callers pass it straight to `file` without a type check.
-      return res.canceled || !res.filePath ? "" : res.filePath;
-    });
+  async dialogSave(title: string, o: Options<typeof schema.dialogSave>): Promise<string> {
+    const { dialog } = await import("electron");
+    const res = await dialog.showSaveDialog(saveDialogOptions({ ...o, $dialogSave: title }));
+    // "" rather than null on cancel, so `empty` works and a path is always a
+    // string — callers pass it straight to `file` without a type check.
+    return res.canceled || !res.filePath ? "" : res.filePath;
   }
 
-  dialogMessage(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveFields(def, context, async (r) => {
-      const { dialog } = await import("electron");
-      const res = await dialog.showMessageBox(messageBoxOptions(r));
-      return res.response as NodeValue;
-    });
+  async dialogMessage(message: string, o: Options<typeof schema.dialogMessage>): Promise<number> {
+    const { dialog } = await import("electron");
+    const res = await dialog.showMessageBox(messageBoxOptions({ ...o, $dialogMessage: message }));
+    return res.response;
   }
 }

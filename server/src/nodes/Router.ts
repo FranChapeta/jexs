@@ -1,6 +1,6 @@
-import { Node, Context, NodeValue, isStep, resolve, runSteps, createHttpError, isObject } from "@jexs/core";
+import { Node, Context, isStep, resolve, runSteps, createHttpError, isObject } from "@jexs/core";
 import { readRequestBody } from "../request/body.js";
-import type { JexsNodeSchema } from "@jexs/core";
+import type { JexsNodeSchema, Methods } from "@jexs/core";
 import { assertValid } from "./Schema.js";
 
 /**
@@ -64,7 +64,7 @@ type ParamRegexes = WeakMap<RouteNode, { pattern: string; re: RegExp }>;
 /** The route entry's `paramRegex`, anchored to the whole value: the group keeps an
  *  alternation like `new|edit` from matching `newsletter`. The stored pattern
  *  catches an entry whose `paramRegex` was reassigned. */
-function paramRegexOf(paramRegexes: ParamRegexes, node: RouteNode, pattern: string): RegExp {
+function getParamRegex(paramRegexes: ParamRegexes, node: RouteNode, pattern: string): RegExp {
   const hit = paramRegexes.get(node);
   if (hit && hit.pattern === pattern) return hit.re;
   let re: RegExp;
@@ -77,17 +77,22 @@ function paramRegexOf(paramRegexes: ParamRegexes, node: RouteNode, pattern: stri
   return re;
 }
 
-export class RouterNode extends Node {
-  static schema: JexsNodeSchema = {
+const schema = {
     routes: {
       $ref: "#/$defs/_routesSlot",
+      // The tree is walked as written: a node written as a step resolves only
+      // when the matcher reaches it, after the params above it.
+      lazy: true,
       markdownDescription: "Matches the incoming request path and method against a route tree, then executes the handler.\nSupports exact segments, `*` (single param with optional `paramName`/`paramRegex`),\n`**` (catch-all), and `queryParams`/`body` validation. When a handler is reached, after its `queryParams` is checked, the router reads the request's body whole, checks it against the handler's `body` as it is read, and makes it `request.body`, as `$requestBody` does with the same `upload` beside it. A handler that takes the files of a multipart form names their fields as `upload`, each with its rules (`{ \"photo\": { \"types\": [\"image/*\"] } }`). Each file is then in `request.body` under its field, kept in a file of the request's own until the request is done: a `$file` `write` of it in `do` keeps it for good. A form that sends a file in a field `upload` doesn't name, or to a handler without one, is refused with 400. A body that is itself a file is taken by a `file` rule in `body` (`{ \"file\": { \"types\": [\"image/*\"] } }`), and is then `request.body`; without one it is refused with 415.\n\nA handler with `stream: true` has the body left for its `do` to read as it arrives instead: `request.body` is a stream, checked against the same `body` and `upload` as it is read. A form is a stream of its parts in the order they were sent, a text field as `{ field, value }` and a file as `{ field, name, type, stream }`, so `$foreach` takes each file as it comes, nothing kept in between, and a `$file` `write` of its `stream` sends it straight to its destination. A body that is itself a file is a stream of its bytes, taken by `body`'s `file` rule. Any other body is a stream of its bytes, unchecked, which `$streamSplit` splits into lines, JSON values or events.\n\nA form with files is checked as it arrives. The form is read once, as one run of fields in the order they were sent, a file being a field like any other, and each is checked on its own as it comes against what `body` says of it (its type and limits, and whether `body` takes a field of that name at all): a text field before the file after it is read, and a file before it is kept, or with `stream` before it is given. So no file is read, let alone kept, after a field that fails. What `body` asks of the form as a whole (`required`, and the like) is checked once it has all arrived, the fields after the last file with it, before `do` runs. With `stream` that check comes when the stream has given its last part, and fails the read after it, so it does not undo what the steps did with the parts before: put the fields a file depends on before it in the form.\n\nFor that check the files are part of the body: each field `upload` names is a property of it, holding the file that came as `{ name, type, size }`, or a list of them where its rule's `max` is more than 1. So `body` can require a file (`\"required\": [\"photo\"]`), a `body` closed with `additionalProperties: false` takes the fields `upload` names, and `body` can say more of a file under its field (`\"photo\": { \"properties\": { \"name\": { \"pattern\": \"\\\\.png$\" } } }`), which is checked before that file is kept. `size` is what has arrived when the check runs, the whole file's only in the last one, so limit a file's size with its rule's `maxSize`.\n\nA captured param is read from `request.params` (`{ \"$var\": \"request.params.id\" }`), beside `request.query` and `request.body`. `paramRegex` is anchored to the whole segment (for `**`, the whole rest of the path), so `\"new|edit\"` matches `new` but not `newsletter`.\n\nA handler is a `$file` step or a `do` of steps, never both, or an expression resolving to one of those. A `WS` handler completes a WebSocket upgrade by calling `socketAccept` as a `do` step.\n\nA route node written as a step is resolved when the matcher reaches it, after the params above it are captured, so `{ \"$if\": <cond>, \"then\": { \"$var\": \"adminRoutes\" } }` adds a subtree only when the condition holds; a failed condition leaves no node there. Hold such a subtree by reference, stored with `$setVars` or loaded with `$file`, either with `data: true`: `$if` resolves the branch it picks, so an inline subtree would run its handlers.",
       outputDescription: "The matched handler's result, as it stands: a rendered `$file` page, or what its `do` yields. As the value a `$listen` request's steps end with, it is the response. Throws a 404 HTTP error when no route matches, so use a catch-all route (`**`) or wrap calls in `$catch` to handle not-found.",
       examples: [
         "{ \"$routes\": { \"children\": { \"users\": { \"methods\": { \"GET\": { \"$file\": \"pages/users.json\" } } } } } }",
       ],
     },
-  };
+} as const satisfies JexsNodeSchema;
+
+export class RouterNode extends Node implements Methods<typeof schema> {
+  static schema = schema;
 
   static schemaDefs = {
     // A route node, or a step that produces one (resolved when reached).
@@ -143,7 +148,7 @@ export class RouterNode extends Node {
    */
   private readonly paramRegexes: ParamRegexes = new WeakMap();
 
-  routes(def: Record<string, unknown>, context: Context): NodeValue {
+  routes(tree: unknown, _options: unknown, context: Context): Promise<unknown> {
     const method = context.request?.method?.toUpperCase() ?? "GET";
     const path = context.request?.path ?? "/";
     // Captured params land here as matching goes, so a node resolved on the way
@@ -151,7 +156,7 @@ export class RouterNode extends Node {
     const params: Record<string, string> = {};
     if (isObject(context.request)) context.request.params = params;
     return (async () => {
-      const root = await nodeAt(def.$routes, "/", context);
+      const root = await nodeAt(tree, "/", context);
       const handler = root ? await matchRoute(this.paramRegexes, root, path, method, context, params) : null;
       if (!handler) throw createHttpError(404, "Not Found");
       if (isHandlerShape(handler)) return executeHandler(handler, context);
@@ -165,7 +170,7 @@ export class RouterNode extends Node {
         }
         return executeHandler(value, context);
       });
-    })() as Promise<NodeValue>;
+    })() as Promise<unknown>;
   }
 }
 
@@ -229,7 +234,7 @@ async function matchSegments(
   // 2. Try * (single param). Resolved first: its paramRegex and paramName are on the node.
   if ("*" in children) {
     const node = await nodeAt(children["*"], nodePath(segments, index, "*"), context);
-    if (node && (!node.paramRegex || paramRegexOf(paramRegexes, node, node.paramRegex).test(segment))) {
+    if (node && (!node.paramRegex || getParamRegex(paramRegexes, node, node.paramRegex).test(segment))) {
       if (node.paramName) params[node.paramName] = segment;
       const result = await matchNode(match, node, index);
       if (result) return result;
@@ -257,7 +262,7 @@ async function tryCatchAll(
 
     // Validate against paramRegex before capturing — a non-matching rest-path
     // means this catch-all does not apply (mirrors the `*` single-param check).
-    if (node.paramRegex && !paramRegexOf(paramRegexes, node, node.paramRegex).test(rest)) {
+    if (node.paramRegex && !getParamRegex(paramRegexes, node, node.paramRegex).test(rest)) {
       return null;
     }
 

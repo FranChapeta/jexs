@@ -37,19 +37,20 @@ test("sha256: encoding is the digest bytes, not base64 of the hex string", () =>
 test("sha256: an unlisted encoding says so rather than picking one", () => {
   assert.throws(
     () => resolve({ $sha256: "abc", encoding: "hex64" }, {}),
-    /Invalid sha256 encoding "hex64": expected hex, base64, base64url/,
+    /\$sha256: "encoding" must be one of "hex", "base64", "base64url", got "hex64"/,
   );
 });
 
-// Absent means the documented default. An empty string is a value someone
-// wrote, or an expression that resolved to nothing, and defaulting there would
-// bury the mistake.
-test("sha256: absent encoding defaults, an empty one is an error", () => {
-  assert.equal(resolve({ $sha256: "abc" }, {}), resolve({ $sha256: "abc", encoding: null }, {}));
-  assert.throws(() => resolve({ $sha256: "abc", encoding: "" }, {}), /Invalid sha256 encoding/);
+// Absent or null means the documented default, as null is how "no value" comes
+// from a database or JSON. An empty string is a value someone wrote, and
+// defaulting there would bury the mistake.
+test("sha256: an absent or null encoding defaults, an empty one is an error", () => {
+  assert.equal(resolve({ $sha256: "abc" }, {}), resolve({ $sha256: "abc", encoding: "hex" }, {}));
+  assert.throws(() => resolve({ $sha256: "abc", encoding: "" }, {}), /\$sha256: "encoding" must be one of/);
+  assert.equal(resolve({ $sha256: "abc", encoding: null }, {}), resolve({ $sha256: "abc", encoding: "hex" }, {}));
   assert.throws(
     () => resolve({ $sha256: "abc", encoding: { $var: "unsetButEmpty" } }, { unsetButEmpty: "" }),
-    /Invalid sha256 encoding/,
+    /\$sha256: "encoding" must be one of/,
   );
 });
 
@@ -72,7 +73,7 @@ test("hmac: algorithm and encoding are honored", () => {
   );
   assert.throws(
     () => resolve({ $hmac: ["x", "k"], algorithm: "md5" }, {}),
-    /Invalid hmac algorithm "md5": expected sha256, sha512, sha1/,
+    /\$hmac: "algorithm" must be one of "sha256", "sha512", "sha1", got "md5"/,
   );
 });
 
@@ -123,9 +124,10 @@ test("the two-value ops take their pair from one expression", async () => {
 // answering "does this token match" with `false` when nothing was compared is
 // the wrong answer to give.
 test("timingSafeEqual: a missing side is an error, not a false", () => {
-  assert.throws(() => resolve({ $timingSafeEqual: ["only"] }, {}), /timingSafeEqual needs two values: \[value, value\]/);
-  assert.throws(() => resolve({ $timingSafeEqual: "not a pair" }, {}), /timingSafeEqual needs two values/);
-  assert.throws(() => resolve({ $verify: ["password"] }, {}), /verify needs two values: \[password, hash\]/);
+  assert.throws(() => resolve({ $timingSafeEqual: ["only"] }, {}), /\$timingSafeEqual takes 2 operands, got 1/);
+  assert.throws(() => resolve({ $timingSafeEqual: ["only", { $var: "missing" }] }, {}), /\$timingSafeEqual: operand 2 expects a string, got nothing/);
+  assert.throws(() => resolve({ $timingSafeEqual: "not a pair" }, {}), /\$timingSafeEqual: its value expects an array, got "not a pair"/);
+  assert.throws(() => resolve({ $verify: ["password"] }, {}), /\$verify takes 2 operands, got 1/);
 });
 
 // ── UUID ──────────────────────────────────────────────────────────────────────

@@ -58,6 +58,21 @@ test("data's own __proto__ key stays a key of what an op builds, and never its p
   }
 });
 
+test("a compiled data object keeps a dynamic __proto__ key as an own property", async () => {
+  const template = JSON.parse('{"__proto__":{"$var":"payload"}}');
+  const payload = { isAdmin: true };
+
+  const check = (result: unknown): void => {
+    assert.ok(result !== null && typeof result === "object");
+    const record = result as Record<string, unknown>;
+    assert.ok(Object.hasOwn(record, "__proto__"));
+    assert.equal(record.__proto__, payload);
+    assert.equal(Object.getPrototypeOf(record), Object.prototype);
+  };
+  check(resolve(template, { payload }));
+  check(await resolve(template, { payload: Promise.resolve(payload) }));
+});
+
 test("a scope cannot bind a prototype key, which params parsed from JSON can hold", () => {
   assert.throws(() => childContext({}, JSON.parse('{"__proto__": {"x": 1}}')), /Cannot bind "__proto__"/);
   assert.throws(() => resolve({ $runVar: "steps", params: { $var: "params" } }, { steps: [{ $concat: ["x"] }], params: JSON.parse('{"constructor": 1}') }), /Cannot bind "constructor"/);

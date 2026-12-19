@@ -4,9 +4,9 @@ import { createResolver, coreNodes, Node } from "../src/index.js";
 
 /** `$later` gives back its value a tick later, for the async path. */
 class LaterNode extends Node {
-  get handlerKeys() { return ["later"]; }
-  resolve(def: Record<string, unknown>) {
-    return new Promise(r => setTimeout(() => r(def.$later), 1));
+  static schema = { later: {} };
+  later(value: unknown) {
+    return new Promise(r => setTimeout(() => r(value), 1));
   }
 }
 const resolve = createResolver([new LaterNode(), ...coreNodes()]);

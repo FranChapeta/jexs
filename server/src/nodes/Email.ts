@@ -2,8 +2,8 @@ import { Readable } from "node:stream";
 import nodemailer from "nodemailer";
 import type { Transporter, SendMailOptions } from "nodemailer";
 import type SMTPTransport from "nodemailer/lib/smtp-transport/index.js";
-import { Node, Context, NodeValue, loggerFor, markupOf, resolveFields, createHttpError, isObject } from "@jexs/core";
-import type { JexsNodeSchema } from "@jexs/core";
+import { Node, Context, getLogger, toMarkup, createHttpError, isObject, toBooleanValue } from "@jexs/core";
+import type { JexsNodeSchema, List, Methods, Options } from "@jexs/core";
 import { parseTls, redactUrl, TLS_STRINGS } from "../connection.js";
 
 export type SmtpOptions = SMTPTransport.Options;
@@ -176,7 +176,7 @@ export function smtpOptions(base: SmtpOptions, siblings: Record<string, unknown>
   const pass = siblings.password != null ? String(siblings.password)
     : auth && "pass" in auth ? auth.pass : undefined;
   if (user) options.auth = { user, pass };
-  if (siblings.secure != null) options.secure = Node.toBooleanValue(siblings.secure);
+  if (siblings.secure != null) options.secure = toBooleanValue(siblings.secure);
   if (siblings.timeout != null) {
     const ms = Number(siblings.timeout);
     options.connectionTimeout = ms;
@@ -234,7 +234,7 @@ function label(to: string | string[]): string {
   return `${list.slice(0, 3).join(", ")} and ${list.length - 3} more`;
 }
 
-export class EmailNode extends Node {
+export class EmailNode extends Node implements Methods<Schema> {
   /**
    * The SMTP transport `emailConnect` opened, and the defaults it carries.
    * Instance fields (never on the prototype, so `handlerKeys` ignores them), and
@@ -309,9 +309,9 @@ export class EmailNode extends Node {
     },
   };
 
-  static schema: JexsNodeSchema = {
+  static schema = {
     email: {
-      type: ["string", "array"], items: { type: "string" },
+      type: ["string", "array"], items: { type: "string" }, required: true,
       output: {
         type: "object",
         properties: {
@@ -339,8 +339,8 @@ export class EmailNode extends Node {
           type: "string",
           description: "Plain text body. Can be sent alongside `html`, which is what mail clients prefer.",
         },
+        // Untyped: HTML (`$tag`, `$html`) must reach the message as markup, not as text.
         html: {
-          type: "string",
           description: "HTML body, rendered as element content is: HTML (`$tag`, `$html`) as markup, and a string as text, escaped. Build it with `$tag`, or give markup the app wrote (a template file) through `$html`.",
         },
         from: {
@@ -460,34 +460,29 @@ export class EmailNode extends Node {
         },
       },
     },
-  };
+  } as const satisfies JexsNodeSchema;
 
-  emailConnect(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveFields(def, context, async o => {
-      const target = this.toString(o.$emailConnect).trim();
-      if (!target) throw new Error("emailConnect needs a host, an smtp:// url, or \"ethereal\"");
+  async emailConnect(value: string, o: Options<Schema["emailConnect"]>): Promise<string | undefined> {
+    const target = value.trim();
+    if (!target) throw new Error("emailConnect needs a host, an smtp:// url, or \"ethereal\"");
 
-      this.preview = target.toLowerCase() === "ethereal";
-      const base: SmtpOptions = this.preview
-        ? await etherealOptions()
-        // A scheme is what separates the two spellings: anything else is a host.
-        : /^[a-z][a-z0-9+.-]*:/i.test(target)
-          ? parseSmtpUrl(target)
-          : { host: target };
+    this.preview = target.toLowerCase() === "ethereal";
+    const base: SmtpOptions = this.preview
+      ? await etherealOptions()
+      // A scheme is what separates the two spellings: anything else is a host.
+      : /^[a-z][a-z0-9+.-]*:/i.test(target)
+        ? parseSmtpUrl(target)
+        : { host: target };
 
-      const options = smtpOptions(base, o);
-      this.defaultFrom = o.from != null ? this.toString(o.from) : undefined;
-      // The default `from` has to ride in the second argument; nodemailer ignores
-      // one set inside the transport options, though the type accepts it there.
-      this.transporter = nodemailer.createTransport(options, this.defaultFrom ? { from: this.defaultFrom } : undefined);
-      return options.host;
-    });
+    const options = smtpOptions(base, o);
+    this.defaultFrom = o.from;
+    // The default `from` has to ride in the second argument; nodemailer ignores
+    // one set inside the transport options, though the type accepts it there.
+    this.transporter = nodemailer.createTransport(options, this.defaultFrom ? { from: this.defaultFrom } : undefined);
+    return options.host;
   }
 
-  email(def: Record<string, unknown>, context: Context): NodeValue {
-    if (!("subject" in def)) throw new Error("email needs a subject");
-    if (!this.defaultFrom && !("from" in def)) throw new Error(NO_FROM);
-
+  async email(recipients: string | List, o: Options<Schema["email"]>, context: Context): Promise<Record<string, unknown>> {
     const t = this.transporter;
     if (!t) {
       throw createHttpError(
@@ -497,69 +492,68 @@ export class EmailNode extends Node {
         "or \"ethereal\" for a development preview transport.",
       );
     }
+    if (o.from === undefined && !this.defaultFrom) throw new Error(NO_FROM);
+    const to = addresses(recipients);
+    if (!to) throw new Error("email needs at least one recipient");
 
-    return resolveFields(def, context, async o => {
-      const to = addresses(o.$email);
-      if (!to) throw new Error("email needs at least one recipient");
-      // The preflight only proved a `from` was WRITTEN; this is checking the resolved value.
-      if (o.from == null && !this.defaultFrom) throw new Error(NO_FROM);
+    const message: SendMailOptions = { to, subject: o.subject };
+    if (o.from !== undefined) message.from = o.from;
+    if (o.body !== undefined) message.text = o.body;
+    if (o.html !== undefined) message.html = toMarkup(o.html);
+    const cc = addresses(o.cc);
+    if (cc) message.cc = cc;
+    const bcc = addresses(o.bcc);
+    if (bcc) message.bcc = bcc;
+    const replyTo = addresses(o.replyTo);
+    if (replyTo) message.replyTo = Array.isArray(replyTo) ? replyTo.join(", ") : replyTo;
+    // One of them, as the schema checked it.
+    const priority = PRIORITIES.find(p => p === o.priority);
+    if (priority) message.priority = priority;
+    if (o.inReplyTo !== undefined) message.inReplyTo = o.inReplyTo;
+    // Message ids take the same one-or-a-list shape an address field does.
+    const references = addresses(o.references);
+    if (references) message.references = references;
+    const files = attachments(o.attachments);
+    if (files) message.attachments = files;
+    const list = listHeaders(o.list);
+    if (list) message.list = list;
+    const invite = icalEvent(o.icalEvent);
+    if (invite) message.icalEvent = invite;
+    const extra: Record<string, string> = {};
+    for (const [name, value] of Object.entries(isObject(o.headers) ? o.headers : {})) {
+      if (value === null || value === undefined) continue;
+      extra[name] = String(value);
+    }
+    if (Object.keys(extra).length > 0) message.headers = extra;
 
-      const message: SendMailOptions = { to, subject: this.toString(o.subject) };
-      if (o.from != null) message.from = this.toString(o.from);
-      if (o.body != null) message.text = this.toString(o.body);
-      if (o.html != null) message.html = markupOf(o.html);
-      const cc = addresses(o.cc);
-      if (cc) message.cc = cc;
-      const bcc = addresses(o.bcc);
-      if (bcc) message.bcc = bcc;
-      const replyTo = addresses(o.replyTo);
-      if (replyTo) message.replyTo = Array.isArray(replyTo) ? replyTo.join(", ") : replyTo;
-      const priority = this.getOption(o.priority, PRIORITIES, "email priority");
-      if (priority) message.priority = priority;
-      if (o.inReplyTo != null) message.inReplyTo = this.toString(o.inReplyTo);
-      // Message ids take the same one-or-a-list shape an address field does.
-      const references = addresses(o.references);
-      if (references) message.references = references;
-      const files = attachments(o.attachments);
-      if (files) message.attachments = files;
-      const list = listHeaders(o.list);
-      if (list) message.list = list;
-      const invite = icalEvent(o.icalEvent);
-      if (invite) message.icalEvent = invite;
-      const extra: Record<string, string> = {};
-      for (const [name, value] of Object.entries(this.isObject(o.headers) ? o.headers : {})) {
-        if (value === null || value === undefined) continue;
-        extra[name] = String(value);
-      }
-      if (Object.keys(extra).length > 0) message.headers = extra;
+    let info;
+    try {
+      info = await t.sendMail(message);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      throw createHttpError(
+        502,
+        `Email to ${label(to)} failed: ${reason}`,
+        { smtp: isObject(error) ? { ...error } : {} }
+      );
+    }
 
-      let info;
-      try {
-        info = await t.sendMail(message);
-      } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error);
-        throw createHttpError(
-          502,
-          `Email to ${label(to)} failed: ${reason}`,
-          { smtp: isObject(error) ? { ...error } : {} }
-        );
-      }
-
-      // Reaching here means at least one recipient was accepted: a send the
-      // server refused outright rejects the promise above, with the addresses
-      // on the error. The lists are what tell a PARTIAL delivery apart.
-      const result: Record<string, unknown> = {
-        messageId: info.messageId,
-        accepted: (info.accepted ?? []).map(String),
-        rejected: (info.rejected ?? []).map(String),
-        reply: info.response ?? null,
-      };
-      if (this.preview) {
-        const previewUrl = nodemailer.getTestMessageUrl(info);
-        loggerFor(context).info(`[email] Preview: ${previewUrl}`);
-        result.previewUrl = previewUrl;
-      }
-      return result;
-    });
+    // Reaching here means at least one recipient was accepted: a send the
+    // server refused outright rejects the promise above, with the addresses
+    // on the error. The lists are what tell a PARTIAL delivery apart.
+    const result: Record<string, unknown> = {
+      messageId: info.messageId,
+      accepted: (info.accepted ?? []).map(String),
+      rejected: (info.rejected ?? []).map(String),
+      reply: info.response ?? null,
+    };
+    if (this.preview) {
+      const previewUrl = nodemailer.getTestMessageUrl(info);
+      getLogger(context).info(`[email] Preview: ${previewUrl}`);
+      result.previewUrl = previewUrl;
+    }
+    return result;
   }
 }
+
+type Schema = typeof EmailNode.schema;

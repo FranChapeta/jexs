@@ -9,8 +9,8 @@ import { deniedKey } from "../src/bridge.js";
 /** The shell mounts its page through FileNode, which lives in @jexs/server; this
  *  stands in for the file read so the shell resolves with core alone. */
 class StubFileNode extends Node {
-  get handlerKeys() { return ["file"]; }
-  resolve() { return ""; }
+  static schema = { file: {} };
+  file() { return ""; }
 }
 
 test("the shell carries a CSP", () => {

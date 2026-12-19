@@ -1,10 +1,10 @@
 import { Knex as KnexType } from "knex";
-import { Node, Context, NodeValue, freezeData, isObject, loggerFor, resolve, resolveAll } from "@jexs/core";
-import { DatabaseNode, isCatalog, listViews, runValidators, validatorsFor } from "./Database.js";
+import { Node, Context, freezeData, isObject, getLogger } from "@jexs/core";
+import { DatabaseNode, isCatalog, listViews, runValidators, getValidators } from "./Database.js";
 import { selectBuilder, type QueryDefinition } from "./DatabaseQuery.js";
 import type { ColumnSchema } from "./DatabaseTable.js";
 import { SchemaNode, isViewDocument, requireSchemaNode, schemaArg, viewId } from "./Schema.js";
-import type { JexsNodeSchema, JexsPropertySchema } from "@jexs/core";
+import type { JexsNodeSchema, JexsPropertySchema, Methods, Options } from "@jexs/core";
 
 /** The `$querySelect` clauses a view document takes at its root, beside `from`. */
 const SELECT_CLAUSES = ["columns", "where", "orderBy", "groupBy", "limit", "offset", "distinct", "innerJoin", "leftJoin", "rightJoin"] as const;
@@ -32,10 +32,9 @@ const strings = { type: "array", items: { type: "string" } };
 const names = { type: "array", items: { type: "string" } } as const;
 const joins = { type: "array", items: { type: "object", required: ["table", "on"], properties: { table: { type: "string" }, as: { type: "string" }, on: { type: "object" } } } };
 
-export class DatabaseViewNode extends Node {
-  /** `viewSchema` is a view document. It is a root document kind, so a file
-   *  whose root has `view` and `from` is checked as one. */
-  static schemaDefs: Record<string, Record<string, unknown>> = {
+/** `viewSchema` is a view document. It is a root document kind, so a file
+ *  whose root has `view` and `from` is checked as one. */
+const schemaDefs: Record<string, Record<string, unknown>> = {
     viewSchema: {
       type: "object",
       required: ["view", "from"],
@@ -65,16 +64,18 @@ export class DatabaseViewNode extends Node {
       then: { $ref: "#/$defs/viewSchema" },
       else: { $ref: "#/$defs/strOrExpr" },
     },
-  };
+};
 
-  static commonSiblings: Record<string, JexsPropertySchema> = {
-    connection: { type: "string", description: "Named database connection (default if omitted)." },
-  };
+const common = {
+  connection: { type: "string", description: "Named database connection (default if omitted)." },
+} as const satisfies Record<string, JexsPropertySchema>;
 
-  static schema: JexsNodeSchema = {
+const schema = {
     viewCreate: {
       $ref: "#/$defs/_viewSchemaSlot",
       literal: true,
+      // A document is kept as written; `authorizeDocuments` resolves a step giving one.
+      lazy: true,
       output: "string",
       outputDescription: "The view's name.",
       markdownDescription: "Creates a view from a view document: JSON Schema for the rows it gives, whose `properties` are its columns, beside the select that gives them, the table it reads `from` and `$querySelect`'s clauses (`columns`, `where`, joins, `groupBy`, ...). The document is registered with `$schema` as `view/<name>` first, and once registered, `$querySelect` reads its boolean columns as booleans, the `rows` steps of a `$database` validator see it as `schema`, and writes to the view are refused. The value is the document, kept as written (load a file with `$file` and `data: true`), or the name of a registered one. A view that already exists is an error; `$viewSync` rebuilds it instead.",
@@ -87,6 +88,7 @@ export class DatabaseViewNode extends Node {
     viewSync: {
       $ref: "#/$defs/_viewSchemaSlot",
       literal: true,
+      lazy: true,
       output: names,
       outputDescription: "The names of the views it built.",
       markdownDescription: "Makes the database's views match view documents. A view holds no rows of its own, so each is rebuilt: the ones that exist are dropped and all are created again, each after the views among them it reads. It runs in a transaction, so on PostgreSQL and SQLite a failure leaves the views as they were. PostgreSQL refuses to drop a view another reads, so rebuild them together (`\"*\"`). The value is a view document, registered first as `$viewCreate` does; a registered view's name; or `\"*\"` for every registered view.",
@@ -110,23 +112,29 @@ export class DatabaseViewNode extends Node {
         concurrently: { type: "boolean", description: "Refresh without locking out reads, which needs a unique index on the view." },
       },
     },
-  };
+} as const satisfies JexsNodeSchema;
 
-  async viewCreate(def: Record<string, unknown>, context: Context): Promise<string> {
-    const connection = await resolve(def.connection ?? null, context, name => name);
-    const [view] = await documentsOf(def.$viewCreate, connection, context, "create");
+/** Its options: the connection every op takes. */
+interface OnConnection { readonly connection?: string }
+
+export class DatabaseViewNode extends Node implements Methods<typeof schema, typeof common> {
+  static schema = schema;
+  static schemaDefs = schemaDefs;
+  static commonSiblings = common;
+
+  async viewCreate(value: unknown, { connection }: OnConnection, context: Context): Promise<string> {
+    const [view] = await authorizeDocuments(value, connection, context, "create");
     const knex = DatabaseNode.getKnex(context, connection);
     if ((await listViews(knex)).includes(view.view)) {
       throw new Error(`$viewCreate: view "${view.view}" already exists; \`$viewSync\` rebuilds it`);
     }
     await createView(knex, view);
-    loggerFor(context).info(`[view] Created view: ${view.view}`);
+    getLogger(context).info(`[view] Created view: ${view.view}`);
     return view.view;
   }
 
-  async viewSync(def: Record<string, unknown>, context: Context): Promise<string[]> {
-    const connection = await resolve(def.connection ?? null, context, name => name);
-    const views = inBuildOrder(await documentsOf(def.$viewSync, connection, context, "sync"));
+  async viewSync(value: unknown, { connection }: OnConnection, context: Context): Promise<string[]> {
+    const views = inBuildOrder(await authorizeDocuments(value, connection, context, "sync"));
     const knex = DatabaseNode.getKnex(context, connection);
     await knex.transaction(async trx => {
       const existing = new Set(await listViews(trx));
@@ -136,32 +144,26 @@ export class DatabaseViewNode extends Node {
       for (const view of views) await createView(trx, view);
     });
     const built = views.map(view => view.view);
-    if (built.length > 0) loggerFor(context).info(`[view] Built views: ${built.join(", ")}`);
+    if (built.length > 0) getLogger(context).info(`[view] Built views: ${built.join(", ")}`);
     return built;
   }
 
-  viewDrop(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$viewDrop, def.connection ?? null], context, async ([viewRaw, connection]) => {
-      const view = String(viewRaw);
-      await authorize(context, connection, "drop", view);
-      const knex = DatabaseNode.getKnex(context, connection);
-      if ((await listViews(knex)).includes(view)) await dropView(knex, view);
-      loggerFor(context).info(`[view] Dropped view: ${view}`);
-      return null;
-    });
+  async viewDrop(view: string, { connection }: OnConnection, context: Context): Promise<null> {
+    await authorize(context, connection, "drop", view);
+    const knex = DatabaseNode.getKnex(context, connection);
+    if ((await listViews(knex)).includes(view)) await dropView(knex, view);
+    getLogger(context).info(`[view] Dropped view: ${view}`);
+    return null;
   }
 
-  viewRefresh(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$viewRefresh, def.concurrently ?? false, def.connection ?? null], context, async ([viewRaw, concurrently, connection]) => {
-      const view = String(viewRaw);
-      await authorize(context, connection, "refresh", view);
-      const knex = DatabaseNode.getKnex(context, connection);
-      if (knex.client.dialect !== "postgresql") throw new Error(`$viewRefresh: only PostgreSQL has materialized views`);
-      if (!await isMaterialized(knex, view)) throw new Error(`$viewRefresh: "${view}" is not a materialized view`);
-      await knex.schema.refreshMaterializedView(view, concurrently === true);
-      loggerFor(context).info(`[view] Refreshed view: ${view}`);
-      return null;
-    });
+  async viewRefresh(view: string, { connection, concurrently }: Options<typeof schema.viewRefresh> & OnConnection, context: Context): Promise<null> {
+    await authorize(context, connection, "refresh", view);
+    const knex = DatabaseNode.getKnex(context, connection);
+    if (knex.client.dialect !== "postgresql") throw new Error(`$viewRefresh: only PostgreSQL has materialized views`);
+    if (!await isMaterialized(knex, view)) throw new Error(`$viewRefresh: "${view}" is not a materialized view`);
+    await knex.schema.refreshMaterializedView(view, concurrently === true);
+    getLogger(context).info(`[view] Refreshed view: ${view}`);
+    return null;
   }
 
   /** The document registered for view `viewName`, as written. A static rather
@@ -183,10 +185,10 @@ async function authorize(
   context: Context, connection: unknown, operation: string, view: string,
   schema: ViewJsonSchema | undefined = DatabaseViewNode.get(context, view),
 ): Promise<void> {
-  const validators = validatorsFor(context, connection);
+  const validators = getValidators(context, connection);
   if (validators.length === 0) return;
   if (schema && (operation === "create" || operation === "sync")) {
-    for (const name of readsOf(schema)) {
+    for (const name of listReads(schema)) {
       if (isCatalog(name)) {
         throw new Error(`$view${operation === "create" ? "Create" : "Sync"}: view "${view}" reads "${name}", the database's own catalog, which no step under a validator may query`);
       }
@@ -203,7 +205,7 @@ async function authorize(
  * registered once authorized; a registered view's name; or, for `sync` only,
  * `"*"` for every registered view.
  */
-async function documentsOf(value: unknown, connection: unknown, context: Context, operation: "create" | "sync"): Promise<ViewJsonSchema[]> {
+async function authorizeDocuments(value: unknown, connection: unknown, context: Context, operation: "create" | "sync"): Promise<ViewJsonSchema[]> {
   const op = operation === "create" ? "$viewCreate" : "$viewSync";
   const doc = await schemaArg(value, context);
   const schemas = requireSchemaNode(context);
@@ -233,7 +235,7 @@ async function documentsOf(value: unknown, connection: unknown, context: Context
 }
 
 /** The tables and views a view reads, as its document names them (`name as alias` for a join). */
-function readsOf(view: ViewJsonSchema): string[] {
+function listReads(view: ViewJsonSchema): string[] {
   const joined = [view.innerJoin, view.leftJoin, view.rightJoin].flatMap(joins => joins ?? []).map(join => join.table);
   return [view.from, ...joined].filter(name => typeof name === "string");
 }
@@ -245,7 +247,7 @@ function inBuildOrder(views: ViewJsonSchema[]): ViewJsonSchema[] {
   const place = (view: ViewJsonSchema, reading: string[]) => {
     if (ordered.includes(view)) return;
     if (reading.includes(view.view)) throw new Error(`Views read each other in a cycle: ${[...reading, view.view].join(" -> ")}`);
-    for (const name of readsOf(view)) {
+    for (const name of listReads(view)) {
       const read = byName.get(name.split(/\s+as\s+/i)[0].trim());
       if (read) place(read, [...reading, view.view]);
     }

@@ -74,8 +74,8 @@ test("with $bubble the language is set for the page, so a later handler translat
 });
 
 test("dictionary must be an object", async () => {
-  await assert.rejects(async () => resolve({ $translate: "es", dictionary: ["Save"] }, {}), /dictionary must be an object/);
-  await assert.rejects(async () => resolve({ $translate: "es" }, {}), /dictionary must be an object/);
+  await assert.rejects(async () => resolve({ $translate: "es", dictionary: ["Save"] }, {}), /\$translate: "dictionary" expects an object, got an array/);
+  await assert.rejects(async () => resolve({ $translate: "es" }, {}), /\$translate needs a `dictionary`/);
 });
 
 test("translate: no keeps the element and everything inside it untranslated, $translateText included", async () => {

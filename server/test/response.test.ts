@@ -204,8 +204,9 @@ let streamResolver: Resolver;
 // `$source` yields its values one per read, as bytes with `bytes`, then closes,
 // fails (`end: "fail"`) or stays open (`end: "hold"`).
 class SourceNode extends Node {
-  source(def: Record<string, unknown>) {
-    const values = Array.isArray(def.$source) ? [...def.$source] : [];
+  static schema = { source: {} };
+  source(given: unknown, def: Readonly<Record<string, unknown>>) {
+    const values = Array.isArray(given) ? [...given] : [];
     const encoder = new TextEncoder();
     return new ReadableStream<unknown>({
       pull(controller) {

@@ -410,7 +410,7 @@ test("listen refuses staticHeaders it cannot use", async () => {
   try {
     const refused = (staticHeaders: unknown, message: RegExp) =>
       assert.rejects(async () => other({ $listen: 0, do: [], staticHeaders }, {}), message);
-    await refused({ path: "/a", headers: {} }, /staticHeaders \{.*\} is not a list of rules/);
+    await refused({ path: "/a", headers: {} }, /\$listen: "staticHeaders" expects an array, got an object/);
     await refused([{ path: "img/**", headers: {} }], /staticHeaders\[0\]: path "img\/\*\*" is neither a path starting with "\/" nor a list of them/);
     await refused([{ path: [], headers: {} }], /staticHeaders\[0\]: path \[\] is neither/);
     await refused([{ path: "/a/**/b", headers: {} }], /"\*\*" takes the rest of the path, so it must come last in "\/a\/\*\*\/b"/);
@@ -430,7 +430,7 @@ test("listen returns the port it bound, and refuses a non-port", async () => {
     const port = await other({ $listen: 0, do: [{ response: "here" }] }, {});
     assert.ok(typeof port === "number" && port > 0);
     assert.equal(await (await fetch(`http://127.0.0.1:${port}/`)).text(), "here");
-    await assert.rejects(async () => other({ $listen: "eighty", do: [] }, {}), /"eighty" is not a port number/);
+    await assert.rejects(async () => other({ $listen: "eighty", do: [] }, {}), /\$listen: its value expects a number, got "eighty"/);
   } finally {
     other.destroy();
   }
@@ -444,9 +444,9 @@ test("listen refuses a size, an origin list or a client it cannot use", async ()
     const refused = (extra: Record<string, unknown>, message: RegExp) =>
       assert.rejects(async () => other({ $listen: 0, do: [], ...extra }, {}), message);
     await refused({ maxBodySize: -1 }, /maxBodySize -1 is not a positive whole number of bytes/);
-    await refused({ maxBodySize: "1mb" }, /maxBodySize "1mb" is not a positive whole number of bytes/);
+    await refused({ maxBodySize: "1mb" }, /\$listen: "maxBodySize" expects a number, got "1mb"/);
     await refused({ trustedOrigins: ["https://ok.example", 5] }, /trustedOrigins \["https:\/\/ok.example",5\] is not a list of origins/);
-    await refused({ trustedOrigins: "https://ok.example" }, /is not a list of origins/);
+    await refused({ trustedOrigins: "https://ok.example" }, /\$listen: "trustedOrigins" expects an array, got "https:\/\/ok.example"/);
     await refused({ client: "jexs" }, /client "jexs" is neither true nor a path starting with "\/"/);
   } finally {
     other.destroy();

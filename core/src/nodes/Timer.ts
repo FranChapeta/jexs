@@ -1,12 +1,12 @@
-import { Node, Context, NodeValue, childContext } from "./Node.js";
-import { resolve, resolveAll, runStepsDetached } from "../Resolver.js";
-import type { JexsNodeSchema, JexsMethodSchema, JexsPropertySchema } from "../schema.js";
+import { Node, childContext, type Context } from "./Node.js";
+import { runStepsDetached } from "../Resolver.js";
+import type { JexsNodeSchema, JexsMethodSchema, JexsPropertySchema, Methods, Options, Step } from "../schema.js";
 
-const TIMER_ID: JexsPropertySchema = {
+const TIMER_ID = {
   type: "string",
   required: true,
   description: "The timer's name, unique among this resolver's timers; `stop`, `pause` and `resume` find it by this.",
-};
+} as const satisfies JexsPropertySchema;
 
 // `start` takes the timer's inputs; stop/pause/resume take only `id`, and inherit
 // the method's `output: "null"`.
@@ -36,10 +36,12 @@ interface TimerState {
   registry: Map<string, TimerState>;
 }
 
+/** A resolver's timers, by id. */
+type Timers = Map<string, TimerState>;
+
 // ─── TimerNode ──────────────────────────────────────────────────────────────
 
-export class TimerNode extends Node {
-  static schema: JexsNodeSchema = {
+const schema = {
     interval: {
       type: "string",
       enum: [
@@ -100,47 +102,45 @@ export class TimerNode extends Node {
         "{ \"$sleep\": 500 }",
       ],
     },
-  };
+} as const satisfies JexsNodeSchema;
 
-  readonly timers = new Map<string, TimerState>();
+export class TimerNode extends Node implements Methods<typeof schema> {
+  static schema = schema;
 
-  sleep(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$sleep, context, ms => {
-      const delay = this.toNumber(ms);
-      if (delay <= 0) return null;
-      return new Promise<null>(r => setTimeout(r, delay)).then(() => null);
-    });
-  }
+  /** This resolver's timers, by id. */
+  readonly timers: Timers = new Map();
 
-  interval(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$interval, context, op => {
-      switch (String(op)) {
-        case "start": return start(def, context, this.timers);
-        case "stop": return stop(def, context, this.timers);
-        case "pause": return pause(def, context, this.timers);
-        case "resume": return resume(def, context, this.timers);
-        default: throw new Error(`$interval: unknown operation ${JSON.stringify(op)}`);
-      }
-    });
-  }
-
-  /** Timers outlive their resolver unless stopped, so tear them down with it. */
+  // Timers outlive their resolver unless stopped, so they end with it.
   dispose(): void {
     for (const s of this.timers.values()) { if (s.timerId != null) clearTimeout(s.timerId); }
     this.timers.clear();
   }
+
+  sleep(delay: number): null | Promise<null> {
+    if (delay <= 0) return null;
+    return new Promise<null>(r => setTimeout(r, delay)).then(() => null);
+  }
+
+  interval(action: "start" | "stop" | "pause" | "resume", options: Options<typeof schema.interval>, context: Context, step: Step): string | boolean | null {
+    switch (action) {
+      case "start": return start(options, step, context, this.timers);
+      case "stop": return stop(options.id, this.timers);
+      case "pause": return pause(options.id, this.timers);
+      case "resume": return resume(options.id, this.timers);
+    }
+  }
 }
 
-/** A timer's `id`, which every op needs: a missing one would name every unnamed timer alike. */
-function timerId(raw: unknown): string {
-  if (raw == null || raw === "") throw new Error("interval needs an `id`");
-  return String(raw);
+/** A timer's `id`, which every op needs: an empty one would name every unnamed timer alike. */
+function timerId(id: string): string {
+  if (id === "") throw new Error("$interval needs an `id`");
+  return id;
 }
 
 // ─── stop / pause / resume ──────────────────────────────────────────────────
 
 /** A timer that `pause` or `resume` acts on, which must be running. */
-function running(registry: Map<string, TimerState>, raw: unknown, op: string): TimerState {
+function running(registry: Map<string, TimerState>, raw: string, op: string): TimerState {
   const id = timerId(raw);
   const state = registry.get(id);
   if (!state) throw new Error(`$interval ${op}: no timer "${id}" is running`);
@@ -148,37 +148,31 @@ function running(registry: Map<string, TimerState>, raw: unknown, op: string): T
 }
 
 /** Stopping is a removal, so a timer that is not running is reported, not an error. */
-function stop(def: Record<string, unknown>, context: Context, registry: Map<string, TimerState>): unknown {
-  return resolve(def.id, context, raw => {
-    const id = timerId(raw);
-    const state = registry.get(id);
-    if (!state) return false;
-    if (state.timerId != null) clearTimeout(state.timerId);
-    registry.delete(id);
-    return true;
-  });
+function stop(raw: string, registry: Map<string, TimerState>): boolean {
+  const id = timerId(raw);
+  const state = registry.get(id);
+  if (!state) return false;
+  if (state.timerId != null) clearTimeout(state.timerId);
+  registry.delete(id);
+  return true;
 }
 
-function pause(def: Record<string, unknown>, context: Context, registry: Map<string, TimerState>): unknown {
-  return resolve(def.id, context, raw => {
-    const state = running(registry, raw, "pause");
-    if (state.paused) return null;
-    state.paused = true;
-    state.pausedAt = Date.now();
-    return null;
-  });
+function pause(raw: string, registry: Map<string, TimerState>): null {
+  const state = running(registry, raw, "pause");
+  if (state.paused) return null;
+  state.paused = true;
+  state.pausedAt = Date.now();
+  return null;
 }
 
-function resume(def: Record<string, unknown>, context: Context, registry: Map<string, TimerState>): unknown {
-  return resolve(def.id, context, raw => {
-    const state = running(registry, raw, "resume");
-    if (!state.paused) return null;
-    if (state.pausedAt != null) state.pausedTotal += Date.now() - state.pausedAt;
-    state.paused = false;
-    state.pausedAt = null;
-    state.lastTime = Date.now();
-    return null;
-  });
+function resume(raw: string, registry: Map<string, TimerState>): null {
+  const state = running(registry, raw, "resume");
+  if (!state.paused) return null;
+  if (state.pausedAt != null) state.pausedTotal += Date.now() - state.pausedAt;
+  state.paused = false;
+  state.pausedAt = null;
+  state.lastTime = Date.now();
+  return null;
 }
 
 // ─── start: a compensating setTimeout loop ──────────────────────────────────
@@ -195,40 +189,40 @@ function parseInterval(value: string): number {
 }
 
 /** The time between runs in milliseconds, from exactly one of `every` (a duration) and `rate` (ms). */
-function periodOf(every: unknown, rate: unknown): number {
-  if (every != null && rate != null) throw new Error("interval takes `every` or `rate`, not both");
-  if (every != null) return parseInterval(String(every));
-  if (rate != null) {
-    const ms = Number(rate);
-    if (!(ms > 0)) throw new Error(`interval rate must be a positive number of milliseconds, not ${JSON.stringify(rate)}`);
-    return ms;
+function parsePeriod(every: string | undefined, rate: number | undefined): number {
+  if (every !== undefined && rate !== undefined) throw new Error("interval takes `every` or `rate`, not both");
+  if (every !== undefined) return parseInterval(every);
+  if (rate !== undefined) {
+    if (!(rate > 0)) throw new Error(`interval rate must be a positive number of milliseconds, not ${JSON.stringify(rate)}`);
+    return rate;
   }
   throw new Error("interval needs `every` or `rate`");
 }
 
-function start(def: Record<string, unknown>, context: Context, registry: Map<string, TimerState>): unknown {
-  return resolveAll([def.id, def.every, def.rate, def.detach ?? false], context, ([idRaw, every, rate, detachRaw]) => {
-    const id = timerId(idRaw);
-    const intervalMs = periodOf(every, rate);
-    // No steps means a timer that runs forever doing nothing, which looks like a
-    // hung app rather than a mistake, so it is an error rather than a no-op.
-    if (def.do === undefined) throw new Error("interval needs `do` steps");
-    const detach = detachRaw === true || detachRaw === 1 || detachRaw === "1" || detachRaw === "true";
+// No steps would make a timer that runs forever doing nothing, which looks like a
+// hung app rather than a mistake, so the schema requires `do` with `start`.
+function start(
+  options: { id: string; every?: string; rate?: number; detach?: boolean; do?: unknown },
+  step: Readonly<Record<string, unknown>>,
+  context: Context,
+  registry: Timers,
+): string {
+  const id = timerId(options.id);
+  const intervalMs = parsePeriod(options.every, options.rate);
 
-    const prev = registry.get(id);
-    if (prev?.timerId != null) clearTimeout(prev.timerId);
+  const prev = registry.get(id);
+  if (prev?.timerId != null) clearTimeout(prev.timerId);
 
-    const now = Date.now();
-    const state: TimerState = {
-      id, intervalMs, steps: def.do, context, def, detach,
-      timerId: null, count: 0, startTime: now, lastTime: now,
-      paused: false, pausedAt: null, pausedTotal: 0, registry,
-    };
+  const now = Date.now();
+  const state: TimerState = {
+    id, intervalMs, steps: options.do, context, def: step, detach: options.detach === true,
+    timerId: null, count: 0, startTime: now, lastTime: now,
+    paused: false, pausedAt: null, pausedTotal: 0, registry,
+  };
 
-    registry.set(id, state);
-    schedule(state);
-    return id;
-  });
+  registry.set(id, state);
+  schedule(state);
+  return id;
 }
 
 function schedule(state: TimerState): void {

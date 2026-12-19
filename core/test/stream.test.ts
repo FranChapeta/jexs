@@ -41,8 +41,8 @@ test("streamSplit: splits a stream of bytes into lines, JSON values, text or eve
 test("streamSplit: takes only a stream of bytes, and a kind it knows", async () => {
   const fails = (step: unknown, vars: Record<string, unknown>) => Promise.resolve().then(() => resolve(step, vars));
   await assert.rejects(fails({ $streamSplit: "text", kind: "lines" }, {}), /takes a stream of bytes, got string/);
-  await assert.rejects(fails({ $streamSplit: { $var: "s" }, kind: "binary" }, { s: sourceOf([]) }), /Invalid streamSplit kind "binary"/);
-  await assert.rejects(fails({ $streamSplit: { $var: "s" } }, { s: sourceOf([]) }), /needs a kind/);
+  await assert.rejects(fails({ $streamSplit: { $var: "s" }, kind: "binary" }, { s: sourceOf([]) }), /\$streamSplit: "kind" must be one of .*, got "binary"/);
+  await assert.rejects(fails({ $streamSplit: { $var: "s" } }, { s: sourceOf([]) }), /\$streamSplit needs a `kind`/);
   const strings = asStream(await resolve({ $streamSplit: { $var: "s" }, kind: "lines" }, { s: sourceOf(["not bytes"]) }));
   await assert.rejects(readAll(strings), /holds string/);
 });
@@ -151,5 +151,5 @@ test("stream: only a stream made by $stream can be written or closed, and $strea
   await assert.rejects(async () => resolve({ $streamWrite: [{ $var: "other" }, 1] }, ctx), /made by \$stream/);
   await assert.rejects(async () => resolve({ $streamClose: { $var: "other" } }, ctx), /made by \$stream/);
   await assert.rejects(async () => resolve({ $streamClose: { $var: "list" } }, ctx), /made by \$stream/);
-  await assert.rejects(async () => resolve({ $stream: "x" }, {}), /array of the values/);
+  await assert.rejects(async () => resolve({ $stream: "x" }, {}), /\$stream: its value expects an array, got "x"/);
 });

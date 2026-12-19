@@ -243,8 +243,8 @@ test("moveElement moves the element itself, to the index $move would put the ite
 
 test("index and position are alternatives, and position is one of four", async () => {
   await assert.rejects(async () => run({ $insertHtml: ["#box", "<i></i>"], index: 0, position: "append" }), /\$insertHtml takes `index` or `position`, not both/);
-  await assert.rejects(async () => run({ $insertHtml: ["#box", "<i></i>"], position: "inside" }), /\$insertHtml: `position` "inside" is not one of before, after, prepend, append/);
-  await assert.rejects(async () => run({ $moveElement: [".item", "#box"], index: "first" }), /\$moveElement: `index` "first" is not a number/);
+  await assert.rejects(async () => run({ $insertHtml: ["#box", "<i></i>"], position: "inside" }), /\$insertHtml: "position" must be one of "before", "after", "prepend", "append", got "inside"/);
+  await assert.rejects(async () => run({ $moveElement: [".item", "#box"], index: "first" }), /\$moveElement: "index" expects a number, got "first"/);
 });
 
 test("a query searches inside `in`, and an `in` that matches nothing finds nothing", async () => {
@@ -293,7 +293,7 @@ test("submit submits a form, the one around the target by $closest, and refuses 
 
 test("scrollIntoView takes the listed block and behavior, and refuses any other", async () => {
   assert.equal(await run({ $scrollIntoView: "#box", block: "start", behavior: "smooth" }), $("#box"));
-  await assert.rejects(async () => run({ $scrollIntoView: "#box", block: "top" }), /Invalid scrollIntoView block "top": expected start, center, end, nearest/);
+  await assert.rejects(async () => run({ $scrollIntoView: "#box", block: "top" }), /\$scrollIntoView: "block" must be one of "start", "center", "end", "nearest", got "top"/);
 });
 
 // Acting on nothing is an error that reaches $catch; reading from nothing answers

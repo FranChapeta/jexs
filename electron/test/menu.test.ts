@@ -44,7 +44,7 @@ test("an item that is a step resolves to the item it holds", async () => {
   assert.deepEqual(seen, [steps]);
 });
 
-// The whole reason buildMenuTemplate exists rather than a blanket resolveFields:
+// The whole reason buildMenuTemplate exists rather than resolving each item whole:
 // resolving `do` in main would find no DOM handler for setProp and quietly turn
 // the step into a plain object, destroying the handler instead of dispatching it.
 test("do steps reach the click handler raw, never resolved", async () => {

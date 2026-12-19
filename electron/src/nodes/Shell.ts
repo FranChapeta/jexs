@@ -1,5 +1,5 @@
-import { Node, Context, NodeValue, createHttpError, resolve } from "@jexs/core";
-import type { JexsNodeSchema } from "@jexs/core";
+import { Node, createHttpError } from "@jexs/core";
+import type { JexsNodeSchema, Methods } from "@jexs/core";
 
 /**
  * Schemes `shellOpen` will hand to the OS.
@@ -27,15 +27,7 @@ export function isSafeExternal(value: string): boolean {
   return scheme !== null && SAFE_SCHEMES.has(scheme);
 }
 
-/**
- * Electron's `shell` module: hand a URL or a file to the desktop environment and
- * let the OS pick the handler.
- *
- * Unrelated to a command shell despite the name — there are no pipes, no exit
- * code and no output, and you do not choose what runs.
- */
-export class ShellNode extends Node {
-  static schema: JexsNodeSchema = {
+const schema = {
     shellOpen: {
       type: "string",
       output: "null",
@@ -66,55 +58,55 @@ export class ShellNode extends Node {
       markdownDescription: "Play the system beep.",
       examples: ["{ \"$shellBeep\": true }"],
     },
-  };
+} as const satisfies JexsNodeSchema;
 
-  shellOpen(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$shellOpen, context, async (value) => {
-      const url = this.toString(value);
-      if (!isSafeExternal(url)) {
-        throw createHttpError(
-          400,
-          `shellOpen refused "${url}": only http, https and mailto may be handed to the desktop. ` +
-            `Use shellOpenPath to open a local file.`,
-        );
-      }
-      const { shell } = await import("electron");
-      await shell.openExternal(url);
-      return null;
-    });
+/**
+ * Electron's `shell` module: hand a URL or a file to the desktop environment and
+ * let the OS pick the handler.
+ *
+ * Unrelated to a command shell despite the name — there are no pipes, no exit
+ * code and no output, and you do not choose what runs.
+ */
+export class ShellNode extends Node implements Methods<typeof schema> {
+  static schema = schema;
+
+  async shellOpen(url: string): Promise<null> {
+    if (!isSafeExternal(url)) {
+      throw createHttpError(
+        400,
+        `shellOpen refused "${url}": only http, https and mailto may be handed to the desktop. ` +
+          `Use shellOpenPath to open a local file.`,
+      );
+    }
+    const { shell } = await import("electron");
+    await shell.openExternal(url);
+    return null;
   }
 
-  shellOpenPath(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$shellOpenPath, context, async (value) => {
-      const path = this.toString(value);
-      const { shell } = await import("electron");
-      // Electron reports failure by RETURNING the reason rather than throwing.
-      // Convert it, so the caller handles this the way it handles every other
-      // failure -- with `$catch` -- instead of remembering that an empty string
-      // means success here and nowhere else.
-      const reason = await shell.openPath(path);
-      if (reason) throw createHttpError(500, `could not open "${path}": ${reason}`);
-      return null;
-    });
+  async shellOpenPath(path: string): Promise<null> {
+    const { shell } = await import("electron");
+    // Electron reports failure by RETURNING the reason rather than throwing.
+    // Convert it, so the caller handles this the way it handles every other
+    // failure -- with `$catch` -- instead of remembering that an empty string
+    // means success here and nowhere else.
+    const reason = await shell.openPath(path);
+    if (reason) throw createHttpError(500, `could not open "${path}": ${reason}`);
+    return null;
   }
 
-  shellShow(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$shellShow, context, async (value) => {
-      const { shell } = await import("electron");
-      shell.showItemInFolder(this.toString(value));
-      return null;
-    });
+  async shellShow(path: string): Promise<null> {
+    const { shell } = await import("electron");
+    shell.showItemInFolder(path);
+    return null;
   }
 
-  shellTrash(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$shellTrash, context, async (value) => {
-      const { shell } = await import("electron");
-      await shell.trashItem(this.toString(value));
-      return null;
-    });
+  async shellTrash(path: string): Promise<null> {
+    const { shell } = await import("electron");
+    await shell.trashItem(path);
+    return null;
   }
 
-  async shellBeep(_def: Record<string, unknown>, _context: Context): Promise<NodeValue> {
+  async shellBeep(): Promise<null> {
     const { shell } = await import("electron");
     shell.beep();
     return null;

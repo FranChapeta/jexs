@@ -543,9 +543,9 @@ const cases: Case[] = [
     expr: { $menu: [{ label: 5 }] } },
   // A `$catch` for the item's `do` names no op, so the item is still data.
   { label: "menu item with its own $catch is data (valid)", schemaRef: "$defs/exprFlat", expectValid: true,
-    expr: { $menu: [{ label: "Boom", do: [{ $error: 500 }], $catch: [{ $log: "x" }] }] } },
+    expr: { $menu: [{ label: "Boom", do: [{ $error: 500 }], $catch: [{ $upper: "x" }] }] } },
   { label: "menu item with its own $catch is still checked as an item (FAIL)", schemaRef: "$defs/exprFlat", expectValid: false,
-    expr: { $menu: [{ label: 5, $catch: [{ $log: "x" }] }] } },
+    expr: { $menu: [{ label: 5, $catch: [{ $upper: "x" }] }] } },
   { label: "email list headers from a step (valid)", schemaRef: "$defs/exprFlat", expectValid: true,
     expr: { $email: "a@x.com", subject: "s", list: { $var: "listHeaders" } } },
   { label: "schema register takes a document from a step (valid)", schemaRef: "$defs/exprFlat", expectValid: true,

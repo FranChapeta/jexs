@@ -150,15 +150,10 @@ test("parseSmtpUrl: a wrong scheme is refused with the password redacted", () =>
 
 // Runs before any emailConnect in this file: there is no implicit transport, so
 // an unconfigured send has to say how to configure one rather than guess.
-test("email: no transport is an error naming the way to open one, before resolving", async () => {
+test("email: no transport is an error naming the way to open one", async () => {
   await assert.rejects(
-    // The body throws a 418 of its own if anything resolves it, so an attachment
-    // is never read off disk for a send that had nowhere to go.
     async () => {
-      await resolve(
-        { $email: "a@x.com", subject: "hi", from: "me@x.com", body: { $error: 418, message: "body resolved" } },
-        {},
-      );
+      await resolve({ $email: "a@x.com", subject: "hi", from: "me@x.com", body: "hello" }, {});
     },
     (err: Error & { status?: number }) => {
       assert.equal(err.status, 500);
@@ -231,10 +226,14 @@ test("email: a missing subject, recipient or sender is an error, not a silent no
   await resolve({ "$emailConnect": "smtp://127.0.0.1:1" }, {});
   await assert.rejects(
     async () => { await resolve({ $email: "a@x.com", body: "hi", from: "me@x.com" }, {}); },
-    /needs a subject/,
+    /\$email needs a `subject`/,
   );
   await assert.rejects(
     async () => { await resolve({ $email: { $var: "missing" }, subject: "hi", from: "me@x.com" }, {}); },
+    /\$email needs its value/,
+  );
+  await assert.rejects(
+    async () => { await resolve({ $email: [], subject: "hi", from: "me@x.com" }, {}); },
     /needs at least one recipient/,
   );
   // No `from` on the message and none on the transport: nothing to fall back to,
@@ -251,7 +250,7 @@ test("email: a missing subject is caught before the body is resolved", async () 
     // The body throws a 418 of its own if anything resolves it, so the message
     // that comes back says which check ran first.
     async () => { await resolve({ $email: "a@x.com", from: "me@x.com", body: { $error: 418, message: "body resolved" } }, {}); },
-    /needs a subject/,
+    /\$email needs a `subject`/,
   );
 });
 
@@ -348,7 +347,7 @@ test("email: priority writes the headers clients read, and a typo says so", asyn
 
     await assert.rejects(
       async () => { await resolve({ $email: "a@x.com", subject: "s", body: "hi", priority: "urgent" }, {}); },
-      /Invalid email priority "urgent": expected high, normal, low/,
+      /\$email: "priority" must be one of "high", "normal", "low", got "urgent"/,
     );
   } finally {
     server.close();

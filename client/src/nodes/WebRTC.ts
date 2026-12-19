@@ -1,6 +1,6 @@
-import { Node, Context, NodeValue, childContext, runStepsDetached } from "@jexs/core";
-import { resolve, resolveAll, isObject } from "@jexs/core";
-import type { JexsNodeSchema, JexsPropertySchema } from "@jexs/core";
+import { Node, Context, childContext, runStepsDetached } from "@jexs/core";
+import { isObject, toBooleanValue } from "@jexs/core";
+import type { JexsNodeSchema, JexsPropertySchema, Step } from "@jexs/core";
 import { toTracks } from "../audio/graph.js";
 import { stopTrack } from "../media.js";
 
@@ -225,6 +225,7 @@ export class WebRTCNode extends Node {
 
     rtcSignal: {
       type: "string",
+      required: true,
       output: "null",
       markdownDescription: "Feeds one received signalling payload back in. **The value is the peer it came FROM**, not one to send to: this is the counterpart to `onSignal`, and the only way anything reaches the node from another peer.\nThat peer is read only from here and never from inside `data`, so a relay that stamps it from the connection stays the authority on identity. `data` is the payload verbatim: a session description (`{ type, sdp }`) or an ICE candidate (`{ candidate, sdpMid, sdpMLineIndex }`).",
       examples: [
@@ -284,89 +285,64 @@ export class WebRTCNode extends Node {
   /** The meshes their `listen` set up, by name. */
   readonly meshes = new Map<string, Mesh>();
 
-  // Values are resolved and coerced in these methods rather than in the helpers
-  // below, because the coercion helpers are members and every member of a Node
-  // is a dispatch key: only the ops and `dispose` can be methods.
+  rtc(operation: string, o: RtcOptions, context: Context, def: Step): unknown {
+    const name = meshName(o.mesh);
+    switch (RTC_OPS.find(op => op === operation)) {
+      case "listen":
+        return doListen(this, name, def, context, {
+          iceServers: iceServersFrom(o.iceServers),
+          timeout: typeof o.timeout === "number" ? o.timeout : DEFAULT_TIMEOUT_MS,
+          trickle: o.trickle !== false,
+          coalesce: coalesceFrom(o.coalesce ?? null),
+          slots: slotsFrom(o.media, o.send),
+        });
 
-  rtc(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$rtc, def.mesh ?? null], context, ([raw, meshRaw]) => {
-      const name = meshRaw == null ? DEFAULT_MESH : this.toString(meshRaw);
-      switch (this.getOption(raw, RTC_OPS, "rtc operation")) {
-        case "listen":
-          return resolveAll([def.iceServers, def.timeout, def.trickle, def.coalesce ?? null, def.media, def.send], context, ([ice, ms, trickle, coalesce, media, send]) =>
-            doListen(this, name, def, context, {
-              iceServers: iceServersFrom(ice),
-              timeout: ms == null ? DEFAULT_TIMEOUT_MS : this.toNumber(ms),
-              trickle: trickle == null ? true : this.toBoolean(trickle),
-              coalesce: coalesceFrom(coalesce),
-              slots: slotsFrom(media, send),
-            }));
-
-        case "closeAll": {
-          const mesh = this.meshes.get(name);
-          if (mesh) closeAll(mesh);
-          return null;
-        }
-
-        default:
-          // `getOption` has already refused anything unlisted, so this is the
-          // absent case: `{ "$rtc": null }` names no operation at all.
-          throw new Error(`rtc needs an operation: expected ${RTC_OPS.join(", ")}`);
+      case "closeAll": {
+        const mesh = this.meshes.get(name);
+        if (mesh) closeAll(mesh);
+        return null;
       }
-    });
+
+      default:
+        // The schema refuses anything unlisted.
+        throw new Error(`rtc needs an operation: expected ${RTC_OPS.join(", ")}`);
+    }
   }
 
-  rtcConnect(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$rtcConnect, def.timeout, def.mesh ?? null], context, ([id, ms, meshRaw]) => {
-      const mesh = requireMesh(this, meshRaw, "rtcConnect");
-      return doConnect(mesh, this.toString(id), ms == null ? mesh.timeout : this.toNumber(ms));
-    });
+  rtcConnect(id: string, { timeout, mesh: meshRaw }: RtcOptions): unknown {
+    const mesh = requireMesh(this, meshRaw, "rtcConnect");
+    return doConnect(mesh, id, typeof timeout === "number" ? timeout : mesh.timeout);
   }
 
-  rtcSignal(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$rtcSignal, def.data, def.mesh ?? null], context, ([from, data, meshRaw]) => {
-      // The peer is the primary value, not a field of the payload, and that
-      // placement is the security rule made visible: the node cannot see who
-      // sent anything, so whatever the transport vouched for is the only
-      // identity there is.
-      if (from == null || this.toString(from) === "") {
-        throw new Error("rtcSignal needs the peer the payload came from as its value");
-      }
-      const payload = signalPayload(data);
-      return doSignal(requireMesh(this, meshRaw, "rtcSignal"), payload, this.toString(from));
-    });
+  rtcSignal(from: string, { data, mesh }: RtcOptions): unknown {
+    // The peer is the primary value, not a field of the payload, and that
+    // placement is the security rule made visible: the node cannot see who
+    // sent anything, so whatever the transport vouched for is the only
+    // identity there is.
+    if (from === "") throw new Error("rtcSignal needs the peer the payload came from as its value");
+    return doSignal(requireMesh(this, mesh, "rtcSignal"), signalPayload(data), from);
   }
 
-  // `channel` is checked with getOption rather than compared: an unlisted name
+  // `channel` is one of its list, as the schema checked it: an unlisted name
   // used to fall through to the reliable channel, which is not what the step said.
-  rtcSend(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$rtcSend, def.data, def.channel, def.mesh ?? null], context, ([id, data, ch, meshRaw]) => {
-      const kind = this.getOption(ch, RTC_CHANNELS, "rtc channel") ?? "data";
-      return doSend(this.meshes.get(meshName(meshRaw)), this.toString(id), data, kind);
-    });
+  rtcSend(id: string, { data, channel, mesh }: RtcOptions): unknown {
+    return doSend(this.meshes.get(meshName(mesh)), id, data, RTC_CHANNELS.find(c => c === channel) ?? "data");
   }
 
-  rtcBroadcast(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$rtcBroadcast, def.channel, def.mesh ?? null], context, ([data, ch, meshRaw]) => {
-      const kind = this.getOption(ch, RTC_CHANNELS, "rtc channel") ?? "data";
-      const mesh = this.meshes.get(meshName(meshRaw));
-      return mesh ? doBroadcast(mesh, data, kind) : null;
-    });
+  rtcBroadcast(data: unknown, { channel, mesh: meshRaw }: RtcOptions): unknown {
+    const mesh = this.meshes.get(meshName(meshRaw));
+    return mesh ? doBroadcast(mesh, data, RTC_CHANNELS.find(c => c === channel) ?? "data") : null;
   }
 
-  rtcClose(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$rtcClose, def.mesh ?? null], context, ([id, meshRaw]) => {
-      const mesh = this.meshes.get(meshName(meshRaw));
-      if (mesh) closePeer(mesh, this.toString(id));
-      return null;
-    });
+  rtcClose(id: string, { mesh: meshRaw }: RtcOptions): null {
+    const mesh = this.meshes.get(meshName(meshRaw));
+    if (mesh) closePeer(mesh, id);
+    return null;
   }
 
-  rtcStatus(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$rtcStatus, def.mesh ?? null], context, ([id, meshRaw]) => {
-      const mesh = this.meshes.get(meshName(meshRaw));
-      return mesh ? statusOf(mesh, this.toString(id)) : "none";
-    });
+  rtcStatus(id: string, { mesh: meshRaw }: RtcOptions): unknown {
+    const mesh = this.meshes.get(meshName(meshRaw));
+    return mesh ? getPeerStatus(mesh, id) : "none";
   }
 
   /** Closes every peer connection in every mesh. Called by `resolver.destroy()`. */
@@ -433,7 +409,7 @@ function coalesceFrom(value: unknown): boolean | string {
 function doListen(
   node: WebRTCNode,
   name: string,
-  def: Record<string, unknown>,
+  def: Step,
   context: Context,
   config: { iceServers: readonly RTCIceServer[]; timeout: number; trickle: boolean; coalesce: boolean | string; slots: Map<string, Slot> },
 ): Record<string, unknown> {
@@ -762,7 +738,7 @@ async function acceptOffer(mesh: Mesh, from: string, description: RTCSessionDesc
   // The gate runs before anything is answered: once an answer is out, refusing
   // would cost a connection the other side already believes in.
   const verdict = runHandler(mesh, "onPeer", { peer: from });
-  if (verdict && !Node.toBooleanValue(await verdict)) return;
+  if (verdict && !toBooleanValue(await verdict)) return;
 
   const peer = createPeer(mesh, from, true);
 
@@ -829,7 +805,7 @@ function flushIceCandidates(mesh: Mesh, peer: Peer): void {
 
 /**
  * What goes over a channel: text, or binary as it is. Not `ArrayBufferLike`,
- * which also covers SharedArrayBuffer: `send` refuses one, and `frameOf` never
+ * which also covers SharedArrayBuffer: `send` refuses one, and `parseFrame` never
  * admits one, since it is not an `instanceof ArrayBuffer`.
  */
 type Frame = string | Blob | ArrayBuffer | ArrayBufferView<ArrayBuffer>;
@@ -840,7 +816,7 @@ function isBufferView(value: unknown): value is ArrayBufferView<ArrayBuffer> {
 }
 
 /** Text and binary go as they are, so a typed array of positions costs no JSON; anything else goes as JSON. */
-function frameOf(data: unknown): Frame {
+function parseFrame(data: unknown): Frame {
   if (typeof data === "string" || data instanceof ArrayBuffer || isBufferView(data)) return data;
   if (typeof Blob !== "undefined" && data instanceof Blob) return data;
   return JSON.stringify(data);
@@ -855,7 +831,7 @@ function sendFrame(channel: RTCDataChannel, frame: Frame): void {
 }
 
 /** What arrived: JSON as its value, other text as it is, binary as an `ArrayBuffer`. */
-function messageOf(data: unknown): unknown {
+function decodeMessage(data: unknown): unknown {
   if (typeof data !== "string") return data;
   try {
     return JSON.parse(data);
@@ -877,13 +853,13 @@ function doSend(mesh: Mesh | undefined, peerId: string, data: unknown, kind: Cha
   // channel: a backed-up fast lane sheds the update rather than queueing a
   // position the receiver would render late anyway.
   if (isFast && channel.bufferedAmount > FAST_BUFFERED_AMOUNT_LIMIT) return null;
-  sendFrame(channel, frameOf(data));
+  sendFrame(channel, parseFrame(data));
   return null;
 }
 
 function doBroadcast(mesh: Mesh, data: unknown, kind: ChannelKind): null {
   const isFast = kind === "fast";
-  const frame = frameOf(data);
+  const frame = parseFrame(data);
   // Unlike `send`, a peer that is not ready is skipped rather than refused: a
   // broadcast addresses whoever is currently there.
   for (const peer of mesh.peers.values()) {
@@ -895,7 +871,7 @@ function doBroadcast(mesh: Mesh, data: unknown, kind: ChannelKind): null {
   return null;
 }
 
-function statusOf(mesh: Mesh, peerId: string): string {
+function getPeerStatus(mesh: Mesh, peerId: string): string {
   const peer = mesh.peers.get(peerId);
   if (!peer) return "none";
   if (peer.opened) return "open";
@@ -911,10 +887,10 @@ function setupChannel(mesh: Mesh, peer: Peer, channel: RTCDataChannel, label: Ch
   channel.onopen = () => channelOpened(mesh, peer);
 
   channel.onmessage = (event) => {
-    const data = messageOf(event.data);
+    const data = decodeMessage(event.data);
 
     if (label === "fast") {
-      const coalesceKey = coalesceKeyOf(mesh, peerId, data);
+      const coalesceKey = getCoalesceKey(mesh, peerId, data);
       if (coalesceKey !== null) {
         mesh.pendingFastCoalescedByKey.set(coalesceKey, { peerId, data });
         scheduleFastCoalesceFlush(mesh);
@@ -946,7 +922,7 @@ function setupChannel(mesh: Mesh, peer: Peer, channel: RTCDataChannel, label: Ch
  * that goes straight through: coalescing is off, or the message has no such
  * field to group it by.
  */
-function coalesceKeyOf(mesh: Mesh, peerId: string, data: unknown): string | null {
+function getCoalesceKey(mesh: Mesh, peerId: string, data: unknown): string | null {
   if (mesh.coalesce === false) return null;
   if (mesh.coalesce === true) return peerId;
   if (!isObject(data) || data[mesh.coalesce] === undefined) return null;
@@ -1013,3 +989,6 @@ function closeAll(mesh: Mesh): null {
   for (const peerId of [...mesh.peers.keys()]) closePeer(mesh, peerId);
   return null;
 }
+
+/** A WebRTC step's options, resolved. */
+type RtcOptions = Readonly<Record<string, unknown>>;

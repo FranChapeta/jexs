@@ -1,15 +1,12 @@
-import { Node, Context, NodeValue, trackStream } from "./Node.js";
-import { resolve, resolveAll } from "../Resolver.js";
-import { operands } from "../helpers.js";
-import { bytesOf, closeStream, isStream, makeStream, splitStream, streamOf, writeStream, type StreamKind } from "../streams.js";
+import { Node, trackStream, type Context } from "./Node.js";
+import { getBytes, closeStream, isStream, makeStream, splitStream, createStream, writeStream, type StreamKind } from "../streams.js";
 import { ENDIANS, TYPE_NAMES, decodeNumbers } from "./Bytes.js";
-import type { JexsNodeSchema } from "../schema.js";
+import type { JexsNodeSchema, List, Methods, Options, Step } from "../schema.js";
 
 /** What `$streamSplit` splits bytes into: what a `$fetch` stream splits into by Content-Type, lines, and numbers. */
 const SPLIT_KINDS = ["text", "lines", "ndjson", "sse", "numbers"] as const satisfies readonly (StreamKind | "numbers")[];
 
-export class StreamNode extends Node {
-  static schema: JexsNodeSchema = {
+const schema = {
     stream: {
       type: "array",
       output: { $ref: "#/$defs/_stream" },
@@ -72,13 +69,13 @@ export class StreamNode extends Node {
               siblings: {
                 type: {
                   type: "string",
-                  enum: [...TYPE_NAMES],
+                  enum: TYPE_NAMES,
                   required: true,
                   description: "The number type the bytes hold: `\"int8\"`, `\"uint8\"`, `\"int16\"`, `\"uint16\"`, `\"int32\"`, `\"uint32\"`, `\"float32\"` or `\"float64\"`.",
                 },
                 endian: {
                   type: "string",
-                  enum: [...ENDIANS],
+                  enum: ENDIANS,
                   default: "little",
                   description: "The byte order of numbers wider than one byte: `\"little\"` or `\"big\"`.",
                 },
@@ -92,65 +89,50 @@ export class StreamNode extends Node {
         },
       },
     },
-  };
+} as const satisfies JexsNodeSchema;
 
-  static schemaDefs = {
-    _stream: {
-      type: "object",
-      not: {},
-      description: "A stream of values read as they arrive, from `stream` or `$fetch` with `stream`. It is never written as data, only held in a variable.",
-    },
-  };
+const schemaDefs = {
+  _stream: {
+    type: "object",
+    not: {},
+    description: "A stream of values read as they arrive, from `stream` or `$fetch` with `stream`. It is never written as data, only held in a variable.",
+  },
+};
 
-  stream(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$stream, context, initial => {
-      if (!Array.isArray(initial)) throw new Error("$stream takes an array of the values it starts with ([] for none)");
-      const stream = makeStream(initial);
-      trackStream(context, stream);
-      return stream;
-    });
+export class StreamNode extends Node implements Methods<typeof schema> {
+  static schema = schema;
+  static schemaDefs = schemaDefs;
+
+  stream(values: List, _options: unknown, context: Context): ReadableStream<unknown> {
+    const stream = makeStream(Array.from(values));
+    trackStream(context, stream);
+    return stream;
   }
 
-  streamWrite(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$streamWrite, context, args => {
-      const [target, value] = operands("streamWrite", args, 2);
-      return writeStream("streamWrite", target, value).then(() => target);
-    });
+  streamWrite(target: unknown, value: unknown): Promise<unknown> {
+    return writeStream("streamWrite", target, value).then(() => target);
   }
 
-  streamClose(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$streamClose, def.error], context, ([target, error]) => {
-      // Written at all, `error` fails the stream: a `$catch` passing on a message
-      // it could not find still means the writing failed.
-      closeStream("streamClose", target, def.error === undefined ? undefined : this.toString(error) || "the stream failed");
-      return null;
-    });
+  streamClose(target: unknown, { error }: Options<typeof schema.streamClose>, _context: Context, step: Step): null {
+    // Written at all, `error` fails the stream: a `$catch` passing on a message
+    // it could not find still means the writing failed.
+    closeStream("streamClose", target, step.error === undefined ? undefined : error || "the stream failed");
+    return null;
   }
 
-  streamSplit(def: Record<string, unknown>, context: Context): NodeValue {
-    const options = [def.$streamSplit, def.kind ?? null, def.type ?? null, def.endian ?? null, def.count ?? null];
-    return resolveAll(options, context, ([source, kindValue, typeValue, endianValue, count]) => {
-      if (!isStream(source)) throw new Error(`$streamSplit takes a stream of bytes, got ${source === null ? "null" : typeof source}`);
-      const kind = this.getOption(kindValue, SPLIT_KINDS, "streamSplit kind");
-      if (!kind) throw new Error(`$streamSplit needs a kind: one of ${SPLIT_KINDS.join(", ")}`);
-      if (kind !== "numbers") {
-        const [chunks, cancel] = byteChunks(source);
-        return splitStream(streamOf(chunks, cancel), kind);
-      }
-      // Checked before the stream is read, so a wrong option leaves it unread.
-      const type = this.getOption(typeValue, TYPE_NAMES, "streamSplit type");
-      if (!type) throw new Error(`$streamSplit with kind "numbers" needs a type: one of ${TYPE_NAMES.join(", ")}`);
-      let records: number | undefined;
-      if (count !== null) {
-        if (typeof count !== "number" || !Number.isInteger(count) || count < 1) {
-          throw new Error(`$streamSplit count takes how many numbers make a record, a whole number above 0, got ${JSON.stringify(count)}`);
-        }
-        records = count;
-      }
-      const little = this.getOption(endianValue, ENDIANS, "streamSplit endian") !== "big";
+  streamSplit(source: unknown, { kind, type, endian, count }: Options<typeof schema.streamSplit>): ReadableStream<unknown> {
+    if (!isStream(source)) throw new Error(`$streamSplit takes a stream of bytes, got ${source === null ? "null" : typeof source}`);
+    if (kind !== "numbers") {
       const [chunks, cancel] = byteChunks(source);
-      return streamOf(decodeNumbers(chunks, type, little, records), cancel);
-    });
+      return splitStream(createStream(chunks, cancel), kind);
+    }
+    // Checked before the stream is read, so a wrong option leaves it unread.
+    if (count !== undefined && (!Number.isInteger(count) || count < 1)) {
+      throw new Error(`$streamSplit count takes how many numbers make a record, a whole number above 0, got ${JSON.stringify(count)}`);
+    }
+    if (type === undefined) throw new Error("$streamSplit needs a `type` with \"kind\": \"numbers\"");
+    const [chunks, cancel] = byteChunks(source);
+    return createStream(decodeNumbers(chunks, type, endian !== "big", count), cancel);
   }
 }
 
@@ -161,7 +143,7 @@ function byteChunks(source: ReadableStream<unknown>): [AsyncGenerator<Uint8Array
     for (;;) {
       const { done, value } = await reader.read();
       if (done) return;
-      const chunk = bytesOf(value);
+      const chunk = getBytes(value);
       if (!chunk) throw new Error(`$streamSplit takes a stream of bytes, and this one holds ${value === null ? "null" : typeof value}`);
       yield chunk;
     }

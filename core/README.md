@@ -14,7 +14,9 @@ npm install @jexs/core
 
 ## What's inside
 
-**Resolver** — `createResolver(nodes)` returns a function that runs a template in a context, the way a template file is read: an array is a sequence of steps (the last step's value is the result), anything else one expression. Each step dispatches on its `$` key. Sync-first: no `Promise` is created unless an async node actually appears in the tree.
+**Resolver** — `createResolver(nodes)` returns a function that runs a template in a context, the way a template file is read: an array is a sequence of steps (the last step's value is the result), anything else one expression. Each step dispatches on its `$` key. Before a node's method runs, the resolver resolves the step's values, coerces each to the type its schema declares and checks it, so a method holds no resolving or checking of its own. Sync-first: no `Promise` is created unless an async node actually appears in the tree.
+
+Every template runs compiled: read once into a tree of small runs, with each value the template writes out coerced and checked as it compiles. The second time the same object runs, what it compiles to is kept for as long as the object lives, so a template a server or a page runs again and again (a route, a handler, a file kept with `$as`) stops compiling, and one made for a single run (data that arrived once) is compiled and dropped. A step that edits a template in place (`$push` on a `$var`, a `$setVars` or `$as` with a dot path) has it compile anew the next time it runs; after editing one from JavaScript, call `resolver.forget(template)`. `createResolver(nodes, { compile: false })` compiles every template anew on every run.
 
 **Core nodes** (`coreNodes`):
 
@@ -62,20 +64,22 @@ resolve({
 ## Extending — write your own node
 
 ```ts
-import { Node, type Context, type JexsNodeSchema, createResolver, coreNodes, resolveAll } from "@jexs/core";
+import { Node, type JexsNodeSchema, type Methods, type Options, createResolver, coreNodes } from "@jexs/core";
 
-class ShoutNode extends Node {
-  static schema: JexsNodeSchema = {
-    shout: {
-      output: "string",
-      markdownDescription: "Upper-cases a string and adds `times` exclamation marks.",
-      siblings: { times: { type: "number", description: "How many marks (default 1)." } },
-    },
-  };
+const schema = {
+  shout: {
+    type: "string",
+    output: "string",
+    markdownDescription: "Upper-cases a string and adds `times` exclamation marks.",
+    siblings: { times: { type: "number", default: 1, description: "How many marks (default 1)." } },
+  },
+} as const satisfies JexsNodeSchema;
 
-  shout(def: Record<string, unknown>, ctx: Context) {
-    return resolveAll([def.$shout, def.times], ctx, ([text, times]) =>
-      String(text).toUpperCase() + "!".repeat(typeof times === "number" ? times : 1));
+class ShoutNode extends Node implements Methods<typeof schema> {
+  static schema = schema;
+
+  shout(text: string, { times }: Options<typeof schema.shout>): string {
+    return text.toUpperCase() + "!".repeat(times);
   }
 }
 
@@ -83,9 +87,38 @@ const resolve = createResolver([...coreNodes(), new ShoutNode()]);
 resolve({ $shout: { $var: "name" }, times: 2 }, { name: "ada" }); // → "ADA!!"
 ```
 
-The method name `shout` becomes the op: a step with a `$shout` key routes to that handler, and the step's other keys are its siblings. The static `schema` documents the op for the editor and the MCP server.
+The method name `shout` becomes the op: a step with a `$shout` key routes to that method, and the step's other keys are its siblings. The static `schema` documents the op for the editor and the MCP server, and is what the resolver reads the step by: the method is called with the op's value, then the siblings by name, then the context and the step as written, every value resolved, coerced to its declared type and checked. A tuple value (`tuple: 2`) comes as one argument per item. `implements Methods<typeof schema>` has TypeScript check each method's parameters against its schema.
 
-A handler reads its inputs with `resolve(value, ctx, then)`, one value (an array resolves to an array), or `resolveAll([a, b], ctx, ([a, b]) => ...)`, several at once. The steps it is handed to run (a `do`, a branch, a handler) go through `runSteps(steps, ctx)`, where an array is a sequence whose last value is the result.
+A sibling marked `lazy: true` (or `steps: true`) comes as written, for the method to keep or run when it chooses: a handler it registers, steps it sends elsewhere. It runs through `runSteps(steps, ctx)`, where an array is a sequence whose last value is the result. What a node keeps per resolver (a seed, timers) lives on its instance, and `dispose()` ends it with the resolver.
+
+An op that decides what of its step runs (a branch, a loop body) compiles itself instead: its schema says `compile: true`, and its method is called once per step as the template compiles, with a `StepCompiler`, returning a `Run`, an object whose `run(context)` does what each run of the step does. `c.slot(key)` reads a declared key as a call would, `c.steps(template)` compiles a part of the step to run, and `c.body(template)` also says whether that part may keep or write its scope; each gives a `Run`. A small class holding them makes the cheapest `Run`, as its instances share their `run`:
+
+```ts
+const schema = {
+  unless: {
+    compile: true,
+    markdownDescription: "Runs `then` when the condition is falsy.",
+    siblings: { then: { required: true, lazy: true } },
+  },
+} as const satisfies JexsNodeSchema;
+
+class Unless implements Run {
+  constructor(private readonly condition: Run, private readonly then: Run) {}
+  run(context: Context): unknown {
+    return andThen(this.condition.run(context), v => (v ? undefined : this.then.run(context)));
+  }
+}
+
+class UnlessNode extends Node implements Methods<typeof schema> {
+  static schema = schema;
+
+  unless(c: StepCompiler): Run {
+    return new Unless(c.slot("$unless"), c.steps(c.step.then));
+  }
+}
+```
+
+An op that only reads its values and returns one, never keeping the context or writing a variable in it, says `pure: true` in its schema. A loop whose body runs only such ops shares one scope across its items instead of making one for each. An op that changes the array it is handed in place says `edits: true`, so a template kept compiled that holds that array compiles anew.
 
 ## License
 

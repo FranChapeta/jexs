@@ -122,7 +122,7 @@ test("$gamepad gives the browser's pad as it is, read by index", async () => {
 test("$gamepad reads undefined for an index with no pad, and refuses one that is not an index", async () => {
   assert.equal(await read({ $gamepad: 3 }), undefined);
   assert.equal(await read({ $gamepad: 3, changes: true }), undefined);
-  await assert.rejects(read({ $gamepad: "first" }), /pad's index/);
+  await assert.rejects(async () => read({ $gamepad: "first" }), /\$gamepad: its value expects a number, got "first"/);
 });
 
 test("changes gives everything first, then only what changed, as plain data", async () => {
@@ -182,7 +182,7 @@ test("throttle paces changes reads, building up what changed until the next repo
     p.axes = [0.3];
     clock += 1;
     assert.deepEqual(await read({ $gamepad: 0, changes: true, throttle: 50 }), { axes: { 0: 0.3 } }, "a change after a quiet spell reports at once");
-    await assert.rejects(read({ $gamepad: 0, throttle: 50 }), /needs `changes: true`/);
+    await assert.rejects(async () => read({ $gamepad: 0, throttle: 50 }), /\$gamepad: "throttle" applies only with "changes": true/);
     pads.length = 0;
   } finally {
     mock.restoreAll();

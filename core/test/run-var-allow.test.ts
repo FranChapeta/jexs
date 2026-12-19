@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createResolver, coreNodes } from "../src/index.js";
+import { createResolver, coreNodes, ALLOWED_OPS } from "../src/index.js";
 
 const resolve = createResolver(coreNodes());
 
@@ -31,5 +31,17 @@ test("the restriction ends with the $runVar, and its steps can't write the calle
 test("allow takes op names, with or without the $", async () => {
   const ctx: Record<string, unknown> = { page: { $upper: "a" } };
   assert.equal(await resolve({ $runVar: "page", allow: ["$upper"] }, ctx), "A");
-  await assert.rejects(async () => resolve({ $runVar: "page", allow: "upper" }, ctx), /`allow` takes a list of op names/);
+  await assert.rejects(async () => resolve({ $runVar: "page", allow: "upper" }, ctx), /\$runVar: "allow" expects an array, got "upper"/);
+  await assert.rejects(async () => resolve({ $runVar: "page", allow: [1] }, ctx), /`allow` takes a list of op names/);
+});
+
+test("a host may limit a context's ops before handing it to a resolver", async () => {
+  const fresh = createResolver(coreNodes());
+  try {
+    const ctx: Record<PropertyKey, unknown> = { [ALLOWED_OPS]: new Set(["upper"]) };
+    assert.equal(await fresh({ $upper: "a" }, ctx), "A");
+    await assert.rejects(async () => fresh({ $lower: "A" }, ctx), /"\$lower" is not allowed here/);
+  } finally {
+    fresh.destroy();
+  }
 });

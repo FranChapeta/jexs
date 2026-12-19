@@ -3,8 +3,8 @@ import path from "path";
 import AjvModule from "ajv/dist/2020.js";
 import addFormatsModule from "ajv-formats";
 import type { ValidateFunction, ErrorObject } from "ajv";
-import { Node, Context, NodeValue, createHttpError, freezeData, isObject, isStep, resolve, resolveAll, resolverFor } from "@jexs/core";
-import type { JexsNodeSchema } from "@jexs/core";
+import { Node, Context, createHttpError, freezeData, isObject, isStep, resolve, getResolver } from "@jexs/core";
+import type { JexsNodeSchema, Methods, Options } from "@jexs/core";
 
 // ajv/dist/2020 and ajv-formats are CommonJS; under NodeNext the class/plugin
 // are reached via the synthesized default's `.default`.
@@ -51,7 +51,7 @@ export async function schemaArg(value: unknown, context: Context): Promise<unkno
 
 /** The resolver's SchemaNode, which route, table and `$schema` validation all go through. */
 export function requireSchemaNode(context: Context): SchemaNode {
-  const node = resolverFor(context).nodeFor("schema");
+  const node = getResolver(context).getNode("schema");
   if (!(node instanceof SchemaNode)) throw new Error("No SchemaNode in this resolver; build it with serverNodes().");
   return node;
 }
@@ -74,8 +74,7 @@ const result = {
   },
 } as const;
 
-export class SchemaNode extends Node {
-  static schemaDefs: Record<string, Record<string, unknown>> = {
+const schemaDefs: Record<string, Record<string, unknown>> = {
     // A schema written out (no `$` key, or one of JSON Schema's own), or a step
     // producing one.
     _schemaDocument: {
@@ -92,9 +91,11 @@ export class SchemaNode extends Node {
       then: { type: "string" },
       else: { $ref: "#/$defs/_schemaDocument" },
     },
-  };
+};
 
-  static schema: JexsNodeSchema = {
+// A schema written out is kept as written, so `schema` is lazy: `schemaArg`
+// resolves a step that gives one.
+const schema = {
     schema: {
       type: "string",
       enum: ["register", "unregister", "list", "validate"],
@@ -109,7 +110,7 @@ export class SchemaNode extends Node {
           outputDescription: "The ids it registered.",
           markdownDescription: "Registers a `schema`, or every document in a `path` directory, under its `$id` (a table document under `table/<name>`, a view document under `view/<name>`), replacing what was there.",
           siblings: {
-            schema: { $ref: "#/$defs/_schemaDocument", literal: true, description: "A schema with an `$id`, or a table or view document, written out or from a step (`$file` with `data: true`)." },
+            schema: { $ref: "#/$defs/_schemaDocument", literal: true, lazy: true, description: "A schema with an `$id`, or a table or view document, written out or from a step (`$file` with `data: true`)." },
             path: { type: "string", description: "Directory of schema documents to register." },
           },
         },
@@ -129,13 +130,17 @@ export class SchemaNode extends Node {
           outputDescription: "Whether the data is valid, and why not when it isn't.",
           markdownDescription: "Checks `data` against a schema: a registered one by id, or one written out. Returns the result rather than throwing for invalid data, so the caller decides what that means. An unknown id or a schema that does not compile is the caller's mistake, and an error.",
           siblings: {
-            schema: { $ref: "#/$defs/_schemaOrId", literal: true, required: true, description: "A registered schema's id, or a schema. One written out compiles once per distinct schema, inline or by `$var`." },
+            schema: { $ref: "#/$defs/_schemaOrId", literal: true, lazy: true, required: true, description: "A registered schema's id, or a schema. One written out compiles once per distinct schema, inline or by `$var`." },
             data: { description: "The value to check." },
           },
         },
       },
     },
-  };
+} as const satisfies JexsNodeSchema;
+
+export class SchemaNode extends Node implements Methods<typeof schema> {
+  static schema = schema;
+  static schemaDefs = schemaDefs;
 
   /**
    * The resolver's one Ajv: route, table and `$schema` schemas all compile here,
@@ -162,24 +167,20 @@ export class SchemaNode extends Node {
     addFormats(this.ajv);
   }
 
-  schema(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$schema, context, async op => {
-      switch (op) {
-        case "register": {
-          const docs = await documentsOf(def, context, this.root);
-          return docs.map(doc => SchemaNode.register(this, doc));
-        }
-        case "unregister":
-          return resolve(def.id, context, id => SchemaNode.unregister(this, String(id)));
-        case "list":
-          // Copies: a step that changes what it reads must not change the registry.
-          return Array.from(this.documents.values(), doc => structuredClone(doc));
-        case "validate":
-          return check(this, def, context);
-        default:
-          throw new Error(`$schema: unknown operation ${JSON.stringify(op)}`);
+  async schema(op: typeof schema.schema.enum[number], o: Options<typeof schema.schema>, context: Context): Promise<unknown> {
+    switch (op) {
+      case "register": {
+        const docs = await authorizeDocuments(o.schema, o.path, context, this.root);
+        return docs.map(doc => SchemaNode.register(this, doc));
       }
-    });
+      case "unregister":
+        return SchemaNode.unregister(this, o.id ?? "");
+      case "list":
+        // Copies: a step that changes what it reads must not change the registry.
+        return Array.from(this.documents.values(), doc => structuredClone(doc));
+      case "validate":
+        return check(this, o.schema, o.data, context);
+    }
   }
 
   // API for the other nodes. Statics rather than methods, since every method on
@@ -282,12 +283,12 @@ export function getValidator({ ajv, compiled }: SchemaNode, schema: object | str
 }
 
 /** An error's instance path, dotted, `""` for the document root. */
-function pathOf(err: ErrorObject): string {
+function formatPath(err: ErrorObject): string {
   return err.instancePath ? err.instancePath.replace(/^\//, "").replace(/\//g, ".") : "";
 }
 
 /** An error's message, naming the property where Ajv's own leaves it out. */
-function messageOf(err: ErrorObject): string {
+function formatMessage(err: ErrorObject): string {
   const { additionalProperty, propertyName } = err.params;
   if (err.keyword === "additionalProperties" && typeof additionalProperty === "string") {
     return `must not have property "${additionalProperty}"`;
@@ -316,8 +317,8 @@ export function validate(node: SchemaNode, schema: object | string, data: unknow
   const valid = fn(data) as boolean;
   if (valid) return { valid: true, errors: [] };
   const errors = (fn.errors ?? []).map(err => {
-    const where = pathOf(err);
-    return `${where ? `"${where}" ` : ""}${messageOf(err)}`;
+    const where = formatPath(err);
+    return `${where ? `"${where}" ` : ""}${formatMessage(err)}`;
   });
   return { valid: false, errors };
 }
@@ -361,31 +362,28 @@ export function validateDetailed(node: SchemaNode, schema: object | string, data
   const fn = getValidator(node, schema);
   const valid = fn(data) as boolean;
   if (valid) return { valid: true, errors: [] };
-  const errors = (fn.errors ?? []).map(err => ({ path: pathOf(err), message: messageOf(err), keyword: err.keyword }));
+  const errors = (fn.errors ?? []).map(err => ({ path: formatPath(err), message: formatMessage(err), keyword: err.keyword }));
   return { valid: false, errors };
 }
 
 /** `validate`: check `data` against a registered schema or one written out. */
-async function check(node: SchemaNode, def: Record<string, unknown>, context: Context): Promise<unknown> {
-  const schema = await schemaArg(def.schema, context);
-  return resolveAll([def.data ?? null], context, ([data]) => {
-    if (typeof schema !== "string" && !isObject(schema)) {
-      throw new Error("$schema validate needs `schema`: a registered schema's id, or a schema");
-    }
-    // An unknown id or a schema that won't compile is the caller's mistake, not
-    // the data's, so it throws rather than reading as invalid data.
-    return validateDetailed(node, schema, data);
-  });
+async function check(node: SchemaNode, written: unknown, data: unknown, context: Context): Promise<unknown> {
+  const schema = await schemaArg(written, context);
+  if (typeof schema !== "string" && !isObject(schema)) {
+    throw new Error("$schema validate needs `schema`: a registered schema's id, or a schema");
+  }
+  // An unknown id or a schema that won't compile is the caller's mistake, not
+  // the data's, so it throws rather than reading as invalid data.
+  return validateDetailed(node, schema, data ?? null);
 }
 
 /**
  * The documents a `register` was given: its `schema`, or every JSON file in its
  * `path` directory, in name order.
  */
-async function documentsOf(def: Record<string, unknown>, context: Context, root: string): Promise<unknown[]> {
-  if (def.schema !== undefined) return [await schemaArg(def.schema, context)];
-  const dir = await resolve(def.path ?? null, context);
-  if (typeof dir !== "string") throw new Error("$schema register needs a `schema` or a `path`");
+async function authorizeDocuments(written: unknown, dir: string | undefined, context: Context, root: string): Promise<unknown[]> {
+  if (written !== undefined) return [await schemaArg(written, context)];
+  if (dir === undefined) throw new Error("$schema register needs a `schema` or a `path`");
   const dirPath = path.resolve(root, dir);
   const files = (await fs.readdir(dirPath)).filter(f => f.endsWith(".json")).sort();
   return Promise.all(files.map(async file => {

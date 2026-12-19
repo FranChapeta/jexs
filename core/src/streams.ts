@@ -40,7 +40,7 @@ export function makeStream(initial: readonly unknown[]): ReadableStream<unknown>
   return stream;
 }
 
-function writerOf(op: string, value: unknown): Writer {
+function getWriter(op: string, value: unknown): Writer {
   const writer = isStream(value) ? writers.get(value) : undefined;
   if (!writer) throw new Error(`$${op} takes a stream made by $stream`);
   return writer;
@@ -52,7 +52,7 @@ function writerOf(op: string, value: unknown): Writer {
  * the stream is closed or its reader has cancelled it, even while waiting.
  */
 export async function writeStream(op: string, stream: unknown, value: unknown): Promise<void> {
-  const writer = writerOf(op, stream);
+  const writer = getWriter(op, stream);
   if (value === undefined) return;
   for (;;) {
     if (writer.ended === "cancelled") throw new Error(`$${op}: the stream's reader has cancelled it`);
@@ -67,7 +67,7 @@ export async function writeStream(op: string, stream: unknown, value: unknown): 
 
 /** End a stream `makeStream` made, or fail it with `error`. One that has ended already is left as it is. */
 export function closeStream(op: string, stream: unknown, error?: string): void {
-  const writer = writerOf(op, stream);
+  const writer = getWriter(op, stream);
   if (writer.ended) return;
   writer.ended = "closed";
   if (error === undefined) writer.controller.close();
@@ -80,7 +80,7 @@ export const STOP = Symbol("stop");
 /** What a `mapStream` callback returns to leave a value out. */
 export const SKIP = Symbol("skip");
 
-function readerOf(stream: ReadableStream<unknown>): ReadableStreamDefaultReader<unknown> {
+function takeReader(stream: ReadableStream<unknown>): ReadableStreamDefaultReader<unknown> {
   if (stream.locked) throw new Error("This stream is already being read: a stream is read once");
   return stream.getReader();
 }
@@ -97,7 +97,7 @@ export async function readEach(
   fn: (value: unknown, index: number) => unknown,
   limit = 1,
 ): Promise<void> {
-  const reader = readerOf(stream);
+  const reader = takeReader(stream);
   let finished = false;
   let stopped = false;
   let next = 0;
@@ -129,7 +129,7 @@ export async function readEach(
 }
 
 /** `value` as bytes, when it is some: a `Uint8Array` (a `Buffer` is one), another view, or an `ArrayBuffer`. */
-export function bytesOf(value: unknown): Uint8Array | undefined {
+export function getBytes(value: unknown): Uint8Array | undefined {
   if (value instanceof Uint8Array) return value;
   if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
   return value instanceof ArrayBuffer ? new Uint8Array(value) : undefined;
@@ -242,7 +242,7 @@ export function jsonOrText(text: string): unknown {
 }
 
 /** A body's messages as its `kind` splits them, read off `reader` as they are asked for. */
-export function messagesOf(reader: BodyReader, kind: StreamKind, full: boolean): AsyncGenerator<unknown> {
+export function readMessages(reader: BodyReader, kind: StreamKind, full: boolean): AsyncGenerator<unknown> {
   if (kind === "sse") return sse(reader, full);
   if (kind === "ndjson") return ndjson(reader);
   if (kind === "lines") return lines(reader);
@@ -258,7 +258,7 @@ export function messagesOf(reader: BodyReader, kind: StreamKind, full: boolean):
  * (a body, which settles a read still waiting on the network and aborts the
  * request), and with none ends the generator.
  */
-export function streamOf<T>(values: AsyncGenerator<T>, cancel?: (reason: unknown) => unknown): ReadableStream<T> {
+export function createStream<T>(values: AsyncGenerator<T>, cancel?: (reason: unknown) => unknown): ReadableStream<T> {
   return new ReadableStream<T>({
     async pull(controller) {
       const { done, value } = await values.next();
@@ -275,7 +275,7 @@ export function streamOf<T>(values: AsyncGenerator<T>, cancel?: (reason: unknown
  */
 export function splitStream(source: ReadableStream<Uint8Array>, kind: StreamKind): ReadableStream<unknown> {
   const reader = source.getReader();
-  return streamOf(messagesOf(reader, kind, false), reason => reader.cancel(reason));
+  return createStream(readMessages(reader, kind, false), reason => reader.cancel(reason));
 }
 
 /** What a `mapStream` window holds in place of a result once `source` has ended. */
@@ -294,7 +294,7 @@ export function mapStream(
   fn: (value: unknown, index: number) => unknown,
   limit = 1,
 ): ReadableStream<unknown> {
-  const reader = readerOf(source);
+  const reader = takeReader(source);
   let index = 0;
   let ended = false;
   const window: Promise<unknown>[] = [];

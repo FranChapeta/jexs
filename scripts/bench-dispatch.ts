@@ -10,15 +10,21 @@
  * sources through tsx: its `keepNames` wraps every function expression in a
  * call, which inflates any closure made per step.
  */
-import { createResolver, coreNodes, Node } from "@jexs/core";
+import { createResolver, coreNodes, freezeData, Node } from "@jexs/core";
 
 class BenchNode extends Node {
   static schema = { noop: { markdownDescription: "Returns 1, so a step costs its dispatch and nothing more." } };
   noop(): number { return 1; }
 }
 
-const resolve = createResolver([...coreNodes(), new BenchNode()]);
-const context = { a: [1, 2, 3], user: { profile: { name: "Ada" } } };
+// `--validate all` also checks each op's output against its schema.
+// `--no-compile` walks every template every time instead of compiling it once.
+const validate = process.argv.includes("--validate") ? process.argv[process.argv.indexOf("--validate") + 1] : undefined;
+const resolve = createResolver([...coreNodes(), new BenchNode()], {
+  validate: validate === "all" ? "all" : "inputs",
+  compile: !process.argv.includes("--no-compile"),
+});
+const context = { a: [1, 2, 3], n: 5, s: "hello", fl: "i", pair: [1, 2], ten: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], user: { profile: { name: "Ada" } } };
 const K = 50;
 
 function nsPerCall(run: () => unknown, calls: number): number {
@@ -44,14 +50,35 @@ const kinds: Record<string, () => unknown> = {
   "$noop with $as": () => ({ $noop: true, $as: "out" }),
   "$vectorAdd [[1, 2, 3], [4, 5, 6]]": () => ({ $vectorAdd: [[1, 2, 3], [4, 5, 6]] }),
   "$vectorAdd [$var, $var]": () => ({ $vectorAdd: [{ $var: "a" }, { $var: "a" }] }),
+  "$upper $var": () => ({ $upper: { $var: "s" } }),
+  "$gt [$var, 3]": () => ({ $gt: [{ $var: "n" }, 3] }),
+  "$if $var then/else": () => ({ $if: { $var: "n" }, then: "yes", else: "no" }),
+  "$if $var then/else steps": () => ({ $if: { $var: "n" }, then: { $upper: { $var: "s" } }, else: { $var: "s" } }),
+  "$replace [..] all, regex, flags": () => ({ $replace: [{ $var: "s" }, "l+", "L"], all: true, regex: true, flags: "i" }),
+  "$replace [..] all, regex, flags $var": () => ({ $replace: [{ $var: "s" }, "l+", "L"], all: true, regex: true, flags: { $var: "fl" } }),
+  "$add $var (tuple from a variable)": () => ({ $add: { $var: "pair" } }),
+  "$normalize $var (form default)": () => ({ $normalize: { $var: "s" } }),
+  "$map 10 items, do $add": () => ({ $map: { $var: "ten" }, do: { $add: [{ $var: "item" }, 1] } }),
+  "$tag li, class, [text, $var]": () => ({ $tag: "li", class: "row", content: ["Hello, ", { $var: "s" }] }),
 };
 
-const empty = { v: [] };
+// Frozen, as a template loaded from a file is, so it is compiled once
+// (`--no-compile` walks it every time all the same).
+const empty = freezeData({ v: [] });
 const base = median(() => resolve(empty, context), 400_000);
 console.log(`${"resolve({ v: [] }), the whole call".padEnd(36)} ${base.toFixed(0).padStart(5)} ns`);
 for (const [label, make] of Object.entries(kinds)) {
-  const template = { v: Array.from({ length: K }, make) };
+  const template = freezeData({ v: Array.from({ length: K }, make) });
   const each = (median(() => resolve(template, context), 40_000) - base) / K;
+  console.log(`${label.padEnd(36)} ${each.toFixed(0).padStart(5)} ns each`);
+}
+
+// A template built anew for every call, as one made at runtime would be: not
+// frozen, so walked as it is. Measured with the building included.
+console.log("fresh template per call:");
+for (const label of ["$gt [$var, 3]", "$if $var then/else", "$if $var then/else steps", "$replace [..] all, regex, flags", "$tag li, class, [text, $var]"]) {
+  const make = kinds[label];
+  const each = (median(() => resolve({ v: Array.from({ length: K }, make) }, context), 40_000) - base) / K;
   console.log(`${label.padEnd(36)} ${each.toFixed(0).padStart(5)} ns each`);
 }
 resolve.destroy();

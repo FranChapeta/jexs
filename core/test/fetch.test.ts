@@ -96,12 +96,11 @@ test("fetch: a binary body is sent as-is, with no JSON content type", async () =
   assert.equal(sentHeaders(calls[0].init)["content-type"], undefined);
 });
 
-test("fetch: GET and HEAD never send a body", async () => {
+test("fetch: a body with GET or HEAD is refused, before the request goes out", async () => {
   const { calls } = stubFetch();
-  await resolve({ $fetch: "/api/thing", body: { a: 1 } }, {});
-  await resolve({ $fetch: "/api/thing", method: "HEAD", body: { a: 1 } }, {});
-  assert.equal(calls[0].init.body, undefined);
-  assert.equal(calls[1].init.body, undefined);
+  await assert.rejects(async () => resolve({ $fetch: "/api/thing", body: { a: 1 } }, {}), /\$fetch: "body" applies only with "method": "POST" or "PUT"/);
+  await assert.rejects(async () => resolve({ $fetch: "/api/thing", method: "HEAD", body: { a: 1 } }, {}), /"body" applies only with "method"/);
+  assert.equal(calls.length, 0);
 });
 
 test("fetch: a non-2xx status throws an HTTP error catch can branch on", async () => {
@@ -329,11 +328,11 @@ test("fetch: an enum value outside its list says so instead of being dropped", a
   const { calls } = stubFetch();
   await assert.rejects(
     async () => { await resolve({ $fetch: "/api/thing", credentials: "sometimes" }, {}); },
-    { message: "Invalid fetch credentials \"sometimes\": expected omit, same-origin, include" },
+    { message: "$fetch: \"credentials\" must be one of \"omit\", \"same-origin\", \"include\", got \"sometimes\"" },
   );
   await assert.rejects(
     async () => { await resolve({ $fetch: "/api/thing", cache: "always" }, {}); },
-    { message: "Invalid fetch cache \"always\": expected default, no-store, reload, no-cache, force-cache, only-if-cached" },
+    { message: "$fetch: \"cache\" must be one of \"default\", \"no-store\", \"reload\", \"no-cache\", \"force-cache\", \"only-if-cached\", got \"always\"" },
   );
   // Rejected before the request is made, so a typo costs no round trip.
   assert.equal(calls.length, 0);
@@ -449,9 +448,9 @@ test("fetch stream: raw gives the bytes whatever the Content-Type, for $streamSp
   assert.ok(ctx.out.every(chunk => chunk instanceof Uint8Array), "onMessage with raw runs per byte chunk");
 });
 
-test("fetch stream: stream is true or false, and a word says how to split instead", async () => {
+test("fetch stream: stream is true or false, not a word for how to split", async () => {
   const { calls } = stubFetch();
-  await assert.rejects(Promise.resolve().then(() => resolve({ $fetch: "/api/stream", stream: "sse" }, {})), /fetch stream is true or false, not "sse".*\$streamSplit/);
+  await assert.rejects(Promise.resolve().then(() => resolve({ $fetch: "/api/stream", stream: "sse" }, {})), /\$fetch: "stream" expects a boolean, got "sse"/);
   assert.equal(calls.length, 0, "refused before the request goes out");
 });
 

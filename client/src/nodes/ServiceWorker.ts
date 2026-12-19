@@ -1,5 +1,5 @@
-import { Node, Context, NodeValue, resolve, resolveAll, resolveFields } from "@jexs/core";
-import type { JexsNodeSchema } from "@jexs/core";
+import { Node, Context } from "@jexs/core";
+import type { JexsNodeSchema, Methods, Options } from "@jexs/core";
 
 /** The event a handler runs for, on its context for the sw-* ops. A symbol, so no
  *  template can read or set it. */
@@ -14,20 +14,19 @@ export function swScope(): ServiceWorkerGlobalScope {
   return g as ServiceWorkerGlobalScope;
 }
 
-function notificationOf(v: unknown): Notification | null {
+function toNotification(v: unknown): Notification | null {
   if (typeof v !== "object" || v === null || !("notification" in v)) return null;
   const n = v.notification;
   return typeof n === "object" && n !== null && "close" in n ? n as Notification : null;
 }
 
-function messageSourceOf(v: unknown): Client | null {
+function toMessageSource(v: unknown): Client | null {
   if (typeof v !== "object" || v === null || !("source" in v)) return null;
   const s = v.source;
   return typeof s === "object" && s !== null && "postMessage" in s ? s as Client : null;
 }
 
-export class ServiceWorkerNode extends Node {
-  static schema: JexsNodeSchema = {
+const schema = {
     swNotify: {
       type: "string",
       output: "null",
@@ -83,6 +82,8 @@ export class ServiceWorkerNode extends Node {
     },
     swOpen: {
       type: "string",
+      // A URL that resolves to nothing (a notification without one) opens the scope's root.
+      default: "/",
       output: "null",
       markdownDescription: "Handles a `notificationclick`: closes the notification, then focuses a window already at the URL, or opens a new one. The URL is resolved against the worker's scope.",
       examples: [
@@ -103,69 +104,65 @@ export class ServiceWorkerNode extends Node {
         "{ \"$swPost\": { \"type\": \"updated\" } }",
       ],
     },
-  };
+} as const satisfies JexsNodeSchema;
 
-  swNotify(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveFields(def, context, async r => {
-      const title = r.$swNotify == null ? "" : String(r.$swNotify);
-      if (!title) throw new Error("$swNotify needs a title");
-      const opts: NotificationOptions & { image?: string; actions?: { action: string; title: string; icon?: string }[] } = {};
-      if (r.body != null) opts.body = String(r.body);
-      if (r.icon != null) opts.icon = String(r.icon);
-      if (r.badge != null) opts.badge = String(r.badge);
-      if (r.image != null) opts.image = String(r.image);
-      if (r.tag != null) opts.tag = String(r.tag);
-      if (r.data !== undefined) opts.data = r.data;
-      if (r.requireInteraction != null) opts.requireInteraction = Node.toBooleanValue(r.requireInteraction);
-      if (r.silent != null) opts.silent = Node.toBooleanValue(r.silent);
-      if (Array.isArray(r.actions)) {
-        opts.actions = r.actions.flatMap(a => {
-          if (typeof a !== "object" || a === null || !("action" in a) || !("title" in a)) return [];
-          const icon = "icon" in a && a.icon != null ? { icon: String(a.icon) } : {};
-          return [{ action: String(a.action), title: String(a.title), ...icon }];
-        });
-      }
-      await swScope().registration.showNotification(title, opts);
-      return null;
-    });
+export class ServiceWorkerNode extends Node implements Methods<typeof schema> {
+  static schema = schema;
+
+  async swNotify(title: string, { body, icon, badge, image, tag, data, requireInteraction, silent, actions }: Options<typeof schema.swNotify>): Promise<null> {
+    if (!title) throw new Error("$swNotify needs a title");
+    const opts: NotificationOptions & { image?: string; actions?: { action: string; title: string; icon?: string }[] } = {};
+    if (body !== undefined) opts.body = body;
+    if (icon !== undefined) opts.icon = icon;
+    if (badge !== undefined) opts.badge = badge;
+    if (image !== undefined) opts.image = image;
+    if (tag !== undefined) opts.tag = tag;
+    if (data !== undefined) opts.data = data;
+    if (requireInteraction !== undefined) opts.requireInteraction = requireInteraction;
+    if (silent !== undefined) opts.silent = silent;
+    if (actions !== undefined) {
+      opts.actions = Array.from(actions).flatMap(a => {
+        if (typeof a !== "object" || a === null || !("action" in a) || !("title" in a)) return [];
+        const icon = "icon" in a && a.icon != null ? { icon: String(a.icon) } : {};
+        return [{ action: String(a.action), title: String(a.title), ...icon }];
+      });
+    }
+    await swScope().registration.showNotification(title, opts);
+    return null;
   }
 
-  swOpen(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolveAll([def.$swOpen, def.navigate ?? false], context, async ([raw, navigate]) => {
-      const sw = swScope();
-      const target = new URL(typeof raw === "string" && raw ? raw : "/", sw.registration.scope).href;
-      notificationOf(Reflect.get(context, SW_EVENT))?.close();
+  async swOpen(url: string, { navigate }: Options<typeof schema.swOpen>, context: Context): Promise<null> {
+    const sw = swScope();
+    const target = new URL(url || "/", sw.registration.scope).href;
+    toNotification(Reflect.get(context, SW_EVENT))?.close();
 
-      const windows = await sw.clients.matchAll({ type: "window", includeUncontrolled: true });
-      const open = windows.find(c => c.url === target);
-      if (open) {
-        await open.focus();
+    const windows = await sw.clients.matchAll({ type: "window", includeUncontrolled: true });
+    const open = windows.find(c => c.url === target);
+    if (open) {
+      await open.focus();
+      return null;
+    }
+    if (navigate) {
+      // Only a window this worker controls can be navigated.
+      const [controlled] = await sw.clients.matchAll({ type: "window" });
+      if (controlled) {
+        const focused = await controlled.focus();
+        await focused.navigate(target);
         return null;
       }
-      if (Node.toBooleanValue(navigate)) {
-        // Only a window this worker controls can be navigated.
-        const [controlled] = await sw.clients.matchAll({ type: "window" });
-        if (controlled) {
-          const focused = await controlled.focus();
-          await focused.navigate(target);
-          return null;
-        }
-      }
-      await sw.clients.openWindow(target);
-      return null;
-    });
+    }
+    await sw.clients.openWindow(target);
+    return null;
   }
 
-  swPost(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$swPost, context, async message => {
-      const source = messageSourceOf(Reflect.get(context, SW_EVENT));
-      if (source) {
-        source.postMessage(message);
-        return null;
-      }
-      const windows = await swScope().clients.matchAll({ type: "window", includeUncontrolled: true });
-      for (const client of windows) client.postMessage(message);
+  async swPost(message: unknown, _options: unknown, context: Context): Promise<null> {
+    const source = toMessageSource(Reflect.get(context, SW_EVENT));
+    if (source) {
+      source.postMessage(message);
       return null;
-    });
+    }
+    const windows = await swScope().clients.matchAll({ type: "window", includeUncontrolled: true });
+    for (const client of windows) client.postMessage(message);
+    return null;
   }
 }

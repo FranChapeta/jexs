@@ -174,7 +174,7 @@ export interface StretchOptions {
 }
 
 /** The sum of `clip`'s channels. */
-function sumOf(clip: Float32Array[]): Float32Array {
+function sumChannels(clip: Float32Array[]): Float32Array {
   const mono = new Float32Array(clip[0]?.length ?? 0);
   for (const channel of clip) for (let i = 0; i < channel.length; i++) mono[i] += channel[i];
   return mono;
@@ -191,7 +191,7 @@ export class Stretcher extends Grains {
   #loopFrom = 0;
 
   constructor(clip: Float32Array[], sampleRate: number, options: StretchOptions) {
-    super(clip, sumOf(clip), grainFrames(GRAIN_SECONDS, sampleRate));
+    super(clip, sumChannels(clip), grainFrames(GRAIN_SECONDS, sampleRate));
     this.#options = options;
     this.#placeLoop();
   }

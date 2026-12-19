@@ -51,7 +51,7 @@ test("a query step runs end to end against sqlite", async () => {
 
   // The table is the op's value, and may come from an expression.
   assert.equal(await resolve({ $queryCount: { $var: "table" }, ...conn }, { table: "people" }), 2);
-  await assert.rejects(resolve({ $queryCount: 5, ...conn }, {}), /\$queryCount takes a table name, got number/);
+  await assert.rejects(async () => resolve({ $queryCount: [5], ...conn }, {}), /\$queryCount: its value expects a string, got an array/);
 });
 
 test("a boolean column takes and gives booleans, whatever the database stores", async () => {
@@ -205,8 +205,8 @@ test("columns select expressions over columns and aggregates of them, by alias",
 });
 
 test("update needs a where, and an empty one reaches every row", async () => {
-  await assert.rejects(resolve({ $queryUpdate: "people", ...conn, data: { email: "x" } }, {}), /\$queryUpdate needs `where`; `where: {}` updates every row/);
-  await assert.rejects(resolve({ $queryDelete: "people", ...conn }, {}), /\$queryDelete needs `where`/);
+  await assert.rejects(async () => resolve({ $queryUpdate: "people", ...conn, data: { email: "x" } }, {}), /\$queryUpdate needs a `where`/);
+  await assert.rejects(async () => resolve({ $queryDelete: "people", ...conn }, {}), /\$queryDelete needs a `where`/);
   assert.equal(await resolve({ $queryUpdate: "people", ...conn, where: {}, increment: { id: 0 } }, {}), 2);
 });
 
@@ -324,7 +324,7 @@ test("a validator checks only its own connection's steps, and needs `do`", async
   await resolve({ $database: "connect", ...other, type: "sqlite", filename: path.join(dir, "other.db") }, {});
   try {
     await resolve({ $tableCreate: { table: "pads", properties: { name: { type: "string" } } }, ...other }, {});
-    await assert.rejects(async () => resolve({ $database: "validator", ...other, rows: [] }, {}), /needs `do` steps/);
+    await assert.rejects(async () => resolve({ $database: "validator", ...other, rows: [] }, {}), /\$database needs a `do` with "\$database": "validator"/);
     await assert.rejects(async () => resolve({ $database: "validator", connection: "nowhere", do: [] }, {}), /"nowhere" is not connected/);
     const readOnly = (step: unknown) => resolve({ $database: "validator", ...other, rows: [{ $error: 403, message: "read-only" }], do: [step] }, {});
     await assert.rejects(readOnly({ $queryCount: "pads", ...other }), /read-only/);
@@ -523,7 +523,7 @@ test("tableColumns lists a table's or view's columns, in order, as the database 
   await resolve({ $database: "raw", ...conn, sql: "create table \"odd`name\" (n decimal(8, 2) not null)" }, {});
   assert.deepEqual(await resolve({ $tableColumns: "odd`name", ...conn }, {}), { n: { type: "decimal", nullable: false, primaryKey: false } });
   await assert.rejects(resolve({ $tableColumns: "nowhere", ...conn }, {}), /\$tableColumns: no table or view "nowhere"/);
-  await assert.rejects(resolve({ $tableColumns: 5, ...conn }, {}), /\$tableColumns takes a table name, got number/);
+  await assert.rejects(async () => resolve({ $tableColumns: [5], ...conn }, {}), /\$tableColumns: its value expects a string, got an array/);
 });
 
 test("under a validator, tableColumns is checked as a select of the table", async () => {
@@ -582,12 +582,12 @@ test("sync given a name syncs what is registered: one table by name, or all of t
 // Each driver hands back raw results in a shape of its own; `raw` gives the rows
 // from all of them. Stand-in connections, since only SQLite runs here.
 test("raw gives the rows on every database", async () => {
-  const node = resolve.nodeFor("database");
+  const node = resolve.getNode("database");
   assert.ok(node instanceof DatabaseNode);
   const rows = [{ n: 1 }];
   const fake = (type: "pg" | "mysql", result: unknown) => {
     const knex = { raw: async () => result, destroy: async () => {} } as unknown as Knex;
-    node.connections.set(`fake-${type}`, { knex, info: { type, tls: false }, validators: {} });
+    node.connections.set(`fake-${type}`, { knex, info: { type, tls: false } });
   };
   fake("pg", { rows, rowCount: 1, command: "SELECT" });
   fake("mysql", [rows, [{ name: "n" }]]);

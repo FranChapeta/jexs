@@ -1,5 +1,5 @@
-import { Node, resolve } from "@jexs/core";
-import type { Context, JexsNodeSchema, NodeValue } from "@jexs/core";
+import { Node } from "@jexs/core";
+import type { JexsNodeSchema, Methods } from "@jexs/core";
 import { bridgeEvent, type BridgeSend } from "../events.js";
 
 /** Sends `permissionchange`, from when an element first handles it. */
@@ -15,18 +15,11 @@ bridgeEvent("permissionchange", send => { sendChange = send; });
  * fewer names than browsers know (`microphone`, `camera`, `midi` among them),
  * and the browser checks the name itself, rejecting one it doesn't know.
  */
-function descriptorOf(name: string): PermissionDescriptor {
+function toDescriptor(name: string): PermissionDescriptor {
   return (name === "push" ? { name, userVisibleOnly: true } : { name }) as PermissionDescriptor;
 }
 
-export class PermissionNode extends Node {
-  /** Each name's status, the same one on every read, so its `state` is live. */
-  readonly statuses = new Map<string, Promise<PermissionStatus>>();
-
-  /** Aborted by `dispose`, removing every status's `change` listener. */
-  readonly listening = new AbortController();
-
-  static schemaDefs = {
+const schemaDefs = {
     _permissionStatus: {
       type: "object",
       description: "A permission's state as the browser gives it, a `PermissionStatus`. Its fields are read by path and stay live: a stored status reads the state as it is now.",
@@ -35,9 +28,9 @@ export class PermissionNode extends Node {
         state: { type: "string", enum: ["granted", "denied", "prompt"], description: "`\"granted\"`, `\"denied\"`, or `\"prompt\"` when using it would ask." },
       },
     },
-  };
+};
 
-  static schema: JexsNodeSchema = {
+const schema = {
     permission: {
       type: "string",
       // Value-mode without an enum: the known names are documented, and any
@@ -64,21 +57,27 @@ export class PermissionNode extends Node {
         "{ \"$if\": { \"$eq\": [{ \"$var\": \"mic.state\" }, \"denied\"] }, \"then\": { \"$setProp\": [\"#mic-blocked\", \"hidden\", false] } }",
       ],
     },
-  };
+} as const satisfies JexsNodeSchema;
 
-  permission(def: Record<string, unknown>, context: Context): NodeValue {
-    return resolve(def.$permission, context, name => {
-      if (typeof name !== "string" || name === "") {
-        throw new Error(`$permission takes a permission's name, such as "microphone", not ${JSON.stringify(name)}`);
-      }
-      const known = this.statuses.get(name);
-      if (known) return known;
-      const status = queryStatus(this, name);
-      this.statuses.set(name, status);
-      // A name that failed is asked again next time rather than failing for good.
-      status.catch(() => this.statuses.delete(name));
-      return status;
-    });
+export class PermissionNode extends Node implements Methods<typeof schema> {
+  static schema = schema;
+  static schemaDefs = schemaDefs;
+
+  /** Each name's status, the same one on every read, so its `state` is live. */
+  readonly statuses = new Map<string, Promise<PermissionStatus>>();
+
+  /** Aborted by `dispose`, removing every status's `change` listener. */
+  readonly listening = new AbortController();
+
+  permission(name: string): Promise<PermissionStatus> {
+    if (name === "") throw new Error("$permission takes a permission's name, such as \"microphone\", not \"\"");
+    const known = this.statuses.get(name);
+    if (known) return known;
+    const status = queryStatus(this, name);
+    this.statuses.set(name, status);
+    // A name that failed is asked again next time rather than failing for good.
+    status.catch(() => this.statuses.delete(name));
+    return status;
   }
 
   /** Remove the listeners. Called by `resolver.destroy()`. */
@@ -97,7 +96,7 @@ async function queryStatus(node: PermissionNode, name: string): Promise<Permissi
   if (!permissions) throw new Error("$permission: this browser has no Permissions API, so a permission's state can't be read");
   let status: PermissionStatus;
   try {
-    status = await permissions.query(descriptorOf(name));
+    status = await permissions.query(toDescriptor(name));
   } catch (err) {
     throw new Error(`$permission: this browser doesn't know the permission ${JSON.stringify(name)}: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
   }

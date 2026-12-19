@@ -1,5 +1,5 @@
 import { Knex as KnexType } from "knex";
-import { Node, Context, NodeValue, isObject, isOwnedKey, resolveFields } from "@jexs/core";
+import { Node, Context, isObject } from "@jexs/core";
 import { DatabaseNode, authorizeRows } from "./Database.js";
 import { COMPUTE_FNS, DatabaseTableNode, type ColumnSchema, type TableJsonSchema } from "./DatabaseTable.js";
 import type { ViewJsonSchema } from "./DatabaseView.js";
@@ -219,7 +219,7 @@ export class DatabaseQueryNode extends Node {
     },
   };
 
-  static schema: JexsNodeSchema = {
+  static schema = {
     querySelect: op(ROWS, "Reads rows from the table the value names. Returns an array, or with `first` the single row (`null` when none matches).",
       "{ \"$querySelect\": \"users\", \"where\": { \"id\": { \"$var\": \"id\" } }, \"first\": true }",
       ["where", "orderBy", "groupBy", "first", "columns", "limit", "offset", "distinct", "innerJoin", "leftJoin", "rightJoin"]),
@@ -238,18 +238,18 @@ export class DatabaseQueryNode extends Node {
     queryCount: op("number", "Counts the rows that match `where` in the table the value names. Supports joins, and `distinct` with `columns` counts distinct values.",
       "{ \"$queryCount\": \"users\", \"where\": { \"active\": true } }",
       ["where", "distinct", "columns", "innerJoin", "leftJoin", "rightJoin"]),
-  };
+  } satisfies JexsNodeSchema;
 
-  querySelect(def: Record<string, unknown>, context: Context): NodeValue {
-    return runQuery("select", def, context, async (knex, query) => {
+  querySelect(table: string, options: QueryOptions, context: Context): Promise<unknown> {
+    return runQuery("select", table, options, context, async (knex, query) => {
       const builder = selectBuilder(knex, query);
       if (query.first) return readRows(context, query.table, (await builder.first()) || null);
       return readRows(context, query.table, await builder);
     });
   }
 
-  queryInsert(def: Record<string, unknown>, context: Context): NodeValue {
-    return runQuery("insert", def, context, async (knex, query) => {
+  queryInsert(table: string, options: QueryOptions, context: Context): Promise<unknown> {
+    return runQuery("insert", table, options, context, async (knex, query) => {
       if (!query.data) throw new Error("$queryInsert needs `data`");
       let builder = knex(query.table).insert(rowsToWrite(context, query.table, query.data));
       if (query.ignore) builder = builder.onConflict().ignore();
@@ -260,8 +260,8 @@ export class DatabaseQueryNode extends Node {
     });
   }
 
-  queryUpsert(def: Record<string, unknown>, context: Context): NodeValue {
-    return runQuery("upsert", def, context, async (knex, query) => {
+  queryUpsert(table: string, options: QueryOptions, context: Context): Promise<unknown> {
+    return runQuery("upsert", table, options, context, async (knex, query) => {
       if (!query.data) throw new Error("$queryUpsert needs `data`");
       if (!query.conflict || !query.conflict.length) throw new Error("$queryUpsert needs `conflict` columns");
       // `merge` (a subset of columns) lets the conflict update touch only some
@@ -277,8 +277,8 @@ export class DatabaseQueryNode extends Node {
     });
   }
 
-  queryUpdate(def: Record<string, unknown>, context: Context): NodeValue {
-    return runQuery("update", def, context, (knex, query) => {
+  queryUpdate(table: string, options: QueryOptions, context: Context): Promise<unknown> {
+    return runQuery("update", table, options, context, (knex, query) => {
       if (!query.where) throw new Error("$queryUpdate needs `where`; `where: {}` updates every row");
       const changes = query.data;
       if ((!changes || Array.isArray(changes)) && !query.increment && !query.decrement) {
@@ -298,16 +298,16 @@ export class DatabaseQueryNode extends Node {
     });
   }
 
-  queryDelete(def: Record<string, unknown>, context: Context): NodeValue {
-    return runQuery("delete", def, context, (knex, query) => {
+  queryDelete(table: string, options: QueryOptions, context: Context): Promise<unknown> {
+    return runQuery("delete", table, options, context, (knex, query) => {
       if (!query.where) throw new Error("$queryDelete needs `where`; `where: {}` deletes every row");
       const builder = applyWhere(knex(query.table), query.where);
       return query.returning ? builder.delete(query.returning).then(rows => readRows(context, query.table, rows)) : builder.delete();
     });
   }
 
-  queryCount(def: Record<string, unknown>, context: Context): NodeValue {
-    return runQuery("count", def, context, async (knex, query) => {
+  queryCount(table: string, options: QueryOptions, context: Context): Promise<unknown> {
+    return runQuery("count", table, options, context, async (knex, query) => {
       let builder = applyJoins(knex(query.table), query);
       // `distinct` with `columns` is COUNT(DISTINCT col); otherwise COUNT(*).
       if (query.distinct && query.columns !== undefined && !Array.isArray(query.columns)) {
@@ -407,19 +407,18 @@ function compileExpression(dialect: string, expression: unknown, at: string): { 
  * beside its clauses, without the `connection` setting), and under a validator
  * refuse the catalog and have the validators check it, then `run` it.
  */
+/** A query step's clauses, resolved: every clause is a sibling holding plain
+ *  data (column names, `where` operators, row keys). */
+type QueryOptions = Readonly<Record<string, unknown>>;
+
 async function runQuery(
-  type: QueryDefinition["type"], def: Record<string, unknown>, context: Context,
+  type: QueryDefinition["type"], table: string, options: QueryOptions, context: Context,
   run: (knex: KnexType, query: QueryDefinition) => unknown,
 ): Promise<unknown> {
-  // Every clause is a sibling holding plain data (column names, `where`
-  // operators, row keys), so the step resolves in one pass.
-  const r = await resolveFields(def, context, r => r);
   const op = `$query${type[0].toUpperCase()}${type.slice(1)}`;
-  const table = r[op];
-  if (typeof table !== "string") throw new Error(`${op} takes a table name, got ${typeof table}`);
   const fields: Record<string, unknown> = { type };
-  for (const [k, v] of Object.entries(r)) {
-    if (!isOwnedKey(k) && k !== "connection") fields[k] = v;
+  for (const [k, v] of Object.entries(options)) {
+    if (k !== "connection" && v !== undefined) fields[k] = v;
   }
   fields.table = table;
   const query = fields as unknown as QueryDefinition;
@@ -428,9 +427,9 @@ async function runQuery(
   }
   // Omitted `connection` falls back to whichever opened first; getKnex owns
   // that chain, so this does not repeat it.
-  const knex = DatabaseNode.getKnex(context, r.connection);
+  const knex = DatabaseNode.getKnex(context, options.connection);
   const joined = [query.innerJoin, query.leftJoin, query.rightJoin].flatMap(joins => joins ?? []).map(join => join.table);
-  await authorizeRows(context, r.connection, op, query, [table, ...joined]);
+  await authorizeRows(context, options.connection, op, query, [table, ...joined]);
   return run(knex, query);
 }
 

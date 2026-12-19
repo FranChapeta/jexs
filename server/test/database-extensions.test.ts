@@ -60,7 +60,7 @@ test("an extension that is missing or fails to load fails connect, and keeps the
 
 test("extensions are a list of strings, on sqlite only", async () => {
   await assert.rejects(async () => resolve({ $database: "connect", connection: "bad", filename, extensions: "sqlite-vec" }, {}),
-    /"extensions" takes a list of package names or library paths, got "sqlite-vec"/);
+    /\$database: "extensions" expects an array, got "sqlite-vec"/);
   await assert.rejects(async () => resolve({ $database: "connect", connection: "bad", filename, extensions: [""] }, {}),
     /"extensions" takes a list/);
   await assert.rejects(async () => resolve({ $database: "connect", connection: "bad", type: "pg", host: "localhost", db: "app", extensions: ["vector"] }, {}),
