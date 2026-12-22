@@ -1,6 +1,6 @@
 {
   "name": "@jexs/client",
-  "version": "3.1.0",
+  "version": "4.0.0",
   "license": "MIT",
   "description": "Browser runtime for Jexs — DOM, fetch, audio, WebSocket, push, WebRTC, and gamepad nodes",
   "keywords": [
@@ -32,10 +32,7 @@
       "import": "./dist/index.js",
       "types": "./dist/index.d.ts"
     },
-    "./sw": "./dist/sw.js",
-    "./resolver-worker": "./dist/resolverWorker.js",
-    "./physics-worker": "./dist/physicsWorker.js",
-    "./audio-worklet": "./dist/audio/worklet/processors/index.js"
+    "./sw": "./dist/sw.js"
   },
   "files": [
     "dist",
@@ -46,9 +43,9 @@
     "prepublishOnly": "tsc -b"
   },
   "peerDependencies": {
-    "@jexs/core": "^2.3.0",
-    "@jexs/physics": "^0.8.0",
-    "@jexs/gl": "^0.8.0"
+    "@jexs/core": "^3.0.0",
+    "@jexs/physics": "^0.9.0",
+    "@jexs/gl": "^0.9.0"
   },
   "peerDependenciesMeta": {
     "@jexs/physics": {

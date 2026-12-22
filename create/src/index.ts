@@ -84,13 +84,13 @@ const NODE_ENGINE = ">=24";
  * package's version changes, its entry here changes with it.
  */
 const JEXS_VERSIONS = {
-  "@jexs/core": "^2.2.0",
-  "@jexs/server": "^2.2.0",
-  "@jexs/client": "^3.0.0",
-  "@jexs/electron": "^0.9.0",
-  "@jexs/physics": "^0.8.0",
-  "@jexs/gl": "^0.8.0",
-  "@jexs/mcp": "^0.11.0",
+  "@jexs/core": "^3.0.0",
+  "@jexs/server": "^3.0.0",
+  "@jexs/client": "^4.0.0",
+  "@jexs/electron": "^0.10.0",
+  "@jexs/physics": "^0.9.0",
+  "@jexs/gl": "^0.9.0",
+  "@jexs/mcp": "^0.12.0",
 } as const;
 
 // ── CLI flags ─────────────────────────────────────────────────────────────────
