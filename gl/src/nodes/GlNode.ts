@@ -804,7 +804,7 @@ export class GlNode extends Node {
       metricsDrawCalls: 0,
       batchData: new Float32Array(1024 * 6 * BATCH_STRIDE_FLOATS),
       batchCap: 1024 * 6,
-      fboA: null, fboTexA: null,
+      fboA: null, fboTexA: null, fboDepthA: null,
       fboB: null, fboTexB: null,
       fboWidth: 0, fboHeight: 0,
       postProg: null, postLocs: null, blurProg: null, blurLocs: null, postQuadBuf: null,
@@ -1787,6 +1787,7 @@ export class GlNode extends Node {
     const gl = inst.gl;
     if (inst.fboA) gl.deleteFramebuffer(inst.fboA);
     if (inst.fboTexA) gl.deleteTexture(inst.fboTexA);
+    if (inst.fboDepthA) gl.deleteRenderbuffer(inst.fboDepthA);
     if (inst.fboB) gl.deleteFramebuffer(inst.fboB);
     if (inst.fboTexB) gl.deleteTexture(inst.fboTexB);
     if (inst.postProg) gl.deleteProgram(inst.postProg);

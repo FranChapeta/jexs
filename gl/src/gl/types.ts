@@ -135,6 +135,7 @@ export interface GlInstance {
   // Post-processing (lazily allocated)
   fboA: WebGLFramebuffer | null;
   fboTexA: WebGLTexture | null;
+  fboDepthA: WebGLRenderbuffer | null;
   fboB: WebGLFramebuffer | null;
   fboTexB: WebGLTexture | null;
   fboWidth: number;

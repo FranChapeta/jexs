@@ -146,14 +146,8 @@ export function initSsao(inst: GlInstance, createProgram: CreateProgram): void {
   const hw = Math.max(1, w >> 1), hh = Math.max(1, h >> 1);
 
   // Full-res depth FBO
-  const depthResult = createFBO(gl, w, h);
+  const depthResult = createFBO(gl, w, h, gl.DEPTH_COMPONENT16);
   if (!depthResult) return;
-  const depthRB = gl.createRenderbuffer();
-  gl.bindRenderbuffer(gl.RENDERBUFFER, depthRB);
-  gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, w, h);
-  gl.bindFramebuffer(gl.FRAMEBUFFER, depthResult.fbo);
-  gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depthRB);
-  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   inst.ssaoDepthFbo = depthResult.fbo;
   inst.ssaoDepthTex = depthResult.tex;
   gl.bindTexture(gl.TEXTURE_2D, depthResult.tex);

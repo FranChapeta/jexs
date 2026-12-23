@@ -25,14 +25,17 @@ export function ensureFBOs(inst: GlInstance, createProgramFn: CreateProgram): bo
   // Clean up old
   if (inst.fboA) gl.deleteFramebuffer(inst.fboA);
   if (inst.fboTexA) gl.deleteTexture(inst.fboTexA);
+  if (inst.fboDepthA) gl.deleteRenderbuffer(inst.fboDepthA);
   if (inst.fboB) gl.deleteFramebuffer(inst.fboB);
   if (inst.fboTexB) gl.deleteTexture(inst.fboTexB);
 
-  const a = createFBO(gl, w, h);
+  // The scene is drawn into A, with the 24 bits of depth a canvas has where
+  // they are guaranteed, so turning an effect on brings no z-fighting.
+  const a = createFBO(gl, w, h, inst.isWebGL2 ? (gl as WebGL2RenderingContext).DEPTH_COMPONENT24 : gl.DEPTH_COMPONENT16);
   const b = createFBO(gl, w, h);
   if (!a || !b) return false;
 
-  inst.fboA = a.fbo; inst.fboTexA = a.tex;
+  inst.fboA = a.fbo; inst.fboTexA = a.tex; inst.fboDepthA = a.depth;
   inst.fboB = b.fbo; inst.fboTexB = b.tex;
   inst.fboWidth = w; inst.fboHeight = h;
 
@@ -104,7 +107,14 @@ export function parseBloom(raw: unknown): { threshold: number; intensity: number
   return raw ? { threshold: 0.8, intensity: 0.5, radius: 4 } : null;
 }
 
-export function createFBO(gl: WebGLRenderingContext, w: number, h: number): { fbo: WebGLFramebuffer; tex: WebGLTexture } | null {
+/**
+ * A framebuffer drawing into a texture. A pass that depth-tests what it draws
+ * needs `depthFormat`, for a depth buffer beside it: with none attached, every
+ * fragment passes the test. The fullscreen passes go without.
+ */
+export function createFBO(
+  gl: WebGLRenderingContext, w: number, h: number, depthFormat?: number,
+): { fbo: WebGLFramebuffer; tex: WebGLTexture; depth: WebGLRenderbuffer | null } | null {
   const fbo = gl.createFramebuffer();
   const tex = gl.createTexture();
   if (!fbo || !tex) return null;
@@ -116,9 +126,17 @@ export function createFBO(gl: WebGLRenderingContext, w: number, h: number): { fb
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
   gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+  let depth: WebGLRenderbuffer | null = null;
+  if (depthFormat !== undefined) {
+    depth = gl.createRenderbuffer();
+    gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
+    gl.renderbufferStorage(gl.RENDERBUFFER, depthFormat, w, h);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+  }
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   gl.bindTexture(gl.TEXTURE_2D, null);
-  return { fbo, tex };
+  return { fbo, tex, depth };
 }
 
 export function drawFullscreenQuad(inst: GlInstance, prog: WebGLProgram, aPos: number): void {
