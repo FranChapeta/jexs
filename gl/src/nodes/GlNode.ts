@@ -1109,8 +1109,8 @@ export class GlNode extends Node {
   glTexture(name: string, { src: srcV, linear, hdr, store }: Readonly<Record<string, unknown>>, context: Context): unknown {
     const inst = GlNode.getInstance(context, store);
     const src = String(srcV);
-    // HDR path: fetch bytes, decode Radiance .hdr to float pixels, upload a
-    // gl.FLOAT equirect texture (values can exceed 1.0). Else the LDR image path.
+    // HDR path: fetch bytes, decode Radiance .hdr to float pixels, upload an
+    // equirect texture whose values can exceed 1.0. Else the LDR image path.
     if (hdr === true) {
       return fetch(src, { mode: "cors" })
         .then((r) => r.arrayBuffer())
@@ -1840,7 +1840,9 @@ export class GlNode extends Node {
     return null;
   }
 
-  /** Upload RGB float pixels (e.g. a decoded HDR equirect) as a gl.FLOAT texture. */
+  /** Upload RGB float pixels (e.g. a decoded HDR equirect) as a texture. Its three
+   *  channels share an exponent, as an .hdr file's do, a format WebGL2 can filter;
+   *  it can't filter 32-bit floats without an extension, and samples them as black. */
   private static createFloatTexture(
     gl: WebGL2RenderingContext, w: number, h: number, rgb: Float32Array,
   ): WebGLTexture | null {
@@ -1851,7 +1853,7 @@ export class GlNode extends Node {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB32F, w, h, 0, gl.RGB, gl.FLOAT, rgb);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB9_E5, w, h, 0, gl.RGB, gl.FLOAT, rgb);
     gl.bindTexture(gl.TEXTURE_2D, null);
     return tex;
   }
