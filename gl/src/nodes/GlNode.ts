@@ -847,7 +847,7 @@ export class GlNode extends Node {
       shadowLightVP: new Float32Array(48),
       // SSAO (lazily initialized)
       ssao: null,
-      ssaoDepthFbo: null, ssaoDepthTex: null,
+      ssaoDepthFbo: null, ssaoDepthTex: null, ssaoDepthRb: null,
       ssaoFbo: null, ssaoTex: null,
       ssaoBlurFbo: null, ssaoBlurTex: null,
       ssaoWidth: 0, ssaoHeight: 0,

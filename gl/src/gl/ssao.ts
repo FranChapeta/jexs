@@ -21,9 +21,12 @@ export function renderSsaoPass(
   inst: GlInstance, cw: number, ch: number,
   needsPost: boolean, clearColor: readonly [number, number, number, number],
 ): void {
-  if (!inst.ssao || !inst.ssaoDepthProg || !inst.ssaoDepthLocs || !inst.ssaoDepthFbo) return;
+  if (!inst.ssao || !inst.ssaoDepthProg || !inst.ssaoDepthLocs) return;
+  if (inst.ssaoWidth !== cw || inst.ssaoHeight !== ch) resizeSsao(inst, cw, ch);
+  if (!inst.ssaoDepthFbo) return;
 
   const gl = inst.gl;
+  const hw = halfRes(cw), hh = halfRes(ch);
   const cam = inst.camera;
   const sdl = inst.ssaoDepthLocs;
   const camFar = cam.far;
@@ -56,7 +59,7 @@ export function renderSsaoPass(
   // 2. SSAO sampling pass (half-res)
   if (inst.ssaoProg && inst.ssaoLocs && inst.ssaoFbo && inst.ssaoDepthTex) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, inst.ssaoFbo);
-    gl.viewport(0, 0, inst.ssaoWidth, inst.ssaoHeight);
+    gl.viewport(0, 0, hw, hh);
     gl.disable(gl.DEPTH_TEST);
     gl.useProgram(inst.ssaoProg);
     const sl = inst.ssaoLocs;
@@ -81,7 +84,7 @@ export function renderSsaoPass(
   // 3. Bilateral blur pass (half-res, edge-preserving)
   if (inst.ssaoBlurProg && inst.ssaoBlurLocs && inst.ssaoBlurFbo && inst.ssaoTex && inst.ssaoDepthTex) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, inst.ssaoBlurFbo);
-    gl.viewport(0, 0, inst.ssaoWidth, inst.ssaoHeight);
+    gl.viewport(0, 0, hw, hh);
     gl.useProgram(inst.ssaoBlurProg);
     const bl = inst.ssaoBlurLocs;
     gl.activeTexture(gl.TEXTURE0);
@@ -90,7 +93,7 @@ export function renderSsaoPass(
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, inst.ssaoDepthTex);
     gl.uniform1i(bl.uDepth, 1);
-    gl.uniform2f(bl.uTexelSize, 1.0 / inst.ssaoWidth, 1.0 / inst.ssaoHeight);
+    gl.uniform2f(bl.uTexelSize, 1.0 / hw, 1.0 / hh);
     gl.activeTexture(gl.TEXTURE0);
 
     if (inst.postQuadBuf) {
@@ -109,32 +112,49 @@ export function renderSsaoPass(
   gl.enable(gl.DEPTH_TEST);
 }
 
-export function initSsao(inst: GlInstance, createProgram: CreateProgram): void {
+/** The size of the AO and blur buffers along one side of the canvas. */
+function halfRes(size: number): number {
+  return Math.max(1, size >> 1);
+}
+
+/** Make the SSAO buffers for a canvas of `w` by `h`, in place of any made for another size. */
+function resizeSsao(inst: GlInstance, w: number, h: number): void {
   const gl = inst.gl;
-  const w = inst.canvas.width, h = inst.canvas.height;
-  const hw = Math.max(1, w >> 1), hh = Math.max(1, h >> 1);
-  initPostQuad(inst);
+  gl.deleteFramebuffer(inst.ssaoDepthFbo);
+  gl.deleteTexture(inst.ssaoDepthTex);
+  gl.deleteRenderbuffer(inst.ssaoDepthRb);
+  gl.deleteFramebuffer(inst.ssaoFbo);
+  gl.deleteTexture(inst.ssaoTex);
+  gl.deleteFramebuffer(inst.ssaoBlurFbo);
+  gl.deleteTexture(inst.ssaoBlurTex);
+  inst.ssaoWidth = w;
+  inst.ssaoHeight = h;
 
   // Full-res depth FBO
   const depthResult = createFBO(gl, w, h, gl.DEPTH_COMPONENT16);
-  if (!depthResult) return;
-  inst.ssaoDepthFbo = depthResult.fbo;
-  inst.ssaoDepthTex = depthResult.tex;
-  gl.bindTexture(gl.TEXTURE_2D, depthResult.tex);
+  inst.ssaoDepthFbo = depthResult?.fbo ?? null;
+  inst.ssaoDepthTex = depthResult?.tex ?? null;
+  inst.ssaoDepthRb = depthResult?.depth ?? null;
+  gl.bindTexture(gl.TEXTURE_2D, inst.ssaoDepthTex);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
   gl.bindTexture(gl.TEXTURE_2D, null);
 
   // Half-res SSAO FBO
-  const ssaoResult = createFBO(gl, hw, hh);
-  if (ssaoResult) { inst.ssaoFbo = ssaoResult.fbo; inst.ssaoTex = ssaoResult.tex; }
+  const ssaoResult = createFBO(gl, halfRes(w), halfRes(h));
+  inst.ssaoFbo = ssaoResult?.fbo ?? null;
+  inst.ssaoTex = ssaoResult?.tex ?? null;
 
   // Half-res blur FBO
-  const blurResult = createFBO(gl, hw, hh);
-  if (blurResult) { inst.ssaoBlurFbo = blurResult.fbo; inst.ssaoBlurTex = blurResult.tex; }
+  const blurResult = createFBO(gl, halfRes(w), halfRes(h));
+  inst.ssaoBlurFbo = blurResult?.fbo ?? null;
+  inst.ssaoBlurTex = blurResult?.tex ?? null;
+}
 
-  inst.ssaoWidth = hw;
-  inst.ssaoHeight = hh;
+/** Make the SSAO programs. The first pass makes the buffers, at the canvas size it finds. */
+export function initSsao(inst: GlInstance, createProgram: CreateProgram): void {
+  const gl = inst.gl;
+  initPostQuad(inst);
 
   // Compile SSAO depth program (non-instanced)
   const dp = createProgram(gl, SSAO_DEPTH_VERT_SRC, SSAO_DEPTH_FRAG_SRC);

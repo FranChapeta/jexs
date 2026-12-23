@@ -325,11 +325,12 @@ export interface GlInstance {
   ssao: { radius: number; bias: number; intensity: number } | null;
   ssaoDepthFbo: WebGLFramebuffer | null;  // full-res depth pass
   ssaoDepthTex: WebGLTexture | null;
+  ssaoDepthRb: WebGLRenderbuffer | null;
   ssaoFbo: WebGLFramebuffer | null;       // half-res SSAO result
   ssaoTex: WebGLTexture | null;
   ssaoBlurFbo: WebGLFramebuffer | null;   // half-res blur result
   ssaoBlurTex: WebGLTexture | null;
-  ssaoWidth: number;                      // half-res dimensions
+  ssaoWidth: number;                      // canvas size the buffers were made for
   ssaoHeight: number;
   ssaoDepthProg: WebGLProgram | null;
   ssaoDepthLocs: {

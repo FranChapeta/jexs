@@ -116,7 +116,7 @@ export function setSceneUniforms(
   // SSAO
   if (inst.ssao && inst.ssaoBlurTex) {
     gl.uniform1f(locs.uSsaoEnabled, 1.0);
-    gl.uniform2f(locs.uSsaoTexelSize, 1.0 / inst.store.width, 1.0 / inst.store.height);
+    gl.uniform2f(locs.uSsaoTexelSize, 1.0 / inst.canvas.width, 1.0 / inst.canvas.height);
     gl.activeTexture(gl.TEXTURE3);
     gl.bindTexture(gl.TEXTURE_2D, inst.ssaoBlurTex);
     gl.uniform1i(locs.uSsaoMap, 3);
