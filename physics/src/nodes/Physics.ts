@@ -11,7 +11,7 @@ import {
   EntityStore,
   STRIDE,
   F_TX, F_TY, F_TZ,
-  F_SX, F_SY, F_SZ,
+  F_SZ,
   F_VX, F_VY, F_VZ, F_AX, F_AY, F_AZ,
   F_INV_MASS, F_RESTITUTION, F_DAMPING,
   F_MOVE_X, F_MOVE_Y, F_FLAGS,
@@ -231,7 +231,10 @@ function ccdPass(store: EntityStore, dynamicSlots: number[], staticSlots: number
     const dx = curX - prevX;
     const dy = curY - prevY;
 
-    const w = d[b + F_SX], h = d[b + F_SY];
+    // Sweep the box from where it was: a mesh's starts off its position, by
+    // where its bounds do.
+    const [x, y, , w, h] = store.getBox(slot);
+    const startX = prevX + (x - curX), startY = prevY + (y - curY);
     const minDim = Math.min(w, h);
     const dist2 = dx * dx + dy * dy;
 
@@ -242,14 +245,11 @@ function ccdPass(store: EntityStore, dynamicSlots: number[], staticSlots: number
     let earliestTOI = 1;
 
     for (let j = 0; j < staticSlots.length; j++) {
-      const sb = staticSlots[j] * STRIDE;
       // Packed group/mask bitmask filter (no meta access).
       if (!maskAllows(store, slot, staticSlots[j])) continue;
 
-      const toi = sweptAABB(
-        prevX, prevY, w, h, dx, dy,
-        d[sb + F_TX], d[sb + F_TY], d[sb + F_SX], d[sb + F_SY],
-      );
+      const box = store.getBox(staticSlots[j]);
+      const toi = sweptAABB(startX, startY, w, h, dx, dy, box[0], box[1], box[3], box[4]);
 
       if (toi < earliestTOI) earliestTOI = toi;
     }
@@ -257,14 +257,11 @@ function ccdPass(store: EntityStore, dynamicSlots: number[], staticSlots: number
     // Also sweep against other dynamics (for dynamic-vs-dynamic tunneling)
     for (let j = 0; j < dynamicSlots.length; j++) {
       if (dynamicSlots[j] === slot) continue;
-      const sb = dynamicSlots[j] * STRIDE;
       // Packed group/mask bitmask filter (no meta access).
       if (!maskAllows(store, slot, dynamicSlots[j])) continue;
 
-      const toi = sweptAABB(
-        prevX, prevY, w, h, dx, dy,
-        d[sb + F_TX], d[sb + F_TY], d[sb + F_SX], d[sb + F_SY],
-      );
+      const box = store.getBox(dynamicSlots[j]);
+      const toi = sweptAABB(startX, startY, w, h, dx, dy, box[0], box[1], box[3], box[4]);
 
       if (toi < earliestTOI) earliestTOI = toi;
     }
@@ -275,6 +272,7 @@ function ccdPass(store: EntityStore, dynamicSlots: number[], staticSlots: number
       const t = Math.max(0, earliestTOI - CCD_TOI_EPSILON);
       d[b + F_TX] = prevX + dx * t;
       d[b + F_TY] = prevY + dy * t;
+      store.invalidateWorldTransform(slot);
     }
   }
 }
@@ -439,13 +437,11 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
   if (useGrid) {
     if (!_grid) _grid = new SpatialGrid(DEFAULT_CELL_SIZE);
     _grid.clear();
-    for (let i = 0; i < _dynamicSlots.length; i++) {
-      const s = _dynamicSlots[i], b = s * STRIDE;
-      _grid.insert(s, d[b + F_TX], d[b + F_TY], d[b + F_SX], d[b + F_SY]);
-    }
-    for (let i = 0; i < _staticSlots.length; i++) {
-      const s = _staticSlots[i], b = s * STRIDE;
-      _grid.insert(s, d[b + F_TX], d[b + F_TY], d[b + F_SX], d[b + F_SY]);
+    for (const slots of [_dynamicSlots, _staticSlots]) {
+      for (let i = 0; i < slots.length; i++) {
+        const box = store.getBox(slots[i]);
+        _grid.insert(slots[i], box[0], box[1], box[3], box[4]);
+      }
     }
   }
 
@@ -456,8 +452,8 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
   // 3a. Dynamic vs dynamic
   if (useGrid) {
     for (let i = 0; i < _dynamicSlots.length; i++) {
-      const sa = _dynamicSlots[i], ba = sa * STRIDE;
-      const neighbors = _grid!.query(d[ba + F_TX], d[ba + F_TY], d[ba + F_SX], d[ba + F_SY], sa);
+      const sa = _dynamicSlots[i], box = store.getBox(sa);
+      const neighbors = _grid!.query(box[0], box[1], box[3], box[4], sa);
       for (let j = 0; j < neighbors.length; j++) {
         const sb = neighbors[j];
         if (d[sb * STRIDE + F_INV_MASS] === 0) continue; // skip statics in this pass
@@ -486,11 +482,11 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
   // 3b. Dynamic vs static — early AABB broadphase on Z to skip irrelevant pairs
   if (useGrid) {
     for (let i = 0; i < _dynamicSlots.length; i++) {
-      const sa = _dynamicSlots[i], ba = sa * STRIDE;
+      const sa = _dynamicSlots[i], box = store.getBox(sa);
       const ma = store.meta[sa]!;
-      const az = d[ba + F_TZ], ad = d[ba + F_SZ] || 0.01;
-      const aTop = az + ad, aFlat = d[ba + F_SZ] === 0;
-      const neighbors = _grid!.query(d[ba + F_TX], d[ba + F_TY], d[ba + F_SX], d[ba + F_SY], sa);
+      const az = box[2], ad = box[5] || 0.01;
+      const aTop = az + ad, aFlat = box[5] === 0;
+      const neighbors = _grid!.query(box[0], box[1], box[3], box[4], sa);
       for (let j = 0; j < neighbors.length; j++) {
         const sb = neighbors[j];
         if (d[sb * STRIDE + F_INV_MASS] !== 0) continue; // skip dynamics in this pass
@@ -508,11 +504,10 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
     }
   } else {
     for (let i = 0; i < _dynamicSlots.length; i++) {
-      const sa = _dynamicSlots[i];
-      const ba = sa * STRIDE;
+      const sa = _dynamicSlots[i], box = store.getBox(sa);
       const ma = store.meta[sa]!;
-      const az = d[ba + F_TZ], ad = d[ba + F_SZ] || 0.01;
-      const aTop = az + ad, aFlat = d[ba + F_SZ] === 0;
+      const az = box[2], ad = box[5] || 0.01;
+      const aTop = az + ad, aFlat = box[5] === 0;
 
       for (let j = 0; j < _staticSlots.length; j++) {
         const sb = _staticSlots[j];
@@ -588,25 +583,27 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
     for (let i = 0; i < _dynamicSlots.length; i++) {
       const slot = _dynamicSlots[i];
       const b = slot * STRIDE;
-      const x = d[b + F_TX], y = d[b + F_TY], w = d[b + F_SX], h = d[b + F_SY];
+      const [x, y, z, w, h, ed] = store.getBox(slot);
+      // From the box's corner back to the position it moves with.
+      const ox = d[b + F_TX] - x, oy = d[b + F_TY] - y, oz = d[b + F_TZ] - z;
       const rest = d[b + F_RESTITUTION];
-      if (x < bx)           { d[b + F_TX] = bx;           d[b + F_VX] =  Math.abs(d[b + F_VX]) * rest; }
-      if (y < by)           { d[b + F_TY] = by;           d[b + F_VY] =  Math.abs(d[b + F_VY]) * rest; }
-      if (x + w > bx + bw) { d[b + F_TX] = bx + bw - w;  d[b + F_VX] = -Math.abs(d[b + F_VX]) * rest; }
-      if (y + h > by + bh) { d[b + F_TY] = by + bh - h;  d[b + F_VY] = -Math.abs(d[b + F_VY]) * rest; }
+      if (x < bx)           { d[b + F_TX] = bx + ox;           d[b + F_VX] =  Math.abs(d[b + F_VX]) * rest; }
+      if (y < by)           { d[b + F_TY] = by + oy;           d[b + F_VY] =  Math.abs(d[b + F_VY]) * rest; }
+      if (x + w > bx + bw) { d[b + F_TX] = bx + bw - w + ox;  d[b + F_VX] = -Math.abs(d[b + F_VX]) * rest; }
+      if (y + h > by + bh) { d[b + F_TY] = by + bh - h + oy;  d[b + F_VY] = -Math.abs(d[b + F_VY]) * rest; }
       if (bd > 0) {
-        const z = d[b + F_TZ], ed = d[b + F_SZ] || 0;
-        if (z < bz)            { d[b + F_TZ] = bz;            d[b + F_VZ] =  Math.abs(d[b + F_VZ]) * rest; }
-        if (z + ed > bz + bd)  { d[b + F_TZ] = bz + bd - ed;  d[b + F_VZ] = -Math.abs(d[b + F_VZ]) * rest; }
+        if (z < bz)            { d[b + F_TZ] = bz + oz;            d[b + F_VZ] =  Math.abs(d[b + F_VZ]) * rest; }
+        if (z + ed > bz + bd)  { d[b + F_TZ] = bz + bd - ed + oz;  d[b + F_VZ] = -Math.abs(d[b + F_VZ]) * rest; }
       }
     }
   }
 
   // Invalidate cached world transforms for entities with children
   // (physics moved parent positions, children need recomputed world transforms)
+  // and for bodies whose own was cached before their contacts moved them
   for (let i = 0; i < store.count; i++) {
     const meta = store.meta[i];
-    if (meta && meta.children.length > 0) {
+    if (meta && (meta.children.length > 0 || (meta.worldTransform && d[i * STRIDE + F_INV_MASS] > 0))) {
       store.invalidateWorldTransform(i);
     }
   }

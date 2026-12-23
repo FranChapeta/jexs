@@ -5,13 +5,9 @@
  * No WebGL or rendering dependencies.
  */
 
-import {
-  EntityStore,
-  STRIDE,
-  F_TX, F_TY, F_SX, F_SY, F_TZ, F_SZ, F_FLAGS,
-  FLAG_VISIBLE,
-} from "./EntityStore.js";
-import { buildBvh, raycastBvh } from "./Bvh.js";
+import { EntityStore, STRIDE, F_FLAGS, FLAG_VISIBLE } from "./EntityStore.js";
+import { raycastBvh } from "./Bvh.js";
+import { ensureBvh, worldToMeshLocal } from "./collision.js";
 
 // ─── Ray-AABB intersection ──────────────────────────────────────────────────
 
@@ -77,26 +73,21 @@ export function raycastStore(
 
     if (maskGroups && !maskGroups.has(meta.group)) continue;
 
-    const ex = d[b + F_TX], ey = d[b + F_TY], ew = d[b + F_SX], eh = d[b + F_SY];
-    const ez = d[b + F_TZ], ed = d[b + F_SZ] || 0.01;
-
-    const t = rayAABB(ox, oy, oz, dx, dy, dz, ex, ey, ez, ex + ew, ey + eh, ez + ed);
-    if (t < 0) continue;
-
-    // Mesh entity: refine the AABB hit by descending the BVH for an exact triangle hit.
+    // Mesh entity: an exact triangle hit, by descending the BVH with the ray in
+    // the mesh's local space. Its direction is scaled with it, not normalized
+    // again, so a distance along it is one along the world ray.
     if (meta.meshId) {
       const entry = store.meshes.get(meta.meshId);
       if (entry && entry.positions) {
-        if (!entry.bvh) entry.bvh = buildBvh(entry.positions, entry.indices ?? null);
-        const meshOx = ex - entry.bounds.min[0];
-        const meshOy = ey - entry.bounds.min[1];
-        const meshOz = ez - entry.bounds.min[2];
-        // Transform ray into mesh local space (translation only).
-        const localOx = ox - meshOx, localOy = oy - meshOy, localOz = oz - meshOz;
+        ensureBvh(entry);
+        const [tx, ty, tz, wsx, wsy, wsz, qx, qy, qz, qw] = store.getWorldTransform(i);
+        const sx = wsx || 1e-6, sy = wsy || 1e-6, sz = wsz || 1e-6;
+        const [lox, loy, loz] = worldToMeshLocal(ox, oy, oz, tx, ty, tz, sx, sy, sz, -qx, -qy, -qz, qw);
+        const [ldx, ldy, ldz] = worldToMeshLocal(dx, dy, dz, 0, 0, 0, sx, sy, sz, -qx, -qy, -qz, qw);
         const out = { t: Infinity };
         const triHit = raycastBvh(
-          entry.bvh, entry.positions, entry.indices ?? null,
-          localOx, localOy, localOz, dx, dy, dz, Infinity, out,
+          entry.bvh!, entry.positions, entry.indices ?? null,
+          lox, loy, loz, ldx, ldy, ldz, Infinity, out,
         );
         if (triHit < 0) continue;
         hits.push({
@@ -106,6 +97,10 @@ export function raycastStore(
         continue;
       }
     }
+
+    const [x, y, z, w, h, depth] = store.getBox(i);
+    const t = rayAABB(ox, oy, oz, dx, dy, dz, x, y, z, x + w, y + h, z + (depth || 0.01));
+    if (t < 0) continue;
 
     hits.push({
       id: meta.id,

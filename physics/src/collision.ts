@@ -306,7 +306,7 @@ const _triCandidates: number[] = [];
  * Lazy BVH build. The mesh entry holds positions + indices from `meshRegister`;
  * the BVH is built the first time collision queries it.
  */
-function ensureBvh(entry: MeshEntry): void {
+export function ensureBvh(entry: MeshEntry): void {
   if (entry.bvh) return;
   if (!entry.positions) return;
   entry.bvh = buildBvh(entry.positions, entry.indices ?? null);
@@ -341,7 +341,7 @@ function computeMinTriEdge(
   return minSq === Infinity ? 0 : Math.sqrt(minSq);
 }
 
-function worldToMeshLocal(
+export function worldToMeshLocal(
   x: number, y: number, z: number,
   tx: number, ty: number, tz: number,
   sx: number, sy: number, sz: number,
@@ -370,7 +370,8 @@ function localNormalToWorld(
 /**
  * Triangle mesh (slot M) vs. AABB (slot O) — used when one entity is a registered
  * mesh and the other a rect/quad. The mesh is treated as fixed/static; entity
- * positions are mesh local origins (so triangle world position = entity.pos + tri.local).
+ * positions are mesh local origins, so a triangle sits where it is drawn, at
+ * entity.pos + rotate(tri.local × entity.scale).
  *
  * Returns the deepest single-axis contact found across overlapping triangles.
  */
@@ -587,6 +588,19 @@ function closestPointOnTriangle(
   return [v0x + abx * v + acx * w, v0y + aby * v + acy * w, v0z + abz * v + acz * w];
 }
 
+/** The two boxes `meshVsMesh` tests, laid out as slots 0 and 1 of an entity store. */
+const _boxes = new Float64Array(2 * STRIDE);
+
+/** Two meshes collide as their boxes, each turned with its entity. */
+function meshVsMesh(store: EntityStore, slotA: number, slotB: number): Contact | null {
+  for (const [slot, base] of [[slotA, 0], [slotB, STRIDE]]) {
+    _boxes.set(store.getBox(slot), base + F_TX);
+    _boxes.set(store.getWorldTransform(slot).subarray(6, 10), base + F_QX);
+  }
+  const c = isRotated(_boxes, 0) || isRotated(_boxes, STRIDE) ? obbVsObb(_boxes, 0, 1) : rectVsRect(_boxes, 0, 1);
+  return c && { ...c, slotA, slotB };
+}
+
 // ─── Public API ─────────────────────────────────────────────────────────────
 
 export function detectCollision(
@@ -631,10 +645,11 @@ export function detectCollision(
   }
 
   let c: Contact | null;
-  if (shapeA === SHAPE_RAMP && shapeB !== SHAPE_RAMP) c = rampVsRect(d, slotA, slotB, true);
+  if (meshA && meshB) c = meshVsMesh(store, slotA, slotB);
+  else if (shapeA === SHAPE_RAMP && shapeB !== SHAPE_RAMP) c = rampVsRect(d, slotA, slotB, true);
   else if (shapeB === SHAPE_RAMP && shapeA !== SHAPE_RAMP) c = rampVsRect(d, slotB, slotA, false);
   else {
-    // Non-circle (rect/ramp-vs-ramp/mesh-vs-mesh) collapses to the rect path,
+    // Non-circle (rect/ramp-vs-ramp) collapses to the rect path,
     // matching the previous shapeOf() semantics.
     const aCircle = shapeA === SHAPE_CIRCLE, bCircle = shapeB === SHAPE_CIRCLE;
     if (!aCircle && !bCircle) {

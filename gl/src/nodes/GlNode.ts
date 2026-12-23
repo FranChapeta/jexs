@@ -998,9 +998,8 @@ export class GlNode extends Node {
         if (!(d[b + F_FLAGS] & FLAG_VISIBLE)) continue;
         const meta = store.meta[slot]!;
         if (meta.type === "pivot" || meta.type === "line" || meta.type === "line-strip" || meta.type === "points") continue;
-        const ex = d[b + F_TX], ey = d[b + F_TY], ez = d[b + F_TZ];
-        const ew = d[b + F_SX], eh = d[b + F_SY], ed = d[b + F_SZ] || 0.01;
-        const t = rayAABB(ox, oy, oz, rdx, rdy, rdz, ex, ey, ez, ex + ew, ey + eh, ez + ed);
+        const [ex, ey, ez, ew, eh, ed] = store.getBox(slot);
+        const t = rayAABB(ox, oy, oz, rdx, rdy, rdz, ex, ey, ez, ex + ew, ey + eh, ez + (ed || 0.01));
         if (t >= 0 && t < bestDist) {
           bestDist = t;
           bestId = meta.id;

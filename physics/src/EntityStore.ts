@@ -13,6 +13,7 @@
  */
 
 import type { MeshEntry } from "./Mesh.js";
+import { rotateVecByQuat } from "./quat.js";
 
 // ─── Field offsets within the stride ─────────────────────────────────────────
 
@@ -819,6 +820,43 @@ export class EntityStore {
     return wt;
   }
 
+  /**
+   * The box an entity takes up, `[x, y, z, w, h, depth]`: its min corner and size.
+   * A shape fills its scale from its translation; a mesh fills its bounds × scale,
+   * placed where the mesh is drawn. A rotated box is given unrotated about its own
+   * center, as `obbVsObb` reads it.
+   *
+   * Returns a shared array that the next call overwrites.
+   */
+  getBox(slot: number): Float64Array {
+    const b = slot * STRIDE, d = this.data;
+    _box[0] = d[b + F_TX]; _box[1] = d[b + F_TY]; _box[2] = d[b + F_TZ];
+    _box[3] = d[b + F_SX]; _box[4] = d[b + F_SY]; _box[5] = d[b + F_SZ];
+    if (this.shapeType[slot] !== SHAPE_MESH) return _box;
+
+    const meta = this.meta[slot];
+    const bounds = meta?.meshId ? this.meshes.get(meta.meshId)?.bounds : undefined;
+    if (!bounds) return _box;
+
+    // Only a parented mesh needs the cached world transform; reading a root's own
+    // fields keeps the box right after physics moves it within a step.
+    const [tx, ty, tz, sx, sy, sz, qx, qy, qz, qw] = meta?.parent
+      ? this.getWorldTransform(slot)
+      : d.subarray(b + F_TX, b + F_QW + 1);
+    const { min, max } = bounds;
+    const [cx, cy, cz] = rotateVecByQuat(
+      (min[0] + max[0]) / 2 * sx, (min[1] + max[1]) / 2 * sy, (min[2] + max[2]) / 2 * sz,
+      qx, qy, qz, qw,
+    );
+    _box[3] = (max[0] - min[0]) * Math.abs(sx);
+    _box[4] = (max[1] - min[1]) * Math.abs(sy);
+    _box[5] = (max[2] - min[2]) * Math.abs(sz);
+    _box[0] = tx + cx - _box[3] / 2;
+    _box[1] = ty + cy - _box[4] / 2;
+    _box[2] = tz + cz - _box[5] / 2;
+    return _box;
+  }
+
   /** Recursively set visibility on all children of the given slot. */
   setChildrenVisible(slot: number, visible: boolean): void {
     const meta = this.meta[slot];
@@ -910,3 +948,4 @@ export class EntityStore {
 }
 
 const _identityWT = new Float64Array([0,0,0, 1,1,1, 0,0,0,1]);
+const _box = new Float64Array(6);

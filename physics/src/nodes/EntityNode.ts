@@ -57,12 +57,12 @@ export const STORE_SIBLING: P = {
 const ENTITY_FIELDS: Record<string, P> = {
   group:    { type: "string", description: "Collision group name (default `\"default\"`)." },
   mask:     { type: "array", items: { type: "string" }, description: "Collision groups this entity is tested against (default `[\"default\"]`)." },
-  mesh:     { type: "string", description: "Id of a mesh registered in the store. Under `entityAdd: \"mesh\"` its bounds also become the entity's scale, so the collision AABB matches the geometry; on any other shape the mesh is render-only." },
+  mesh:     { type: "string", description: "Id of a mesh registered in the store. An entity of `type: \"mesh\"` also collides as it; on any other shape the mesh is render-only." },
   vertices: { type: "array", items: { type: "number" }, description: "Flat vertex list, for the `line`, `line-strip` and `points` types." },
   parent:   { type: "string", description: "Id of a parent entity: this entity's transform becomes relative to it. Pass an empty value to detach." },
 
   translation: point("Position `[x, y, z]` (default `[0, 0, 0]`), or `[x, y]` to leave z as it is (0 on a new entity). This is the position field; there is no `x`/`y`."),
-  scale:       point("Size `[sx, sy, sz]` (default `[1, 1, 1]`), or `[sx, sy]` to leave the depth as it is (0, flat, on a new entity; a mesh keeps its own). This is the size field; there is no `w`/`h`."),
+  scale:       point("Size `[sx, sy, sz]` (default `[1, 1, 1]`), or `[sx, sy]` to leave the depth as it is (0, flat, on a new entity). This is the size field; there is no `w`/`h`. A mesh already has a size, which this multiplies: `[1, 1, 1]` is the size it was modeled at, and `[sx, sy]` keeps its depth."),
   rotation:    vec("Rotation quaternion `[qx, qy, qz, qw]` (default `[0, 0, 0, 1]`)."),
   angle:       { type: "number", description: "Z-axis rotation in degrees, converted to `rotation` for you." },
   rx:          { type: "number", description: "X-axis rotation in degrees, converted to `rotation` for you." },
@@ -201,7 +201,7 @@ export class EntityNode extends Node {
         group: { type: "string", description: "Its collision group." },
         type: { type: "string", description: "Its shape." },
         translation: { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3, description: "Its position, `[x, y, z]`, relative to its parent." },
-        scale: { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3, description: "Its size, `[x, y, z]`." },
+        scale: { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3, description: "Its size, `[x, y, z]`, or for a mesh what its geometry is multiplied by." },
         rotation: { type: "array", items: { type: "number" }, minItems: 4, maxItems: 4, description: "Its rotation as a quaternion, `[x, y, z, w]`." },
         vx: { type: "number", description: "Its velocity along x." },
         vy: { type: "number", description: "Its velocity along y." },
@@ -246,7 +246,7 @@ export class EntityNode extends Node {
           type: "string",
           enum: [...ENTITY_TYPES],
           default: "quad",
-          markdownDescription: "Entity shape (default `\"quad\"`). A shape with depth (`scale[2]` above 0) is drawn solid and flat otherwise, so a `circle` is a disc or a cylinder and a `triangle` a triangle or a cone.\r\n`line`, `line-strip` and `points` take their geometry from `vertices`; `mesh` draws the mesh named by `mesh`, taking its scale from the mesh bounds and colliding against its BVH; `ramp` collides as a slope rather than a box; `light` and `pivot` are never drawn.",
+          markdownDescription: "Entity shape (default `\"quad\"`). A shape with depth (`scale[2]` above 0) is drawn solid and flat otherwise, so a `circle` is a disc or a cylinder and a `triangle` a triangle or a cone.\r\n`line`, `line-strip` and `points` take their geometry from `vertices`; `mesh` draws the mesh named by `mesh`, its geometry multiplied by `scale`, and collides against its triangles, or as its bounding box against another mesh; `ramp` collides as a slope rather than a box; `light` and `pivot` are never drawn.",
           variants: {
             light: {
               siblings: { radius },
@@ -443,22 +443,10 @@ export class EntityNode extends Node {
 
     let slot = pooled ? store.poolAcquire(type, id) : -1;
 
-    // If the entity references a registered mesh, pull bounds — only used for `type: "mesh"`,
-    // where the entity's F_SX/SY/SZ doubles as the AABB extent for the BVH narrowphase and
-    // must match the actual geometry. For other types ("quad", "circle", ...) the mesh is
-    // render-only and scale is whatever the user provided, unchanged.
     const meshId = r["mesh"] != null ? String(r["mesh"]) : null;
-    const meshEntry = meshId ? store.meshes.get(meshId) : null;
-    const useMeshBounds = type === "mesh" && !!meshEntry;
-    let meshSX = 1, meshSY = 1, meshSZ = 1;
-    if (useMeshBounds) {
-      meshSX = meshEntry!.bounds.max[0] - meshEntry!.bounds.min[0];
-      meshSY = meshEntry!.bounds.max[1] - meshEntry!.bounds.min[1];
-      meshSZ = meshEntry!.bounds.max[2] - meshEntry!.bounds.min[2];
-    }
 
-    // A 2D `[x, y]` puts a new entity at z 0 and keeps it flat; a mesh's
-    // multiplier without z keeps the mesh's own depth.
+    // A 2D `[x, y]` puts a new entity at z 0 and keeps it flat; a mesh's scale
+    // multiplies its geometry, so without z it keeps the mesh's own depth.
     let translation: [number, number, number] | undefined;
     if (r["translation"] !== undefined) {
       const t = r["translation"] as number[];
@@ -468,9 +456,9 @@ export class EntityNode extends Node {
     let scale: [number, number, number] | undefined;
     if (r["scale"] !== undefined) {
       const s = r["scale"] as number[];
-      scale = useMeshBounds ? [meshSX * s[0], meshSY * s[1], meshSZ * (s[2] ?? 1)] : [s[0], s[1], s[2] ?? 0];
-    } else if (useMeshBounds) {
-      scale = [meshSX, meshSY, meshSZ];
+      scale = [s[0], s[1], s[2] ?? (type === "mesh" ? 1 : 0)];
+    } else if (type === "mesh") {
+      scale = [1, 1, 1]; // a pooled slot still holds its last entity's
     }
 
     const rotation = resolveRotation(r);
@@ -523,8 +511,6 @@ export class EntityNode extends Node {
       }
       if (scale) {
         d[b + F_SX] = scale[0]; d[b + F_SY] = scale[1]; d[b + F_SZ] = scale[2];
-      } else if (useMeshBounds) {
-        d[b + F_SX] = meshSX; d[b + F_SY] = meshSY; d[b + F_SZ] = meshSZ;
       }
       if (rotation) {
         d[b + F_QX] = rotation[0]; d[b + F_QY] = rotation[1];

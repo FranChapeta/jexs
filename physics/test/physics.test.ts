@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createResolver, coreNodes, childContext, type Context } from "@jexs/core";
-import { EntityNode, PhysicsNode, CollisionNode, JointNode, EntityStore, offloadWorld, buildMeshEntry, type PhysicsConfig } from "../src/index.js";
+import { EntityNode, PhysicsNode, CollisionNode, JointNode, MeshNode, EntityStore, offloadWorld, buildMeshEntry, type PhysicsConfig } from "../src/index.js";
 
 const physicsResolver = () =>
   createResolver([...coreNodes(), new EntityNode(), new PhysicsNode(), new CollisionNode(), new JointNode()]);
@@ -127,6 +127,108 @@ test("a mesh written as arrays of numbers is held as the typed arrays GL uploads
   const parsed = new Float32Array([0, 0, 0]);
   assert.equal(buildMeshEntry({ bounds, positions: parsed })?.positions, parsed);
   assert.equal(buildMeshEntry({ bounds }), null);
+});
+
+/** A resolver with a store holding `cube`, a mesh 2 units across modeled around its origin. */
+async function meshWorld() {
+  const r = createResolver([...coreNodes(), new EntityNode(), new PhysicsNode(), new MeshNode()]);
+  const context: Context = {};
+  const positions = [0, 1, 2, 3, 4, 5, 6, 7].flatMap(i => [i & 1, i >> 1 & 1, i >> 2].map(n => n * 2 - 1));
+  const faces = [[0, 4, 6, 2], [1, 3, 7, 5], [0, 1, 5, 4], [2, 6, 7, 3], [0, 2, 3, 1], [4, 5, 7, 6]];
+  const indices = faces.flatMap(([a, b, c, d]) => [a, b, c, a, c, d]);
+  await r({ "$entityInit": "#game", width: 100, height: 100 }, context);
+  await r({ "$meshRegister": "cube", bounds: { min: [-1, -1, -1], max: [1, 1, 1] }, positions, indices }, context);
+  const step = async (steps: number) => {
+    for (let i = 0; i < steps; i++) await r({ "$physicsStep": true }, context);
+  };
+  return { r, context, step, get: (id: string, prop: string) => r({ "$entityGet": id, prop }, context) };
+}
+
+test("a mesh's scale multiplies the size it was modeled at", async () => {
+  const { r, context, get } = await meshWorld();
+  try {
+    const add = (id: string, rest: object) => r({ "$entityAdd": id, type: "mesh", mesh: "cube", ...rest }, context);
+    await add("plain", {});
+    await add("tall", { scale: [1, 3] });
+    assert.deepEqual(await get("plain", "scale"), [1, 1, 1]);
+    assert.deepEqual(await get("tall", "scale"), [1, 3, 1]);
+    await r({ "$entityRemove": "tall", pooled: true }, context);
+    await add("reused", { pooled: true });
+    assert.deepEqual(await get("reused", "scale"), [1, 1, 1]);
+  } finally {
+    r.destroy();
+  }
+});
+
+test("a ray hits a mesh on the face it is drawn with, moved, scaled and turned", async () => {
+  const { r, context } = await meshWorld();
+  try {
+    const hits = async (from: number[], dir: number[]) =>
+      await r({ "$physicsRaycast": true, from, dir }, context) as { distance: number; point: number[] }[];
+    await r({ "$entityAdd": "a", type: "mesh", mesh: "cube", translation: [10, 0, 0] }, context);
+    assert.deepEqual((await hits([0, 0.3, 0.2], [1, 0, 0]))[0].point, [9, 0.3, 0.2]);
+    assert.equal((await hits([0, 1.5, 0], [1, 0, 0])).length, 0);
+
+    await r({ "$entityUpdate": "a", scale: [3, 1, 1] }, context);
+    assert.ok(Math.abs((await hits([0, 0.3, 0.2], [1, 0, 0]))[0].distance - 7) < 1e-6);
+
+    // Turned a quarter, its 6 units run along y.
+    await r({ "$entityUpdate": "a", angle: 90 }, context);
+    assert.ok(Math.abs((await hits([0, 2.5, 0.2], [1, 0, 0]))[0].distance - 9) < 1e-6);
+  } finally {
+    r.destroy();
+  }
+});
+
+test("a body lands on a mesh where the mesh is drawn", async () => {
+  const { r, context, step, get } = await meshWorld();
+  try {
+    await r({ "$physicsInit": true, gravity: [0, 0, -10], start: false }, context);
+    await r({ "$entityAdd": "ground", type: "mesh", mesh: "cube", scale: [5, 5, 1], physics: true, mass: 0 }, context);
+    await r({ "$entityAdd": "box", type: "quad", translation: [3, 3, 3], scale: [1, 1, 1], physics: true, restitution: 0 }, context);
+    await step(120);
+    const z = Number(await get("box", "tz"));
+    assert.ok(Math.abs(z - 1) < 0.05, `the ground's top is at 1, the box rests at ${z}`);
+  } finally {
+    r.destroy();
+  }
+});
+
+test("two meshes meet at the boxes around them", async () => {
+  const { r, context } = await meshWorld();
+  try {
+    const count = () => r({ "$physicsStep": true }, context);
+    await r({ "$physicsInit": true, gravity: [0, 0, 0], start: false }, context);
+    // 6 units along x, so it reaches from -3 to 3.
+    await r({ "$entityAdd": "wall", type: "mesh", mesh: "cube", scale: [3, 1, 1], physics: true, mass: 0 }, context);
+    await r({ "$entityAdd": "ship", type: "mesh", mesh: "cube", translation: [4.1, 0, 0], physics: true }, context);
+    assert.equal(await count(), 0);
+    await r({ "$entityMove": "ship", translation: [-3.9, 0, 0] }, context);
+    assert.equal(await count(), 1);
+    // Turned a quarter, those 6 units run along y.
+    await r({ "$entityMove": "wall", angle: 90 }, context);
+    await r({ "$entityMove": "ship", translation: [-3.9, 0, 0] }, context);
+    assert.equal(await count(), 0);
+    await r({ "$entityMove": "ship", translation: [0, -3.9, 0] }, context);
+    assert.equal(await count(), 1);
+  } finally {
+    r.destroy();
+  }
+});
+
+test("a mesh stays inside the world's bounds by its box", async () => {
+  const { r, context, step, get } = await meshWorld();
+  try {
+    await r({ "$physicsInit": true, gravity: [0, 0, 0], bounds: "canvas", start: false }, context);
+    await r({ "$entityAdd": "ship", type: "mesh", mesh: "cube", translation: [100, 50, 0], scale: [2, 1, 1], physics: true }, context);
+    await step(1);
+    assert.deepEqual(await get("ship", "translation"), [98, 50, 0]);
+    await r({ "$entityUpdate": "ship", translation: [0, 0, 0] }, context);
+    await step(1);
+    assert.deepEqual(await get("ship", "translation"), [2, 1, 0]);
+  } finally {
+    r.destroy();
+  }
 });
 
 /** A world on `#game` with one falling body, its context, and a reader for the body's height. */
