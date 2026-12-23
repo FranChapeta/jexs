@@ -4,7 +4,7 @@
  */
 
 import type { CreateProgram, GlInstance } from "./types.js";
-import { createFBO } from "./postProcess.js";
+import { createFBO, initPostQuad } from "./postProcess.js";
 import {
   POST_VERT_SRC,
   SSAO_DEPTH_VERT_SRC, SSAO_DEPTH_FRAG_SRC,
@@ -39,6 +39,7 @@ export function renderSsaoPass(
   gl.clearColor(1, 1, 1, 1);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   gl.enable(gl.DEPTH_TEST);
+  gl.disable(gl.BLEND); // depth is packed into all four channels, alpha included
 
   gl.useProgram(inst.ssaoDepthProg);
   const aspect = cw / ch;
@@ -132,6 +133,7 @@ export function renderSsaoPass(
   }
 
   // Restore state for main render
+  gl.enable(gl.BLEND);
   gl.bindFramebuffer(gl.FRAMEBUFFER, needsPost ? inst.fboA : null);
   gl.viewport(0, 0, cw, ch);
   gl.clearColor(clearColor[0], clearColor[1], clearColor[2], clearColor[3]);
@@ -142,6 +144,7 @@ export function initSsao(inst: GlInstance, createProgram: CreateProgram): void {
   const gl = inst.gl;
   const w = inst.canvas.width, h = inst.canvas.height;
   const hw = Math.max(1, w >> 1), hh = Math.max(1, h >> 1);
+  initPostQuad(inst);
 
   // Full-res depth FBO
   const depthResult = createFBO(gl, w, h, gl.DEPTH_COMPONENT16);

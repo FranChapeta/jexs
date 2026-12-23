@@ -89,6 +89,7 @@ export function renderShadowPass(
   gl.clearColor(1, 1, 1, 1);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   gl.enable(gl.DEPTH_TEST);
+  gl.disable(gl.BLEND); // depth is packed into all four channels, alpha included
 
   gl.useProgram(inst.shadowProg);
   const aPos = inst.shadowLocs.aPosition;
@@ -124,6 +125,7 @@ export function renderShadowPass(
   }
 
   // Restore state
+  gl.enable(gl.BLEND);
   gl.bindFramebuffer(gl.FRAMEBUFFER, needsPost ? inst.fboA : null);
   gl.viewport(0, 0, cw, ch);
   gl.clearColor(clearColor[0], clearColor[1], clearColor[2], clearColor[3]);

@@ -40,6 +40,15 @@ function resizeFBOs(inst: GlInstance, w: number, h: number): boolean {
   return true;
 }
 
+/** Make the quad every full-screen pass draws, once for the post effects and SSAO alike. */
+export function initPostQuad(inst: GlInstance): void {
+  if (inst.postQuadBuf) return;
+  const gl = inst.gl;
+  inst.postQuadBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, inst.postQuadBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, POST_QUAD_VERTS, gl.STATIC_DRAW);
+}
+
 /**
  * Ensure post-processing FBOs exist and match canvas size, and that every effect
  * now on has its programs: one can be turned on long after the FBOs were made.
@@ -65,10 +74,7 @@ export function ensureFBOs(inst: GlInstance, createProgramFn: CreateProgram): bo
       uTexture: gl.getUniformLocation(bp, "u_texture")!, uDirection: gl.getUniformLocation(bp, "u_direction")!,
       uRadius: gl.getUniformLocation(bp, "u_radius")!, aPosition: gl.getAttribLocation(bp, "a_position"),
     };
-    const buf = gl.createBuffer()!;
-    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-    gl.bufferData(gl.ARRAY_BUFFER, POST_QUAD_VERTS, gl.STATIC_DRAW);
-    inst.postQuadBuf = buf;
+    initPostQuad(inst);
   }
   // FXAA program
   if (!inst.fxaaProg && inst.fxaa) {
