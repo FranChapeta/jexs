@@ -420,6 +420,24 @@ Every node is processed from the moment it is made, sounding or not, so a song o
 
 A song of a few hundred notes renders several times faster this way. A run that throws doesn't stop the render, which can't be stopped once going; the render throws that error when it is done.
 
+## Connection
+
+When the browser loses its network connection or gets it back, the elements handling `connectionchange` hear of it:
+
+| Event | `value` |
+|---|---|
+| `connectionchange` | `true` when the browser is online again, `false` when it went offline |
+
+```json
+{ "$tag": "body", "events": { "connectionchange": { "do": [
+  { "$setProp": ["#offline-notice", "hidden", { "$var": "value" }] }
+] } } }
+```
+
+A page already offline when it loads, such as one a service worker serves from its cache, gets `false` at once, so the notice shows there too. Handle it on an element there from the start, such as the body: one added later, while another handles it, waits for the next change.
+
+`false` is certain, but `true` says only that there is a network, not that your server can be reached over it: a router without internet still counts. To know that, make a request.
+
 ## Controllers
 
 A controller works like the keyboard. A press is an event on an element, as `keydown` is, and its `value` says which pad and which button:

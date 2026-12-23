@@ -169,6 +169,21 @@ function receiveServiceWorkerMessages(send: BridgeSend): void {
   navigator.serviceWorker.addEventListener("message", (e: MessageEvent) => send(e.data));
 }
 
+let connectionWatched = false;
+
+/** Start sending `connectionchange`, whether the browser is online as `value`,
+ *  from the window's `online` and `offline`. Neither fires as a page loads, so
+ *  one that is offline by then (opened from a service worker's cache) is sent
+ *  `false` at once. */
+function watchConnection(send: BridgeSend): void {
+  if (!connectionWatched) {
+    connectionWatched = true;
+    window.addEventListener("online", () => send(true));
+    window.addEventListener("offline", () => send(false));
+  }
+  if (navigator.onLine === false) send(false);
+}
+
 const GAMEPAD_EVENTS = ["gamepadconnected", "gamepaddisconnected", "gamepadbuttondown", "gamepadbuttonup"];
 
 // One function for every call, since bridgeEvent refuses a type bridged again
@@ -205,6 +220,7 @@ const startDeviceChanges: BridgeStart = (send) => {
  */
 export function registerBridges(): void {
   bridgeEvent("sw-message", receiveServiceWorkerMessages);
+  bridgeEvent("connectionchange", watchConnection);
   for (const type of GAMEPAD_EVENTS) bridgeEvent(type, startGamepadEvents);
   for (const type of MIDI_EVENTS) bridgeEvent(type, startMidiEvents);
   bridgeEvent("devicechange", startDeviceChanges);
