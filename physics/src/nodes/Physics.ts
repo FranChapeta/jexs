@@ -95,8 +95,12 @@ const REFERENCE_FPS = 60;
 /** Minimum entity count before spatial grid broadphase activates (below this, brute-force is cheaper). */
 const GRID_ACTIVATION_THRESHOLD = 20;
 
-/** Epsilon pullback after CCD time-of-impact to prevent surface penetration. */
-const CCD_TOI_EPSILON = 0.001;
+/** How far into a surface CCD leaves a body, as a fraction of its smallest dimension:
+ *  enough for the collision test to see the contact and which side it is on. */
+const CCD_PENETRATION = 0.1;
+
+/** Most places along a step CCD tests one pair at. */
+const CCD_SUBSTEP_LIMIT = 64;
 
 // Constraint and ConstraintType re-exported from constraints module
 
@@ -160,60 +164,93 @@ const DEFAULT_CELL_SIZE = 128;
 
 // ─── CCD — Continuous Collision Detection ────────────────────────────────────
 
-/**
- * Swept AABB vs static AABB test. Returns time-of-impact [0..1] or 1.0 if no hit.
- * Uses the Minkowski-difference slab method for exact linear sweep.
- *
- * Parameters are the moving body's start position, size, displacement,
- * and the static body's position and size.
- */
-function sweptAABB(
-  ax: number, ay: number, aw: number, ah: number,
-  dx: number, dy: number,
-  bx: number, by: number, bw: number, bh: number,
-): number {
-  // Minkowski expansion: expand B by A's size, shrink A to a point
-  const mx = bx - aw, my = by - ah;
-  const mw = bw + aw, mh = bh + ah;
+/** Where each physics body was when the step began, `[x, y, z]` per slot. */
+let _stepStart = new Float64Array(0);
 
-  // Slab intersection
-  let tMin = 0, tMax = 1;
+/** Contacts with triggers that a CCD body went through during the step. */
+const _crossed: Contact[] = [];
 
-  // X axis
-  if (dx !== 0) {
-    let t1 = (mx - ax) / dx;
-    let t2 = (mx + mw - ax) / dx;
-    if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
-    tMin = Math.max(tMin, t1);
-    tMax = Math.min(tMax, t2);
-    if (tMin > tMax) return 1;
-  } else {
-    // Ray parallel to slab — check if inside
-    if (ax < mx || ax > mx + mw) return 1;
-  }
+const _boxA = new Float64Array(6);
+const _moveA = new Float64Array(3), _moveB = new Float64Array(3);
 
-  // Y axis
-  if (dy !== 0) {
-    let t1 = (my - ay) / dy;
-    let t2 = (my + mh - ay) / dy;
-    if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
-    tMin = Math.max(tMin, t1);
-    tMax = Math.min(tMax, t2);
-    if (tMin > tMax) return 1;
-  } else {
-    if (ay < my || ay > my + mh) return 1;
-  }
+/** Read how far a body moved this step into `out`. */
+function readStepMove(store: EntityStore, slot: number, out: Float64Array): void {
+  const b = slot * STRIDE + F_TX, s = slot * 3;
+  for (let k = 0; k < 3; k++) out[k] = store.data[b + k] - _stepStart[s + k];
+}
 
-  return tMin >= 0 ? tMin : 1;
+/** Put a body where it was a fraction `t` of the way through its `move` this step. */
+function placeInStep(store: EntityStore, slot: number, move: Float64Array, t: number): void {
+  if (store.data[slot * STRIDE + F_INV_MASS] === 0) return;
+  const b = slot * STRIDE + F_TX, s = slot * 3;
+  for (let k = 0; k < 3; k++) store.data[b + k] = _stepStart[s + k] + move[k] * t;
+  store.invalidateWorldTransform(slot);
 }
 
 /**
- * CCD pass: for FLAG_CCD entities that moved more than CCD_MOTION_THRESHOLD * size,
- * perform swept tests against all static geometry. If tunneling is detected,
- * rewind position to the time-of-impact.
+ * The first place in the step where `slot`, whose smallest dimension is `size`,
+ * runs into `other`: how far through the step, and their contact there. Null when
+ * it doesn't, or only at the end of the step, where the collision test sees it.
+ * `_boxA` holds the box of `slot` when the step ended, `_moveA` how far it moved.
+ *
+ * The boxes only narrow down where to look, so what a body runs into is its
+ * neighbor's real shape. A solid it slides along is passed over: a surface it
+ * moves toward by less than CCD_MOTION_THRESHOLD of its size can't be tunneled
+ * through, and stopping there would pin it to the floor it moves on.
+ */
+function firstImpact(store: EntityStore, slot: number, other: number, size: number): { t: number; contact: Contact } | null {
+  const box = store.getBox(other);
+  readStepMove(store, other, _moveB);
+  // Two flat entities collide in 2D whatever their z, as zOverlap has it
+  const axes = _boxA[5] === 0 && box[5] === 0 ? 2 : 3;
+
+  // The fractions of the step between which their boxes overlap
+  let tIn = 0, tOut = Infinity, dist2 = 0;
+  for (let k = 0; k < axes; k++) {
+    const move = _moveA[k] - _moveB[k];
+    const from = _boxA[k] - _moveA[k], to = box[k] - _moveB[k];
+    const toEnter = to - from - (_boxA[k + 3] || 0.01), toLeave = to + (box[k + 3] || 0.01) - from;
+    if (move === 0) {
+      if (toEnter >= 0 || toLeave <= 0) return null;
+      continue;
+    }
+    tIn = Math.max(tIn, (move > 0 ? toEnter : toLeave) / move);
+    tOut = Math.min(tOut, (move > 0 ? toLeave : toEnter) / move);
+    if (tIn >= tOut || tIn >= 1) return null;
+    dist2 += move * move;
+  }
+  if (dist2 === 0) return null;
+
+  const dist = Math.sqrt(dist2), threshold = CCD_MOTION_THRESHOLD * size;
+  const start = Math.min(tIn + CCD_PENETRATION * size / dist, (tIn + tOut) / 2);
+  const end = Math.min(tOut, 1);
+  const stride = Math.max(threshold / dist, (end - start) / CCD_SUBSTEP_LIMIT);
+
+  let hit: { t: number; contact: Contact } | null = null;
+  for (let t = start; t < end && !hit; t += stride) {
+    placeInStep(store, slot, _moveA, t);
+    placeInStep(store, other, _moveB, t);
+    const contact = detectCollision(store, slot, other, 0);
+    if (!contact) continue;
+    const toward = (_moveA[0] - _moveB[0]) * contact.nx
+                 + (_moveA[1] - _moveB[1]) * contact.ny
+                 + (_moveA[2] - _moveB[2]) * contact.nz;
+    if (contact.trigger || toward > threshold) hit = { t, contact };
+  }
+  placeInStep(store, slot, _moveA, 1);
+  placeInStep(store, other, _moveB, 1);
+  return hit;
+}
+
+/**
+ * CCD pass: a FLAG_CCD body that moved more than CCD_MOTION_THRESHOLD of its size
+ * is put back where it first ran into a solid, along with what it ran into, for the
+ * collision test to find them touching. Triggers it went through on the way don't
+ * stop it, and are collected in `_crossed`.
  */
 function ccdPass(store: EntityStore, dynamicSlots: number[], staticSlots: number[]): void {
   const d = store.data;
+  _crossed.length = 0;
 
   for (let i = 0; i < dynamicSlots.length; i++) {
     const slot = dynamicSlots[i];
@@ -223,57 +260,32 @@ function ccdPass(store: EntityStore, dynamicSlots: number[], staticSlots: number
     // Only process CCD-enabled, non-sleeping dynamic bodies
     if (!(flags & FLAG_CCD) || (flags & FLAG_SLEEPING) || d[b + F_INV_MASS] === 0) continue;
 
-    const pb = slot * 3;
-    const prevX = store.prevPositions[pb];
-    const prevY = store.prevPositions[pb + 1];
-    const curX = d[b + F_TX];
-    const curY = d[b + F_TY];
-    const dx = curX - prevX;
-    const dy = curY - prevY;
-
-    // Sweep the box from where it was: a mesh's starts off its position, by
-    // where its bounds do.
-    const [x, y, , w, h] = store.getBox(slot);
-    const startX = prevX + (x - curX), startY = prevY + (y - curY);
-    const minDim = Math.min(w, h);
-    const dist2 = dx * dx + dy * dy;
-
     // Skip if displacement is small relative to entity size
-    if (dist2 < (CCD_MOTION_THRESHOLD * minDim) * (CCD_MOTION_THRESHOLD * minDim)) continue;
+    _boxA.set(store.getBox(slot));
+    const size = Math.min(_boxA[3], _boxA[4], _boxA[5] || Infinity);
+    readStepMove(store, slot, _moveA);
+    if (Math.hypot(_moveA[0], _moveA[1], _moveA[2]) < CCD_MOTION_THRESHOLD * size) continue;
 
-    // Sweep against all statics to find earliest TOI
-    let earliestTOI = 1;
-
-    for (let j = 0; j < staticSlots.length; j++) {
-      // Packed group/mask bitmask filter (no meta access).
-      if (!maskAllows(store, slot, staticSlots[j])) continue;
-
-      const box = store.getBox(staticSlots[j]);
-      const toi = sweptAABB(startX, startY, w, h, dx, dy, box[0], box[1], box[3], box[4]);
-
-      if (toi < earliestTOI) earliestTOI = toi;
+    let stopAt = 1, stopBy = -1;
+    const triggers: { t: number; contact: Contact }[] = [];
+    for (const slots of [dynamicSlots, staticSlots]) {
+      for (let j = 0; j < slots.length; j++) {
+        const other = slots[j];
+        if (other === slot || !maskAllows(store, slot, other)) continue;
+        const hit = firstImpact(store, slot, other, size);
+        if (!hit) continue;
+        if (hit.contact.trigger) triggers.push(hit);
+        else if (hit.t < stopAt) { stopAt = hit.t; stopBy = other; }
+      }
     }
 
-    // Also sweep against other dynamics (for dynamic-vs-dynamic tunneling)
-    for (let j = 0; j < dynamicSlots.length; j++) {
-      if (dynamicSlots[j] === slot) continue;
-      // Packed group/mask bitmask filter (no meta access).
-      if (!maskAllows(store, slot, dynamicSlots[j])) continue;
-
-      const box = store.getBox(dynamicSlots[j]);
-      const toi = sweptAABB(startX, startY, w, h, dx, dy, box[0], box[1], box[3], box[4]);
-
-      if (toi < earliestTOI) earliestTOI = toi;
+    if (stopBy !== -1) {
+      for (const stopped of [slot, stopBy]) {
+        readStepMove(store, stopped, _moveA);
+        placeInStep(store, stopped, _moveA, stopAt);
+      }
     }
-
-    // If we found an early TOI, rewind to just before impact
-    if (earliestTOI < 1) {
-      // Place at TOI with a small epsilon pullback to avoid starting inside
-      const t = Math.max(0, earliestTOI - CCD_TOI_EPSILON);
-      d[b + F_TX] = prevX + dx * t;
-      d[b + F_TY] = prevY + dy * t;
-      store.invalidateWorldTransform(slot);
-    }
+    for (const { t, contact } of triggers) if (t <= stopAt) _crossed.push(contact);
   }
 }
 
@@ -318,9 +330,9 @@ function meshNarrowphase(
   const featureWorld = minEdge * meshScaleMin;
 
   const pb = bodySlot * 3;
-  const prevX = store.prevPositions[pb];
-  const prevY = store.prevPositions[pb + 1];
-  const prevZ = store.prevPositions[pb + 2];
+  const prevX = _stepStart[pb];
+  const prevY = _stepStart[pb + 1];
+  const prevZ = _stepStart[pb + 2];
   const curX = d[ba + F_TX];
   const curY = d[ba + F_TY];
   const curZ = d[ba + F_TZ];
@@ -366,11 +378,16 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
 
   const _t0 = performance.now();
 
+  if (_stepStart.length < store.count * 3) _stepStart = new Float64Array(store.count * 6);
+
   // 1. Integrate + collect physics slots in a single pass
   for (let i = 0; i < store.count; i++) {
     const b = i * STRIDE;
     const flags = d[b + F_FLAGS];
     if (!(flags & FLAG_PHYSICS)) continue;
+    _stepStart[i * 3] = d[b + F_TX];
+    _stepStart[i * 3 + 1] = d[b + F_TY];
+    _stepStart[i * 3 + 2] = d[b + F_TZ];
     const invMass = d[b + F_INV_MASS];
     if (invMass === 0) { _staticSlots.push(i); continue; }
 
@@ -424,7 +441,7 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
 
   const _t1 = performance.now();
 
-  // 2. CCD pass — rewind fast-moving CCD entities to time-of-impact
+  // 2. CCD pass: put fast-moving CCD entities back at what they ran into
   ccdPass(store, _dynamicSlots, _staticSlots);
 
   // 3. Collision detection — skip static-vs-static entirely
@@ -548,6 +565,13 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
         if (c) _contacts.push(c);
       }
     }
+  }
+
+  // 3d. Triggers a CCD body went through and is no longer in
+  for (const c of _crossed) {
+    const found = _contacts.some(({ slotA, slotB }) =>
+      (slotA === c.slotA && slotB === c.slotB) || (slotA === c.slotB && slotB === c.slotA));
+    if (!found) _contacts.push(c);
   }
 
   const _t2 = performance.now();

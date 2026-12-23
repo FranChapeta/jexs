@@ -231,6 +231,138 @@ test("a mesh stays inside the world's bounds by its box", async () => {
   }
 });
 
+/** A world with a frictionless, undamped `bullet` that `ccd` applies to, 10 units across unless told otherwise. */
+async function ccdWorld(bullet: object, gravity = [0, 0, 0]) {
+  const r = physicsResolver();
+  const context: Context = {};
+  await r({ "$entityInit": "#game" }, context);
+  await r({ "$physicsInit": true, gravity, damping: 0, start: false }, context);
+  const add = async (id: string, { ccd = false, trigger = false, ...rest }: { ccd?: boolean; trigger?: boolean; [field: string]: unknown }) => {
+    await r({ "$entityAdd": id, physics: true, friction: 0, ...rest }, context);
+    await r({ "$entityUpdate": id, ccd, trigger }, context);
+  };
+  await add("bullet", { ccd: true, scale: [10, 10], restitution: 1, ...bullet });
+  /** Step the world, returning how many contacts each step found. */
+  const step = async (steps: number) => {
+    const counts: unknown[] = [];
+    for (let i = 0; i < steps; i++) counts.push(await r({ "$physicsStep": true }, context));
+    return counts;
+  };
+  return { r, context, add, step, get: async (id: string, prop: string) => Number(await r({ "$entityGet": id, prop }, context)) };
+}
+
+// 6000 units a second is 100 a step, so each of these would pass its target between steps.
+for (const [name, bodies] of [["a few bodies", 0], ["enough bodies for the grid", 30]] as const) {
+  test(`a ccd body hits a thin wall and bounces off it, among ${name}`, async () => {
+    const { r, context, add, step, get } = await ccdWorld({ vx: 6000, group: "bullet", mask: ["wall"] });
+    try {
+      await add("wall", { translation: [350, -50], scale: [5, 100], mass: 0, restitution: 1, group: "wall" });
+      for (let i = 0; i < bodies; i++) await add(`far${i}`, { translation: [i * 20, 5000], scale: [10, 10], mass: 0 });
+      await r({ "$setVars": { hits: [] } }, context);
+      await r({ "$collisionOn": true, groups: ["bullet", "wall"], do: [{ "$push": [{ "$var": "hits" }, { "$var": "collisionNx" }] }] }, context);
+      await step(3);
+      assert.deepEqual(context.hits, []);
+      await step(1);
+      assert.deepEqual(context.hits, [1]);
+      assert.ok(Math.abs(await get("bullet", "tx") - 340) < 1e-6, "left against the wall");
+      assert.equal(await get("bullet", "vx"), -6000);
+      await step(3);
+      assert.deepEqual(context.hits, [1]);
+      assert.ok(await get("bullet", "tx") < 41, "carried on back the way it came");
+    } finally {
+      r.destroy();
+    }
+  });
+}
+
+test("a ccd body hits a body coming at it, or moving away slower", async () => {
+  for (const vx of [-300, -6000, 3000]) {
+    const { r, add, step, get } = await ccdWorld({ vx: 6000 });
+    try {
+      await add("enemy", { translation: [112, 0], scale: [10, 10], vx, ccd: true, restitution: 1 });
+      const counts = await step(4);
+      assert.equal(counts.filter(Boolean).length, 1, `one contact with an enemy moving at ${vx}`);
+      // Equal masses swap velocities.
+      assert.ok(Math.abs(await get("enemy", "vx") - 6000) < 1e-6);
+      assert.ok(Math.abs(await get("bullet", "vx") - vx) < 1e-6);
+    } finally {
+      r.destroy();
+    }
+  }
+});
+
+test("a ccd body goes through a trigger, which reports it", async () => {
+  const { r, add, step, get } = await ccdWorld({ vx: 6000 });
+  try {
+    await add("gate", { translation: [140, -50], scale: [5, 100], mass: 0, trigger: true });
+    // Behind a wall, so never reached.
+    await add("wall", { translation: [350, -50], scale: [5, 100], mass: 0, restitution: 0 });
+    await add("hidden", { translation: [365, -50], scale: [5, 100], mass: 0, trigger: true });
+    assert.deepEqual(await step(3), [0, 1, 0]);
+    assert.ok(Math.abs(await get("bullet", "tx") - 300) < 1e-6);
+    assert.deepEqual(await step(1), [1]);
+  } finally {
+    r.destroy();
+  }
+});
+
+test("a ccd body slides along the floor it rests on, across its seams and off its end", async () => {
+  const { r, add, step, get } = await ccdWorld({ vx: 6000, translation: [0, 90], restitution: 0 }, [0, 980]);
+  try {
+    for (let i = 0; i < 5; i++) await add(`floor${i}`, { translation: [i * 100, 100], scale: [100, 20], mass: 0 });
+    await step(4);
+    assert.ok(Math.abs(await get("bullet", "tx") - 400) < 1e-6);
+    assert.ok(Math.abs(await get("bullet", "ty") - 90) < 1e-6);
+    await step(3);
+    assert.ok(Math.abs(await get("bullet", "tx") - 700) < 1e-6);
+    assert.ok(await get("bullet", "ty") > 90, "falls once past the end");
+  } finally {
+    r.destroy();
+  }
+});
+
+test("a ccd body is stopped by a solid's shape, not by the box around it", async () => {
+  const { r, add, step, get } = await ccdWorld({ type: "circle", vx: 6000, vy: 6000 });
+  try {
+    // On this diagonal the corners of the circles' boxes overlap; the circles don't.
+    await add("ball", { type: "circle", translation: [153, 137], scale: [10, 10], mass: 0 });
+    assert.deepEqual(await step(3), [0, 0, 0]);
+    assert.ok(Math.abs(await get("bullet", "tx") - 300) < 1e-6);
+  } finally {
+    r.destroy();
+  }
+});
+
+test("a ccd body in 3D falls onto a thin floor, and passes under what is above it", async () => {
+  const { r, context, add, step, get } = await ccdWorld({ translation: [0, 0, 250], scale: [10, 10, 10], vz: -6000 });
+  try {
+    await add("floor", { translation: [-500, -500, 0], scale: [1000, 1000, 2], mass: 0, restitution: 0 });
+    await step(4);
+    assert.ok(Math.abs(await get("bullet", "tz") - 2) < 1e-6);
+    await add("bridge", { translation: [150, -500, 50], scale: [5, 1000, 5], mass: 0 });
+    await r({ "$entityUpdate": "bullet", vx: 6000 }, context);
+    assert.deepEqual(await step(3), [0, 0, 0]);
+    assert.ok(Math.abs(await get("bullet", "tx") - 300) < 1e-6);
+  } finally {
+    r.destroy();
+  }
+});
+
+test("a ccd body hits a thin mesh", async () => {
+  const { r, context, step, get } = await meshWorld();
+  try {
+    await r({ "$physicsInit": true, gravity: [0, 0, 0], damping: 0, start: false }, context);
+    await r({ "$entityAdd": "wall", type: "mesh", mesh: "cube", translation: [35, 0, 0], scale: [0.1, 5, 5], physics: true, mass: 0, restitution: 1 }, context);
+    await r({ "$entityAdd": "bullet", translation: [0, 0.3, 0.2], scale: [1, 1, 1], vx: 600, physics: true, restitution: 1 }, context);
+    await r({ "$entityUpdate": "bullet", ccd: true }, context);
+    await step(4);
+    assert.ok(Math.abs(await get("bullet", "tx") as number - 33.9) < 0.05);
+    assert.equal(await get("bullet", "vx"), -600);
+  } finally {
+    r.destroy();
+  }
+});
+
 /** A world on `#game` with one falling body, its context, and a reader for the body's height. */
 async function world(resolver: ReturnType<typeof physicsResolver>, start: boolean) {
   const context: Context = {};
