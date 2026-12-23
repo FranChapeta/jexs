@@ -333,7 +333,7 @@ export interface GlInstance {
   ssaoHeight: number;
   ssaoDepthProg: WebGLProgram | null;
   ssaoDepthLocs: {
-    aPosition: number; aNormal: number;
+    aPosition: number;
     uProjection: WebGLUniformLocation; uView: WebGLUniformLocation; uModel: WebGLUniformLocation;
     uFar: WebGLUniformLocation;
   } | null;

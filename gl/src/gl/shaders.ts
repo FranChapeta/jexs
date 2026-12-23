@@ -592,7 +592,6 @@ export const GPU_PARTICLE_INST_BYTES = GPU_PARTICLE_INST_STRIDE * 4;
 /** Minimal vertex shader for SSAO depth pass (non-instanced). */
 export const SSAO_DEPTH_VERT_SRC = `
 attribute vec3 a_position;
-attribute vec3 a_normal;
 uniform mat4 u_projection;
 uniform mat4 u_view;
 uniform mat4 u_model;

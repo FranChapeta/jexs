@@ -1,7 +1,9 @@
 /** Where a 3D entity is drawn, and what shape it has. */
 
-import { STRIDE, F_SX, F_SY, F_SZ, F_QX, F_QY, F_QZ, F_QW, type EntityMeta } from "@jexs/physics";
-import type { GlInstance } from "./types.js";
+import {
+  STRIDE, F_SX, F_SY, F_SZ, F_QX, F_QY, F_QZ, F_QW, F_FLAGS, FLAG_VISIBLE, type EntityMeta,
+} from "@jexs/physics";
+import type { GlInstance, GpuMesh } from "./types.js";
 import { mat4Billboard, mat4ModelQuat } from "./math.js";
 import { CUBE_VERTS, FLAT_QUAD_VERTS, SHAPE_3D, SHAPE_FLAT, getRoundedCubeVerts } from "./geometry.js";
 
@@ -56,5 +58,46 @@ export function entityDrawMode(gl: WebGL2RenderingContext, meta: EntityMeta): nu
     case "line-strip": return gl.LINE_STRIP;
     case "circle":     return meta.vertices ? gl.TRIANGLE_FAN : gl.TRIANGLES;
     default:           return gl.TRIANGLES;
+  }
+}
+
+/**
+ * Draw the position of every solid entity with the program in use, where and as
+ * the main pass draws it: what the shadow and SSAO passes read depth from.
+ */
+export function drawSolids(
+  inst: GlInstance, aPosition: number, uModel: WebGLUniformLocation, emissive: boolean,
+): void {
+  const { gl, store } = inst;
+  gl.enableVertexAttribArray(aPosition);
+  for (let i = 0; i < store.count; i++) {
+    const b = i * STRIDE;
+    if (!(store.data[b + F_FLAGS] & FLAG_VISIBLE)) continue;
+    const meta = store.meta[i];
+    if (!meta || (meta.emissive && !emissive)) continue;
+
+    if (meta.meshId) {
+      const gpu = store.meshes.get(meta.meshId)?.gpu as GpuMesh | undefined;
+      if (!gpu) continue;
+      gl.uniformMatrix4fv(uModel, false, entityModel(inst, i));
+      gl.bindBuffer(gl.ARRAY_BUFFER, gpu.vbo);
+      gl.vertexAttribPointer(aPosition, 3, gl.FLOAT, false, 32, 0);
+      if (gpu.ibo) {
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gpu.ibo);
+        gl.drawElements(gl.TRIANGLES, gpu.indexCount, gpu.indexType, 0);
+      } else {
+        gl.drawArrays(gl.TRIANGLES, 0, gpu.vertCount);
+      }
+      continue;
+    }
+
+    if (!SHAPE_3D[meta.type]) continue;
+    const verts = entityGeometry(meta, store.data[b + F_SZ]);
+    const uploaded = inst.geoVBOs.get(verts);
+    gl.uniformMatrix4fv(uModel, false, entityModel(inst, i));
+    gl.bindBuffer(gl.ARRAY_BUFFER, uploaded ? uploaded.buf : inst.prog3dBuf);
+    if (!uploaded) gl.bufferData(gl.ARRAY_BUFFER, verts, gl.DYNAMIC_DRAW);
+    gl.vertexAttribPointer(aPosition, 3, gl.FLOAT, false, 24, 0);
+    gl.drawArrays(entityDrawMode(gl, meta), 0, verts.length / 6);
   }
 }

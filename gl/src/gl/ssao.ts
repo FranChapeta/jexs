@@ -10,12 +10,8 @@ import {
   SSAO_DEPTH_VERT_SRC, SSAO_DEPTH_FRAG_SRC,
   SSAO_FRAG_SRC, SSAO_BLUR_FRAG_SRC, SSAO_COMPOSITE_FRAG_SRC,
 } from "./shaders.js";
-import { mat4Perspective, mat4Ortho, mat4LookAt, mat4ModelQuat, _projM } from "./math.js";
-import { SHAPE_3D } from "./geometry.js";
-import {
-  STRIDE, F_TX, F_TY, F_TZ, F_SX, F_SY, F_SZ,
-  F_QX, F_QY, F_QZ, F_QW, F_FLAGS, FLAG_VISIBLE,
-} from "@jexs/physics";
+import { mat4Perspective, mat4Ortho, mat4LookAt, _projM } from "./math.js";
+import { drawSolids } from "./entity3d.js";
 
 /**
  * Render the SSAO depth + sampling + blur passes (before main 3D render).
@@ -28,7 +24,6 @@ export function renderSsaoPass(
   if (!inst.ssao || !inst.ssaoDepthProg || !inst.ssaoDepthLocs || !inst.ssaoDepthFbo) return;
 
   const gl = inst.gl;
-  const store = inst.store;
   const cam = inst.camera;
   const sdl = inst.ssaoDepthLocs;
   const camFar = cam.far;
@@ -56,33 +51,7 @@ export function renderSsaoPass(
   ));
   gl.uniform1f(sdl.uFar, camFar);
 
-  for (let i = 0; i < store.count; i++) {
-    const b = i * STRIDE;
-    if (!(store.data[b + F_FLAGS] & FLAG_VISIBLE)) continue;
-    const meta = store.meta[i];
-    if (!meta) continue;
-    const verts = SHAPE_3D[meta.type];
-    if (!verts) continue;
-
-    const model = mat4ModelQuat(
-      store.data[b + F_TX], store.data[b + F_TY], store.data[b + F_TZ],
-      store.data[b + F_SX], store.data[b + F_SY], store.data[b + F_SZ] || 1,
-      store.data[b + F_QX], store.data[b + F_QY], store.data[b + F_QZ], store.data[b + F_QW],
-    );
-    gl.uniformMatrix4fv(sdl.uModel, false, model);
-
-    if (inst.prog3dBuf) {
-      gl.bindBuffer(gl.ARRAY_BUFFER, inst.prog3dBuf);
-      gl.bufferData(gl.ARRAY_BUFFER, verts, gl.DYNAMIC_DRAW);
-      gl.enableVertexAttribArray(sdl.aPosition);
-      gl.vertexAttribPointer(sdl.aPosition, 3, gl.FLOAT, false, 24, 0);
-      if (sdl.aNormal >= 0) {
-        gl.enableVertexAttribArray(sdl.aNormal);
-        gl.vertexAttribPointer(sdl.aNormal, 3, gl.FLOAT, false, 24, 12);
-      }
-      gl.drawArrays(gl.TRIANGLES, 0, verts.length / 6);
-    }
-  }
+  drawSolids(inst, sdl.aPosition, sdl.uModel, true);
 
   // 2. SSAO sampling pass (half-res)
   if (inst.ssaoProg && inst.ssaoLocs && inst.ssaoFbo && inst.ssaoDepthTex) {
@@ -173,7 +142,6 @@ export function initSsao(inst: GlInstance, createProgram: CreateProgram): void {
     inst.ssaoDepthProg = dp;
     inst.ssaoDepthLocs = {
       aPosition:   gl.getAttribLocation(dp, "a_position"),
-      aNormal:     gl.getAttribLocation(dp, "a_normal"),
       uProjection: gl.getUniformLocation(dp, "u_projection")!,
       uView:       gl.getUniformLocation(dp, "u_view")!,
       uModel:      gl.getUniformLocation(dp, "u_model")!,

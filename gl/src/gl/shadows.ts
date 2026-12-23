@@ -4,15 +4,11 @@
  */
 
 import type { CreateProgram, GlInstance } from "./types.js";
-import { mat4LookAt, mat4Ortho, mat4Multiply, mat4ModelQuat } from "./math.js";
+import { mat4LookAt, mat4Ortho, mat4Multiply } from "./math.js";
 import {
   SHADOW_VERT_SRC, SHADOW_FRAG_SRC, SHADOW_INST_VERT_SRC,
 } from "./shaders.js";
-import { SHAPE_3D } from "./geometry.js";
-import {
-  STRIDE, F_TX, F_TY, F_TZ, F_SX, F_SY, F_SZ,
-  F_QX, F_QY, F_QZ, F_QW, F_FLAGS, FLAG_VISIBLE,
-} from "@jexs/physics";
+import { drawSolids } from "./entity3d.js";
 
 export function initShadow(inst: GlInstance, createProgram: CreateProgram): void {
   const gl = inst.gl;
@@ -80,7 +76,6 @@ export function renderShadowPass(
   if (!inst.shadow || !inst.shadowFbo || !inst.shadowProg || !inst.shadowLocs) return;
 
   const gl = inst.gl;
-  const store = inst.store;
   computeShadowCascades(inst);
   const res = inst.shadow.resolution;
 
@@ -92,36 +87,13 @@ export function renderShadowPass(
   gl.disable(gl.BLEND); // depth is packed into all four channels, alpha included
 
   gl.useProgram(inst.shadowProg);
-  const aPos = inst.shadowLocs.aPosition;
 
   for (let cascade = 0; cascade < 3; cascade++) {
     gl.viewport(cascade * res, 0, res, res);
     gl.uniformMatrix4fv(inst.shadowLocs.uLightViewProj, false,
       inst.shadowLightVP.subarray(cascade * 16, cascade * 16 + 16));
 
-    for (let i = 0; i < store.count; i++) {
-      const b = i * STRIDE;
-      if (!(store.data[b + F_FLAGS] & FLAG_VISIBLE)) continue;
-      const meta = store.meta[i];
-      if (!meta || meta.emissive) continue;
-      const verts = SHAPE_3D[meta.type];
-      if (!verts) continue;
-
-      const model = mat4ModelQuat(
-        store.data[b + F_TX], store.data[b + F_TY], store.data[b + F_TZ],
-        store.data[b + F_SX], store.data[b + F_SY], store.data[b + F_SZ] || 1,
-        store.data[b + F_QX], store.data[b + F_QY], store.data[b + F_QZ], store.data[b + F_QW],
-      );
-      gl.uniformMatrix4fv(inst.shadowLocs.uModel, false, model);
-
-      if (inst.prog3dBuf) {
-        gl.bindBuffer(gl.ARRAY_BUFFER, inst.prog3dBuf);
-        gl.bufferData(gl.ARRAY_BUFFER, verts, gl.DYNAMIC_DRAW);
-        gl.enableVertexAttribArray(aPos);
-        gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 24, 0);
-        gl.drawArrays(gl.TRIANGLES, 0, verts.length / 6);
-      }
-    }
+    drawSolids(inst, inst.shadowLocs.aPosition, inst.shadowLocs.uModel, false);
   }
 
   // Restore state
