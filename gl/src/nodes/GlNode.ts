@@ -3,7 +3,7 @@ import { getResolver, runSteps, toBooleanValue } from "@jexs/core";
 import {
   EntityStore,
   STRIDE,
-  F_TX, F_TY, F_TZ,
+  F_TX, F_TY,
   F_SX, F_SY, F_SZ,
   F_QX, F_QY, F_QZ, F_QW,
   F_CR, F_CG, F_CB, F_CA,
@@ -43,14 +43,11 @@ import {
 } from "../gl/shaders.js";
 import {
   QUAD_VERTS, TRI_VERTS, CIRCLE_VERTS, CIRCLE_TRI_VERTS,
-  FLAT_QUAD_VERTS,
-  CUBE_VERTS,
-  getRoundedCubeVerts,
-  SHAPE_3D, SHAPE_FLAT,
 } from "../gl/geometry.js";
+import { entityModel, entityGeometry, entityDrawMode, isOutline } from "../gl/entity3d.js";
 import {
   mat4Perspective, mat4Ortho, mat4LookAt,
-  normalMat3, mat4ModelQuat, mat4Billboard,
+  normalMat3, mat4ModelQuat,
   mat4Multiply, mat4Invert, unprojectRay, rayAABB,
   MAT4_IDENTITY, bindTex,
   _projM, _viewM,
@@ -576,7 +573,7 @@ export class GlNode extends Node {
     glShader: {
       type: "string",
       output: "null",
-      markdownDescription: "Compiles and registers a custom GLSL shader program. Pass `name`, `vert` (vertex source), and `frag` (fragment source).\nAssign to entities with `shader: \"name\"`. Standard uniforms (`u_transform`, `u_texture`, `u_time`, etc.) are auto-bound.\nIn 2D a vertex has `a_position` (vec2), placed by `u_projection` and `u_transform` (mat3). In 3D it has `a_position` (vec3), `a_normal` (vec3), `a_color` (vec4), `a_uv` (vec2) and `a_useTexture` (float), placed by `u_projection`, `u_view` and `u_model` (mat4); declare the ones the shader reads, in any order. In 3D an imported mesh, or an entity that is not fully opaque, is drawn with the default shader instead.",
+      markdownDescription: "Compiles and registers a custom GLSL shader program. Pass `name`, `vert` (vertex source), and `frag` (fragment source).\nAssign to entities with `shader: \"name\"`. Standard uniforms (`u_transform`, `u_texture`, `u_time`, etc.) are auto-bound.\nIn 2D a vertex has `a_position` (vec2), placed by `u_projection` and `u_transform` (mat3). In 3D it has `a_position` (vec3), `a_normal` (vec3), `a_color` (vec4), `a_uv` (vec2) and `a_useTexture` (float), placed by `u_projection`, `u_view` and `u_model` (mat4); declare the ones the shader reads, in any order.",
       examples: [
         "{ \"$glShader\": \"glow\", \"vert\": \"...\", \"frag\": \"...\" }",
       ],
@@ -2577,12 +2574,27 @@ export class GlNode extends Node {
       flushPreTransformed(bd3d);
     };
 
-    /** Draw an imported mesh on its own, once whatever is batched is flushed. */
-    const drawMesh = (slot: number, meta: EntityMeta, model: Float32Array) => {
-      const meshEntry = store.meshes.get(meta.meshId!);
-      const gpu = meshEntry?.gpu as GpuMesh | undefined;
-      if (!gpu) return;
-      const b = slot * STRIDE;
+    /** Whether a 3D entity is drawn on its own, once whatever is batched is flushed. */
+    const drawnAlone = (meta: EntityMeta) => !!(meta.meshId || meta.shader || meta.vertices || isOutline(meta));
+
+    /** Use the shader a 3D entity names, or the default one. */
+    const useEntityProgram = (slot: number, meta: EntityMeta, model: Float32Array) => {
+      const shader = meta.shader ? inst.shaders.get(meta.shader) : undefined;
+      if (shader) {
+        // A uniform the shader doesn't have is null, which these calls ignore.
+        const u = shader.uniforms, b = slot * STRIDE;
+        gl.useProgram(shader.program);
+        gl.uniformMatrix4fv(u.u_projection, false, _projM);
+        gl.uniformMatrix4fv(u.u_view, false, _viewM);
+        gl.uniformMatrix4fv(u.u_model, false, model);
+        gl.uniform3fv(u.u_lightDir, inst.lightDir);
+        gl.uniform1f(u.u_ambient, inst.ambient);
+        gl.uniform4f(u.u_color, d[b + F_CR], d[b + F_CG], d[b + F_CB], d[b + F_CA] * d[b + F_OPACITY]);
+        gl.uniform1f(u.u_time, inst.lastTime / 1000);
+        gl.uniform2f(u.u_resolution, vw, vh);
+        gl.uniform1i(u.u_texture, 0);
+        return;
+      }
       const normalTex = meta.normalMap ? inst.textures.get(meta.normalMap)?.tex : null;
       const locs3d = inst.prog3dLocs!;
       gl.useProgram(inst.prog3d);
@@ -2597,6 +2609,41 @@ export class GlNode extends Node {
       } else {
         gl.uniform1f(locs3d.uNormalMapEnabled, 0.0);
       }
+    };
+
+    /** Draw a 3D entity that has no mesh on its own. */
+    const drawShape = (slot: number, meta: EntityMeta, model: Float32Array) => {
+      const b = slot * STRIDE;
+      const verts = entityGeometry(meta, d[b + F_SZ]);
+      const vertCount = verts.length / 6;
+      if (vertCount * STRIDE_3D > _singleBuf.length) _singleBuf = new Float32Array(vertCount * STRIDE_3D * 2);
+      const tex = meta.textureName ? inst.textures.get(meta.textureName)?.tex : undefined;
+      const floats = writePreTransformed(
+        verts, MAT4_IDENTITY,
+        d[b + F_CR], d[b + F_CG], d[b + F_CB], d[b + F_CA] * d[b + F_OPACITY],
+        d[b + F_U], d[b + F_V], d[b + F_UW], d[b + F_UH], tex ? 1.0 : 0.0,
+        _singleBuf, 0,
+      );
+      useEntityProgram(slot, meta, model);
+      gl.bindBuffer(gl.ARRAY_BUFFER, inst.prog3dBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, _singleBuf.subarray(0, floats), gl.DYNAMIC_DRAW);
+      setup3dAttribs();
+      if (tex) currentTexture = bindTex(gl, tex, currentTexture);
+      if (isOutline(meta) && meta.lineWidth) gl.lineWidth(meta.lineWidth);
+      applyBlendMode(meta.blend);
+      gl.drawArrays(entityDrawMode(gl, meta), 0, vertCount);
+      drawCalls++;
+      if (meta.blend) applyBlendMode(undefined);
+    };
+
+    /** Draw an imported mesh (GLB/GLTF) from the buffers `glRegisterMesh` uploaded. */
+    const drawMesh = (slot: number, meta: EntityMeta, model: Float32Array) => {
+      const meshEntry = store.meshes.get(meta.meshId!);
+      const gpu = meshEntry?.gpu as GpuMesh | undefined;
+      if (!gpu) return;
+      const b = slot * STRIDE;
+      const locs3d = inst.prog3dLocs!;
+      useEntityProgram(slot, meta, model);
 
       // Bind mesh geometry: pos3 + normal3 + uv2 (stride 32 bytes).
       gl.bindBuffer(gl.ARRAY_BUFFER, gpu.vbo);
@@ -2812,6 +2859,13 @@ export class GlNode extends Node {
           continue;
         }
 
+        const model = entityModel(inst, slot);
+        if (drawnAlone(meta)) {
+          flush3dBatch();
+          (meta.meshId ? drawMesh : drawShape)(slot, meta, model);
+          continue;
+        }
+
         const texInfo = meta.textureName ? inst.textures.get(meta.textureName) : null;
         const entityTex = texInfo?.tex ?? null;
         const entityTexName = texInfo ? meta.textureName! : null;
@@ -2824,112 +2878,7 @@ export class GlNode extends Node {
         const u = d[b + F_U], v = d[b + F_V], uW = d[b + F_UW], uH = d[b + F_UH];
         const useTex = texInfo ? 1.0 : 0.0;
         const emissiveF = meta.emissive ? 1.0 : 0.0;
-        // Apply parent world transform for 3D
-        let mx = ex, my = ey, mz = ez, mw = ew, mh = eh, md = ed, mqx = eqx, mqy = eqy, mqz = eqz, mqw = eqw;
-        if (meta.parent) {
-          const wt = store.getWorldTransform(slot, true);
-          mx = wt[0]; my = wt[1]; mz = wt[2];
-          mw = wt[3]; mh = wt[4]; md = wt[5] || 0.01;
-          mqx = wt[6]; mqy = wt[7]; mqz = wt[8]; mqw = wt[9];
-        }
-        const model = meta.billboard
-          ? mat4Billboard(mx, my, mz, mw, mh, md, cam.x + cam.shakeX, cam.y + cam.shakeY, cam.z)
-          : mat4ModelQuat(mx, my, mz, mw, mh, md, mqx, mqy, mqz, mqw);
-
-        // Imported mesh (GLB/GLTF) — uses uploaded VBO/IBO from `glRegisterMesh`.
-        if (meta.meshId) {
-          flush3dBatch();
-          drawMesh(slot, meta, model);
-          continue;
-        }
-
-        // Non-batchable 3D entities: lines, line-strips, points, custom vertices, custom shaders
-        if (meta.type === "line" || meta.type === "line-strip" || meta.type === "points" || meta.vertices || meta.shader) {
-          flush3dBatch();
-          const locs3d = inst.prog3dLocs!;
-          // Use custom shader if set, otherwise default 3D program
-          const shaderInfo = meta.shader ? inst.shaders.get(meta.shader) : null;
-          if (shaderInfo) {
-            gl.useProgram(shaderInfo.program);
-            // Set 3D uniforms on custom shader (if present in the shader)
-            if (shaderInfo.uniforms.u_projection) gl.uniformMatrix4fv(shaderInfo.uniforms.u_projection, false, _projM);
-            if (shaderInfo.uniforms.u_view) gl.uniformMatrix4fv(shaderInfo.uniforms.u_view, false, _viewM);
-            if (shaderInfo.uniforms.u_model) gl.uniformMatrix4fv(shaderInfo.uniforms.u_model, false, model);
-            if (shaderInfo.uniforms.u_lightDir) gl.uniform3fv(shaderInfo.uniforms.u_lightDir, inst.lightDir);
-            if (shaderInfo.uniforms.u_ambient) gl.uniform1f(shaderInfo.uniforms.u_ambient, inst.ambient);
-            if (shaderInfo.uniforms.u_color) { _color4[0] = cr; _color4[1] = cg; _color4[2] = cb; _color4[3] = ca; gl.uniform4fv(shaderInfo.uniforms.u_color, _color4); }
-            if (shaderInfo.uniforms.u_time) gl.uniform1f(shaderInfo.uniforms.u_time, inst.lastTime / 1000);
-            if (shaderInfo.uniforms.u_resolution) gl.uniform2f(shaderInfo.uniforms.u_resolution, vw, vh);
-            if (shaderInfo.uniforms.u_texture) gl.uniform1i(shaderInfo.uniforms.u_texture, 0);
-          } else {
-            gl.useProgram(inst.prog3d);
-            gl.uniformMatrix4fv(locs3d.uModel, false, model);
-            gl.uniform1f(locs3d.uEmissive, meta.emissive ? 1.0 : 0.0);
-            // Normal map for single-entity draw
-            if (entityNormalTex) {
-              gl.activeTexture(gl.TEXTURE2);
-              gl.bindTexture(gl.TEXTURE_2D, entityNormalTex);
-              gl.uniform1f(locs3d.uNormalMapEnabled, 1.0);
-              gl.uniform1f(locs3d.uNormalScale, entityNormalScale);
-              gl.activeTexture(gl.TEXTURE0);
-            } else {
-              gl.uniform1f(locs3d.uNormalMapEnabled, 0.0);
-            }
-          }
-          // Upload vertex data: custom vertices or unit geometry. The custom
-          // path only reads elements back out below, so index meta.vertices
-          // directly (number[]) — no Float32Array conversion needed here.
-          const verts: ArrayLike<number> = meta.vertices
-            ? meta.vertices
-            : meta.type === "circle" ? CIRCLE_VERTS : QUAD_VERTS;
-          const vertCount = verts.length / 2;
-          // Build per-vertex data with pos3+normal3+color4+uv2+useTex1
-          const neededSingle = vertCount * STRIDE_3D;
-          if (neededSingle > _singleBuf.length) _singleBuf = new Float32Array(neededSingle * 2);
-          const singleBuf = _singleBuf;
-          for (let i = 0; i < vertCount; i++) {
-            const off = i * STRIDE_3D;
-            singleBuf[off] = verts[i * 2];      // x (local)
-            singleBuf[off + 1] = verts[i * 2 + 1];  // y (local)
-            singleBuf[off + 2] = 0;                  // z (local)
-            singleBuf[off + 3] = 0;                  // normal x
-            singleBuf[off + 4] = 0;                  // normal y
-            singleBuf[off + 5] = 1;                  // normal z
-            singleBuf[off + 6] = cr; singleBuf[off + 7] = cg;
-            singleBuf[off + 8] = cb; singleBuf[off + 9] = ca;
-            singleBuf[off + 10] = u + verts[i * 2] * uW;
-            singleBuf[off + 11] = v + verts[i * 2 + 1] * uH;
-            singleBuf[off + 12] = useTex;
-          }
-          gl.bindBuffer(gl.ARRAY_BUFFER, inst.prog3dBuf);
-          gl.bufferData(gl.ARRAY_BUFFER, singleBuf.subarray(0, neededSingle), gl.DYNAMIC_DRAW);
-          setup3dAttribs();
-          if (entityTex) currentTexture = bindTex(gl, entityTex, currentTexture);
-          if ((meta.type === "line" || meta.type === "line-strip") && meta.lineWidth) {
-            gl.lineWidth(meta.lineWidth);
-          }
-          const glMode = meta.type === "points" ? gl.POINTS
-            : meta.type === "line" ? gl.LINES
-              : meta.type === "line-strip" ? gl.LINE_STRIP
-                : meta.type === "circle" ? gl.TRIANGLE_FAN
-                  : gl.TRIANGLES;
-          applyBlendMode(meta.blend);
-          gl.drawArrays(glMode, 0, vertCount);
-          drawCalls++;
-          if (meta.blend) applyBlendMode(undefined);
-          // Restore 3D program if we used a custom shader
-          if (shaderInfo) {
-            gl.useProgram(inst.prog3d);
-          }
-          continue;
-        }
-
-        // Choose geometry source: rounded cube if borderRadius, else 3D/flat shape
-        const srcVerts = meta.borderRadius && meta.borderRadius > 0 && d[b + F_SZ] > 0
-          ? getRoundedCubeVerts(meta.borderRadius)
-          : d[b + F_SZ] > 0
-            ? (SHAPE_3D[meta.type || "quad"] || CUBE_VERTS)
-            : (SHAPE_FLAT[meta.type || "quad"] || FLAT_QUAD_VERTS);
+        const srcVerts = entityGeometry(meta, d[b + F_SZ]);
 
         if (useInstancing) {
           // ── Instanced path: 28 floats per entity ──────────────────────────
@@ -3082,7 +3031,13 @@ export class GlNode extends Node {
       for (const slot of transparent3d) {
         const b = slot * STRIDE;
         const meta = store.meta[slot]!;
-        const ex = d[b + F_TX], ey = d[b + F_TY], ew = d[b + F_SX], eh = d[b + F_SY];
+        const model = entityModel(inst, slot);
+        if (drawnAlone(meta)) {
+          flushPreTransformed(tBd3d);
+          (meta.meshId ? drawMesh : drawShape)(slot, meta, model);
+          continue;
+        }
+
         const texInfo = meta.textureName ? inst.textures.get(meta.textureName) : null;
         const entityTex = texInfo?.tex ?? null;
         const entityTexName = texInfo ? meta.textureName! : null;
@@ -3094,24 +3049,6 @@ export class GlNode extends Node {
         const cr = d[b + F_CR], cg = d[b + F_CG], cb = d[b + F_CB], ca = d[b + F_CA] * opacity;
         const u = d[b + F_U], v = d[b + F_V], uW = d[b + F_UW], uH = d[b + F_UH];
         const useTex = texInfo ? 1.0 : 0.0;
-        const ez = d[b + F_TZ], ed = d[b + F_SZ] || 0.01;
-        const eqx = d[b + F_QX], eqy = d[b + F_QY], eqz = d[b + F_QZ], eqw = d[b + F_QW];
-        let tmx = ex, tmy = ey, tmz = ez, tmw = ew, tmh = eh, tmd = ed, tmqx = eqx, tmqy = eqy, tmqz = eqz, tmqw = eqw;
-        if (meta.parent) {
-          const wt = store.getWorldTransform(slot);
-          tmx = wt[0]; tmy = wt[1]; tmz = wt[2];
-          tmw = wt[3]; tmh = wt[4]; tmd = wt[5] || 0.01;
-          tmqx = wt[6]; tmqy = wt[7]; tmqz = wt[8]; tmqw = wt[9];
-        }
-        const model = meta.billboard
-          ? mat4Billboard(tmx, tmy, tmz, tmw, tmh, tmd, cam.x + cam.shakeX, cam.y + cam.shakeY, cam.z)
-          : mat4ModelQuat(tmx, tmy, tmz, tmw, tmh, tmd, tmqx, tmqy, tmqz, tmqw);
-
-        if (meta.meshId) {
-          flushPreTransformed(tBd3d);
-          drawMesh(slot, meta, model);
-          continue;
-        }
 
         const texChanged = entityTex && entityTexName !== b3dTexName;
         const nmChanged = entityNormalName !== b3dNormalName;
@@ -3128,11 +3065,7 @@ export class GlNode extends Node {
           b3dNormalScale = entityNormalScale;
         }
 
-        const srcVerts = meta.borderRadius && meta.borderRadius > 0 && d[b + F_SZ] > 0
-          ? getRoundedCubeVerts(meta.borderRadius)
-          : d[b + F_SZ] > 0
-            ? (SHAPE_3D[meta.type || "quad"] || CUBE_VERTS)
-            : (SHAPE_FLAT[meta.type || "quad"] || FLAT_QUAD_VERTS);
+        const srcVerts = entityGeometry(meta, d[b + F_SZ]);
         b3dOffset = writePreTransformed(srcVerts, model, cr, cg, cb, ca, u, v, uW, uH, useTex, tBd3d, b3dOffset);
       }
       flushPreTransformed(inst.batch3dData);
