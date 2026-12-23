@@ -1,4 +1,4 @@
-import type { Resolver } from "@jexs/core";
+import { WorkerNode, type Resolver } from "@jexs/core";
 import { makeModuleWorker } from "./makeWorker.js";
 import { audioWorkletUrl } from "./audio/worklet/load.js";
 import { bridgeEvent, type BridgeSend, type BridgeStart } from "./events.js";
@@ -26,32 +26,6 @@ function missingPackage(pkg: string, needed: string): (err: unknown) => never {
   };
 }
 
-/**
- * Lazy node registrations, split by capability so the SAME blocks serve both the
- * main page and the resolver worker without duplicating the lists.
- *
- *  - `registerComputeLazy(resolver)` — nodes that FUNCTION on a worker thread (pure
- *    compute, physics/entity/vector math, fetch-safe). The page and the worker
- *    both call this.
- *  - `registerDomLazy(resolver)` — nodes that need the DOM / main thread (ws, push,
- *    rtc, gl). Only the page calls this; a worker must NOT register these
- *    (no `document`/canvas/`localStorage` there — the loader would only fail).
- *
- * `registerLazy` loads a module the first time one of its keys is encountered,
- * then drops the keys; so registering a group is cheap and pays only on use. A
- * group lists every op its nodes declare, since an op left out finds no handler
- * when it is the first one called; `test/lazy-keys.test.ts` holds each list to
- * its nodes' schemas.
- *
- * Both take the resolver to register into, and each loader is handed it again
- * when it fires, so the nodes it builds land in the resolver that asked for them
- * rather than in whichever one happens to be around at load time.
- *
- * The scripts started by URL (the physics worker, the audio worklet) are found
- * by `import()`ing their modules, which export their own URLs, so they need no
- * base URL.
- */
-
 /** Registers the physics nodes in a resolver, once: the physics ops load them,
  *  and so does `glInit`, whose canvas keeps its entities in an EntityNode store.
  *  The check runs after the import, so two loads under way at once register
@@ -75,85 +49,115 @@ function loadPhysics(r: Resolver): Promise<void> {
   });
 }
 
-/** Worker-safe groups: physics + entity math. Safe to register in a
- *  worker (no DOM/GPU/storage). */
-export function registerComputeLazy(resolver: Resolver): void {
-  resolver.registerLazy(
-    ["entityInit", "entityAdd", "entityRemove", "entityMove", "entityUpdate",
-     "entityClear", "entityList", "entityNearest", "entityGet",
-     "physicsInit", "physicsPause", "physicsResume", "physicsDestroy", "physicsApply", "physicsStep",
-     "physicsRaycast",
-     "collisionOn", "collisionOff",
-     "jointAdd", "jointRemove",
-     "parseGLB", "parseGLTF", "meshRegister"],
-    (r) => loadPhysics(r),
-  );
+/** Nodes that load together, the first time one of their ops runs. */
+interface LazyGroup {
+  /** Every op the nodes declare: one left out finds no handler when it is the
+   *  first one called (`test/lazy-keys.test.ts` holds these to the schemas). */
+  ops: string[];
+  /** What `load` imports, each written as its `import()` writes it: `jexs bundle`
+   *  finds their chunks by these names, for `$listen`'s `preload`. */
+  modules: string[];
+  /** Imports the nodes and registers them in the resolver that asked for them. */
+  load: (resolver: Resolver) => Promise<void>;
+  /** Whether they run on a worker thread too, needing no DOM. */
+  worker?: boolean;
 }
 
-/** DOM/main-thread-only groups: ws, push, rtc, gamepad, permission, media, devices, gl. A worker must not call this
- *  (no `document`/canvas/`localStorage` there). */
-export function registerDomLazy(resolver: Resolver): void {
-  resolver.registerLazy(
-    ["wsConnect", "wsSend", "wsClose", "wsStatus"],
-    (r) => import("./nodes/Ws.js").then(({ WsNode }) => {
+/** What `loadPhysics` imports. */
+const PHYSICS_MODULES = ["@jexs/physics", "./physicsWorker.js"];
+
+/**
+ * The nodes loaded on first use. The page hands every group to its resolver's
+ * `registerLazy`, the resolver worker those marked `worker`, and `jexs bundle`
+ * records the chunks each one's ops need.
+ *
+ * The scripts started by URL (the workers, the audio worklet) are found by
+ * `import()`ing their modules, which export their own URLs, so they need no base
+ * URL.
+ */
+export const lazyGroups: readonly LazyGroup[] = [
+  {
+    ops: ["entityInit", "entityAdd", "entityRemove", "entityMove", "entityUpdate",
+      "entityClear", "entityList", "entityNearest", "entityGet",
+      "physicsInit", "physicsPause", "physicsResume", "physicsDestroy", "physicsApply", "physicsStep",
+      "physicsRaycast",
+      "collisionOn", "collisionOff",
+      "jointAdd", "jointRemove",
+      "parseGLB", "parseGLTF", "meshRegister"],
+    modules: PHYSICS_MODULES,
+    load: loadPhysics,
+    worker: true,
+  },
+  {
+    // Runs `do` steps on a resolver worker, which starts when a thread first needs it.
+    ops: ["thread"],
+    modules: ["./resolverWorker.js"],
+    load: (r) => import("./resolverWorker.js").then(({ url }) => {
+      r.registerNode(new WorkerNode(makeModuleWorker(url)));
+    }),
+  },
+  {
+    ops: ["wsConnect", "wsSend", "wsClose", "wsStatus"],
+    modules: ["./nodes/Ws.js"],
+    load: (r) => import("./nodes/Ws.js").then(({ WsNode }) => {
       r.registerNode(new WsNode());
     }),
-  );
-
-  resolver.registerLazy(
-    ["pushSubscribe", "pushUnsubscribe"],
-    (r) => import("./nodes/Push.js").then(({ PushNode }) => {
+  },
+  {
+    ops: ["pushSubscribe", "pushUnsubscribe"],
+    modules: ["./nodes/Push.js"],
+    load: (r) => import("./nodes/Push.js").then(({ PushNode }) => {
       r.registerNode(new PushNode());
     }),
-  );
-
-  resolver.registerLazy(
-    ["rtc", "rtcConnect", "rtcSignal", "rtcSend", "rtcBroadcast", "rtcClose", "rtcStatus"],
-    (r) => import("./nodes/WebRTC.js").then(({ WebRTCNode }) => {
+  },
+  {
+    ops: ["rtc", "rtcConnect", "rtcSignal", "rtcSend", "rtcBroadcast", "rtcClose", "rtcStatus"],
+    modules: ["./nodes/WebRTC.js"],
+    load: (r) => import("./nodes/WebRTC.js").then(({ WebRTCNode }) => {
       r.registerNode(new WebRTCNode());
     }),
-  );
-
-  resolver.registerLazy(
-    ["gamepad", "gamepadRumble"],
-    (r) => import("./nodes/Gamepad.js").then(({ GamepadNode }) => {
+  },
+  {
+    ops: ["gamepad", "gamepadRumble"],
+    modules: ["./nodes/Gamepad.js"],
+    load: (r) => import("./nodes/Gamepad.js").then(({ GamepadNode }) => {
       r.registerNode(new GamepadNode());
     }),
-  );
-
-  resolver.registerLazy(
-    ["permission"],
-    (r) => import("./nodes/Permission.js").then(({ PermissionNode }) => {
+  },
+  {
+    ops: ["permission"],
+    modules: ["./nodes/Permission.js"],
+    load: (r) => import("./nodes/Permission.js").then(({ PermissionNode }) => {
       r.registerNode(new PermissionNode());
     }),
-  );
-
-  resolver.registerLazy(
-    ["mediaCapture", "mediaRecord", "mediaStop"],
+  },
+  {
+    ops: ["mediaCapture", "mediaRecord", "mediaStop"],
+    modules: ["./nodes/Media.js"],
     // The audio thread fetches the worklet only for a raw recording.
-    (r) => import("./nodes/Media.js").then(({ MediaNode }) => {
+    load: (r) => import("./nodes/Media.js").then(({ MediaNode }) => {
       r.registerNode(new MediaNode(audioWorkletUrl));
     }),
-  );
-
-  resolver.registerLazy(
-    ["devices"],
-    (r) => import("./nodes/Devices.js").then(({ DevicesNode }) => {
+  },
+  {
+    ops: ["devices"],
+    modules: ["./nodes/Devices.js"],
+    load: (r) => import("./nodes/Devices.js").then(({ DevicesNode }) => {
       r.registerNode(new DevicesNode());
     }),
-  );
-
-  resolver.registerLazy(
-    ["glInit", "glDestroy", "glHit", "glCamera", "glTexture", "glAnimate",
-     "glText", "glFont", "glShader", "glBlur", "glTransition", "glTween", "glSsao",
-     "glRegisterMesh", "glAtlas", "glFrame", "glTilemap", "glTilemapSet",
-     "glTrail", "glTrailRemove", "glRaycast", "glParticle"],
-    (r) => Promise.all([import("@jexs/gl").catch(missingPackage("@jexs/gl", "gl ops")), loadPhysics(r)])
+  },
+  {
+    ops: ["glInit", "glDestroy", "glHit", "glCamera", "glTexture", "glAnimate",
+      "glText", "glFont", "glShader", "glBlur", "glTransition", "glTween", "glSsao",
+      "glRegisterMesh", "glAtlas", "glFrame", "glTilemap", "glTilemapSet",
+      "glTrail", "glTrailRemove", "glRaycast", "glParticle"],
+    modules: ["@jexs/gl", ...PHYSICS_MODULES],
+    load: (r) => Promise.all([import("@jexs/gl").catch(missingPackage("@jexs/gl", "gl ops")), loadPhysics(r)])
       .then(([{ GlNode }]) => {
         r.registerNode(new GlNode());
       }),
-  );
-}
+  },
+];
 
 let swMessagesReceived = false;
 

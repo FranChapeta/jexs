@@ -55,7 +55,7 @@ Top-level arrays are step lists run sequentially. Each step can store its result
 
 Routes are a tree: `methods` handles the current path, `children` nests segments, and `*` captures a single param under `paramName` (here available to the page as `request.params.id`), optionally constrained by `paramRegex`, which must match the whole segment.
 
-Setting `"client": true` makes the server serve the `@jexs/client` browser bundle and auto-inject the script tag into rendered `<head>` elements.
+Setting `"client": true` makes the server serve the `@jexs/client` browser bundle and auto-inject the script tag into rendered `<head>` elements. The browser downloads the code behind some ops, such as the WebGL and physics ones, the first time a page runs one; `"pathRules": [{ "path": "/play/**", "preload": ["glInit"] }]` beside `client` has the pages under `/play/` download it along with the script instead.
 
 **An HTML page** — declarative element tree with reactive children:
 

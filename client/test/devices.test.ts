@@ -2,7 +2,7 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { createResolver, coreNodes } from "@jexs/core";
 import { hydrate } from "../src/events.js";
-import { registerBridges, registerDomLazy } from "../src/registerNodes.js";
+import { lazyGroups, registerBridges } from "../src/registerNodes.js";
 
 // Just enough of a browser for the devices node and `devicechange`: elements
 // that hold attributes and dispatch events, a document that finds them by
@@ -113,7 +113,7 @@ const resolver = createResolver(coreNodes(), { context });
 // The bridge holds an element only weakly, so it is held here: one only a test
 // held could be collected before the tests after it run.
 const watcher = new FakeElement();
-registerDomLazy(resolver);
+for (const { ops, load } of lazyGroups) resolver.registerLazy(ops, load);
 registerBridges();
 after(() => resolver.destroy());
 

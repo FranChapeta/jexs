@@ -74,6 +74,42 @@ test("a rebuild the server outlives is linked on the next page", async () => {
   assert.ok(script.startsWith('import{startServiceWorker}from"./sw-runtime-DDDDD44444.js";'), script);
 });
 
+test("a page preloads the chunks of the ops its path's rule names, each once", async () => {
+  const entries = { client: "client-CCCCC33333.js", "sw-runtime": "sw-runtime-DDDDD44444.js" };
+  const write = (gl: string) => fs.writeFile(path.join(dir, "manifest.json"), JSON.stringify({
+    ...entries,
+    preload: [{ ops: ["entityInit"], chunks: ["chunks/PHYSICS1.js"] }, { ops: ["glInit", "glText"], chunks: [gl, "chunks/PHYSICS1.js"] }],
+  }));
+  await write("chunks/GL1.js");
+  // The steps rewrite `request.path`, which leaves the rules going by the path as sent.
+  const listen = (extra: Record<string, unknown>) =>
+    resolver({ $listen: 0, do: [{ $setVars: { "request.path": "/play" } }, { $tag: "head" }], ...extra }, {});
+
+  const port = await listen({
+    client: true,
+    pathRules: [
+      { path: "/play/**", staticHeaders: { "X-Rule": "files" } },
+      { path: "/play/help", preload: [] },
+      { path: ["/play", "/play/**"], preload: ["glInit", "glText", "entityInit"] },
+      { path: "/sim", preload: ["entityInit"] },
+    ],
+  });
+  const links = async (at: string) =>
+    [...(await (await fetch(`http://127.0.0.1:${port}${at}`)).text()).matchAll(/<link rel="modulepreload" href="([^"]+)">/g)].map((m) => m[1]);
+  assert.deepEqual(await links("/play"), ["/jexs/chunks/GL1.js", "/jexs/chunks/PHYSICS1.js"]);
+  assert.deepEqual(await links("/play/7"), ["/jexs/chunks/GL1.js", "/jexs/chunks/PHYSICS1.js"], "past a rule that only sets headers");
+  assert.deepEqual(await links("/play/help"), [], "the first rule that sets it decides");
+  assert.deepEqual(await links("/sim/"), ["/jexs/chunks/PHYSICS1.js"]);
+  assert.deepEqual(await links("/"), []);
+  await write("chunks/GL2222.js");
+  assert.deepEqual(await links("/play"), ["/jexs/chunks/GL2222.js", "/jexs/chunks/PHYSICS1.js"], "a rebuild's chunks");
+
+  const preloading = (preload: unknown) => [{ path: "/play", preload }];
+  await assert.rejects(async () => listen({ client: true, pathRules: preloading(["glInitt"]) }), /preload "glInitt" is not an op the browser bundle loads on first use\. Those are: entityInit, glInit, glText/);
+  await assert.rejects(async () => listen({ client: true, pathRules: preloading("glInit") }), /pathRules\[0\]: preload "glInit" is not a list of op names/);
+  await assert.rejects(async () => listen({ pathRules: preloading(["glInit"]) }), /preload needs "client"/);
+});
+
 test("a page rendered under a $translate links its dictionary, served at a URL named by its contents", async () => {
   const dictionary = { "Saved": "Guardado" };
   const port = await resolver({ $listen: 0, client: true, do: [{ $translate: { $var: "request.query.lang" }, dictionary: { $var: "words" } }, { $tag: "head" }] }, { words: dictionary });

@@ -7,16 +7,16 @@
 
 import { rmSync } from "node:fs";
 import { readFile, rename, rm, writeFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { brotliCompress, constants, gzip } from "node:zlib";
 import path from "node:path";
 import * as esbuild from "esbuild";
-import { BUNDLE_MANIFEST } from "./bundleManifest.js";
+import { BUNDLE_MANIFEST, type PreloadGroup } from "./bundleManifest.js";
 import { walkJexsPackages } from "./discover.js";
 import { contributesNodes } from "./manifest.js";
 
-/** A script @jexs/client exports by subpath (`sw`, the service worker's runtime), as a path for esbuild. */
+/** A module @jexs/client exports by subpath (`sw`, the service worker's runtime), as a path. */
 function clientFile(subpath: string): string {
   return fileURLToPath(import.meta.resolve(`@jexs/client/${subpath}`));
 }
@@ -72,7 +72,8 @@ async function precompress(files: string[]): Promise<void> {
  * Every file is named by a hash of its content (`client-7QX2ABCD.js`,
  * `chunks/LMN3OPQ4.js`), so a URL always means the same bytes and a page links
  * exactly the bundle it was rendered with; `manifest.json` beside them names
- * each entry's file for the server (`bundleFile`). The workers and the audio
+ * each entry's file for the server (`bundleFile`), and the chunks behind the ops
+ * the page loads on first use (`preloadChunks`). The workers and the audio
  * worklet are chunks like any other: @jexs/client finds each by `import()`ing
  * its module, which exports its URL, and esbuild follows an `import()`. With
  * `watch` the entries keep plain names (`client.js`).
@@ -144,6 +145,40 @@ export async function bundleClient(
     return files;
   };
 
+  const { lazyGroups }: { lazyGroups: { ops: string[]; modules: string[] }[] } =
+    await import(pathToFileURL(clientFile("registerNodes")).href);
+
+  /**
+   * The chunks each group of ops the page loads on first use needs beyond the
+   * page's own: those of the modules its loader `import()`s, and the chunks these
+   * import. The metafile lists a module's imports by the names it writes, so the
+   * loaders are found from the page's entry by those, and no path is compared
+   * with another. A group whose package is not installed has none to load, so it
+   * is left out.
+   */
+  const preloadGroups = ({ inputs, outputs }: esbuild.Metafile): PreloadGroup[] => {
+    const imported = (from: string, name: string) => inputs[from]?.imports.find((i) => i.original === name)?.path ?? "";
+    const findOutput = (source: string) => Object.keys(outputs).find((file) => outputs[file].entryPoint === source);
+    const reach = (file: string | undefined, into: Set<string>): Set<string> => {
+      if (file === undefined || into.has(file)) return into;
+      into.add(file);
+      for (const i of outputs[file].imports) if (i.kind === "import-statement" && !i.external) reach(i.path, into);
+      return into;
+    };
+    const page = "jexs:page";
+    const loaders = imported(imported(page, "@jexs/client"), "./registerNodes.js");
+    const firstLoad = reach(findOutput(page), new Set());
+
+    return lazyGroups.flatMap(({ ops, modules }) => {
+      const entries = modules.map((name) => findOutput(imported(loaders, name)));
+      if (entries.includes(undefined)) return [];
+      const reached = new Set<string>();
+      for (const file of entries) reach(file, reached);
+      // Every output but the page's and the service worker's entries is in `chunks/`.
+      return [{ ops, chunks: [...reached].filter((file) => !firstLoad.has(file)).map((file) => `chunks/${path.basename(file)}`) }];
+    });
+  };
+
   // After each build: the manifest, and the compressed copies of what it
   // emitted and nothing older.
   const afterBuild: esbuild.Plugin = {
@@ -154,7 +189,8 @@ export async function bundleClient(
         // Written beside and renamed into place, so a server reading it while
         // a rebuild runs sees the old manifest or the new one, never part of one.
         const manifest = path.join(out, BUNDLE_MANIFEST);
-        await writeFile(`${manifest}.tmp`, `${JSON.stringify(sortedByKey(entryFiles(result.metafile)), null, 2)}\n`);
+        const contents = { ...sortedByKey(entryFiles(result.metafile)), preload: preloadGroups(result.metafile) };
+        await writeFile(`${manifest}.tmp`, `${JSON.stringify(contents, null, 2)}\n`);
         await rename(`${manifest}.tmp`, manifest);
         if (compress) await precompress(Object.keys(result.metafile.outputs).map((file) => path.resolve(projectDir, file)));
       });

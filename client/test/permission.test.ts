@@ -2,7 +2,7 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { createResolver, coreNodes } from "@jexs/core";
 import { hydrate } from "../src/events.js";
-import { registerDomLazy } from "../src/registerNodes.js";
+import { lazyGroups } from "../src/registerNodes.js";
 
 // Just enough of a browser for the permission node and its bridged event:
 // elements that hold attributes and dispatch events, a document that finds them
@@ -67,7 +67,7 @@ const settle = () => new Promise(r => setImmediate(r));
 // hydrated: the handler below is bound for an event nothing bridges yet.
 const context: Record<string, unknown> = {};
 const resolver = createResolver(coreNodes(), { context });
-registerDomLazy(resolver);
+for (const { ops, load } of lazyGroups) resolver.registerLazy(ops, load);
 after(() => resolver.destroy());
 
 const watcher = new FakeElement();

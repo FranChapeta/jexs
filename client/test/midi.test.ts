@@ -2,7 +2,7 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { createResolver, coreNodes } from "@jexs/core";
 import { hydrate } from "../src/events.js";
-import { registerBridges, registerDomLazy } from "../src/registerNodes.js";
+import { lazyGroups, registerBridges } from "../src/registerNodes.js";
 import { readMessage } from "../src/midi.js";
 
 // Just enough of a browser for MIDI: elements that hold attributes and
@@ -82,7 +82,7 @@ const settle = () => new Promise(r => setImmediate(r));
 
 const context: Record<string, unknown> = { on: [], off: [], controls: [], bends: [] };
 const resolver = createResolver(coreNodes(), { context });
-registerDomLazy(resolver);
+for (const { ops, load } of lazyGroups) resolver.registerLazy(ops, load);
 registerBridges();
 after(() => resolver.destroy());
 

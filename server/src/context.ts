@@ -19,6 +19,8 @@ export const SESSION = Symbol("jexs.session");
 /** The session's CSRF token, masked anew on each read, which a form on a page
  *  without the client script carries; reading it marks the page as carrying it. */
 export const CSRF_TOKEN = Symbol("jexs.csrfToken");
+/** The path the request was sent to, which steps can't change as they can `request.path`. */
+export const REQUEST_PATH = Symbol("jexs.requestPath");
 /** The parts of the page `$defer` resolves in the background, streamed after it. */
 export const DEFERRED = Symbol("jexs.deferred");
 /** A part of the page `$defer` resolves in the background, and the id of its
@@ -55,5 +57,6 @@ declare module "@jexs/core" {
     [DATABASE_VALIDATORS]?: Validator;
     [SESSION]?: SessionState;
     [REQUEST_BODY]?: RequestBody;
+    [REQUEST_PATH]?: string;
   }
 }

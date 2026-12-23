@@ -350,19 +350,22 @@ test("a compressed copy's tag revalidates only that encoding", async () => {
   assert.equal(other.headers.get("content-encoding"), "gzip");
 });
 
+/** The lists of rules that set static files' headers, and what a rule in each calls them. */
+const HEADER_LISTS = [["pathRules", "staticHeaders"], ["staticHeaders", "headers"]];
+
 // Each rule covers a part of the fixture: a file by name, a list, `*` one
 // segment, `**` the rest. `/jexs/client.js` and `/jexs/extra.css` match none.
-test("staticHeaders sets the first matching rule's headers over the defaults", async () => {
+for (const [sibling, key] of HEADER_LISTS) test(`${sibling} sets the first matching rule's headers over the defaults`, async () => {
   const other = createResolver([...coreNodes(), new ServerNode()]);
   try {
     const port = await other({
       $listen: 0,
       client: true,
-      staticHeaders: [
-        { path: "/app.css", headers: { "cache-control": "public, max-age=600", "X-Rule": "first", "Content-Type": "text/css; charset=utf-8" } },
-        { path: ["/kick.wav", "/jexs/big.js"], headers: { "Cache-Control": "public, max-age=86400", Vary: "Origin" } },
-        { path: "/chunks/**", headers: { "X-Rule": "chunks" } },
-        { path: "/*", headers: { "X-Rule": "later", "Access-Control-Max-Age": 600 } },
+      [sibling]: [
+        { path: "/app.css", [key]: { "cache-control": "public, max-age=600", "X-Rule": "first", "Content-Type": "text/css; charset=utf-8" } },
+        { path: ["/kick.wav", "/jexs/big.js"], [key]: { "Cache-Control": "public, max-age=86400", Vary: "Origin" } },
+        { path: "/chunks/**", [key]: { "X-Rule": "chunks" } },
+        { path: "/*", [key]: { "X-Rule": "later", "Access-Control-Max-Age": 600 } },
       ],
       do: [{ response: "routed" }],
     }, {});
@@ -405,18 +408,37 @@ test("staticHeaders sets the first matching rule's headers over the defaults", a
   }
 });
 
-test("listen refuses staticHeaders it cannot use", async () => {
+test("staticHeaders' rules are read after those in pathRules", async () => {
   const other = createResolver([...coreNodes(), new ServerNode()]);
   try {
-    const refused = (staticHeaders: unknown, message: RegExp) =>
-      assert.rejects(async () => other({ $listen: 0, do: [], staticHeaders }, {}), message);
-    await refused({ path: "/a", headers: {} }, /\$listen: "staticHeaders" expects an array, got an object/);
-    await refused([{ path: "img/**", headers: {} }], /staticHeaders\[0\]: path "img\/\*\*" is neither a path starting with "\/" nor a list of them/);
-    await refused([{ path: [], headers: {} }], /staticHeaders\[0\]: path \[\] is neither/);
-    await refused([{ path: "/a/**/b", headers: {} }], /"\*\*" takes the rest of the path, so it must come last in "\/a\/\*\*\/b"/);
-    await refused([{ path: "/a", headers: "max-age=60" }], /headers "max-age=60" is not an object/);
-    await refused([{ path: "/a", headers: { ETag: "x" } }], /ETag is set from the file itself/);
-    await refused([{ path: "/a", headers: { "X-On": true } }], /header X-On true is neither a string nor a number/);
+    const port = await other({
+      $listen: 0,
+      staticHeaders: [{ path: "/*", headers: { "X-Rule": "staticHeaders" } }],
+      pathRules: [{ path: "/app.css", staticHeaders: { "X-Rule": "pathRules" } }],
+      do: [{ response: "routed" }],
+    }, {});
+    const rule = async (file: string) => (await fetch(`http://127.0.0.1:${port}${file}`)).headers.get("x-rule");
+    assert.equal(await rule("/app.css"), "pathRules");
+    assert.equal(await rule("/kick.wav"), "staticHeaders");
+    assert.equal(await rule("/routed"), null, "what the steps yield is no static file");
+  } finally {
+    other.destroy();
+  }
+});
+
+for (const [sibling, key] of HEADER_LISTS) test(`listen refuses ${sibling} it cannot use`, async () => {
+  const other = createResolver([...coreNodes(), new ServerNode()]);
+  try {
+    const refused = (rules: unknown, message: RegExp) =>
+      assert.rejects(async () => other({ $listen: 0, do: [], [sibling]: rules }, {}), message);
+    await refused({ path: "/a", [key]: {} }, new RegExp(`\\$listen: "${sibling}" expects an array, got an object`));
+    await refused([{ path: "img/**", [key]: {} }], new RegExp(`${sibling}\\[0\\]: path "img/\\*\\*" is neither a path starting with "/" nor a list of them`));
+    await refused([{ path: [], [key]: {} }], new RegExp(`${sibling}\\[0\\]: path \\[\\] is neither`));
+    await refused([{ path: "/a" }], new RegExp(`${sibling}\\[0\\] sets neither ${key} nor preload`));
+    await refused([{ path: "/a/**/b", [key]: {} }], /"\*\*" takes the rest of the path, so it must come last in "\/a\/\*\*\/b"/);
+    await refused([{ path: "/a", [key]: "max-age=60" }], new RegExp(`${key} "max-age=60" is not an object`));
+    await refused([{ path: "/a", [key]: { ETag: "x" } }], /ETag is set from the file itself/);
+    await refused([{ path: "/a", [key]: { "X-On": true } }], /header X-On true is neither a string nor a number/);
   } finally {
     other.destroy();
   }

@@ -5,7 +5,9 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
+import { lazyGroups } from "@jexs/client/registerNodes";
 import { bundleClient } from "../src/bundle.js";
+import { lazyOps, preloadChunks } from "../src/bundleManifest.js";
 
 // Inside the repo (under the gitignored scratch/), so the bundle resolves
 // @jexs/client from the workspace's node_modules as a project resolves its own.
@@ -18,12 +20,19 @@ after(async () => {
   await fs.rm(project, { recursive: true, force: true });
 });
 
+/** The entries the manifest names. */
 async function manifest(): Promise<Record<string, string>> {
-  return JSON.parse(await fs.readFile(path.join(out, "manifest.json"), "utf8"));
+  const { preload: _, ...files } = JSON.parse(await fs.readFile(path.join(out, "manifest.json"), "utf8"));
+  return files;
 }
 
-/** Every file `file` reaches through its imports, static and dynamic, itself included. */
-async function reachedFrom(file: string): Promise<Map<string, string>> {
+/** An import of another output file, static or dynamic, as minified code writes it. */
+const ANY_IMPORT = /["']\.\.?\/(?:chunks\/)?([A-Z0-9]+\.js)["']/g;
+/** A static one, whose file loads with the file that imports it. */
+const STATIC_IMPORT = /(?:from|import)\s*["']\.\.?\/(?:chunks\/)?([A-Z0-9]+\.js)["']/g;
+
+/** Every file `file` reaches through its imports (static and dynamic, unless told which), itself included. */
+async function reachedFrom(file: string, imports = ANY_IMPORT): Promise<Map<string, string>> {
   const reached = new Map<string, string>();
   const pending = [file];
   while (pending.length > 0) {
@@ -31,7 +40,7 @@ async function reachedFrom(file: string): Promise<Map<string, string>> {
     if (reached.has(next)) continue;
     const code = await fs.readFile(path.join(out, next), "utf8");
     reached.set(next, code);
-    for (const m of code.matchAll(/["']\.\.?\/(?:chunks\/)?([A-Z0-9]+\.js)["']/g)) pending.push(`chunks/${m[1]}`);
+    for (const m of code.matchAll(imports)) pending.push(`chunks/${m[1]}`);
   }
   return reached;
 }
@@ -76,6 +85,29 @@ test("the workers and the audio worklet are chunks the page imports", async () =
   for (const chunk of await fs.readdir(path.join(out, "chunks"))) {
     const code = await fs.readFile(path.join(out, "chunks", chunk), "utf8");
     assert.doesNotMatch(code, /new URL\("\.\/[\w-]+\.js",import\.meta\.url\)/, `${chunk} resolves a script beside itself`);
+  }
+});
+
+test("the manifest names the chunks each lazily loaded op needs beyond the first load", async () => {
+  // A node's ops are methods, whose names minifying keeps.
+  const holds = (code: string, op: string) => new RegExp(`\\b${op}\\([^()]*\\)\\{`).test(code);
+  const firstLoad = await reachedFrom((await manifest()).client, STATIC_IMPORT);
+  const ops = lazyOps(out);
+  assert.deepEqual(ops, lazyGroups.flatMap((group) => group.ops));
+
+  for (const op of ops) {
+    const loaded = new Map(firstLoad);
+    for (const chunk of preloadChunks(out, [op])) {
+      assert.ok(!firstLoad.has(chunk), `${op}: ${chunk} is in the first load already`);
+      loaded.set(chunk, await fs.readFile(path.join(out, chunk), "utf8"));
+    }
+    const code = [...loaded.values()].join("\n");
+    assert.ok(holds(code, op), `${op} runs with its chunks`);
+    if (op.startsWith("gl")) assert.ok(holds(code, "entityInit"), `${op} has the physics ops it needs`);
+    // Nothing its chunks import is left to be found once they have arrived.
+    for (const chunk of loaded.keys()) {
+      for (const needed of (await reachedFrom(chunk, STATIC_IMPORT)).keys()) assert.ok(loaded.has(needed), `${op}: ${needed} is missing`);
+    }
   }
 });
 

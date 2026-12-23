@@ -10,13 +10,13 @@ import { pipeline, type Duplex } from "node:stream";
 import { WebSocketServer } from "ws";
 import { Context, ELEMENT_MARKUP, Html, Node, OPEN_STREAMS, TRANSLATE, boundaryContext, escapeHtml, isHttpError, isObject, isStep, getLogger, matchesSegments, resolve, runSteps, splitSegments, typeOfName } from "@jexs/core";
 import type { ElementMarkup, JexsNodeSchema, Methods, Options } from "@jexs/core";
-import { COOKIES, CSRF_TOKEN, DEFERRED, REQUEST_BODY, SESSION, SESSION_COOKIES, UPGRADE, type Deferred } from "../context.js";
+import { COOKIES, CSRF_TOKEN, DEFERRED, REQUEST_BODY, REQUEST_PATH, SESSION, SESSION_COOKIES, UPGRADE, type Deferred } from "../context.js";
 import { RequestBody, readRequestBody } from "../request/body.js";
 import { DEFAULT_MAX_SIZE } from "../request/parts.js";
 import { safeRelative } from "./File.js";
 import { SAFE_METHODS, SESSION_COOKIE_NAMES, bindSession, type SessionState } from "./Session.js";
 import { serviceWorkerScript } from "../sw.js";
-import { bundleFile, isContentNamedEntry } from "../bundleManifest.js";
+import { bundleFile, isContentNamedEntry, lazyOps, preloadChunks } from "../bundleManifest.js";
 import { isProduction } from "../env.js";
 
 /**
@@ -114,8 +114,8 @@ interface Listener {
   /** The browser bundle `client` serves (`dist/browser`), whose content-named
    *  entries are cached for good; null without `client` or a bundle. */
   bundleDir: string | null;
-  /** The headers `staticHeaders` sets on static files, by path. */
-  staticHeaders: StaticRule[];
+  /** What it does by request path: `pathRules`, then `staticHeaders`. */
+  pathRules: PathRule[];
   /** The generated service worker: where it is served, its config as JSON, and
    *  the browser bundle it starts the runtime from. */
   sw: { path: string; config: string; dir: string } | null;
@@ -131,25 +131,35 @@ interface Listener {
   system: boolean;
 }
 
-/** A `staticHeaders` rule: the paths it covers, as segments, and the headers it sets. */
-interface StaticRule {
+/** One of `$listen`'s `pathRules`: the paths it covers, as segments, and what it sets for them. */
+interface PathRule {
   patterns: string[][];
-  headers: Record<string, string>;
+  /** Headers for the static files there. */
+  staticHeaders?: Record<string, string>;
+  /** The ops whose chunks the pages there preload. */
+  preload?: string[];
+}
+
+/** What the first rule that covers `requestPath` and sets `setting` sets it to. */
+function findSetting<K extends "staticHeaders" | "preload">(rules: PathRule[], setting: K, requestPath: string): PathRule[K] {
+  const segments = splitSegments(requestPath);
+  return rules.find((rule) => rule[setting] !== undefined && rule.patterns.some((pattern) => matchesSegments(pattern, segments)))?.[setting];
 }
 
 /** Headers a static file's bytes decide, and its 304 check reads, which no rule sets. */
 const FILE_HEADERS = ["content-length", "content-encoding", "etag", "last-modified"];
 
 /**
- * `$listen`'s `staticHeaders` as rules, checked: each a `path` in the router's
- * segment syntax, or a list of them, and the `headers` it sets.
+ * The rules in `$listen`'s `sibling`, checked: each a `path` in the router's
+ * segment syntax, or a list of them, and the static file headers or `preload` it
+ * sets. A rule in `pathRules` has the headers as `staticHeaders`, one in the
+ * `staticHeaders` list as `headers`.
  */
-function staticRules(raw: unknown): StaticRule[] {
-  if (raw === null) return [];
-  if (!Array.isArray(raw)) throw new Error(`$listen: staticHeaders ${JSON.stringify(raw)} is not a list of rules`);
-  return raw.map((rule, i) => {
-    const where = `$listen: staticHeaders[${i}]`;
-    if (!isObject(rule)) throw new Error(`${where} is not a rule: { "path": ..., "headers": {...} }`);
+function readPathRules(sibling: "pathRules" | "staticHeaders", raw: ArrayLike<unknown> = []): PathRule[] {
+  const key = sibling === "pathRules" ? "staticHeaders" : "headers";
+  return Array.from(raw, (rule, i) => {
+    const where = `$listen: ${sibling}[${i}]`;
+    if (!isObject(rule)) throw new Error(`${where} is not a rule: { "path": ..., "${key}": {...} }`);
     const paths: unknown[] = Array.isArray(rule.path) ? rule.path : [rule.path];
     if (paths.length === 0 || !paths.every((p): p is string => typeof p === "string" && p.startsWith("/"))) {
       throw new Error(`${where}: path ${JSON.stringify(rule.path)} is neither a path starting with "/" nor a list of them`);
@@ -160,14 +170,20 @@ function staticRules(raw: unknown): StaticRule[] {
       if (rest !== -1 && rest !== segments.length - 1) throw new Error(`${where}: "**" takes the rest of the path, so it must come last in "${p}"`);
       return segments;
     });
-    if (!isObject(rule.headers)) throw new Error(`${where}: headers ${JSON.stringify(rule.headers)} is not an object of header names and values`);
-    const headers: Record<string, string> = {};
-    for (const [name, value] of Object.entries(rule.headers)) {
+    const { preload, [key]: headers } = rule;
+    if (headers === undefined && preload === undefined) throw new Error(`${where} sets neither ${key} nor preload`);
+    if (preload !== undefined && !(Array.isArray(preload) && preload.every((op): op is string => typeof op === "string"))) {
+      throw new Error(`${where}: preload ${JSON.stringify(preload)} is not a list of op names`);
+    }
+    if (headers === undefined) return { patterns, preload };
+    if (!isObject(headers)) throw new Error(`${where}: ${key} ${JSON.stringify(headers)} is not an object of header names and values`);
+    const staticHeaders: Record<string, string> = {};
+    for (const [name, value] of Object.entries(headers)) {
       if (FILE_HEADERS.includes(name.toLowerCase())) throw new Error(`${where}: ${name} is set from the file itself`);
       if (typeof value !== "string" && typeof value !== "number") throw new Error(`${where}: header ${name} ${JSON.stringify(value)} is neither a string nor a number`);
-      headers[name] = String(value);
+      staticHeaders[name] = String(value);
     }
-    return { patterns, headers };
+    return { patterns, staticHeaders, preload };
   });
 }
 
@@ -424,6 +440,7 @@ async function handleRequest(
       [DEFERRED]: deferred,
       [OPEN_STREAMS]: openStreams,
       [REQUEST_BODY]: body,
+      [REQUEST_PATH]: requestPath,
     });
 
     // The steps yield the response: what a `$return` gives, or the last step's value.
@@ -592,7 +609,7 @@ async function tryServeStatic(
 
     const contentNamed = listener.bundleDir !== null && path.dirname(filePath) === listener.bundleDir
       && isContentNamedEntry(listener.bundleDir, path.basename(filePath));
-    await sendStaticFile(req, res, requestPath, filePath, ext, stat, listener.staticHeaders, contentNamed);
+    await sendStaticFile(req, res, requestPath, filePath, ext, stat, findSetting(listener.pathRules, "staticHeaders", requestPath), contentNamed);
     return true;
   }
 
@@ -651,7 +668,7 @@ async function sendStaticFile(
   filePath: string,
   ext: string,
   stat: fs.Stats,
-  rules: StaticRule[],
+  ownHeaders: Record<string, string> = {},
   contentNamed: boolean,
 ): Promise<void> {
   // Both the cache policy and the registration header turn on this one fact,
@@ -665,9 +682,7 @@ async function sendStaticFile(
     "Cache-Control": chooseCacheControl(requestPath, isServiceWorker, contentNamed),
   };
   if (isServiceWorker) headers["Service-Worker-Allowed"] = "/";
-  const segments = splitSegments(requestPath);
-  const rule = rules.find(({ patterns }) => patterns.some(pattern => matchesSegments(pattern, segments)));
-  for (const [name, value] of Object.entries(rule?.headers ?? {})) {
+  for (const [name, value] of Object.entries(ownHeaders)) {
     const key = headerKey(headers, name.toLowerCase());
     if (key !== undefined) delete headers[key];
     headers[name] = value;
@@ -1088,8 +1103,9 @@ const MAX_PAGE_TRANSLATIONS = 100;
 /**
  * What a listener adds to the pages it serves (`ELEMENT_MARKUP`). With the
  * client bundle, `<head>` loads its script, which registers the service worker
- * it names, and links the translations the page renders under. Without it, a
- * form not sent with GET carries the session's CSRF token.
+ * it names, and links the chunks `pathRules` preloads and the translations the
+ * page renders under. Without it, a form not sent with GET carries the session's
+ * CSRF token.
  */
 function elementMarkup(listener: Listener, servePath: string): ElementMarkup {
   const bundle = listener.bundleDir;
@@ -1104,6 +1120,11 @@ function elementMarkup(listener: Listener, servePath: string): ElementMarkup {
     // on disk even after a rebuild the server outlived.
     const sw = listener.sw ? ` data-sw="${escapeHtml(listener.sw.path)}"` : "";
     let markup = `<script type="module" src="${escapeHtml(`${servePath}/${bundleFile(bundle, "client")}`)}"${sw}></script>`;
+    const requestPath = context[REQUEST_PATH];
+    const preload = requestPath === undefined ? undefined : findSetting(listener.pathRules, "preload", requestPath);
+    for (const chunk of preloadChunks(bundle, preload ?? [])) {
+      markup += `<link rel="modulepreload" href="${escapeHtml(`${servePath}/${chunk}`)}">`;
+    }
     // The browser fetches the dictionary (preloaded here) and translates with it as it boots.
     const translation = context[TRANSLATE];
     if (translation && !translation.off) {
@@ -1211,7 +1232,7 @@ export class ServerNode extends Node implements Methods<Schema> {
       examples: [
         "{ \"$listen\": 3000, \"client\": true, \"do\": [{ \"$session\": \"load\" }, { \"$routes\": { \"$var\": \"routes\" } }] }",
         "{ \"response\": { \"id\": 7 }, \"responseStatus\": 201 }",
-        "{ \"$listen\": 3000, \"staticHeaders\": [{ \"path\": \"/fonts/**\", \"headers\": { \"Cache-Control\": \"public, max-age=31536000, immutable\", \"Access-Control-Allow-Origin\": \"*\" } }, { \"path\": [\"/img/**\", \"/favicon.ico\"], \"headers\": { \"Cache-Control\": \"public, max-age=86400\" } }], \"do\": [{ \"$routes\": { \"$var\": \"routes\" } }] }",
+        "{ \"$listen\": 3000, \"client\": true, \"pathRules\": [{ \"path\": \"/play/**\", \"preload\": [\"glInit\"] }, { \"path\": \"/fonts/**\", \"staticHeaders\": { \"Cache-Control\": \"public, max-age=31536000, immutable\", \"Access-Control-Allow-Origin\": \"*\" } }, { \"path\": [\"/img/**\", \"/favicon.ico\"], \"staticHeaders\": { \"Cache-Control\": \"public, max-age=86400\" } }], \"do\": [{ \"$routes\": { \"$var\": \"routes\" } }] }",
       ],
       siblings: {
         do: {
@@ -1241,9 +1262,9 @@ export class ServerNode extends Node implements Methods<Schema> {
           default: true,
           description: "Compress what the steps yield, with brotli or gzip as the client's `Accept-Encoding` takes, when it is text of 1 KiB or more: HTML, JSON, plain text, and a page with deferred parts as each part goes out. Not a stream body, nor a response that sets its own `Content-Encoding` or `Content-Length` or has `Cache-Control: no-transform`. Static files are not compressed per request; `jexs bundle --compress` writes copies that are sent in their place either way. Set `false` when a proxy in front compresses.",
         },
-        staticHeaders: {
+        pathRules: {
           type: "array",
-          description: "Headers for the static files served from `public/` and the client bundle, by path. The first rule whose `path` matches sets its `headers` over the defaults, replacing one of the same name in any case: `Cache-Control` is `no-cache` outside production and `public, max-age=3600` in it, a year and `immutable` for the bundle's files named by their content (its chunks, and the entries `jexs bundle` names by hash), and `max-age=0, must-revalidate` for a `sw.js`. A file no rule matches keeps them. Rules apply in every environment; branch on `env.prod` to leave development alone. `Content-Length`, `Content-Encoding`, `ETag` and `Last-Modified` come from the file and are refused; `Content-Type` may be set. The service worker `sw` generates is not a static file and keeps its own.",
+          description: "Settings by request path: the `staticHeaders` of the files there, and the ops the pages there `preload`. Each comes from the first rule whose `path` matches and that sets it.",
           items: {
             type: "object",
             properties: {
@@ -1251,12 +1272,36 @@ export class ServerNode extends Node implements Methods<Schema> {
                 type: ["string", "array"],
                 items: { type: "string" },
                 required: true,
-                description: "The paths the rule covers, in the router's segment syntax: `*` is one segment, `**` the rest (one or more). A list covers any of them.",
+                description: "The paths the rule covers, in the router's segment syntax: `*` is one segment, `**` the rest (one or more, so `/**` leaves out `/`). A list covers any of them.",
+              },
+              staticHeaders: {
+                type: "object",
+                description: "Headers for the static files served from `public/` and the client bundle, by name, each a string or a number, e.g. `{ \"Cache-Control\": \"public, max-age=86400\" }`. They go over the defaults, replacing one of the same name in any case: `Cache-Control` is `no-cache` outside production and `public, max-age=3600` in it, a year and `immutable` for the bundle's files named by their content (its chunks, and the entries `jexs bundle` names by hash), and `max-age=0, must-revalidate` for a `sw.js`. Rules apply in every environment; branch on `env.prod` to leave development alone. `Content-Length`, `Content-Encoding`, `ETag` and `Last-Modified` come from the file and are refused; `Content-Type` may be set. What the steps yield is not a static file, and takes its headers from `responseHeaders`; the service worker `sw` generates is not one either, and keeps its own.",
+              },
+              preload: {
+                type: "array",
+                items: { type: "string" },
+                description: "Ops whose code the pages at these paths download along with the client script, e.g. `[\"glInit\"]`, for ops the browser otherwise downloads the first time a page runs one, such as the WebGL and physics ones. Naming one op covers those that load with it: `glInit` brings every `gl` op, and the physics ones it needs. `[]` keeps a later rule from preloading here. Requires `client`.",
+              },
+            },
+          },
+        },
+        staticHeaders: {
+          type: "array",
+          description: "The older way to set static file headers by path: each rule is read as one in `pathRules`, its `headers` as `staticHeaders`, after those written there.",
+          items: {
+            type: "object",
+            properties: {
+              path: {
+                type: ["string", "array"],
+                items: { type: "string" },
+                required: true,
+                description: "The paths the rule covers, as in `pathRules`.",
               },
               headers: {
                 type: "object",
                 required: true,
-                description: "The headers to send, by name, each a string or a number, e.g. `{ \"Cache-Control\": \"public, max-age=86400\" }`.",
+                description: "The headers of the static files there, as `staticHeaders` in `pathRules`.",
               },
             },
           },
@@ -1416,7 +1461,9 @@ export class ServerNode extends Node implements Methods<Schema> {
     if (!Number.isInteger(streamIdleTimeout) || streamIdleTimeout < 0) {
       throw new Error(`$listen: streamIdleTimeout ${JSON.stringify(streamIdleTimeout)} is not a whole number of milliseconds`);
     }
-    const staticHeaders = staticRules(o.staticHeaders ?? null);
+    const pathRules = [...readPathRules("pathRules", o.pathRules), ...readPathRules("staticHeaders", o.staticHeaders)];
+    const preload = pathRules.flatMap((rule) => rule.preload ?? []);
+    if (preload.length > 0 && !client) throw new Error('$listen: preload needs "client": the ops it names load from the browser bundle');
 
     const listener: Listener = {
       httpServer: null as unknown as http.Server, // assigned below
@@ -1430,7 +1477,7 @@ export class ServerNode extends Node implements Methods<Schema> {
       wss: null,
       staticDirs: new Map(),
       bundleDir: null,
-      staticHeaders,
+      pathRules,
       sw: null,
       translations: new Map(),
       publicDir: path.resolve(process.cwd(), "public"),
@@ -1458,6 +1505,14 @@ export class ServerNode extends Node implements Methods<Schema> {
         listener.bundleDir = browserDir;
       } else {
         getLogger(context).warn("[server] no browser bundle at ./dist/browser — run `jexs bundle` to build the client (with any browser nodes); it will not be served until then");
+      }
+    }
+
+    if (browserDir) {
+      const known = lazyOps(browserDir);
+      const unknown = preload.find((op) => !known.includes(op));
+      if (unknown !== undefined) {
+        throw new Error(`$listen: preload "${unknown}" is not an op the browser bundle loads on first use. Those are: ${known.join(", ") || "none, so run `jexs bundle` again"}`);
       }
     }
 

@@ -32,6 +32,7 @@
       "import": "./dist/index.js",
       "types": "./dist/index.d.ts"
     },
+    "./registerNodes": "./dist/registerNodes.js",
     "./sw": "./dist/sw.js"
   },
   "files": [

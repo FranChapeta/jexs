@@ -1,17 +1,16 @@
 /**
  * Browser resolver Web Worker entry for the `thread` node. Builds a resolver
- * from `coreNodes` plus the worker-safe lazy registrations (the SAME
- * `registerComputeLazy` the page uses — NOT the DOM/GL groups, which can't run
- * off the main thread), then runs each request's `do` steps against its `params`
- * as context and posts the result back, transferring any `ArrayBuffer` zero-copy.
+ * from `coreNodes` plus the lazy groups that need no DOM, then runs each
+ * request's `do` steps against its `params` as context and posts the result back,
+ * transferring any `ArrayBuffer` zero-copy.
  *
- * The page finds this module's URL by `import()`ing it (`index.ts`), which a
+ * The page finds this module's URL by `import()`ing it (`registerNodes.ts`), which a
  * bundler follows, naming the file by its content: so its top level runs on the
  * page too, and does nothing there but export the URL. The worker itself is
  * started only when the first `thread` step runs.
  */
 import { createResolver, coreNodes, collectTransferables } from "@jexs/core";
-import { registerComputeLazy } from "./registerNodes.js";
+import { lazyGroups } from "./registerNodes.js";
 import { isWorkerEntry } from "./makeWorker.js";
 
 /** Where this module is served: what the worker is started from. */
@@ -21,7 +20,7 @@ interface ThreadRequest { rid: number; steps: unknown; params: Record<string, un
 
 if (isWorkerEntry(url)) {
   const resolver = createResolver(coreNodes());
-  registerComputeLazy(resolver);
+  for (const { ops, load, worker } of lazyGroups) if (worker) resolver.registerLazy(ops, load);
 
   self.onmessage = (e: MessageEvent) => {
     const { rid, steps, params } = e.data as ThreadRequest;

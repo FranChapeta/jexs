@@ -1,13 +1,12 @@
 import {
-  WorkerNode, ProxyNode, createResolver, childContext, stepFields,
+  ProxyNode, createResolver, childContext, stepFields,
   coreNodes, Node, TRANSLATE, type Context, type Resolver, type StepFields,
 } from "@jexs/core";
 import { pageTranslation } from "./translations.js";
 import { DomNode } from "./nodes/Dom.js";
 import { WebAudioNode } from "./nodes/WebAudio.js";
 import { StorageNode } from "./nodes/Storage.js";
-import { registerBridges, registerComputeLazy, registerDomLazy } from "./registerNodes.js";
-import { makeModuleWorker } from "./makeWorker.js";
+import { lazyGroups, registerBridges } from "./registerNodes.js";
 import { audioWorkletUrl } from "./audio/worklet/load.js";
 import { hydrate } from "./events.js";
 import { addCsrfField } from "./csrf.js";
@@ -132,25 +131,13 @@ export function boot({ nodes = [], root = document, global = true, serviceWorker
   // markup the server streams in later (a `$defer` part) to bind its handlers.
   if (global) page.jexs = app;
 
-  // Lazy node groups (loaded on first use). Compute groups are worker-safe; DOM
-  // groups need the main thread. The resolver worker reuses registerComputeLazy
-  // (the same blocks), so there are no duplicated node lists.
-  registerComputeLazy(resolver);
-  registerDomLazy(resolver);
+  for (const { ops, load } of lazyGroups) resolver.registerLazy(ops, load);
   // The page's own bridged events (service worker messages, controllers),
   // declared before it hydrates.
   registerBridges();
 
   // Captured on the document, so every form's submission gets the token.
   document.addEventListener("formdata", addCsrfField, true);
-
-  // `thread` node — runs `do` steps on a resolver Web Worker. Registered on the
-  // first `thread` step, once `import()` has found the worker's module, which
-  // exports its URL (a bundler follows the `import()` and writes in the file's
-  // hashed name); the worker itself starts when a thread first needs it.
-  resolver.registerLazy(["thread"], (r) => import("./resolverWorker.js").then(({ url }) => {
-    r.registerNode(new WorkerNode(makeModuleWorker(url)));
-  }));
 
   // Auto-forward main-process node calls (query, file, dialog, window, …) to a
   // native host over its IPC bridge, so they can be authored directly in renderer
