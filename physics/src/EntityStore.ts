@@ -430,7 +430,7 @@ export class EntityStore {
     return s;
   }
 
-  /** Allocate a slot for a new entity. Returns the slot index. */
+  /** Set up a slot for a new entity: a new one, or with `pooled` a released one of its type if there is any. Returns the slot index. */
   add(
     id: string,
     type: EntityMeta["type"],
@@ -451,10 +451,12 @@ export class EntityStore {
       trigger?: boolean; ccd?: boolean;
       uv?: [number, number, number, number];
     },
+    pooled = false,
   ): number {
-    if (this.count >= this.capacity) this.grow();
+    const reused = pooled ? this.pool.get(type)?.pop() : undefined;
+    if (reused === undefined && this.count >= this.capacity) this.grow();
 
-    const slot = this.count++;
+    const slot = reused ?? this.count++;
     const base = slot * STRIDE;
 
     // Zero everything, then set defaults
@@ -510,12 +512,20 @@ export class EntityStore {
     this.prevPositions[pb]     = t[0];
     this.prevPositions[pb + 1] = t[1];
     this.prevPositions[pb + 2] = t[2];
+    this.motion[slot] = 0;
+    this.sleepFrames[slot] = 0;
 
     this.meta[slot] = { id, type, group, mask, vertices, dirty: 0, children: [], worldTransform: null, custom: {} };
     this.repackCollision(slot);
     this.idToSlot.set(id, slot);
-    this.slotToOrderIdx.set(slot, this.order.length);
-    this.order.push(slot);
+    if (reused === undefined) {
+      this.slotToOrderIdx.set(slot, this.order.length);
+      this.order.push(slot);
+    } else {
+      // It keeps its place in the draw order, which may not suit its new z.
+      this.zDirty = true;
+      this.zDirtyCount++;
+    }
 
     return slot;
   }
@@ -629,11 +639,9 @@ export class EntityStore {
     return true;
   }
 
-  /** Release an entity to the pool instead of removing it. Returns true if pooled. */
+  /** Remove by ID, children included, but keep the slot for `add` to reuse. Returns true if there was one. */
   poolRelease(id: string): boolean {
-    const slot = this.idToSlot.get(id);
-    if (slot === undefined) return false;
-    const meta = this.meta[slot];
+    const meta = this.meta[this.slot(id)];
     if (!meta) return false;
 
     const type = meta.type;
@@ -646,40 +654,15 @@ export class EntityStore {
       return true;
     }
 
-    // Hide, and leave none of this entity's flags to the slot's next one
-    const b = slot * STRIDE;
-    this.data[b + F_FLAGS] = FLAG_POOLED;
-    this.sleepFrames[slot] = 0;
+    this.setParent(id, undefined);
+    for (const childId of meta.children.slice()) this.remove(childId);
 
-    // Zero velocities
-    this.data[b + F_VX] = 0; this.data[b + F_VY] = 0; this.data[b + F_VZ] = 0;
-    this.data[b + F_AX] = 0; this.data[b + F_AY] = 0; this.data[b + F_AZ] = 0;
-
-    // Remove old ID mapping
+    // Looked up only now: removing a child can move this entity to another slot.
+    const slot = this.slot(id);
+    this.data[slot * STRIDE + F_FLAGS] = FLAG_POOLED; // neither drawn nor simulated
     this.idToSlot.delete(id);
     freeList.push(slot);
     return true;
-  }
-
-  /** Try to acquire a pooled entity of the given type. Returns slot or -1. */
-  poolAcquire(type: string, newId: string): number {
-    const freeList = this.pool.get(type);
-    if (!freeList || freeList.length === 0) return -1;
-
-    const slot = freeList.pop()!;
-
-    // Re-activate: clear POOLED, set VISIBLE
-    const b = slot * STRIDE;
-    this.data[b + F_FLAGS] = (this.data[b + F_FLAGS] & ~FLAG_POOLED) | FLAG_VISIBLE;
-
-    // Map new ID to this slot
-    this.idToSlot.set(newId, slot);
-    const meta = this.meta[slot]!;
-    meta.id = newId;
-    meta.dirty = DIRTY_TRANSFORM | DIRTY_VISUAL;
-    meta.custom = {};
-
-    return slot;
   }
 
   /** Clear all entities. */

@@ -253,6 +253,67 @@ test("an entity in a pooled slot has the flags it is added with, not the last on
   }
 });
 
+test("an entity in a pooled slot is the same as one in a new slot", async () => {
+  const r = physicsResolver();
+  try {
+    const context: Context = {};
+    const props = [
+      "group", "mask", "vertices", "texture", "normalMap", "normalScale", "shader", "blend", "visible", "physics",
+      "fixed", "trigger", "ccd", "color", "uv", "translation", "scale", "rotation",
+      "vx", "vy", "vz", "ax", "ay", "az", "mass", "invMass", "restitution", "friction", "damping", "moveX", "moveY", "opacity",
+      "worldX", "worldY", "team",
+    ];
+    const read = async (id: string) => {
+      const entity: Record<string, unknown> = {};
+      for (const prop of props) entity[prop] = await r({ "$entityGet": id, prop }, context);
+      return entity;
+    };
+    const fields = {
+      group: "shots", mask: ["walls"], vertices: [0, 0, 1, 1], texture: "t", normalMap: "n", normalScale: 2,
+      shader: "s", blend: "additive", visible: false, physics: true, fixed: true,
+      trigger: true, ccd: true, color: [1, 0, 0, 0.5], uv: [0.1, 0.2, 0.3, 0.4], translation: [1, 2, 3],
+      scale: [4, 5, 6], angle: 90, vx: 1, vy: 2, vz: 3, ax: 4, ay: 5, az: 6, mass: 7, restitution: 0.8, friction: 0.9,
+      damping: 0.5, moveX: 1, moveY: 0, opacity: 0.5, parent: "ship", team: "red",
+    };
+    await r({ "$entityInit": "#game" }, context);
+    await r({ "$entityAdd": "ship", translation: [100, 100] }, context);
+    await r({ "$entityAdd": "all", ...fields }, context);
+    await r({ "$entityAdd": "none" }, context);
+    const all = await read("all"), none = await read("none");
+
+    // Each reuses the slot of the one before it.
+    await r({ "$entityRemove": "all", pooled: true }, context);
+    await r({ "$entityAdd": "a", pooled: true }, context);
+    assert.deepEqual(await read("a"), none);
+    await r({ "$entityRemove": "a", pooled: true }, context);
+    await r({ "$entityAdd": "b", pooled: true, ...fields }, context);
+    assert.deepEqual(await read("b"), all);
+    assert.equal(EntityNode.getStore(context, undefined).count, 3);
+  } finally {
+    r.destroy();
+  }
+});
+
+test("releasing an entity to the pool takes its children with it and leaves its parent", async () => {
+  const r = physicsResolver();
+  try {
+    const context: Context = {};
+    const ids = async () => (await r({ "$entityList": true }, context) as { id: string }[]).map(e => e.id).sort();
+    await r({ "$entityInit": "#game" }, context);
+    await r({ "$entityAdd": "ship" }, context);
+    await r({ "$entityAdd": "gun", parent: "ship" }, context);
+    await r({ "$entityAdd": "tip", parent: "gun" }, context);
+    await r({ "$entityRemove": "gun", pooled: true }, context);
+    assert.deepEqual(await ids(), ["ship"]);
+
+    await r({ "$entityAdd": "gun", pooled: true }, context);
+    await r({ "$entityRemove": "ship" }, context);
+    assert.deepEqual(await ids(), ["gun"]);
+  } finally {
+    r.destroy();
+  }
+});
+
 test("a pooled slot is still reused after another entity is removed", async () => {
   const r = physicsResolver();
   try {

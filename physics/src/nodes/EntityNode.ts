@@ -272,7 +272,7 @@ export class EntityNode extends Node {
     entityRemove: {
       type: "string",
       output: "null",
-      markdownDescription: "Removes an entity from the store by id. Pass `pooled: true` to release back to the pool instead.",
+      markdownDescription: "Removes an entity from the store by id, and its children with it. With `pooled: true` its slot is kept for the next `entityAdd` of the same `type` that is also `pooled`.",
       examples: [
         "{ \"$entityRemove\": \"bullet-1\" }",
       ],
@@ -435,8 +435,6 @@ export class EntityNode extends Node {
     const type   = (r["type"] ? String(r["type"]) : "quad") as EntityMeta["type"];
     const pooled = r["pooled"] !== undefined && toBooleanValue(r["pooled"]);
 
-    let slot = pooled ? store.poolAcquire(type, id) : -1;
-
     const meshId = r["mesh"] != null ? String(r["mesh"]) : null;
 
     // A 2D `[x, y]` puts a new entity at z 0 and keeps it flat; a mesh's scale
@@ -451,84 +449,39 @@ export class EntityNode extends Node {
     if (r["scale"] !== undefined) {
       const s = r["scale"] as number[];
       scale = [s[0], s[1], s[2] ?? (type === "mesh" ? 1 : 0)];
-    } else if (type === "mesh") {
-      scale = [1, 1, 1]; // a pooled slot still holds its last entity's
     }
 
-    const rotation = resolveRotation(r);
-
-    if (slot === -1) {
-      const color    = (r["color"] ?? [1, 1, 1, 1]) as number[];
-      const mass     = r["mass"] !== undefined ? Number(r["mass"]) : 1;
-      const vertices = r["vertices"] ? r["vertices"] as number[] : undefined;
-      const uv       = r["uv"] ? r["uv"] as [number, number, number, number] : undefined;
-
-      slot = store.add(
-        id, type,
-        r["group"] ? String(r["group"]) : "default",
-        r["mask"]  ? r["mask"]  as string[] : ["default"],
-        vertices,
-        {
-          translation,
-          scale,
-          rotation,
-          color,
-          vx:          r["vx"]          !== undefined ? Number(r["vx"])          : undefined,
-          vy:          r["vy"]          !== undefined ? Number(r["vy"])          : undefined,
-          vz:          r["vz"]          !== undefined ? Number(r["vz"])          : undefined,
-          ax:          r["ax"]          !== undefined ? Number(r["ax"])          : undefined,
-          ay:          r["ay"]          !== undefined ? Number(r["ay"])          : undefined,
-          az:          r["az"]          !== undefined ? Number(r["az"])          : undefined,
-          mass,
-          restitution: r["restitution"] !== undefined ? Number(r["restitution"]) : undefined,
-          friction:    r["friction"]    !== undefined ? Number(r["friction"])    : undefined,
-          damping:     r["damping"]     !== undefined ? Number(r["damping"])     : undefined,
-          moveX:       r["moveX"]       !== undefined ? Number(r["moveX"])       : null,
-          moveY:       r["moveY"]       !== undefined ? Number(r["moveY"])       : null,
-          visible: r["visible"] !== undefined ? toBooleanValue(r["visible"]) : undefined,
-          physics: r["physics"] !== undefined ? toBooleanValue(r["physics"]) : undefined,
-          fixed:   r["fixed"]   !== undefined ? toBooleanValue(r["fixed"])   : undefined,
-          trigger: r["trigger"] !== undefined ? toBooleanValue(r["trigger"]) : undefined,
-          ccd:     r["ccd"]     !== undefined ? toBooleanValue(r["ccd"])     : undefined,
-          uv,
-        },
-      );
-    } else {
-      const d    = store.data, b = slot * STRIDE;
-      const meta = store.meta[slot]!;
-      meta.group = r["group"] ? String(r["group"]) : "default";
-      meta.mask  = r["mask"]  ? r["mask"] as string[] : ["default"];
-      const color = (r["color"] ?? [1, 1, 1, 1]) as number[];
-      d[b + F_CR] = color[0]; d[b + F_CG] = color[1]; d[b + F_CB] = color[2]; d[b + F_CA] = color[3] ?? 1;
-      if (translation) {
-        d[b + F_TX] = translation[0];
-        d[b + F_TY] = translation[1];
-        d[b + F_TZ] = translation[2];
-      }
-      if (scale) {
-        d[b + F_SX] = scale[0]; d[b + F_SY] = scale[1]; d[b + F_SZ] = scale[2];
-      }
-      if (rotation) {
-        d[b + F_QX] = rotation[0]; d[b + F_QY] = rotation[1];
-        d[b + F_QZ] = rotation[2]; d[b + F_QW] = rotation[3];
-      }
-      if (r["vx"]  !== undefined) d[b + F_VX]  = Number(r["vx"]);
-      if (r["vy"]  !== undefined) d[b + F_VY]  = Number(r["vy"]);
-      if (r["vz"]  !== undefined) d[b + F_VZ]  = Number(r["vz"]);
-      if (r["ax"]  !== undefined) d[b + F_AX]  = Number(r["ax"]);
-      if (r["ay"]  !== undefined) d[b + F_AY]  = Number(r["ay"]);
-      if (r["az"]  !== undefined) d[b + F_AZ]  = Number(r["az"]);
-      let flags = d[b + F_FLAGS];
-      if (r["physics"] !== undefined && toBooleanValue(r["physics"])) flags |= FLAG_PHYSICS;
-      if (r["fixed"]   !== undefined && toBooleanValue(r["fixed"]))   flags |= FLAG_FIXED;
-      if (r["trigger"] !== undefined && toBooleanValue(r["trigger"])) flags |= FLAG_TRIGGER;
-      if (r["ccd"]     !== undefined && toBooleanValue(r["ccd"]))     flags |= FLAG_CCD;
-      d[b + F_FLAGS] = flags;
-      const mass = r["mass"] !== undefined ? Number(r["mass"]) : 1;
-      d[b + F_MASS]     = mass;
-      d[b + F_INV_MASS] = mass === 0 ? 0 : 1 / mass;
-      if (r["opacity"] !== undefined) d[b + F_OPACITY] = Number(r["opacity"]);
-    }
+    const slot = store.add(
+      id, type,
+      r["group"] ? String(r["group"]) : "default",
+      r["mask"]  ? r["mask"]  as string[] : ["default"],
+      r["vertices"] ? r["vertices"] as number[] : undefined,
+      {
+        translation,
+        scale,
+        rotation:    resolveRotation(r),
+        color:       (r["color"] ?? undefined) as number[] | undefined,
+        vx:          r["vx"]          !== undefined ? Number(r["vx"])          : undefined,
+        vy:          r["vy"]          !== undefined ? Number(r["vy"])          : undefined,
+        vz:          r["vz"]          !== undefined ? Number(r["vz"])          : undefined,
+        ax:          r["ax"]          !== undefined ? Number(r["ax"])          : undefined,
+        ay:          r["ay"]          !== undefined ? Number(r["ay"])          : undefined,
+        az:          r["az"]          !== undefined ? Number(r["az"])          : undefined,
+        mass:        r["mass"]        !== undefined ? Number(r["mass"])        : undefined,
+        restitution: r["restitution"] !== undefined ? Number(r["restitution"]) : undefined,
+        friction:    r["friction"]    !== undefined ? Number(r["friction"])    : undefined,
+        damping:     r["damping"]     !== undefined ? Number(r["damping"])     : undefined,
+        moveX:       r["moveX"]       !== undefined ? Number(r["moveX"])       : null,
+        moveY:       r["moveY"]       !== undefined ? Number(r["moveY"])       : null,
+        visible: r["visible"] !== undefined ? toBooleanValue(r["visible"]) : undefined,
+        physics: r["physics"] !== undefined ? toBooleanValue(r["physics"]) : undefined,
+        fixed:   r["fixed"]   !== undefined ? toBooleanValue(r["fixed"])   : undefined,
+        trigger: r["trigger"] !== undefined ? toBooleanValue(r["trigger"]) : undefined,
+        ccd:     r["ccd"]     !== undefined ? toBooleanValue(r["ccd"])     : undefined,
+        uv:      r["uv"] ? r["uv"] as [number, number, number, number] : undefined,
+      },
+      pooled,
+    );
 
     const meta = store.meta[slot]!;
     if (meshId)                         meta.meshId       = meshId;
@@ -552,9 +505,7 @@ export class EntityNode extends Node {
       if (!KNOWN_KEYS.has(key) && !isOwnedKey(key)) meta.custom[key] = r[key];
     }
 
-    // Sync packed collision arrays now that group/mask/type/meshId are final
-    // (add() packed the fresh-entity defaults; meshId + pooled group/mask are
-    // set above, so re-pack once here to capture them).
+    // `add` packed the collision arrays before the mesh was set.
     store.repackCollision(slot);
 
     meta.dirty = DIRTY_TRANSFORM | DIRTY_VISUAL;
