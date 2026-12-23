@@ -654,11 +654,10 @@ float unpackDepth(vec4 c) {
 
 // Reconstruct view-space position from UV + linear depth
 vec3 viewPosFromDepth(vec2 uv, float d) {
-  return vec3(
-    (uv.x * 2.0 - 1.0) / u_projection[0][0],
-    (uv.y * 2.0 - 1.0) / u_projection[1][1],
-    -1.0
-  ) * d * u_far;
+  float z = -d * u_far;
+  // The view widens with distance in perspective (w is -z), and not in ortho (w is 1)
+  float w = u_projection[2][3] * z + u_projection[3][3];
+  return vec3((uv * 2.0 - 1.0) / vec2(u_projection[0][0], u_projection[1][1]) * w, z);
 }
 
 // Reconstruct view-space normal from depth cross-products (no normal texture needed)
