@@ -1343,7 +1343,7 @@ export class ServerNode extends Node implements Methods<Schema> {
             },
             routes: {
               type: "array",
-              description: "How GET requests are answered, tried in order; the first match wins. A request no route matches, and any non-GET request, goes to the browser untouched. Without routes the worker handles no requests at all.",
+              description: "Defines how the worker answers GET requests. Routes are checked in order, and the first one that matches the request is used. Requests that match no route, and requests with any other method, are handled by the browser as usual. If there are no routes, the worker does not handle any requests. When the worker installs, it also fetches and caches the pages that are already open and match a route, since they were loaded before it could cache them. If one of those pages cannot be cached, the installation still continues.",
               items: {
                 type: "object",
                 properties: {

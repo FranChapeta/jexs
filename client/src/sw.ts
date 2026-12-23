@@ -73,9 +73,29 @@ export function startServiceWorker(input: unknown, options: ServiceWorkerOptions
   const fallbacks = config.routes.flatMap(r => r.fallback ? [r.fallback] : []);
   const precache = [...new Set([...config.precache, ...fallbacks].map(u => new URL(u, sw.location.href).href))];
 
+  const origin = new URL(sw.registration.scope).origin;
+  const findRoute = (href: string): CompiledRoute | undefined => {
+    const url = new URL(href);
+    const path = splitSegments(url.pathname);
+    return config.routes.find(r => r.patterns.some(p => (p.origin ?? origin) === url.origin && matchesSegments(p.segments, path)));
+  };
+
+  /** Save the open pages a route answers: they loaded before this version could
+   *  save them. The browser lists every page of the origin, so those outside
+   *  the worker's scope, whose requests it never sees, are left out. */
+  const saveOpenPages = async (): Promise<void> => {
+    const windows = await sw.clients.matchAll({ type: "window", includeUncontrolled: true });
+    const pages = new Set(windows.map(w => w.url.split("#")[0])
+      .filter(url => url.startsWith(sw.registration.scope) && !precache.includes(url) && findRoute(url)));
+    if (pages.size === 0) return;
+    const store = await caches.open(cache);
+    await Promise.all([...pages].map(url => savePage(url, store)));
+  };
+
   sw.addEventListener("install", (event) => {
     event.waitUntil(settle("install", async () => {
       if (precache.length > 0) await (await caches.open(cache)).addAll(precache);
+      await saveOpenPages();
       if (config.skipWaiting) await sw.skipWaiting();
       if ("install" in events) await run("install", event);
     }));
@@ -93,13 +113,9 @@ export function startServiceWorker(input: unknown, options: ServiceWorkerOptions
   // Without routes there is no fetch listener, so the browser skips the worker
   // for requests entirely.
   if (config.routes.length > 0) {
-    const origin = new URL(sw.registration.scope).origin;
     sw.addEventListener("fetch", (event) => {
-      const { request } = event;
-      if (request.method !== "GET") return;
-      const url = new URL(request.url);
-      const path = splitSegments(url.pathname);
-      const route = config.routes.find(r => r.patterns.some(p => (p.origin ?? origin) === url.origin && matchesSegments(p.segments, path)));
+      if (event.request.method !== "GET") return;
+      const route = findRoute(event.request.url);
       if (route) event.respondWith(answer(route, event, cache));
     });
   }
@@ -188,6 +204,26 @@ async function fromNetwork(request: Request, cache: Cache, event: FetchEvent): P
   const res = await fetch(request);
   if (res.ok) event.waitUntil(cache.put(request, res.clone()));
   return res;
+}
+
+/** How long an open page may take to save: a browser gives up on an install
+ *  that runs for minutes, so one page that never ends would fail it. */
+const SAVE_PAGE_TIMEOUT = 30_000;
+
+/**
+ * Request an open page again and save it, as `fromNetwork` saves a page being
+ * loaded: only a successful response. A redirect is not followed, as when a
+ * page loads, since a browser refuses a redirected response from the cache. A
+ * failure is logged, and the install goes on.
+ */
+async function savePage(url: string, cache: Cache): Promise<void> {
+  try {
+    const request = new Request(url, { headers: { Accept: "text/html,*/*;q=0.8" }, redirect: "manual", signal: AbortSignal.timeout(SAVE_PAGE_TIMEOUT) });
+    const res = await fetch(request);
+    if (res.ok) await cache.put(request, res);
+  } catch (err) {
+    console.error(`[Jexs sw] the open page ${url} was not saved:`, err);
+  }
 }
 
 async function offline(cache: Cache, fallback: string | undefined): Promise<Response> {

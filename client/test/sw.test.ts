@@ -204,6 +204,63 @@ test("a failed precache fails the install", async () => {
   logged = [];
 });
 
+const openPage = (url: string): FakeClient => ({ url: abs(url), focused: false, navigatedTo: null, inbox: [], controlled: false });
+
+test("install saves the open pages a route answers, each once", async () => {
+  windows = ["/", "/docs/a#intro", "/docs/a#usage", "/docs/b?page=2", "/admin"].map(openPage);
+  const requested: string[] = [];
+  network = async (req) => {
+    requested.push(req.url);
+    return new Response(`network ${new URL(req.url).pathname}`);
+  };
+  startServiceWorker({ precache: ["/"], routes: [{ path: ["/", "/docs/**"], strategy: "network-first" }] });
+  await dispatch(new ExtendableEvent("install")).done();
+  assert.deepEqual(requested.sort(), [abs("/docs/a"), abs("/docs/b?page=2")], "neither the precached page nor the unmatched one");
+
+  network = async () => { throw new TypeError("offline"); };
+  assert.equal(await bodyOf(await fetchVia("/docs/a")), "network /docs/a");
+  assert.equal(await bodyOf(await fetchVia("/docs/b?page=2")), "network /docs/b");
+});
+
+test("install leaves open pages alone without routes, or outside the worker's scope", async () => {
+  network = async (req) => { throw new Error(`unexpected request for ${req.url}`); };
+  windows = [openPage("/")];
+  startServiceWorker({});
+  await dispatch(new ExtendableEvent("install")).done();
+  assert.equal(stores.size, 0);
+
+  const registration = g.registration as { scope: string };
+  registration.scope = abs("/app/");
+  try {
+    startServiceWorker({ routes: [{ path: ["/", "/**"], strategy: "network-first" }] });
+    await dispatch(new ExtendableEvent("install")).done();
+    assert.equal(stores.size, 0);
+  } finally {
+    registration.scope = abs("/");
+  }
+});
+
+test("an open page that fails to save doesn't stop the install, nor the other pages", async () => {
+  windows = ["/down", "/broken", "/moved", "/fine"].map(openPage);
+  network = async (req) => {
+    const { pathname } = new URL(req.url);
+    if (pathname === "/down") throw new TypeError("connection lost");
+    if (pathname === "/broken") return new Response("nope", { status: 500 });
+    if (pathname === "/moved") {
+      assert.equal(req.redirect, "manual");
+      return new Response(null, { status: 302, headers: { Location: "/login" } });
+    }
+    return new Response("fine");
+  };
+  startServiceWorker({ routes: [{ path: "/**", strategy: "network-first" }], skipWaiting: true });
+  await dispatch(new ExtendableEvent("install")).done();
+  assert.equal(skipped, true, "the install went on");
+  assert.deepEqual([...openCache().entries.keys()], [abs("/fine")]);
+  assert.equal(logged.length, 1);
+  assert.match(String(logged[0][0]), /\/down was not saved/);
+  logged = [];
+});
+
 test("activate drops older jexs caches, keeps others, claims when asked", async () => {
   stores.set("jexs-old", new FakeCache());
   stores.set("mine", new FakeCache());
