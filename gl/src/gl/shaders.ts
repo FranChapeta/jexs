@@ -303,7 +303,7 @@ uniform float u_normalScale;
 // SSAO (sampled in screen space, multiplied into ambient)
 uniform sampler2D u_ssaoMap;
 uniform float u_ssaoEnabled;
-uniform vec2 u_ssaoTexelSize;
+uniform vec4 u_ssaoRect; // the 3D view: its corner, and 1 over its size, in pixels
 varying vec2 v_uv;
 varying vec4 v_color;
 varying float v_useTexture;
@@ -413,7 +413,7 @@ void main() {
   // SSAO: attenuate ambient occlusion from screen-space texture
   float ao = 1.0;
   if (u_ssaoEnabled > 0.5) {
-    ao = texture2D(u_ssaoMap, gl_FragCoord.xy * u_ssaoTexelSize).r;
+    ao = texture2D(u_ssaoMap, (gl_FragCoord.xy - u_ssaoRect.xy) * u_ssaoRect.zw).r;
   }
   vec3 lit = u_ambientColor * u_ambient * ao + u_lightColor * diff * shadow;
   spec *= shadow;

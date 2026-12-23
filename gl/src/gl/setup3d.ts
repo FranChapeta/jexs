@@ -58,7 +58,7 @@ export function init3dProgram(inst: GlInstance, createProgram: CreateProgram): v
     uNormalScale:      gl.getUniformLocation(prog, "u_normalScale")!,
     uSsaoMap:          gl.getUniformLocation(prog, "u_ssaoMap")!,
     uSsaoEnabled:      gl.getUniformLocation(prog, "u_ssaoEnabled")!,
-    uSsaoTexelSize:    gl.getUniformLocation(prog, "u_ssaoTexelSize")!,
+    uSsaoRect:         gl.getUniformLocation(prog, "u_ssaoRect")!,
   };
 
   // ── Instanced rendering setup ──────────────────────────────────────────
@@ -105,7 +105,7 @@ export function init3dProgram(inst: GlInstance, createProgram: CreateProgram): v
       uNormalScale:      gl.getUniformLocation(ip, "u_normalScale")!,
       uSsaoMap:          gl.getUniformLocation(ip, "u_ssaoMap")!,
       uSsaoEnabled:      gl.getUniformLocation(ip, "u_ssaoEnabled")!,
-      uSsaoTexelSize:    gl.getUniformLocation(ip, "u_ssaoTexelSize")!,
+      uSsaoRect:         gl.getUniformLocation(ip, "u_ssaoRect")!,
     };
     inst.instanceBuf = gl.createBuffer()!;
 

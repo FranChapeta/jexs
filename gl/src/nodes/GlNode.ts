@@ -763,6 +763,8 @@ export class GlNode extends Node {
       vpScale: 1,
       vpOffsetX: 0,
       vpOffsetY: 0,
+      vpWidth: canvas.width,
+      vpHeight: canvas.height,
       camera: { x: 0, y: 0, zoom: 1, rotation: 0, follow: null, shake: 0, shakeDuration: 0.3, shakeDecay: 1, shakeElapsed: 0, shakeX: 0, shakeY: 0, shakeAngle: 0, trauma: 0, traumaDecay: 1, maxShake: 10, maxShakeAngle: 3, z: 0, fov: 60, near: 0.1, far: 1000, lookAt: [0, 0, 0], up: [0, 1, 0], pitch: 0, yaw: 0, followMode: null, followOffsetZ: 0, tpsDistance: 8, tpsHeight: 6 },
       textures: new Map(),
       textCache: new Map(),
@@ -947,9 +949,7 @@ export class GlNode extends Node {
     // ── 3D ray-cast hit testing ──────────────────────────────────────────
     if (inst.mode3d && inst.prog3dLocs) {
       const cam = inst.camera;
-      const cw = inst.canvas.width, ch = inst.canvas.height;
-      const aspect = cw / ch;
-      const proj = mat4Perspective(cam.fov, aspect, cam.near, cam.far);
+      const proj = mat4Perspective(cam.fov, inst.vpWidth / inst.vpHeight, cam.near, cam.far);
       const view = mat4LookAt(
         [cam.x + cam.shakeX, cam.y + cam.shakeY, cam.z],
         cam.lookAt, cam.up,
@@ -2035,8 +2035,8 @@ export class GlNode extends Node {
     inst.vpScale = scale;
     inst.vpOffsetX = vpX;
     inst.vpOffsetY = vpY;
-
-    gl.viewport(vpX, ch - vpY - vpH, vpW, vpH);
+    inst.vpWidth = vpW;
+    inst.vpHeight = vpH;
 
     // Sort by z if needed — delegates to EntityStore so slotToOrderIdx is rebuilt atomically
     if (store.zDirty) store.sortByZ();
@@ -2089,13 +2089,16 @@ export class GlNode extends Node {
 
     // ── Cascaded shadow depth pass (before main 3D render) ─────────────────
     if (inst.mode3d && inst.shadow) {
-      renderShadowPass(inst, needsPost, clearColor, cw, ch);
+      renderShadowPass(inst, needsPost, clearColor);
     }
 
     // ── SSAO depth + sampling + blur passes (before main 3D render) ──────
     if (inst.mode3d && inst.ssao) {
-      renderSsaoPass(inst, cw, ch, needsPost, clearColor);
+      renderSsaoPass(inst, needsPost, clearColor);
     }
+
+    // The passes above draw to viewports of their own.
+    gl.viewport(vpX, ch - vpY - vpH, vpW, vpH);
 
     // ── 3D mode setup ───────────────────────────────────────────────────────
     const useInstancing = !!(inst.progInst && inst.progInstLocs);
@@ -2104,7 +2107,7 @@ export class GlNode extends Node {
       gl.enable(gl.DEPTH_TEST);
       const locs3d = inst.prog3dLocs!;
       gl.useProgram(inst.prog3d);
-      const aspect = cw / ch;
+      const aspect = vpW / vpH;
       if (inst.ortho) {
         const halfH = cam.fov / 2;
         const halfW = halfH * aspect;
@@ -2170,7 +2173,7 @@ export class GlNode extends Node {
         gl.uniform3fv(sl.uSkyTop, inst.skyTop);
         gl.uniform3fv(sl.uSkyBottom, inst.skyBottom);
         gl.uniform2f(sl.uSunPos, sunNdcX, sunNdcY);
-        gl.uniform1f(sl.uAspect, cw / ch);
+        gl.uniform1f(sl.uAspect, vpW / vpH);
         gl.bindBuffer(gl.ARRAY_BUFFER, inst.skyboxBuf);
         gl.enableVertexAttribArray(sl.aPosition);
         gl.vertexAttribPointer(sl.aPosition, 2, gl.FLOAT, false, 0, 0);

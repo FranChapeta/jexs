@@ -94,6 +94,8 @@ export interface GlInstance {
   vpScale: number;
   vpOffsetX: number;
   vpOffsetY: number;
+  vpWidth: number;
+  vpHeight: number;
   camera: GlCamera;
   textures: Map<string, { tex: WebGLTexture; w: number; h: number; float?: boolean }>;
   textCache: Map<string, { tex: WebGLTexture; w: number; h: number }>;
@@ -194,7 +196,7 @@ export interface GlInstance {
     // SSAO uniforms
     uSsaoMap: WebGLUniformLocation;
     uSsaoEnabled: WebGLUniformLocation;
-    uSsaoTexelSize: WebGLUniformLocation;
+    uSsaoRect: WebGLUniformLocation;
   } | null;
   prog3dBuf: WebGLBuffer | null;
   batch3dData: Float32Array;
@@ -246,7 +248,7 @@ export interface GlInstance {
     // SSAO uniforms
     uSsaoMap: WebGLUniformLocation;
     uSsaoEnabled: WebGLUniformLocation;
-    uSsaoTexelSize: WebGLUniformLocation;
+    uSsaoRect: WebGLUniformLocation;
   } | null;
   geoVBOs: Map<Float32Array, { buf: WebGLBuffer; vertCount: number }>;
   instanceBuf: WebGLBuffer | null;
@@ -330,7 +332,7 @@ export interface GlInstance {
   ssaoTex: WebGLTexture | null;
   ssaoBlurFbo: WebGLFramebuffer | null;   // half-res blur result
   ssaoBlurTex: WebGLTexture | null;
-  ssaoWidth: number;                      // canvas size the buffers were made for
+  ssaoWidth: number;                      // size of the view the buffers were made for
   ssaoHeight: number;
   ssaoDepthProg: WebGLProgram | null;
   ssaoDepthLocs: {

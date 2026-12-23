@@ -15,32 +15,33 @@ import { drawSolids } from "./entity3d.js";
 
 /**
  * Render the SSAO depth + sampling + blur passes (before main 3D render).
- * Writes blurred AO into ssaoBlurTex. Restores GL state afterward.
+ * Writes blurred AO into ssaoBlurTex. Restores GL state afterward, but for the viewport.
  */
 export function renderSsaoPass(
-  inst: GlInstance, cw: number, ch: number,
-  needsPost: boolean, clearColor: readonly [number, number, number, number],
+  inst: GlInstance, needsPost: boolean,
+  clearColor: readonly [number, number, number, number],
 ): void {
   if (!inst.ssao || !inst.ssaoDepthProg || !inst.ssaoDepthLocs) return;
-  if (inst.ssaoWidth !== cw || inst.ssaoHeight !== ch) resizeSsao(inst, cw, ch);
+  const w = inst.vpWidth, h = inst.vpHeight;
+  if (inst.ssaoWidth !== w || inst.ssaoHeight !== h) resizeSsao(inst, w, h);
   if (!inst.ssaoDepthFbo) return;
 
   const gl = inst.gl;
-  const hw = halfRes(cw), hh = halfRes(ch);
+  const hw = halfRes(w), hh = halfRes(h);
   const cam = inst.camera;
   const sdl = inst.ssaoDepthLocs;
   const camFar = cam.far;
 
   // 1. Depth-only pass: render all entities to ssaoDepthFbo
   gl.bindFramebuffer(gl.FRAMEBUFFER, inst.ssaoDepthFbo);
-  gl.viewport(0, 0, cw, ch);
+  gl.viewport(0, 0, w, h);
   gl.clearColor(1, 1, 1, 1);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   gl.enable(gl.DEPTH_TEST);
   gl.disable(gl.BLEND); // depth is packed into all four channels, alpha included
 
   gl.useProgram(inst.ssaoDepthProg);
-  const aspect = cw / ch;
+  const aspect = w / h;
   if (inst.ortho) {
     const halfH = cam.fov / 2;
     const halfW = halfH * aspect;
@@ -66,7 +67,7 @@ export function renderSsaoPass(
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, inst.ssaoDepthTex);
     gl.uniform1i(sl.uDepth, 0);
-    gl.uniform2f(sl.uTexelSize, 1.0 / cw, 1.0 / ch);
+    gl.uniform2f(sl.uTexelSize, 1.0 / w, 1.0 / h);
     gl.uniform1f(sl.uRadius, inst.ssao.radius);
     gl.uniform1f(sl.uBias, inst.ssao.bias);
     gl.uniform1f(sl.uIntensity, inst.ssao.intensity);
@@ -107,17 +108,16 @@ export function renderSsaoPass(
   // Restore state for main render
   gl.enable(gl.BLEND);
   gl.bindFramebuffer(gl.FRAMEBUFFER, needsPost ? inst.fboA : null);
-  gl.viewport(0, 0, cw, ch);
   gl.clearColor(clearColor[0], clearColor[1], clearColor[2], clearColor[3]);
   gl.enable(gl.DEPTH_TEST);
 }
 
-/** The size of the AO and blur buffers along one side of the canvas. */
+/** The size of the AO and blur buffers along one side of the view. */
 function halfRes(size: number): number {
   return Math.max(1, size >> 1);
 }
 
-/** Make the SSAO buffers for a canvas of `w` by `h`, in place of any made for another size. */
+/** Make the SSAO buffers for a view of `w` by `h`, in place of any made for another size. */
 function resizeSsao(inst: GlInstance, w: number, h: number): void {
   const gl = inst.gl;
   gl.deleteFramebuffer(inst.ssaoDepthFbo);
@@ -151,7 +151,7 @@ function resizeSsao(inst: GlInstance, w: number, h: number): void {
   inst.ssaoBlurTex = blurResult?.tex ?? null;
 }
 
-/** Make the SSAO programs. The first pass makes the buffers, at the canvas size it finds. */
+/** Make the SSAO programs. The first pass makes the buffers, at the size of the view. */
 export function initSsao(inst: GlInstance, createProgram: CreateProgram): void {
   const gl = inst.gl;
   initPostQuad(inst);

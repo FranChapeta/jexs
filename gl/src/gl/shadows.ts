@@ -66,12 +66,11 @@ export function initShadow(inst: GlInstance, createProgram: CreateProgram): void
 
 /**
  * Render the cascaded shadow depth pass.
- * Writes depth into the shadow atlas FBO. Restores GL state afterward.
+ * Writes depth into the shadow atlas FBO. Restores GL state afterward, but for the viewport.
  */
 export function renderShadowPass(
   inst: GlInstance, needsPost: boolean,
   clearColor: readonly [number, number, number, number],
-  cw: number, ch: number,
 ): void {
   if (!inst.shadow || !inst.shadowFbo || !inst.shadowProg || !inst.shadowLocs) return;
 
@@ -99,7 +98,6 @@ export function renderShadowPass(
   // Restore state
   gl.enable(gl.BLEND);
   gl.bindFramebuffer(gl.FRAMEBUFFER, needsPost ? inst.fboA : null);
-  gl.viewport(0, 0, cw, ch);
   gl.clearColor(clearColor[0], clearColor[1], clearColor[2], clearColor[3]);
 }
 
@@ -108,7 +106,7 @@ export function computeShadowCascades(inst: GlInstance): void {
   const cam = inst.camera;
   const near = cam.near;
   const far = Math.min(cam.far, inst.shadow.far);
-  const aspect = inst.canvas.width / inst.canvas.height;
+  const aspect = inst.vpWidth / inst.vpHeight;
   const tanHalf = Math.tan(cam.fov * Math.PI / 360);
   const ld = inst.lightDir;
 

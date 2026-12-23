@@ -76,7 +76,7 @@ export interface SceneUniformLocs {
   uNormalMap: WebGLUniformLocation; uNormalMapEnabled: WebGLUniformLocation;
   uNormalScale: WebGLUniformLocation;
   uSsaoMap: WebGLUniformLocation; uSsaoEnabled: WebGLUniformLocation;
-  uSsaoTexelSize: WebGLUniformLocation;
+  uSsaoRect: WebGLUniformLocation;
 }
 
 /** Upload shared scene uniforms (lighting, fog, shadow, texture unit) to a 3D program. */
@@ -116,7 +116,8 @@ export function setSceneUniforms(
   // SSAO
   if (inst.ssao && inst.ssaoBlurTex) {
     gl.uniform1f(locs.uSsaoEnabled, 1.0);
-    gl.uniform2f(locs.uSsaoTexelSize, 1.0 / inst.canvas.width, 1.0 / inst.canvas.height);
+    gl.uniform4f(locs.uSsaoRect,
+      inst.vpOffsetX, inst.canvas.height - inst.vpOffsetY - inst.vpHeight, 1.0 / inst.vpWidth, 1.0 / inst.vpHeight);
     gl.activeTexture(gl.TEXTURE3);
     gl.bindTexture(gl.TEXTURE_2D, inst.ssaoBlurTex);
     gl.uniform1i(locs.uSsaoMap, 3);
