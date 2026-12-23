@@ -107,7 +107,8 @@ export function computeShadowCascades(inst: GlInstance): void {
   const near = cam.near;
   const far = Math.min(cam.far, inst.shadow.far);
   const aspect = inst.vpWidth / inst.vpHeight;
-  const tanHalf = Math.tan(cam.fov * Math.PI / 360);
+  // Half the height of the view, at any distance in ortho and at a distance of 1 in perspective.
+  const halfView = inst.ortho ? cam.fov / 2 : Math.tan(cam.fov * Math.PI / 360);
   const ld = inst.lightDir;
 
   const ex = cam.x + cam.shakeX, ey = cam.y + cam.shakeY, ez = cam.z;
@@ -130,16 +131,13 @@ export function computeShadowCascades(inst: GlInstance): void {
   for (let c = 0; c < 3; c++) {
     const cNear = c === 0 ? near : splits[c - 1];
     const cFar = splits[c];
-    const nh = cNear * tanHalf, nw = nh * aspect;
-    const fh = cFar * tanHalf, fw = fh * aspect;
 
     let scx = 0, scy = 0, scz = 0;
     const corners = new Float32Array(24);
     let ci = 0;
     for (let zi = 0; zi < 2; zi++) {
       const z = zi === 0 ? cNear : cFar;
-      const hw = zi === 0 ? nw : fw;
-      const hh = zi === 0 ? nh : fh;
+      const hh = inst.ortho ? halfView : z * halfView, hw = hh * aspect;
       for (let sx = -1; sx <= 1; sx += 2) {
         for (let sy = -1; sy <= 1; sy += 2) {
           const px = ex + fx * z + rx * hw * sx + ux * hh * sy;
