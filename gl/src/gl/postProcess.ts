@@ -3,14 +3,12 @@
  * Extracted from GlNode.ts for modularity.
  */
 
-import type { GlInstance } from "./types.js";
+import type { CreateProgram, GlInstance } from "./types.js";
 import {
   POST_VERT_SRC, POST_FRAG_SRC, BLUR_FRAG_SRC, FXAA_FRAG_SRC,
   BLOOM_BRIGHT_FRAG_SRC, BLOOM_COMPOSITE_FRAG_SRC,
   POST_QUAD_VERTS,
 } from "./shaders.js";
-
-type CreateProgram = (gl: WebGLRenderingContext, vert: string, frag: string, isWebGL2: boolean) => WebGLProgram | null;
 
 /** Rebuild the post-processing FBOs at the given size. Returns true if they are ready. */
 function resizeFBOs(inst: GlInstance, w: number, h: number): boolean {
@@ -23,9 +21,9 @@ function resizeFBOs(inst: GlInstance, w: number, h: number): boolean {
   if (inst.fboB) gl.deleteFramebuffer(inst.fboB);
   if (inst.fboTexB) gl.deleteTexture(inst.fboTexB);
 
-  // The scene is drawn into A, with the 24 bits of depth a canvas has where
-  // they are guaranteed, so turning an effect on brings no z-fighting.
-  const a = createFBO(gl, w, h, inst.isWebGL2 ? (gl as WebGL2RenderingContext).DEPTH_COMPONENT24 : gl.DEPTH_COMPONENT16);
+  // The scene is drawn into A, with the 24 bits of depth a canvas has, so
+  // turning an effect on brings no z-fighting.
+  const a = createFBO(gl, w, h, gl.DEPTH_COMPONENT24);
   const b = createFBO(gl, w, h);
   if (!a || !b) return false;
 
@@ -55,8 +53,8 @@ export function ensureFBOs(inst: GlInstance, createProgramFn: CreateProgram): bo
 
   // Lazy-init post-process programs and quad buffer
   if (!inst.postProg) {
-    const pp = createProgramFn(gl, POST_VERT_SRC, POST_FRAG_SRC, inst.isWebGL2);
-    const bp = createProgramFn(gl, POST_VERT_SRC, BLUR_FRAG_SRC, inst.isWebGL2);
+    const pp = createProgramFn(gl, POST_VERT_SRC, POST_FRAG_SRC);
+    const bp = createProgramFn(gl, POST_VERT_SRC, BLUR_FRAG_SRC);
     inst.postProg = pp;
     inst.blurProg = bp;
     if (pp) inst.postLocs = {
@@ -74,7 +72,7 @@ export function ensureFBOs(inst: GlInstance, createProgramFn: CreateProgram): bo
   }
   // FXAA program
   if (!inst.fxaaProg && inst.fxaa) {
-    const fp = createProgramFn(gl, POST_VERT_SRC, FXAA_FRAG_SRC, inst.isWebGL2);
+    const fp = createProgramFn(gl, POST_VERT_SRC, FXAA_FRAG_SRC);
     inst.fxaaProg = fp;
     if (fp) inst.fxaaLocs = {
       uTexture: gl.getUniformLocation(fp, "u_texture")!,
@@ -84,14 +82,14 @@ export function ensureFBOs(inst: GlInstance, createProgramFn: CreateProgram): bo
   }
   // Bloom programs
   if (!inst.bloomBrightProg && inst.bloom) {
-    const bbp = createProgramFn(gl, POST_VERT_SRC, BLOOM_BRIGHT_FRAG_SRC, inst.isWebGL2);
+    const bbp = createProgramFn(gl, POST_VERT_SRC, BLOOM_BRIGHT_FRAG_SRC);
     inst.bloomBrightProg = bbp;
     if (bbp) inst.bloomBrightLocs = {
       uTexture: gl.getUniformLocation(bbp, "u_texture")!,
       uThreshold: gl.getUniformLocation(bbp, "u_threshold")!,
       aPosition: gl.getAttribLocation(bbp, "a_position"),
     };
-    const bcp = createProgramFn(gl, POST_VERT_SRC, BLOOM_COMPOSITE_FRAG_SRC, inst.isWebGL2);
+    const bcp = createProgramFn(gl, POST_VERT_SRC, BLOOM_COMPOSITE_FRAG_SRC);
     inst.bloomCompProg = bcp;
     if (bcp) inst.bloomCompLocs = {
       uTexture: gl.getUniformLocation(bcp, "u_texture")!,
@@ -120,7 +118,7 @@ export function parseBloom(raw: unknown): { threshold: number; intensity: number
  * fragment passes the test. The fullscreen passes go without.
  */
 export function createFBO(
-  gl: WebGLRenderingContext, w: number, h: number, depthFormat?: number,
+  gl: WebGL2RenderingContext, w: number, h: number, depthFormat?: number,
 ): { fbo: WebGLFramebuffer; tex: WebGLTexture; depth: WebGLRenderbuffer | null } | null {
   const fbo = gl.createFramebuffer();
   const tex = gl.createTexture();

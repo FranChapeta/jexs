@@ -3,7 +3,7 @@
  * Extracted from GlNode.ts for modularity.
  */
 
-import type { GlInstance, GpuParticleEmitter } from "./types.js";
+import type { CreateProgram, GlInstance, GpuParticleEmitter } from "./types.js";
 import { GPU_PARTICLE_VERT_SRC, GPU_PARTICLE_FRAG_SRC, GPU_PARTICLE_INST_STRIDE, GPU_PARTICLE_INST_BYTES } from "./shaders.js";
 import { _projM, _viewM } from "./math.js";
 
@@ -52,12 +52,9 @@ export function emitGpuParticles(inst: GlInstance, em: GpuParticleEmitter, x: nu
  * Compile GPU particle shader program (called once lazily).
  * Requires a createProgram function since GlNode owns shader compilation.
  */
-export function initGpuParticleProgram(
-  inst: GlInstance,
-  createProgram: (gl: WebGLRenderingContext, vert: string, frag: string, isWebGL2: boolean) => WebGLProgram | null,
-): void {
+export function initGpuParticleProgram(inst: GlInstance, createProgram: CreateProgram): void {
   const gl = inst.gl;
-  const prog = createProgram(gl, GPU_PARTICLE_VERT_SRC, GPU_PARTICLE_FRAG_SRC, inst.isWebGL2);
+  const prog = createProgram(gl, GPU_PARTICLE_VERT_SRC, GPU_PARTICLE_FRAG_SRC);
   if (!prog) { console.error("[GL] Failed to compile GPU particle shaders"); return; }
   inst.gpuParticleProg = prog;
   inst.gpuParticleLocs = {
@@ -89,12 +86,11 @@ export function initGpuParticleProgram(
  * Also handles continuous emission ticking.
  */
 export function renderGpuParticles(
-  inst: GlInstance, gl: WebGLRenderingContext,
+  inst: GlInstance, gl: WebGL2RenderingContext,
   camX: number, camY: number, camZ: number, delta: number,
 ): number {
-  if (inst.gpuParticles.size === 0 || !inst.gpuParticleProg || !inst.gpuParticleLocs || !inst.extInstanced) return 0;
+  if (inst.gpuParticles.size === 0 || !inst.gpuParticleProg || !inst.gpuParticleLocs) return 0;
 
-  const ext = inst.extInstanced;
   const gpl = inst.gpuParticleLocs;
   let drawCalls = 0;
 
@@ -147,13 +143,13 @@ export function renderGpuParticles(
     for (let i = 0; i < 4; i++) {
       gl.enableVertexAttribArray(attrs[i]);
       gl.vertexAttribPointer(attrs[i], 4, gl.FLOAT, false, GPU_PARTICLE_INST_BYTES, i * 16);
-      ext.vertexAttribDivisorANGLE(attrs[i], 1);
+      gl.vertexAttribDivisor(attrs[i], 1);
     }
 
-    ext.drawArraysInstancedANGLE(gl.TRIANGLES, 0, 6, em.maxParticles);
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, em.maxParticles);
     drawCalls++;
 
-    for (const a of attrs) ext.vertexAttribDivisorANGLE(a, 0);
+    for (const a of attrs) gl.vertexAttribDivisor(a, 0);
 
     if (em.blend === "additive") {
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);

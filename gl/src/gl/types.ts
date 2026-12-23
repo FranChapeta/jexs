@@ -11,6 +11,9 @@ import type { EquirectSkyProgram } from "./skybox.js";
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
+/** Compiles and links a program, or returns null when it can't. */
+export type CreateProgram = (gl: WebGL2RenderingContext, vert: string, frag: string) => WebGLProgram | null;
+
 /**
  * GPU-side handle for an imported mesh. Stored on `MeshEntry.gpu` (typed as `unknown`
  * in the env-agnostic physics package) and cast on read here in the GL layer.
@@ -60,8 +63,7 @@ export interface GlCamera {
 
 export interface GlInstance {
   canvas: HTMLCanvasElement;
-  gl: WebGLRenderingContext;
-  isWebGL2: boolean;
+  gl: WebGL2RenderingContext;
   // Default program (color + optional texture)
   program: WebGLProgram;
   positionBuf: WebGLBuffer;
@@ -199,8 +201,7 @@ export interface GlInstance {
   batch3dCap: number;
   batchShrinkFrames: number;     // frames below 25% usage (shrink after 120)
   batch3dShrinkFrames: number;
-  // Instanced 3D rendering (ANGLE_instanced_arrays)
-  extInstanced: ANGLE_instanced_arrays | null;
+  // Instanced 3D rendering
   progInst: WebGLProgram | null;
   progInstLocs: {
     aPosition: number;

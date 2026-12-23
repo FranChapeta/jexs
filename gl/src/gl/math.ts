@@ -137,7 +137,7 @@ export const _plCone = new Float32Array(8);
 export const _plDir = new Float32Array(24);   // 8 × 3
 
 /** Bind a texture only if it differs from the currently bound one. Returns the new current texture. */
-export function bindTex(gl: WebGLRenderingContext, tex: WebGLTexture, current: WebGLTexture | null): WebGLTexture {
+export function bindTex(gl: WebGL2RenderingContext, tex: WebGLTexture, current: WebGLTexture | null): WebGLTexture {
   if (tex !== current) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex); }
   return tex;
 }

@@ -3,7 +3,7 @@
  * Extracted from GlNode.ts for modularity.
  */
 
-import type { GlInstance } from "./types.js";
+import type { CreateProgram, GlInstance } from "./types.js";
 import { createFBO } from "./postProcess.js";
 import {
   POST_VERT_SRC,
@@ -16,8 +16,6 @@ import {
   STRIDE, F_TX, F_TY, F_TZ, F_SX, F_SY, F_SZ,
   F_QX, F_QY, F_QZ, F_QW, F_FLAGS, FLAG_VISIBLE,
 } from "@jexs/physics";
-
-type CreateProgram = (gl: WebGLRenderingContext, vert: string, frag: string, isWebGL2: boolean) => WebGLProgram | null;
 
 /**
  * Render the SSAO depth + sampling + blur passes (before main 3D render).
@@ -167,7 +165,7 @@ export function initSsao(inst: GlInstance, createProgram: CreateProgram): void {
   inst.ssaoHeight = hh;
 
   // Compile SSAO depth program (non-instanced)
-  const dp = createProgram(gl, SSAO_DEPTH_VERT_SRC, SSAO_DEPTH_FRAG_SRC, inst.isWebGL2);
+  const dp = createProgram(gl, SSAO_DEPTH_VERT_SRC, SSAO_DEPTH_FRAG_SRC);
   if (dp) {
     inst.ssaoDepthProg = dp;
     inst.ssaoDepthLocs = {
@@ -181,7 +179,7 @@ export function initSsao(inst: GlInstance, createProgram: CreateProgram): void {
   }
 
   // SSAO sampling program
-  const sp = createProgram(gl, POST_VERT_SRC, SSAO_FRAG_SRC, inst.isWebGL2);
+  const sp = createProgram(gl, POST_VERT_SRC, SSAO_FRAG_SRC);
   if (sp) {
     inst.ssaoProg = sp;
     inst.ssaoLocs = {
@@ -197,7 +195,7 @@ export function initSsao(inst: GlInstance, createProgram: CreateProgram): void {
   }
 
   // Bilateral blur program
-  const bp = createProgram(gl, POST_VERT_SRC, SSAO_BLUR_FRAG_SRC, inst.isWebGL2);
+  const bp = createProgram(gl, POST_VERT_SRC, SSAO_BLUR_FRAG_SRC);
   if (bp) {
     inst.ssaoBlurProg = bp;
     inst.ssaoBlurLocs = {
@@ -209,7 +207,7 @@ export function initSsao(inst: GlInstance, createProgram: CreateProgram): void {
   }
 
   // Composite program
-  const cp = createProgram(gl, POST_VERT_SRC, SSAO_COMPOSITE_FRAG_SRC, inst.isWebGL2);
+  const cp = createProgram(gl, POST_VERT_SRC, SSAO_COMPOSITE_FRAG_SRC);
   if (cp) {
     inst.ssaoCompProg = cp;
     inst.ssaoCompLocs = {

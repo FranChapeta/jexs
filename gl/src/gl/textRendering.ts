@@ -6,7 +6,7 @@
 import type { EntityMeta } from "@jexs/physics";
 import type { GlInstance } from "./types.js";
 
-type CreateTexture = (gl: WebGLRenderingContext, source: TexImageSource, linear?: boolean) => WebGLTexture | null;
+type CreateTexture = (gl: WebGL2RenderingContext, source: TexImageSource, linear?: boolean) => WebGLTexture | null;
 
 /**
  * Render text content to a WebGL texture via an offscreen canvas.

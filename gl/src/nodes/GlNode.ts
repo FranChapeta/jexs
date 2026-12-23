@@ -163,7 +163,7 @@ export class GlNode extends Node {
       glInit: {
       type: "string",
       output: "null",
-      markdownDescription: "Initializes a WebGL canvas (WebGL2 with WebGL1 fallback). Pass the canvas CSS selector as `glInit`.\nUse `width`/`height` to set logical size, `clear` for background color, `depth: true` for 3D depth test.\nPass `onFrame` steps to run every animation frame, with `glDelta` (seconds since the last frame) and `glTime` (milliseconds) in context.",
+      markdownDescription: "Initializes a WebGL canvas, in a browser that supports WebGL2. Pass the canvas CSS selector as `glInit`.\nUse `width`/`height` to set logical size, `clear` for background color, `depth: true` for 3D depth test.\nPass `onFrame` steps to run every animation frame, with `glDelta` (seconds since the last frame) and `glTime` (milliseconds) in context.",
       examples: [
         "{ \"$glInit\": \"#canvas\", \"width\": 800, \"height\": 600, \"clear\": [0, 0, 0, 1], \"onFrame\": [] }",
       ],
@@ -702,12 +702,8 @@ export class GlNode extends Node {
     canvas.width = r["width"] !== undefined ? Number(r["width"]) * dpr : (canvas.clientWidth || 300) * dpr;
     canvas.height = r["height"] !== undefined ? Number(r["height"]) * dpr : (canvas.clientHeight || 150) * dpr;
 
-    // Try WebGL2 first, fall back to WebGL1
-    const gl2 = canvas.getContext("webgl2", { antialias: true }) as WebGL2RenderingContext | null;
-    const gl = (gl2 || canvas.getContext("webgl", { antialias: true })) as WebGLRenderingContext | null;
-    const isWebGL2 = !!gl2;
-    if (!gl) { console.error("[GL] WebGL not supported"); return null; }
-    if (isWebGL2) console.log("[GL] Using WebGL2");
+    const gl = canvas.getContext("webgl2", { antialias: true });
+    if (!gl) { console.error("[GL] WebGL2 is required, and this browser can't provide it"); return null; }
 
     const clearColor = (r["clear"] ?? [0, 0, 0, 1]) as [number, number, number, number];
     const enableDepth = !!r.depth;
@@ -721,9 +717,9 @@ export class GlNode extends Node {
       batchProg: WebGLProgram; batchBuf: WebGLBuffer;
       batchLocs: GlInstance["batchLocs"];
     } | null => {
-      const program = GlNode.createProgram(gl, VERT_SRC, FRAG_SRC, isWebGL2);
+      const program = GlNode.createProgram(gl, VERT_SRC, FRAG_SRC);
       if (!program) return null;
-      const batchProg = GlNode.createProgram(gl, BATCH_VERT_SRC, BATCH_FRAG_SRC, isWebGL2);
+      const batchProg = GlNode.createProgram(gl, BATCH_VERT_SRC, BATCH_FRAG_SRC);
       if (!batchProg) return null;
       if (enableDepth) gl.enable(gl.DEPTH_TEST);
       gl.enable(gl.BLEND);
@@ -767,7 +763,6 @@ export class GlNode extends Node {
     const inst: GlInstance = {
       canvas,
       gl,
-      isWebGL2,
       ...initial,
       store,
       clearColor,
@@ -816,7 +811,6 @@ export class GlNode extends Node {
       prog3d: null, prog3dLocs: null, prog3dBuf: null,
       batch3dData: new Float32Array(0), batch3dCap: 0,
       batchShrinkFrames: 0, batch3dShrinkFrames: 0,
-      extInstanced: null,
       progInst: null, progInstLocs: null,
       geoVBOs: new Map(), instanceBuf: null,
       instanceData: new Float32Array(0), instanceCap: 0,
@@ -1122,7 +1116,7 @@ export class GlNode extends Node {
         .then((r) => r.arrayBuffer())
         .then((buf) => {
           const img = decodeHdr(new Uint8Array(buf));
-          const tex = GlNode.createFloatTexture(inst.gl, inst.isWebGL2, img.width, img.height, img.data);
+          const tex = GlNode.createFloatTexture(inst.gl, img.width, img.height, img.data);
           if (tex) inst.textures.set(name, { tex, w: img.width, h: img.height, float: true });
           inst.dirty = true;
           GlNode.scheduleRender(inst);
@@ -1249,11 +1243,7 @@ export class GlNode extends Node {
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
       gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, entry.indices, gl.STATIC_DRAW);
       indexCount = entry.indices.length;
-      // UNSIGNED_INT is WebGL2 / OES_element_index_uint — narrowed type doesn't expose it
-      // through the WebGL1 binding; cast to number.
-      indexType = entry.indices instanceof Uint32Array
-        ? (gl as WebGL2RenderingContext).UNSIGNED_INT
-        : gl.UNSIGNED_SHORT;
+      indexType = entry.indices instanceof Uint32Array ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT;
     }
 
     const gpu: GpuMesh = { vbo, ibo, vertCount: vertexCount, indexCount, indexType, hasUvs };
@@ -1554,7 +1544,7 @@ export class GlNode extends Node {
     const inst = GlNode.getInstance(context, r.store);
     const vert = r["vert"] ? String(r["vert"]) : VERT_SRC;
     const frag = r["frag"] ? String(r["frag"]) : FRAG_SRC;
-    const program = GlNode.createProgram(inst.gl, vert, frag, inst.isWebGL2);
+    const program = GlNode.createProgram(inst.gl, vert, frag);
     if (!program) { console.error("[GL] Failed to compile shader:", name); return null; }
     const gl = inst.gl;
     const uniforms: Record<string, WebGLUniformLocation | null> = {
@@ -1818,7 +1808,7 @@ export class GlNode extends Node {
 
   // ── Texture helpers ─────────────────────────────────────────────────────
 
-  private static createTexture(gl: WebGLRenderingContext, source: TexImageSource, linear = false): WebGLTexture | null {
+  private static createTexture(gl: WebGL2RenderingContext, source: TexImageSource, linear = false): WebGLTexture | null {
     const tex = gl.createTexture();
     if (!tex) return null;
     gl.bindTexture(gl.TEXTURE_2D, tex);
@@ -1850,15 +1840,10 @@ export class GlNode extends Node {
     return null;
   }
 
-  /** Upload RGB float pixels (e.g. a decoded HDR equirect) as a gl.FLOAT texture.
-   *  Needs WebGL2 or the OES_texture_float extension; returns null if unsupported. */
+  /** Upload RGB float pixels (e.g. a decoded HDR equirect) as a gl.FLOAT texture. */
   private static createFloatTexture(
-    gl: WebGLRenderingContext, isWebGL2: boolean, w: number, h: number, rgb: Float32Array,
+    gl: WebGL2RenderingContext, w: number, h: number, rgb: Float32Array,
   ): WebGLTexture | null {
-    if (!isWebGL2 && !gl.getExtension("OES_texture_float")) {
-      console.error("[GL] float textures unsupported (no WebGL2 / OES_texture_float) — HDR texture skipped");
-      return null;
-    }
     const tex = gl.createTexture();
     if (!tex) return null;
     gl.bindTexture(gl.TEXTURE_2D, tex);
@@ -1866,10 +1851,7 @@ export class GlNode extends Node {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    // WebGL2 wants the sized internal format RGB32F; WebGL1 uses RGB + FLOAT.
-    const gl2 = gl as WebGL2RenderingContext;
-    const internal = isWebGL2 ? gl2.RGB32F : gl.RGB;
-    gl.texImage2D(gl.TEXTURE_2D, 0, internal, w, h, 0, gl.RGB, gl.FLOAT, rgb);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB32F, w, h, 0, gl.RGB, gl.FLOAT, rgb);
     gl.bindTexture(gl.TEXTURE_2D, null);
     return tex;
   }
@@ -2138,7 +2120,7 @@ export class GlNode extends Node {
     }
 
     // ── 3D mode setup ───────────────────────────────────────────────────────
-    const useInstancing = !!(inst.extInstanced && inst.progInst && inst.progInstLocs);
+    const useInstancing = !!(inst.progInst && inst.progInstLocs);
     const is3d = inst.mode3d && inst.prog3d && inst.prog3dLocs;
     if (is3d) {
       gl.enable(gl.DEPTH_TEST);
@@ -2174,7 +2156,7 @@ export class GlNode extends Node {
       const envSky = inst.envSky;
       const envTex = envSky ? inst.textures.get(envSky.texture) : undefined;
       if (envSky && envTex) {
-        if (!inst.envSkyProg) inst.envSkyProg = initEquirectSky(gl, GlNode.createProgram, inst.isWebGL2);
+        if (!inst.envSkyProg) inst.envSkyProg = initEquirectSky(gl, GlNode.createProgram);
         const invVP = mat4Invert(mat4Multiply(_projM, _viewM));
         if (inst.envSkyProg && invVP) {
           drawEquirectSky(gl, inst.envSkyProg, envTex.tex, invVP, envSky.intensity, envSky.rotation);
@@ -2502,7 +2484,6 @@ export class GlNode extends Node {
 
     const flushInstanced = () => {
       if (instCount === 0 || !instGeo) return;
-      const ext = inst.extInstanced!;
       const il = inst.progInstLocs!;
       gl.useProgram(inst.progInst);
 
@@ -2530,7 +2511,7 @@ export class GlNode extends Node {
       for (let i = 0; i < 7; i++) {
         gl.enableVertexAttribArray(attrs[i]);
         gl.vertexAttribPointer(attrs[i], 4, gl.FLOAT, false, INST_STRIDE_BYTES, i * 16);
-        ext.vertexAttribDivisorANGLE(attrs[i], 1);
+        gl.vertexAttribDivisor(attrs[i], 1);
       }
 
       // Texture
@@ -2546,12 +2527,12 @@ export class GlNode extends Node {
         gl.uniform1f(il.uNormalMapEnabled, 0.0);
       }
       applyBlendMode(b3dBlend);
-      ext.drawArraysInstancedANGLE(gl.TRIANGLES, 0, geoInfo.vertCount, instCount);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, geoInfo.vertCount, instCount);
       drawCalls++;
       if (b3dBlend) applyBlendMode(undefined);
 
       // Reset divisors
-      for (const a of attrs) ext.vertexAttribDivisorANGLE(a, 0);
+      for (const a of attrs) gl.vertexAttribDivisor(a, 0);
 
       instOffset = 0;
       instCount = 0;
@@ -2802,7 +2783,7 @@ export class GlNode extends Node {
       if (meta.text?.msdf) {
         const mt = meta.text.msdf;
         const mf = inst.msdfFonts.get(mt.font);
-        if (!inst.msdf) inst.msdf = initMsdfProgram(gl, GlNode.createProgram, inst.isWebGL2);
+        if (!inst.msdf) inst.msdf = initMsdfProgram(gl, GlNode.createProgram);
         if (mf && inst.msdf) {
           const isFixed = !!(d[b + F_FLAGS] & FLAG_FIXED);
           const proj = isFixed ? projBase : projCam;
@@ -3199,13 +3180,12 @@ export class GlNode extends Node {
   }
 
   private static createProgram(
-    gl: WebGLRenderingContext,
+    gl: WebGL2RenderingContext,
     vertSrc: string,
     fragSrc: string,
-    webgl2 = false,
   ): WebGLProgram | null {
-    const vs = webgl2 && !vertSrc.includes("#version") ? upgradeVert(vertSrc) : vertSrc;
-    const fs = webgl2 && !fragSrc.includes("#version") ? upgradeFrag(fragSrc) : fragSrc;
+    const vs = vertSrc.includes("#version") ? vertSrc : upgradeVert(vertSrc);
+    const fs = fragSrc.includes("#version") ? fragSrc : upgradeFrag(fragSrc);
     const vert = GlNode.compileShader(gl, gl.VERTEX_SHADER, vs);
     const frag = GlNode.compileShader(gl, gl.FRAGMENT_SHADER, fs);
     if (!vert || !frag) return null;
@@ -3227,7 +3207,7 @@ export class GlNode extends Node {
   }
 
   private static compileShader(
-    gl: WebGLRenderingContext,
+    gl: WebGL2RenderingContext,
     type: number,
     src: string,
   ): WebGLShader | null {

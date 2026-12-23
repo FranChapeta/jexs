@@ -13,6 +13,7 @@
  * text and sprites.
  */
 import { layoutText, type MsdfFont } from "./msdfText.js";
+import type { CreateProgram } from "./types.js";
 
 /** Lazily-built MSDF program + its locations. */
 export interface MsdfProgram {
@@ -59,15 +60,12 @@ void main() {
   gl_FragColor = vec4(u_color.rgb, u_color.a * alpha);
 }`;
 
-type CreateProgram = (gl: WebGLRenderingContext, vert: string, frag: string, isWebGL2: boolean) => WebGLProgram | null;
-
 /** Build the MSDF program (call once per instance, lazily). */
 export function initMsdfProgram(
-  gl: WebGLRenderingContext,
+  gl: WebGL2RenderingContext,
   createProgram: CreateProgram,
-  isWebGL2: boolean,
 ): MsdfProgram | null {
-  const program = createProgram(gl, VERT, FRAG, isWebGL2);
+  const program = createProgram(gl, VERT, FRAG);
   if (!program) return null;
   return {
     program,
@@ -91,7 +89,7 @@ let _quadData = new Float32Array(0);
  * Returns the laid-out width/height so the caller can size the entity.
  */
 export function drawMsdfText(
-  gl: WebGLRenderingContext,
+  gl: WebGL2RenderingContext,
   mp: MsdfProgram,
   font: MsdfFont,
   tex: WebGLTexture,

@@ -81,7 +81,7 @@ export interface SceneUniformLocs {
 
 /** Upload shared scene uniforms (lighting, fog, shadow, texture unit) to a 3D program. */
 export function setSceneUniforms(
-  gl: WebGLRenderingContext, inst: GlInstance, locs: SceneUniformLocs,
+  gl: WebGL2RenderingContext, inst: GlInstance, locs: SceneUniformLocs,
   eyeX: number, eyeY: number, eyeZ: number,
 ): void {
   gl.uniform3fv(locs.uLightDir, inst.lightDir);
@@ -126,7 +126,7 @@ export function setSceneUniforms(
   }
 }
 
-export function uploadPointLights(gl: WebGLRenderingContext, inst: GlInstance, locs: PointLightLocs): void {
+export function uploadPointLights(gl: WebGL2RenderingContext, inst: GlInstance, locs: PointLightLocs): void {
   const n = inst.pointLightCount;
   const pl = inst.pointLights;
   gl.uniform1i(locs.uNumPL, n);

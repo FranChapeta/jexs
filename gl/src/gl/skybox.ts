@@ -9,6 +9,8 @@
  * equirectangular UV (atan2 longitude / asin latitude), and samples the env map.
  */
 
+import type { CreateProgram } from "./types.js";
+
 export interface EquirectSkyProgram {
   program: WebGLProgram;
   aPos: number;
@@ -18,8 +20,6 @@ export interface EquirectSkyProgram {
   uRotation: WebGLUniformLocation | null;
   buffer: WebGLBuffer;
 }
-
-type CreateProgram = (gl: WebGLRenderingContext, vert: string, frag: string, isWebGL2: boolean) => WebGLProgram | null;
 
 const VERT = `
 attribute vec2 a_pos;
@@ -52,9 +52,9 @@ void main() {
 
 /** Build the equirect skybox program (lazily, once per instance). */
 export function initEquirectSky(
-  gl: WebGLRenderingContext, createProgram: CreateProgram, isWebGL2: boolean,
+  gl: WebGL2RenderingContext, createProgram: CreateProgram,
 ): EquirectSkyProgram | null {
-  const program = createProgram(gl, VERT, FRAG, isWebGL2);
+  const program = createProgram(gl, VERT, FRAG);
   if (!program) return null;
   // Fullscreen triangle.
   const buffer = gl.createBuffer()!;
@@ -73,7 +73,7 @@ export function initEquirectSky(
 
 /** Draw the equirect skybox. `invViewProj` is inverse(projection*view). */
 export function drawEquirectSky(
-  gl: WebGLRenderingContext, sky: EquirectSkyProgram, env: WebGLTexture,
+  gl: WebGL2RenderingContext, sky: EquirectSkyProgram, env: WebGLTexture,
   invViewProj: Float32Array, intensity: number, rotation: number,
 ): void {
   gl.useProgram(sky.program);

@@ -1,13 +1,13 @@
-// ─── WebGL2 shader auto-upgrade ──────────────────────────────────────────────
+// ─── Shader auto-upgrade ─────────────────────────────────────────────────────
 
-/** Convert a WebGL1 vertex shader to GLSL 300 es. */
+/** Convert a GLSL 100 es vertex shader to GLSL 300 es. */
 export function upgradeVert(src: string): string {
   return "#version 300 es\n" + src
     .replace(/\battribute\b/g, "in")
     .replace(/\bvarying\b/g, "out");
 }
 
-/** Convert a WebGL1 fragment shader to GLSL 300 es. */
+/** Convert a GLSL 100 es fragment shader to GLSL 300 es. */
 export function upgradeFrag(src: string): string {
   // Extract precision qualifier so it appears before any declarations in GLSL 300 es
   const precMatch = src.match(/precision\s+(lowp|mediump|highp)\s+float\s*;/);
@@ -129,7 +129,7 @@ void main() {
   gl_FragColor = sum / total;
 }`;
 
-// FXAA fragment shader (Nvidia FXAA 3.11 simplified for WebGL1)
+// FXAA fragment shader (Nvidia FXAA 3.11 simplified)
 export const FXAA_FRAG_SRC = `
 precision mediump float;
 uniform sampler2D u_texture;
@@ -270,7 +270,6 @@ void main() {
 
 export const FRAG_3D_SRC = `
 precision mediump float;
-#extension GL_OES_standard_derivatives : enable
 uniform sampler2D u_texture;
 uniform vec3 u_lightDir;
 uniform float u_ambient;
@@ -497,12 +496,12 @@ void main() {
   gl_Position = u_lightViewProj * u_model * vec4(a_position, 1.0);
 }`;
 
-/** Fragment shader for shadow depth pass. Writes depth to color for WebGL1 compat. */
+/** Fragment shader for shadow depth pass. Writes depth to color. */
 export const SHADOW_FRAG_SRC = `
 precision mediump float;
 void main() {
   float d = gl_FragCoord.z;
-  // Pack depth into RGBA for WebGL1 (no depth texture extension needed)
+  // Pack depth into RGBA, for more precision than one 8-bit channel holds
   vec4 enc = vec4(1.0, 255.0, 65025.0, 16581375.0) * d;
   enc = fract(enc);
   enc -= enc.yzww * vec4(1.0/255.0, 1.0/255.0, 1.0/255.0, 0.0);
@@ -622,7 +621,7 @@ void main() {
   gl_Position = u_projection * u_view * wp;
 }`;
 
-/** Depth-only pass: pack linear depth into RGBA for WebGL1 precision. */
+/** Depth-only pass: pack linear depth into RGBA. */
 export const SSAO_DEPTH_FRAG_SRC = `
 precision highp float;
 varying vec3 v_worldPos;
@@ -630,7 +629,7 @@ uniform mat4 u_view;
 uniform float u_far;
 void main() {
   float z = -(u_view * vec4(v_worldPos, 1.0)).z / u_far;
-  // Pack into RGBA for full precision on WebGL1
+  // Pack into RGBA, for more precision than one 8-bit channel holds
   vec4 enc = vec4(1.0, 255.0, 65025.0, 16581375.0) * clamp(z, 0.0, 1.0);
   enc = fract(enc);
   enc -= enc.yzww * vec4(1.0/255.0, 1.0/255.0, 1.0/255.0, 0.0);

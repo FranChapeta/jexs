@@ -3,7 +3,7 @@
  * Extracted from GlNode.ts for modularity.
  */
 
-import type { GlInstance } from "./types.js";
+import type { CreateProgram, GlInstance } from "./types.js";
 import { mat4LookAt, mat4Ortho, mat4Multiply, mat4ModelQuat } from "./math.js";
 import {
   SHADOW_VERT_SRC, SHADOW_FRAG_SRC, SHADOW_INST_VERT_SRC,
@@ -13,8 +13,6 @@ import {
   STRIDE, F_TX, F_TY, F_TZ, F_SX, F_SY, F_SZ,
   F_QX, F_QY, F_QZ, F_QW, F_FLAGS, FLAG_VISIBLE,
 } from "@jexs/physics";
-
-type CreateProgram = (gl: WebGLRenderingContext, vert: string, frag: string, isWebGL2: boolean) => WebGLProgram | null;
 
 export function initShadow(inst: GlInstance, createProgram: CreateProgram): void {
   const gl = inst.gl;
@@ -46,7 +44,7 @@ export function initShadow(inst: GlInstance, createProgram: CreateProgram): void
   inst.shadowFbo = fbo;
   inst.shadowTex = tex;
 
-  const sp = createProgram(gl, SHADOW_VERT_SRC, SHADOW_FRAG_SRC, inst.isWebGL2);
+  const sp = createProgram(gl, SHADOW_VERT_SRC, SHADOW_FRAG_SRC);
   if (sp) {
     inst.shadowProg = sp;
     inst.shadowLocs = {
@@ -56,19 +54,17 @@ export function initShadow(inst: GlInstance, createProgram: CreateProgram): void
     };
   }
 
-  if (inst.extInstanced) {
-    const sip = createProgram(gl, SHADOW_INST_VERT_SRC, SHADOW_FRAG_SRC, inst.isWebGL2);
-    if (sip) {
-      inst.shadowInstProg = sip;
-      inst.shadowInstLocs = {
-        aPosition: gl.getAttribLocation(sip, "a_position"),
-        aModel0:   gl.getAttribLocation(sip, "a_model0"),
-        aModel1:   gl.getAttribLocation(sip, "a_model1"),
-        aModel2:   gl.getAttribLocation(sip, "a_model2"),
-        aModel3:   gl.getAttribLocation(sip, "a_model3"),
-        uLightViewProj: gl.getUniformLocation(sip, "u_lightViewProj")!,
-      };
-    }
+  const sip = createProgram(gl, SHADOW_INST_VERT_SRC, SHADOW_FRAG_SRC);
+  if (sip) {
+    inst.shadowInstProg = sip;
+    inst.shadowInstLocs = {
+      aPosition: gl.getAttribLocation(sip, "a_position"),
+      aModel0:   gl.getAttribLocation(sip, "a_model0"),
+      aModel1:   gl.getAttribLocation(sip, "a_model1"),
+      aModel2:   gl.getAttribLocation(sip, "a_model2"),
+      aModel3:   gl.getAttribLocation(sip, "a_model3"),
+      uLightViewProj: gl.getUniformLocation(sip, "u_lightViewProj")!,
+    };
   }
 }
 
