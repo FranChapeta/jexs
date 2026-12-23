@@ -86,6 +86,8 @@ const ENTITY_FIELDS: Record<string, P> = {
   physics: { type: "boolean", description: "Simulate this entity. Without it the entity is drawn but never stepped." },
   fixed:   { type: "boolean", description: "Immovable body: it collides but is never moved by a collision." },
   visible: { type: "boolean", description: "Draw this entity (default `true`). Hiding one hides its children too." },
+  trigger: { type: "boolean", description: "Report collisions without resolving them, so the entity is a sensor rather than a solid." },
+  ccd:     { type: "boolean", description: "Continuous collision detection, for a body fast enough to tunnel through a wall in one step." },
 
   color:        { $ref: "#/$defs/_color", description: "RGBA `[r, g, b, a]`, each 0 to 1, alpha 1 if left out (default `[1, 1, 1, 1]`)." },
   uv:           vec("Texture sub-rect `[u, v, w, h]`, for drawing one frame out of an atlas."),
@@ -302,7 +304,7 @@ export class EntityNode extends Node {
     entityUpdate: {
       type: "string",
       output: "null",
-      markdownDescription: "Updates writable fields on an existing entity, by the id in `entityUpdate`. Every field `entityAdd` takes (except `type` and `pooled`, both fixed once a slot is allocated), plus `text` and the `trigger` / `ccd` collision flags.\r\nA no-op when no entity has that id.",
+      markdownDescription: "Updates writable fields on an existing entity, by the id in `entityUpdate`. Every field `entityAdd` takes (except `type` and `pooled`, both fixed once a slot is allocated), plus `text`.\r\nA no-op when no entity has that id.",
       examples: [
         "{ \"$entityUpdate\": \"player\", \"translation\": [{ \"$var\": \"x\" }, 0, 0], \"color\": [1, 0, 0, 1] }",
       ],
@@ -310,14 +312,6 @@ export class EntityNode extends Node {
         ...ENTITY_FIELDS,
         text: {
           description: "Text to draw on the entity: `{ content, font, fill }`, or a bare string for the defaults (`16px sans-serif`, white).",
-        },
-        trigger: {
-          type: "boolean",
-          description: "Report collisions without resolving them, so the entity is a sensor rather than a solid.",
-        },
-        ccd: {
-          type: "boolean",
-          description: "Continuous collision detection, for a body fast enough to tunnel through a wall in one step.",
         },
         store: STORE_SIBLING,
       },
@@ -494,6 +488,8 @@ export class EntityNode extends Node {
           visible: r["visible"] !== undefined ? toBooleanValue(r["visible"]) : undefined,
           physics: r["physics"] !== undefined ? toBooleanValue(r["physics"]) : undefined,
           fixed:   r["fixed"]   !== undefined ? toBooleanValue(r["fixed"])   : undefined,
+          trigger: r["trigger"] !== undefined ? toBooleanValue(r["trigger"]) : undefined,
+          ccd:     r["ccd"]     !== undefined ? toBooleanValue(r["ccd"])     : undefined,
           uv,
         },
       );

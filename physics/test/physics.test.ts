@@ -231,16 +231,35 @@ test("a mesh stays inside the world's bounds by its box", async () => {
   }
 });
 
+test("an entity in a pooled slot has the flags it is added with, not the last one's", async () => {
+  const r = physicsResolver();
+  try {
+    const context: Context = {};
+    const get = (prop: string) => r({ "$entityGet": "b", prop }, context);
+    await r({ "$entityInit": "#game" }, context);
+    await r({ "$physicsInit": true, gravity: [0, 0], damping: 0, start: false }, context);
+    await r({ "$entityAdd": "a", physics: true, trigger: true, ccd: true, fixed: true }, context);
+    for (const flag of ["trigger", "ccd", "fixed"]) assert.equal(await r({ "$entityGet": "a", prop: flag }, context), true);
+    // At rest long enough to be put to sleep.
+    for (let i = 0; i < 100; i++) await r({ "$physicsStep": true }, context);
+    await r({ "$entityRemove": "a", pooled: true }, context);
+
+    await r({ "$entityAdd": "b", pooled: true, physics: true, vx: 60 }, context);
+    for (const flag of ["trigger", "ccd", "fixed"]) assert.equal(await get(flag), false);
+    await r({ "$physicsStep": true }, context);
+    assert.equal(await get("tx"), 1);
+  } finally {
+    r.destroy();
+  }
+});
+
 /** A world with a frictionless, undamped `bullet` that `ccd` applies to, 10 units across unless told otherwise. */
 async function ccdWorld(bullet: object, gravity = [0, 0, 0]) {
   const r = physicsResolver();
   const context: Context = {};
   await r({ "$entityInit": "#game" }, context);
   await r({ "$physicsInit": true, gravity, damping: 0, start: false }, context);
-  const add = async (id: string, { ccd = false, trigger = false, ...rest }: { ccd?: boolean; trigger?: boolean; [field: string]: unknown }) => {
-    await r({ "$entityAdd": id, physics: true, friction: 0, ...rest }, context);
-    await r({ "$entityUpdate": id, ccd, trigger }, context);
-  };
+  const add = (id: string, rest: object) => r({ "$entityAdd": id, physics: true, friction: 0, ...rest }, context);
   await add("bullet", { ccd: true, scale: [10, 10], restitution: 1, ...bullet });
   /** Step the world, returning how many contacts each step found. */
   const step = async (steps: number) => {
@@ -353,8 +372,7 @@ test("a ccd body hits a thin mesh", async () => {
   try {
     await r({ "$physicsInit": true, gravity: [0, 0, 0], damping: 0, start: false }, context);
     await r({ "$entityAdd": "wall", type: "mesh", mesh: "cube", translation: [35, 0, 0], scale: [0.1, 5, 5], physics: true, mass: 0, restitution: 1 }, context);
-    await r({ "$entityAdd": "bullet", translation: [0, 0.3, 0.2], scale: [1, 1, 1], vx: 600, physics: true, restitution: 1 }, context);
-    await r({ "$entityUpdate": "bullet", ccd: true }, context);
+    await r({ "$entityAdd": "bullet", translation: [0, 0.3, 0.2], scale: [1, 1, 1], vx: 600, physics: true, ccd: true, restitution: 1 }, context);
     await step(4);
     assert.ok(Math.abs(await get("bullet", "tx") as number - 33.9) < 0.05);
     assert.equal(await get("bullet", "vx"), -600);

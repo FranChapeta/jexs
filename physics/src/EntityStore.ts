@@ -448,6 +448,7 @@ export class EntityStore {
       mass?: number; restitution?: number; friction?: number; damping?: number;
       moveX?: number | null; moveY?: number | null;
       visible?: boolean; physics?: boolean; fixed?: boolean;
+      trigger?: boolean; ccd?: boolean;
       uv?: [number, number, number, number];
     },
   ): number {
@@ -494,6 +495,8 @@ export class EntityStore {
     if (numerics.visible !== false) flags |= FLAG_VISIBLE;
     if (numerics.physics === true) flags |= FLAG_PHYSICS;
     if (numerics.fixed === true) flags |= FLAG_FIXED;
+    if (numerics.trigger === true) flags |= FLAG_TRIGGER;
+    if (numerics.ccd === true) flags |= FLAG_CCD;
     d[base + F_FLAGS] = flags;
 
     const uv = numerics.uv ?? [0, 0, 1, 1];
@@ -637,9 +640,10 @@ export class EntityStore {
       return true;
     }
 
-    // Hide: set POOLED, clear VISIBLE and PHYSICS
+    // Hide, and leave none of this entity's flags to the slot's next one
     const b = slot * STRIDE;
-    this.data[b + F_FLAGS] = (this.data[b + F_FLAGS] | FLAG_POOLED) & ~FLAG_VISIBLE & ~FLAG_PHYSICS;
+    this.data[b + F_FLAGS] = FLAG_POOLED;
+    this.sleepFrames[slot] = 0;
 
     // Zero velocities
     this.data[b + F_VX] = 0; this.data[b + F_VY] = 0; this.data[b + F_VZ] = 0;
