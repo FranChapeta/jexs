@@ -880,10 +880,8 @@ export class GlNode extends Node {
         if (pw !== canvas.width || ph !== canvas.height) {
           canvas.width = pw;
           canvas.height = ph;
-          if (!inst.store.virtualWidth) {
-            inst.store.width = canvas.clientWidth;
-            inst.store.height = canvas.clientHeight;
-          }
+          store.width = vw || pw;
+          store.height = vh || ph;
           inst.dirty = true;
           GlNode.scheduleRender(inst);
         }
