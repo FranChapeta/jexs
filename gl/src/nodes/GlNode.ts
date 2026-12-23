@@ -2447,24 +2447,14 @@ export class GlNode extends Node {
     let instGeo: Float32Array | null = null;  // current geometry for instanced batch
     let instCount = 0;         // instances in current batch
 
-    if (is3d) {
-      if (useInstancing) {
-        // Instance buffer: INST_STRIDE floats per entity
-        const neededInst = store.count * INST_STRIDE;
-        if (neededInst > inst.instanceCap) {
-          inst.instanceCap = neededInst * 2;
-          inst.instanceData = new Float32Array(inst.instanceCap);
-        }
-      } else {
-        // Grow persistent buffer if needed (worst case: 120 verts/entity for circles)
-        const needed3d = store.count * 120 * STRIDE_3D;
-        if (needed3d > inst.batch3dCap) {
-          inst.batch3dCap = needed3d * 2;
-          inst.batch3dData = new Float32Array(inst.batch3dCap);
-        }
+    if (is3d && useInstancing) {
+      // Instance buffer: INST_STRIDE floats per entity
+      const neededInst = store.count * INST_STRIDE;
+      if (neededInst > inst.instanceCap) {
+        inst.instanceCap = neededInst * 2;
+        inst.instanceData = new Float32Array(inst.instanceCap);
       }
     }
-    const bd3d = inst.batch3dData;
     const instData = inst.instanceData;
 
     const setup3dAttribs = () => {
@@ -2539,13 +2529,30 @@ export class GlNode extends Node {
       in3dBatch = false;
     };
 
-    // Flush pre-transformed 3D vertices from a given buffer
-    const flushPreTransformed = (buf: Float32Array) => {
+    /** Add a shape to the pre-transformed batch, whose buffer grows to fit it. */
+    const batchShape = (slot: number, verts: Float32Array, model: Float32Array, useTex: number) => {
+      const needed = b3dOffset + verts.length / 6 * STRIDE_3D;
+      if (needed > inst.batch3dCap) {
+        const grown = new Float32Array(needed * 2);
+        grown.set(inst.batch3dData.subarray(0, b3dOffset));
+        inst.batch3dData = grown;
+        inst.batch3dCap = grown.length;
+      }
+      const b = slot * STRIDE;
+      b3dOffset = writePreTransformed(
+        verts, model,
+        d[b + F_CR], d[b + F_CG], d[b + F_CB], d[b + F_CA] * d[b + F_OPACITY],
+        d[b + F_U], d[b + F_V], d[b + F_UW], d[b + F_UH], useTex,
+        inst.batch3dData, b3dOffset,
+      );
+    };
+
+    const flushPreTransformed = () => {
       if (b3dOffset === 0) { in3dBatch = false; return; }
       if (b3dOffset > b3dPeakOffset) b3dPeakOffset = b3dOffset;
       gl.useProgram(inst.prog3d);
       gl.bindBuffer(gl.ARRAY_BUFFER, inst.prog3dBuf);
-      gl.bufferData(gl.ARRAY_BUFFER, buf.subarray(0, b3dOffset), gl.DYNAMIC_DRAW);
+      gl.bufferData(gl.ARRAY_BUFFER, inst.batch3dData.subarray(0, b3dOffset), gl.DYNAMIC_DRAW);
       setup3dAttribs();
       if (b3dTex) currentTexture = bindTex(gl, b3dTex, currentTexture);
       // Normal map
@@ -2569,9 +2576,8 @@ export class GlNode extends Node {
     };
 
     const flush3dBatch = () => {
-      if (useInstancing) { flushInstanced(); return; }
-      if (!in3dBatch || b3dOffset === 0) { in3dBatch = false; return; }
-      flushPreTransformed(bd3d);
+      if (useInstancing) flushInstanced();
+      else flushPreTransformed();
     };
 
     /** Whether a 3D entity is drawn on its own, once whatever is batched is flushed. */
@@ -2849,7 +2855,7 @@ export class GlNode extends Node {
       }
 
       // ── 3D path ─────────────────────────────────────────────────────────────
-      if (is3d && bd3d) {
+      if (is3d) {
         // Defer transparent entities to second pass (depth write off)
         const opacity = d[b + F_OPACITY];
         const ca = d[b + F_CA] * opacity;
@@ -2934,7 +2940,7 @@ export class GlNode extends Node {
             b3dNormalName = entityNormalName;
             b3dNormalScale = entityNormalScale;
           }
-          b3dOffset = writePreTransformed(srcVerts, model, cr, cg, cb, ca, u, v, uW, uH, useTex, bd3d, b3dOffset);
+          batchShape(slot, srcVerts, model, useTex);
         }
         continue;
       }
@@ -3020,20 +3026,11 @@ export class GlNode extends Node {
     if (transparent3d && is3d) {
       gl.depthMask(false);  // don't write to depth buffer
 
-      // Ensure pre-transform buffer is available (may not have been allocated if instancing took over)
-      const tNeeded = transparent3d.length * 120 * STRIDE_3D;
-      if (tNeeded > inst.batch3dCap) {
-        inst.batch3dCap = tNeeded * 2;
-        inst.batch3dData = new Float32Array(inst.batch3dCap);
-      }
-      const tBd3d = inst.batch3dData;
-
       for (const slot of transparent3d) {
-        const b = slot * STRIDE;
         const meta = store.meta[slot]!;
         const model = entityModel(inst, slot);
         if (drawnAlone(meta)) {
-          flushPreTransformed(tBd3d);
+          flushPreTransformed();
           (meta.meshId ? drawMesh : drawShape)(slot, meta, model);
           continue;
         }
@@ -3045,15 +3042,11 @@ export class GlNode extends Node {
         const entityNormalTex = nmInfo?.tex ?? null;
         const entityNormalName = nmInfo ? meta.normalMap! : null;
         const entityNormalScale = meta.normalScale ?? 1.0;
-        const opacity = d[b + F_OPACITY];
-        const cr = d[b + F_CR], cg = d[b + F_CG], cb = d[b + F_CB], ca = d[b + F_CA] * opacity;
-        const u = d[b + F_U], v = d[b + F_V], uW = d[b + F_UW], uH = d[b + F_UH];
-        const useTex = texInfo ? 1.0 : 0.0;
 
         const texChanged = entityTex && entityTexName !== b3dTexName;
         const nmChanged = entityNormalName !== b3dNormalName;
         if (in3dBatch && (texChanged || nmChanged || meta.blend !== b3dBlend)) {
-          flushPreTransformed(tBd3d);
+          flushPreTransformed();
         }
         if (!in3dBatch) {
           in3dBatch = true;
@@ -3065,10 +3058,9 @@ export class GlNode extends Node {
           b3dNormalScale = entityNormalScale;
         }
 
-        const srcVerts = entityGeometry(meta, d[b + F_SZ]);
-        b3dOffset = writePreTransformed(srcVerts, model, cr, cg, cb, ca, u, v, uW, uH, useTex, tBd3d, b3dOffset);
+        batchShape(slot, entityGeometry(meta, d[slot * STRIDE + F_SZ]), model, texInfo ? 1.0 : 0.0);
       }
-      flushPreTransformed(inst.batch3dData);
+      flushPreTransformed();
       gl.depthMask(true);  // restore depth write
     }
 
