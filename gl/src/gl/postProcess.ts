@@ -291,6 +291,10 @@ export function applyPostProcessing(inst: GlInstance, cw: number, ch: number): n
     }
   }
 
+  // The next frame draws into the texture the last pass read: WebGL refuses to
+  // draw while a texture it draws into is bound for sampling
+  gl.bindTexture(gl.TEXTURE_2D, null);
+
   // Restore blend state
   gl.enable(gl.BLEND);
   gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
