@@ -180,6 +180,35 @@ test("a ray hits a mesh on the face it is drawn with, moved, scaled and turned",
   }
 });
 
+test("an entity's mesh can be changed", async () => {
+  const { r, context, get } = await meshWorld();
+  try {
+    const distance = async () =>
+      (await r({ "$physicsRaycast": true, from: [0, 0.2, 0.1], dir: [1, 0, 0] }, context) as { distance: number }[])[0]?.distance;
+    // A wall facing the ray, 4 units nearer than the entity.
+    await r({
+      "$meshRegister": "wall", bounds: { min: [-4, -1, -1], max: [-4, 1, 1] },
+      positions: [-4, -1, -1, -4, 1, -1, -4, 1, 1, -4, -1, 1], indices: [0, 1, 2, 0, 2, 3],
+    }, context);
+    await r({ "$entityAdd": "a", type: "mesh", mesh: "cube", translation: [10, 0, 0] }, context);
+    assert.equal(await get("a", "mesh"), "cube");
+    assert.equal(await distance(), 9);
+    await r({ "$entityUpdate": "a", mesh: "wall" }, context);
+    assert.equal(await get("a", "mesh"), "wall");
+    assert.equal(await distance(), 6);
+
+    // One added without a mesh collides as its mesh once it has one.
+    await r({ "$entityRemove": "a" }, context);
+    await r({ "$entityAdd": "b", type: "mesh", translation: [10, 0, 0], physics: true, mass: 0 }, context);
+    await r({ "$entityUpdate": "b", mesh: "cube" }, context);
+    await r({ "$entityAdd": "ship", translation: [8.5, -0.5, -0.5], physics: true }, context);
+    await r({ "$physicsInit": true, gravity: [0, 0, 0], start: false }, context);
+    assert.equal(await r({ "$physicsStep": true }, context), 1);
+  } finally {
+    r.destroy();
+  }
+});
+
 test("a body lands on a mesh where the mesh is drawn", async () => {
   const { r, context, step, get } = await meshWorld();
   try {

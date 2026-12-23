@@ -673,6 +673,7 @@ export class EntityNode extends Node {
         case "vertices":    meta.vertices    = v as number[]; meta.dirty |= DIRTY_VISUAL; break;
         case "group":       meta.group       = String(v); store.repackCollision(slot); break;
         case "mask":        meta.mask        = v as string[]; store.repackCollision(slot); break;
+        case "mesh":        meta.meshId      = v ? String(v) : undefined; meta.dirty |= DIRTY_VISUAL; store.repackCollision(slot); break;
         case "texture":     meta.textureName = String(v); meta.dirty |= DIRTY_VISUAL; break;
         case "normalMap":   meta.normalMap   = String(v); meta.dirty |= DIRTY_VISUAL; break;
         case "normalScale": meta.normalScale = Number(v); meta.dirty |= DIRTY_VISUAL; break;
@@ -789,6 +790,7 @@ export class EntityNode extends Node {
     if (prop === "group")     return meta.group;
     if (prop === "mask")      return meta.mask as unknown as unknown;
     if (prop === "vertices")  return (meta.vertices ?? null) as unknown;
+    if (prop === "mesh")      return meta.meshId ?? null;
     if (prop === "texture")   return meta.textureName ?? null;
     if (prop === "normalMap") return meta.normalMap ?? null;
     if (prop === "normalScale") return meta.normalScale ?? 1.0;
