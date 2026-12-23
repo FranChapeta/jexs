@@ -32,6 +32,7 @@ import { decodeHdr } from "../gl/hdr.js";
 import { init3dProgram } from "../gl/setup3d.js";
 import {
   upgradeVert, upgradeFrag,
+  VERTEX_ATTRIBS,
   VERT_SRC, FRAG_SRC,
   BATCH_VERT_SRC, BATCH_FRAG_SRC,
   BATCH_STRIDE_FLOATS, BATCH_STRIDE_BYTES,
@@ -574,7 +575,7 @@ export class GlNode extends Node {
     glShader: {
       type: "string",
       output: "null",
-      markdownDescription: "Compiles and registers a custom GLSL shader program. Pass `name`, `vert` (vertex source), and `frag` (fragment source).\nAssign to entities with `shader: \"name\"`. Standard uniforms (`u_transform`, `u_texture`, `u_time`, etc.) are auto-bound.",
+      markdownDescription: "Compiles and registers a custom GLSL shader program. Pass `name`, `vert` (vertex source), and `frag` (fragment source).\nAssign to entities with `shader: \"name\"`. Standard uniforms (`u_transform`, `u_texture`, `u_time`, etc.) are auto-bound.\nIn 2D a vertex has `a_position` (vec2), placed by `u_projection` and `u_transform` (mat3). In 3D it has `a_position` (vec3), `a_normal` (vec3), `a_color` (vec4), `a_uv` (vec2) and `a_useTexture` (float), placed by `u_projection`, `u_view` and `u_model` (mat4); declare the ones the shader reads, in any order. In 3D an imported mesh, or an entity that is not fully opaque, is drawn with the default shader instead.",
       examples: [
         "{ \"$glShader\": \"glow\", \"vert\": \"...\", \"frag\": \"...\" }",
       ],
@@ -3201,6 +3202,7 @@ export class GlNode extends Node {
     const prog = gl.createProgram()!;
     gl.attachShader(prog, vert);
     gl.attachShader(prog, frag);
+    VERTEX_ATTRIBS.forEach((name, location) => gl.bindAttribLocation(prog, location, name));
     gl.linkProgram(prog);
 
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {

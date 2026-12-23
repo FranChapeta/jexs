@@ -23,6 +23,13 @@ export function upgradeFrag(src: string): string {
 
 // ─── Shaders ────────────────────────────────────────────────────────────────
 
+/**
+ * The attributes a 3D vertex carries, each bound to its index here in every
+ * program. WebGL otherwise picks the locations per program, and a custom shader
+ * is fed through the default one's.
+ */
+export const VERTEX_ATTRIBS = ["a_position", "a_normal", "a_color", "a_uv", "a_useTexture"];
+
 export const VERT_SRC = `
 attribute vec2 a_position;
 uniform mat3 u_transform;
