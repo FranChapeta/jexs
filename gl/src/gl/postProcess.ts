@@ -12,15 +12,9 @@ import {
 
 type CreateProgram = (gl: WebGLRenderingContext, vert: string, frag: string, isWebGL2: boolean) => WebGLProgram | null;
 
-/**
- * Ensure post-processing FBOs exist and match canvas size.
- * Lazily initializes post-process, blur, FXAA, and bloom programs.
- * Returns true if FBOs are ready.
- */
-export function ensureFBOs(inst: GlInstance, createProgramFn: CreateProgram): boolean {
+/** Rebuild the post-processing FBOs at the given size. Returns true if they are ready. */
+function resizeFBOs(inst: GlInstance, w: number, h: number): boolean {
   const gl = inst.gl;
-  const w = inst.canvas.width, h = inst.canvas.height;
-  if (inst.fboA && inst.fboWidth === w && inst.fboHeight === h) return true;
 
   // Clean up old
   if (inst.fboA) gl.deleteFramebuffer(inst.fboA);
@@ -45,6 +39,19 @@ export function ensureFBOs(inst: GlInstance, createProgramFn: CreateProgram): bo
   const c = createFBO(gl, w, h);
   inst.fboC = c?.fbo ?? null;
   inst.fboTexC = c?.tex ?? null;
+  return true;
+}
+
+/**
+ * Ensure post-processing FBOs exist and match canvas size, and that every effect
+ * now on has its programs: one can be turned on long after the FBOs were made.
+ * Returns true if FBOs are ready.
+ */
+export function ensureFBOs(inst: GlInstance, createProgramFn: CreateProgram): boolean {
+  const gl = inst.gl;
+  const w = inst.canvas.width, h = inst.canvas.height;
+  const sized = inst.fboA && inst.fboWidth === w && inst.fboHeight === h;
+  if (!sized && !resizeFBOs(inst, w, h)) return false;
 
   // Lazy-init post-process programs and quad buffer
   if (!inst.postProg) {
@@ -278,17 +285,15 @@ export function applyPostProcessing(inst: GlInstance, cw: number, ch: number): n
     drawCalls++;
   } else if (!inst.fxaa || !inst.fxaaProg) {
     // If no FXAA and no transition, blit srcTex to screen
-    if (inst.blur || inst.bloom) {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, srcTex);
-      const pp = inst.postProg!, pl = inst.postLocs!;
-      gl.useProgram(pp);
-      gl.uniform1i(pl.uTexture, 0);
-      gl.uniform1f(pl.uOpacity, 1.0);
-      drawFullscreenQuad(inst, pp, pl.aPosition);
-      drawCalls++;
-    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, srcTex);
+    const pp = inst.postProg!, pl = inst.postLocs!;
+    gl.useProgram(pp);
+    gl.uniform1i(pl.uTexture, 0);
+    gl.uniform1f(pl.uOpacity, 1.0);
+    drawFullscreenQuad(inst, pp, pl.aPosition);
+    drawCalls++;
   }
 
   // The next frame draws into the texture the last pass read: WebGL refuses to
