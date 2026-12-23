@@ -703,49 +703,14 @@ export class GlNode extends Node {
     if (!gl) { console.error("[GL] WebGL2 is required, and this browser can't provide it"); return null; }
 
     const clearColor = (r["clear"] ?? [0, 0, 0, 1]) as [number, number, number, number];
-    const enableDepth = !!r.depth;
 
-    const setupGL = (): {
-      program: WebGLProgram; positionBuf: WebGLBuffer;
-      uTransform: WebGLUniformLocation; uProjection: WebGLUniformLocation;
-      uColor: WebGLUniformLocation; uUvRect: WebGLUniformLocation;
-      uUseTexture: WebGLUniformLocation; uTexture: WebGLUniformLocation;
-      aPosition: number;
-      batchProg: WebGLProgram; batchBuf: WebGLBuffer;
-      batchLocs: GlInstance["batchLocs"];
-    } | null => {
-      const program = GlNode.createProgram(gl, VERT_SRC, FRAG_SRC);
-      if (!program) return null;
-      const batchProg = GlNode.createProgram(gl, BATCH_VERT_SRC, BATCH_FRAG_SRC);
-      if (!batchProg) return null;
-      if (enableDepth) gl.enable(gl.DEPTH_TEST);
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-      return {
-        program,
-        positionBuf: gl.createBuffer()!,
-        uTransform: gl.getUniformLocation(program, "u_transform")!,
-        uProjection: gl.getUniformLocation(program, "u_projection")!,
-        uColor: gl.getUniformLocation(program, "u_color")!,
-        uUvRect: gl.getUniformLocation(program, "u_uvRect")!,
-        uUseTexture: gl.getUniformLocation(program, "u_useTexture")!,
-        uTexture: gl.getUniformLocation(program, "u_texture")!,
-        aPosition: gl.getAttribLocation(program, "a_position"),
-        batchProg,
-        batchBuf: gl.createBuffer()!,
-        batchLocs: {
-          aPosition: gl.getAttribLocation(batchProg, "a_position"),
-          aColor: gl.getAttribLocation(batchProg, "a_color"),
-          aUv: gl.getAttribLocation(batchProg, "a_uv"),
-          aUseTex: gl.getAttribLocation(batchProg, "a_useTexture"),
-          uProjection: gl.getUniformLocation(batchProg, "u_projection")!,
-          uTexture: gl.getUniformLocation(batchProg, "u_texture")!,
-        },
-      };
-    };
-
-    const initial = setupGL();
-    if (!initial) return null;
+    const program = GlNode.createProgram(gl, VERT_SRC, FRAG_SRC);
+    if (!program) return null;
+    const batchProg = GlNode.createProgram(gl, BATCH_VERT_SRC, BATCH_FRAG_SRC);
+    if (!batchProg) return null;
+    if (r.depth) gl.enable(gl.DEPTH_TEST);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 
     const store = new EntityStore();
     const vw = r["virtualWidth"] ? Number(r["virtualWidth"]) : 0;
@@ -760,7 +725,25 @@ export class GlNode extends Node {
     const inst: GlInstance = {
       canvas,
       gl,
-      ...initial,
+      program,
+      positionBuf: gl.createBuffer()!,
+      uTransform: gl.getUniformLocation(program, "u_transform")!,
+      uProjection: gl.getUniformLocation(program, "u_projection")!,
+      uColor: gl.getUniformLocation(program, "u_color")!,
+      uUvRect: gl.getUniformLocation(program, "u_uvRect")!,
+      uUseTexture: gl.getUniformLocation(program, "u_useTexture")!,
+      uTexture: gl.getUniformLocation(program, "u_texture")!,
+      aPosition: gl.getAttribLocation(program, "a_position"),
+      batchProg,
+      batchBuf: gl.createBuffer()!,
+      batchLocs: {
+        aPosition: gl.getAttribLocation(batchProg, "a_position"),
+        aColor: gl.getAttribLocation(batchProg, "a_color"),
+        aUv: gl.getAttribLocation(batchProg, "a_uv"),
+        aUseTex: gl.getAttribLocation(batchProg, "a_useTexture"),
+        uProjection: gl.getUniformLocation(batchProg, "u_projection")!,
+        uTexture: gl.getUniformLocation(batchProg, "u_texture")!,
+      },
       store,
       clearColor,
       rafId: null,
@@ -901,10 +884,6 @@ export class GlNode extends Node {
             inst.store.width = canvas.clientWidth;
             inst.store.height = canvas.clientHeight;
           }
-          const reloaded = setupGL();
-          if (reloaded) Object.assign(inst, reloaded);
-          if (inst.mode3d) init3dProgram(inst, GlNode.createProgram);
-          inst.fboWidth = 0; // force FBO re-creation on next post-process render
           inst.dirty = true;
           GlNode.scheduleRender(inst);
         }
