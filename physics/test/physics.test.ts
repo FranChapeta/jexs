@@ -253,6 +253,28 @@ test("an entity in a pooled slot has the flags it is added with, not the last on
   }
 });
 
+test("a pooled slot is still reused after another entity is removed", async () => {
+  const r = physicsResolver();
+  try {
+    const context: Context = {};
+    const ids = async () => (await r({ "$entityList": true }, context) as { id: string }[]).map(e => e.id).sort();
+    await r({ "$entityInit": "#game" }, context);
+    await r({ "$entityAdd": "a" }, context);
+    await r({ "$entityAdd": "b", translation: [7, 0] }, context);
+    await r({ "$entityRemove": "b", pooled: true }, context);
+    await r({ "$entityRemove": "a" }, context);
+    assert.equal(await r({ "$entityGet": "b" }, context), null);
+
+    await r({ "$entityAdd": "c", pooled: true, translation: [1, 0] }, context);
+    await r({ "$entityAdd": "d", translation: [2, 0] }, context);
+    assert.deepEqual(await ids(), ["c", "d"]);
+    assert.equal(await r({ "$entityGet": "c", prop: "tx" }, context), 1);
+    assert.equal(await r({ "$entityGet": "d", prop: "tx" }, context), 2);
+  } finally {
+    r.destroy();
+  }
+});
+
 /** A world with a frictionless, undamped `bullet` that `ccd` applies to, 10 units across unless told otherwise. */
 async function ccdWorld(bullet: object, gravity = [0, 0, 0]) {
   const r = physicsResolver();

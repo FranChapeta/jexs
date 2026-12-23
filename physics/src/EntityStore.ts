@@ -607,7 +607,13 @@ export class EntityStore {
 
       const lastMeta = this.meta[last]!;
       this.meta[slot] = lastMeta;
-      this.idToSlot.set(lastMeta.id, slot);
+      if (this.data[dstBase + F_FLAGS] & FLAG_POOLED) {
+        // A pooled slot has no entity: its free list is what points at it.
+        const freeList = this.pool.get(lastMeta.type)!;
+        freeList[freeList.indexOf(last)] = slot;
+      } else {
+        this.idToSlot.set(lastMeta.id, slot);
+      }
 
       // Update draw order: the entity that was at `last` is now at `slot`
       const movedOrderIdx = this.slotToOrderIdx.get(last);
