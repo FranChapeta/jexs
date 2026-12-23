@@ -11,6 +11,7 @@ import {
   F_U, F_V, F_UW, F_UH, F_OPACITY,
   FLAG_VISIBLE, FLAG_FIXED,
   DIRTY_TEXT, DIRTY_VISUAL,
+  type EntityMeta,
 } from "@jexs/physics";
 
 // ─── Extracted GL modules ────────────────────────────────────────────────────
@@ -2594,6 +2595,60 @@ export class GlNode extends Node {
       flushPreTransformed(bd3d);
     };
 
+    /** Draw an imported mesh on its own, once whatever is batched is flushed. */
+    const drawMesh = (slot: number, meta: EntityMeta, model: Float32Array) => {
+      const meshEntry = store.meshes.get(meta.meshId!);
+      const gpu = meshEntry?.gpu as GpuMesh | undefined;
+      if (!gpu) return;
+      const b = slot * STRIDE;
+      const normalTex = meta.normalMap ? inst.textures.get(meta.normalMap)?.tex : null;
+      const locs3d = inst.prog3dLocs!;
+      gl.useProgram(inst.prog3d);
+      gl.uniformMatrix4fv(locs3d.uModel, false, model);
+      gl.uniform1f(locs3d.uEmissive, meta.emissive ? 1.0 : 0.0);
+      if (normalTex) {
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D, normalTex);
+        gl.uniform1f(locs3d.uNormalMapEnabled, 1.0);
+        gl.uniform1f(locs3d.uNormalScale, meta.normalScale ?? 1.0);
+        gl.activeTexture(gl.TEXTURE0);
+      } else {
+        gl.uniform1f(locs3d.uNormalMapEnabled, 0.0);
+      }
+
+      // Bind mesh geometry: pos3 + normal3 + uv2 (stride 32 bytes).
+      gl.bindBuffer(gl.ARRAY_BUFFER, gpu.vbo);
+      gl.enableVertexAttribArray(locs3d.aPosition);
+      gl.vertexAttribPointer(locs3d.aPosition, 3, gl.FLOAT, false, 32, 0);
+      gl.enableVertexAttribArray(locs3d.aNormal);
+      gl.vertexAttribPointer(locs3d.aNormal, 3, gl.FLOAT, false, 32, 12);
+      if (gpu.hasUvs) {
+        gl.enableVertexAttribArray(locs3d.aUv);
+        gl.vertexAttribPointer(locs3d.aUv, 2, gl.FLOAT, false, 32, 24);
+      } else {
+        gl.disableVertexAttribArray(locs3d.aUv);
+        gl.vertexAttrib2f(locs3d.aUv, 0, 0);
+      }
+      // Per-entity color + useTex via constant vertex attribs (no extra VBO).
+      gl.disableVertexAttribArray(locs3d.aColor);
+      gl.vertexAttrib4f(locs3d.aColor, d[b + F_CR], d[b + F_CG], d[b + F_CB], d[b + F_CA] * d[b + F_OPACITY]);
+      gl.disableVertexAttribArray(locs3d.aUseTex);
+      const texName = meta.textureName ?? meshEntry?.material?.baseColorUri;
+      const texInfo = texName ? inst.textures.get(texName) : null;
+      gl.vertexAttrib1f(locs3d.aUseTex, texInfo ? 1.0 : 0.0);
+      if (texInfo) currentTexture = bindTex(gl, texInfo.tex, currentTexture);
+
+      applyBlendMode(meta.blend);
+      if (gpu.ibo) {
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gpu.ibo);
+        gl.drawElements(gl.TRIANGLES, gpu.indexCount, gpu.indexType, 0);
+      } else {
+        gl.drawArrays(gl.TRIANGLES, 0, gpu.vertCount);
+      }
+      drawCalls++;
+      if (meta.blend) applyBlendMode(undefined);
+    };
+
     // ── Transparent 3D entity queue (rendered in second pass with depth write off) ──
     let transparent3d: number[] | null = null;
     let b3dPeakOffset = 0; // track peak 3D buffer usage for shrink logic
@@ -2802,56 +2857,7 @@ export class GlNode extends Node {
         // Imported mesh (GLB/GLTF) — uses uploaded VBO/IBO from `glRegisterMesh`.
         if (meta.meshId) {
           flush3dBatch();
-          const meshEntry = store.meshes.get(meta.meshId);
-          const gpu = meshEntry?.gpu as GpuMesh | undefined;
-          if (gpu) {
-            const locs3d = inst.prog3dLocs!;
-            gl.useProgram(inst.prog3d);
-            gl.uniformMatrix4fv(locs3d.uModel, false, model);
-            gl.uniform1f(locs3d.uEmissive, meta.emissive ? 1.0 : 0.0);
-            if (entityNormalTex) {
-              gl.activeTexture(gl.TEXTURE2);
-              gl.bindTexture(gl.TEXTURE_2D, entityNormalTex);
-              gl.uniform1f(locs3d.uNormalMapEnabled, 1.0);
-              gl.uniform1f(locs3d.uNormalScale, entityNormalScale);
-              gl.activeTexture(gl.TEXTURE0);
-            } else {
-              gl.uniform1f(locs3d.uNormalMapEnabled, 0.0);
-            }
-
-            // Bind mesh geometry: pos3 + normal3 + uv2 (stride 32 bytes).
-            gl.bindBuffer(gl.ARRAY_BUFFER, gpu.vbo);
-            gl.enableVertexAttribArray(locs3d.aPosition);
-            gl.vertexAttribPointer(locs3d.aPosition, 3, gl.FLOAT, false, 32, 0);
-            gl.enableVertexAttribArray(locs3d.aNormal);
-            gl.vertexAttribPointer(locs3d.aNormal, 3, gl.FLOAT, false, 32, 12);
-            if (gpu.hasUvs) {
-              gl.enableVertexAttribArray(locs3d.aUv);
-              gl.vertexAttribPointer(locs3d.aUv, 2, gl.FLOAT, false, 32, 24);
-            } else {
-              gl.disableVertexAttribArray(locs3d.aUv);
-              gl.vertexAttrib2f(locs3d.aUv, 0, 0);
-            }
-            // Per-entity color + useTex via constant vertex attribs (no extra VBO).
-            gl.disableVertexAttribArray(locs3d.aColor);
-            gl.vertexAttrib4f(locs3d.aColor, cr, cg, cb, ca);
-            gl.disableVertexAttribArray(locs3d.aUseTex);
-            const meshTexName = meta.textureName ?? meshEntry?.material?.baseColorUri;
-            const meshTexInfo = meshTexName ? inst.textures.get(meshTexName) : null;
-            const meshUseTex  = meshTexInfo ? 1.0 : 0.0;
-            gl.vertexAttrib1f(locs3d.aUseTex, meshUseTex);
-            if (meshTexInfo) currentTexture = bindTex(gl, meshTexInfo.tex, currentTexture);
-
-            applyBlendMode(meta.blend);
-            if (gpu.ibo) {
-              gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gpu.ibo);
-              gl.drawElements(gl.TRIANGLES, gpu.indexCount, gpu.indexType, 0);
-            } else {
-              gl.drawArrays(gl.TRIANGLES, 0, gpu.vertCount);
-            }
-            drawCalls++;
-            if (meta.blend) applyBlendMode(undefined);
-          }
+          drawMesh(slot, meta, model);
           continue;
         }
 
@@ -3118,6 +3124,12 @@ export class GlNode extends Node {
         const model = meta.billboard
           ? mat4Billboard(tmx, tmy, tmz, tmw, tmh, tmd, cam.x + cam.shakeX, cam.y + cam.shakeY, cam.z)
           : mat4ModelQuat(tmx, tmy, tmz, tmw, tmh, tmd, tmqx, tmqy, tmqz, tmqw);
+
+        if (meta.meshId) {
+          flushPreTransformed(tBd3d);
+          drawMesh(slot, meta, model);
+          continue;
+        }
 
         const texChanged = entityTex && entityTexName !== b3dTexName;
         const nmChanged = entityNormalName !== b3dNormalName;
