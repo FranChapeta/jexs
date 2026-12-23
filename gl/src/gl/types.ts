@@ -91,7 +91,6 @@ export interface GlInstance {
   onFrameBudgetMs: number;
   lastTime: number;
   fit: string;
-  vpScale: number;
   vpOffsetX: number;
   vpOffsetY: number;
   vpWidth: number;

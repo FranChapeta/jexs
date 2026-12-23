@@ -4,8 +4,21 @@
  */
 
 import type { GlCamera, GlInstance } from "./types.js";
+import { mat4LookAt, mat4Ortho, mat4Perspective } from "./math.js";
 
 const DEG2RAD = Math.PI / 180;
+
+/** Set `_projM` and `_viewM` to what the 3D camera sees, shake included. */
+export function setCameraMatrices(inst: GlInstance): void {
+  const cam = inst.camera, aspect = inst.vpWidth / inst.vpHeight;
+  if (inst.ortho) {
+    const halfH = cam.fov / 2, halfW = halfH * aspect;
+    mat4Ortho(-halfW, halfW, -halfH, halfH, cam.near, cam.far);
+  } else {
+    mat4Perspective(cam.fov, aspect, cam.near, cam.far);
+  }
+  mat4LookAt([cam.x + cam.shakeX, cam.y + cam.shakeY, cam.z], cam.lookAt, cam.up);
+}
 
 /**
  * Update camera position to follow the target entity.

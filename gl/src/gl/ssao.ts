@@ -10,7 +10,8 @@ import {
   SSAO_DEPTH_VERT_SRC, SSAO_DEPTH_FRAG_SRC,
   SSAO_FRAG_SRC, SSAO_BLUR_FRAG_SRC, SSAO_COMPOSITE_FRAG_SRC,
 } from "./shaders.js";
-import { mat4Perspective, mat4Ortho, mat4LookAt, _projM } from "./math.js";
+import { _projM, _viewM } from "./math.js";
+import { setCameraMatrices } from "./camera.js";
 import { drawSolids } from "./entity3d.js";
 
 /**
@@ -41,18 +42,9 @@ export function renderSsaoPass(
   gl.disable(gl.BLEND); // depth is packed into all four channels, alpha included
 
   gl.useProgram(inst.ssaoDepthProg);
-  const aspect = w / h;
-  if (inst.ortho) {
-    const halfH = cam.fov / 2;
-    const halfW = halfH * aspect;
-    mat4Ortho(-halfW, halfW, -halfH, halfH, cam.near, camFar);
-  } else {
-    mat4Perspective(cam.fov, aspect, cam.near, camFar);
-  }
+  setCameraMatrices(inst);
   gl.uniformMatrix4fv(sdl.uProjection, false, _projM);
-  gl.uniformMatrix4fv(sdl.uView, false, mat4LookAt(
-    [cam.x + cam.shakeX, cam.y + cam.shakeY, cam.z], cam.lookAt, cam.up,
-  ));
+  gl.uniformMatrix4fv(sdl.uView, false, _viewM);
   gl.uniform1f(sdl.uFar, camFar);
 
   drawSolids(inst, sdl.aPosition, sdl.uModel, true);

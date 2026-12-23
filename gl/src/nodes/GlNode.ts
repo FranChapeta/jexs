@@ -19,7 +19,7 @@ import type { GlInstance, GpuParticleEmitter } from "../gl/types.js";
 export type { GlCamera, GlInstance } from "../gl/types.js";
 import { EASINGS, TWEENABLE_KEYS } from "../gl/easing.js";
 import { tickTweens, cancelConflictingTweens, settleTweens } from "../gl/tweening.js";
-import { updateCameraFollow, updateCameraShake } from "../gl/camera.js";
+import { setCameraMatrices, updateCameraFollow, updateCameraShake } from "../gl/camera.js";
 import { collectPointLights, uploadPointLights, setSceneUniforms } from "../gl/lighting.js";
 import { parseBloom, ensureFBOs, applyPostProcessing } from "../gl/postProcess.js";
 import { emitGpuParticles, initGpuParticleProgram, renderGpuParticles, hasActiveParticles } from "../gl/particleSystem.js";
@@ -46,7 +46,6 @@ import {
 } from "../gl/geometry.js";
 import { entityModel, entityGeometry, entityDrawMode, isOutline } from "../gl/entity3d.js";
 import {
-  mat4Perspective, mat4Ortho, mat4LookAt,
   normalMat3, mat4ModelQuat,
   mat4Multiply, mat4Invert, unprojectRay, rayAABB,
   MAT4_IDENTITY, bindTex,
@@ -210,17 +209,17 @@ export class GlNode extends Node {
       output: "string",
       markdownDescription: "Hit-tests a point against all visible entities (front-to-back). Returns the topmost entity id or `null`.\nSupports 2D (AABB/circle) and 3D (ray-AABB) automatically based on the current render mode.",
       examples: [
-        "{ \"$glHit\": true, \"x\": { \"$var\": \"event.clientX\" }, \"y\": { \"$var\": \"event.clientY\" } }",
+        "{ \"$glHit\": true, \"x\": { \"$var\": \"event.offsetX\" }, \"y\": { \"$var\": \"event.offsetY\" } }",
       ],
       siblings: {
         store: STORE_SIBLING,
         x: {
           type: "number",
-          description: "Screen X coordinate.",
+          description: "X on the canvas, in CSS pixels from its left edge, as in a pointer event's `offsetX`.",
         },
         y: {
           type: "number",
-          description: "Screen Y coordinate.",
+          description: "Y on the canvas, in CSS pixels from its top edge, as in a pointer event's `offsetY`.",
         },
       },
     },
@@ -760,7 +759,6 @@ export class GlNode extends Node {
       onFrameBudgetMs: r["budget"] !== undefined ? Number(r["budget"]) : 8,
       lastTime: 0,
       fit,
-      vpScale: 1,
       vpOffsetX: 0,
       vpOffsetY: 0,
       vpWidth: canvas.width,
@@ -936,25 +934,21 @@ export class GlNode extends Node {
 
   glHit(_value: unknown, r: Readonly<Record<string, unknown>>, context: Context): unknown {
     const inst = GlNode.getInstance(context, r.store);
-    let px = Number(r["x"]);
-    let py = Number(r["y"]);
-    if (inst.store.virtualWidth) {
-      px = (px - inst.vpOffsetX) / inst.vpScale;
-      py = (py - inst.vpOffsetY) / inst.vpScale;
-    }
-
-    const { store } = inst;
+    const { canvas, store, camera: cam } = inst;
     const d = store.data;
+
+    // From CSS pixels on the canvas to the space entities are placed in.
+    const perX = canvas.width / (canvas.clientWidth || canvas.width);
+    const perY = canvas.height / (canvas.clientHeight || canvas.height);
+    let px = (Number(r["x"]) * perX - inst.vpOffsetX) / inst.vpWidth * store.width;
+    let py = (Number(r["y"]) * perY - inst.vpOffsetY) / inst.vpHeight * store.height;
+    // Nothing is drawn in the bars `fit` leaves.
+    if (px < 0 || py < 0 || px > store.width || py > store.height) return null;
 
     // ── 3D ray-cast hit testing ──────────────────────────────────────────
     if (inst.mode3d && inst.prog3dLocs) {
-      const cam = inst.camera;
-      const proj = mat4Perspective(cam.fov, inst.vpWidth / inst.vpHeight, cam.near, cam.far);
-      const view = mat4LookAt(
-        [cam.x + cam.shakeX, cam.y + cam.shakeY, cam.z],
-        cam.lookAt, cam.up,
-      );
-      const ray = unprojectRay(px, py, store.width, store.height, proj, view);
+      setCameraMatrices(inst);
+      const ray = unprojectRay(px, py, store.width, store.height, _projM, _viewM);
       if (!ray) return null;
       const [ox, oy, oz] = ray.origin;
       const [rdx, rdy, rdz] = ray.dir;
@@ -979,13 +973,12 @@ export class GlNode extends Node {
     }
 
     // ── 2D hit testing ───────────────────────────────────────────────────
-    const cam = inst.camera;
-    if (cam.zoom !== 1 || cam.x !== 0 || cam.y !== 0) {
-      const vw = inst.store.virtualWidth || inst.store.width;
-      const vh = inst.store.virtualHeight || inst.store.height;
-      px = (px - vw / 2) / cam.zoom + cam.x + vw / 2;
-      py = (py - vh / 2) / cam.zoom + cam.y + vh / 2;
-    }
+    // Undo the camera, as render applies it: it zooms and turns about the middle.
+    const turn = (cam.rotation + cam.shakeAngle) * Math.PI / 180, zoom = cam.zoom || 1;
+    const cos = Math.cos(turn) / zoom, sin = Math.sin(turn) / zoom;
+    const mx = px - store.width / 2, my = py - store.height / 2;
+    px = mx * cos - my * sin + cam.x - cam.shakeX + store.width / 2;
+    py = mx * sin + my * cos + cam.y - cam.shakeY + store.height / 2;
 
     for (let i = store.order.length - 1; i >= 0; i--) {
       const slot = store.order[i];
@@ -2018,21 +2011,15 @@ export class GlNode extends Node {
 
     // Compute viewport based on fit mode
     let vpX = 0, vpY = 0, vpW = cw, vpH = ch;
-    let scale = 1;
-    if (store.virtualWidth) {
-      if (inst.fit === "stretch") {
-        scale = 1;
-      } else {
-        const sx = cw / vw, sy = ch / vh;
-        scale = inst.fit === "cover" ? Math.max(sx, sy) : Math.min(sx, sy);
-        vpW = Math.round(vw * scale);
-        vpH = Math.round(vh * scale);
-        vpX = Math.round((cw - vpW) / 2);
-        vpY = Math.round((ch - vpH) / 2);
-      }
+    if (store.virtualWidth && inst.fit !== "stretch") {
+      const sx = cw / vw, sy = ch / vh;
+      const scale = inst.fit === "cover" ? Math.max(sx, sy) : Math.min(sx, sy);
+      vpW = Math.round(vw * scale);
+      vpH = Math.round(vh * scale);
+      vpX = Math.round((cw - vpW) / 2);
+      vpY = Math.round((ch - vpH) / 2);
     }
 
-    inst.vpScale = scale;
     inst.vpOffsetX = vpX;
     inst.vpOffsetY = vpY;
     inst.vpWidth = vpW;
@@ -2107,19 +2094,9 @@ export class GlNode extends Node {
       gl.enable(gl.DEPTH_TEST);
       const locs3d = inst.prog3dLocs!;
       gl.useProgram(inst.prog3d);
-      const aspect = vpW / vpH;
-      if (inst.ortho) {
-        const halfH = cam.fov / 2;
-        const halfW = halfH * aspect;
-        mat4Ortho(-halfW, halfW, -halfH, halfH, cam.near, cam.far);
-      } else {
-        mat4Perspective(cam.fov, aspect, cam.near, cam.far);
-      }
+      setCameraMatrices(inst);
       gl.uniformMatrix4fv(locs3d.uProjection, false, _projM);
-      gl.uniformMatrix4fv(locs3d.uView, false, mat4LookAt(
-        [cam.x + cam.shakeX, cam.y + cam.shakeY, cam.z],
-        cam.lookAt, cam.up,
-      ));
+      gl.uniformMatrix4fv(locs3d.uView, false, _viewM);
       setSceneUniforms(gl, inst, locs3d, cam.x + cam.shakeX, cam.y + cam.shakeY, cam.z);
 
       // Set up instanced program uniforms (shared view/projection/light)
