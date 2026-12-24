@@ -24,7 +24,7 @@ import { SPACE_DIMS, toVec } from "@jexs/core";
 import { EntityNode, STORE_SIBLING } from "./EntityNode.js";
 import { offloadWorld, readContacts, type WorldOffload } from "../sharedPhysics.js";
 import type { WorkerLike } from "@jexs/core";
-import { detectCollision, resolveCollision, wakeBody, isRotated, usesMeshCollision, maskAllows } from "../collision.js";
+import { detectCollision, resolveCollision, wakeBody, isRotated, enclosingBox, usesMeshCollision, maskAllows } from "../collision.js";
 import { solveConstraints, type Constraint, type ConstraintType } from "../constraints.js";
 import { SpatialGrid } from "../SpatialGrid.js";
 import type { JexsNodeSchema, JexsPropertySchema } from "@jexs/core";
@@ -456,7 +456,7 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
     _grid.clear();
     for (const slots of [_dynamicSlots, _staticSlots]) {
       for (let i = 0; i < slots.length; i++) {
-        const box = store.getBox(slots[i]);
+        const box = enclosingBox(store, slots[i]);
         _grid.insert(slots[i], box[0], box[1], box[3], box[4]);
       }
     }
@@ -469,7 +469,7 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
   // 3a. Dynamic vs dynamic
   if (useGrid) {
     for (let i = 0; i < _dynamicSlots.length; i++) {
-      const sa = _dynamicSlots[i], box = store.getBox(sa);
+      const sa = _dynamicSlots[i], box = enclosingBox(store, sa);
       const neighbors = _grid!.query(box[0], box[1], box[3], box[4], sa);
       for (let j = 0; j < neighbors.length; j++) {
         const sb = neighbors[j];
@@ -499,29 +499,28 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
   // 3b. Dynamic vs static — early AABB broadphase on Z to skip irrelevant pairs
   if (useGrid) {
     for (let i = 0; i < _dynamicSlots.length; i++) {
-      const sa = _dynamicSlots[i], box = store.getBox(sa);
-      const ma = store.meta[sa]!;
+      const sa = _dynamicSlots[i], box = enclosingBox(store, sa);
       const az = box[2], ad = box[5] || 0.01;
       const aTop = az + ad, aFlat = box[5] === 0;
       const neighbors = _grid!.query(box[0], box[1], box[3], box[4], sa);
       for (let j = 0; j < neighbors.length; j++) {
         const sb = neighbors[j];
         if (d[sb * STRIDE + F_INV_MASS] !== 0) continue; // skip dynamics in this pass
+        if (store.shapeType[sb] === SHAPE_MESH) continue; // 3c tests every static mesh
         if (!maskAllows(store, sa, sb)) { _maskSkips++; continue; }
         const bb = sb * STRIDE;
-        const meshB = store.shapeType[sb] === SHAPE_MESH;
-        if (!meshB && !isRotated(d, bb) && !(aFlat && d[bb + F_SZ] === 0)) {
+        if (!isRotated(d, bb) && !(aFlat && d[bb + F_SZ] === 0)) {
           const bz = d[bb + F_TZ], bd = d[bb + F_SZ] || 0.01;
           if (az > bz + bd || bz > aTop) { _zSkips++; continue; }
         }
         _narrowTests++;
-        const c = meshB ? meshNarrowphase(store, sa, sb, ma, dt) : detectCollision(store, sa, sb, dt);
+        const c = detectCollision(store, sa, sb, dt);
         if (c) _contacts.push(c);
       }
     }
   } else {
     for (let i = 0; i < _dynamicSlots.length; i++) {
-      const sa = _dynamicSlots[i], box = store.getBox(sa);
+      const sa = _dynamicSlots[i], box = enclosingBox(store, sa);
       const ma = store.meta[sa]!;
       const az = box[2], ad = box[5] || 0.01;
       const aTop = az + ad, aFlat = box[5] === 0;
@@ -547,8 +546,8 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
     }
   }
 
-  // 3c. Dynamic vs static mesh fallback pass for grid broadphase.
-  // Mesh entities can use transform chains that don't map to raw AABB extents used by the grid.
+  // 3c. Dynamic vs every static mesh, past the grid: a fast body can end the step
+  // beyond the cells of a mesh it went through
   if (useGrid) {
     for (let i = 0; i < _dynamicSlots.length; i++) {
       const sa = _dynamicSlots[i];
@@ -556,9 +555,6 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
       for (let j = 0; j < _staticSlots.length; j++) {
         const sb = _staticSlots[j];
         if (store.shapeType[sb] !== SHAPE_MESH) continue;
-        const pairKey = sa < sb ? sa * 0x100000 + sb : sb * 0x100000 + sa;
-        if (_pairsSeen!.has(pairKey)) continue;
-        _pairsSeen!.add(pairKey);
         if (!maskAllows(store, sa, sb)) { _maskSkips++; continue; }
         _narrowTests++;
         const c = meshNarrowphase(store, sa, sb, ma, dt);

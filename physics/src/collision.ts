@@ -53,7 +53,7 @@ export function maskAllows(store: EntityStore, sa: number, sb: number): boolean 
 }
 
 const _rotIdentity = new Float32Array([1,0,0, 0,1,0, 0,0,1]);
-// Scratch rotation matrices reused by obbVsObb (single, non-reentrant call site)
+// Scratch rotation matrices reused by obbVsObb and enclosingBox (neither reentrant)
 // instead of allocating a Float32Array(9) per rotated pair per tick. Never write
 // into _rotIdentity — these are the only writable rotation buffers.
 const _rotBufA = new Float32Array(9);
@@ -71,6 +71,31 @@ function rotMatrixQuat(qx: number, qy: number, qz: number, qw: number, out: Floa
   out[0] = 1-yy-zz; out[1] = xy+wz;   out[2] = xz-wy;
   out[3] = xy-wz;   out[4] = 1-xx-zz; out[5] = yz+wx;
   out[6] = xz+wy;   out[7] = yz-wx;   out[8] = 1-xx-yy;
+}
+
+/**
+ * The upright box around whatever an entity collides as, where `getBox` gives its
+ * box unturned. It holds the unturned box too: a ramp, and a box against a circle,
+ * a ramp or a mesh, collide without their turn.
+ *
+ * Returns the array `getBox` does.
+ */
+export function enclosingBox(store: EntityStore, slot: number): Float64Array {
+  const box = store.getBox(slot);
+  const shape = store.shapeType[slot], b = slot * STRIDE;
+  if (shape === SHAPE_CIRCLE || (shape !== SHAPE_MESH && !isRotated(store.data, b))) return box;
+
+  const m = _rotBufA, [, , , w, h, depth] = box;
+  const [qx, qy, qz, qw] = shape === SHAPE_MESH
+    ? store.getWorldTransform(slot).subarray(6, 10)
+    : store.data.subarray(b + F_QX, b + F_QW + 1);
+  rotMatrixQuat(qx, qy, qz, qw, m);
+  for (let k = 0; k < 3; k++) {
+    const size = Math.max(box[k + 3], Math.abs(m[k]) * w + Math.abs(m[k + 3]) * h + Math.abs(m[k + 6]) * depth);
+    box[k] += (box[k + 3] - size) / 2;
+    box[k + 3] = size;
+  }
+  return box;
 }
 
 // ─── Detection primitives ───────────────────────────────────────────────────

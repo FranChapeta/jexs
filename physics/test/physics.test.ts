@@ -510,6 +510,32 @@ test("a turned wall in 2D stops a body, whatever their z", async () => {
   }
 });
 
+test("the grid finds a turned wall all along it", async () => {
+  const { r, add, step, get } = await ccdWorld({ ccd: false, vx: 120, translation: [0, 180] });
+  try {
+    await add("wall", { ...TURNED_WALL, angle: 90 });
+    for (let i = 0; i < 30; i++) await add(`far${i}`, { translation: [i * 20, 5000], scale: [10, 10], mass: 0 });
+    assert.equal((await step(120)).filter(Boolean).length, 1);
+    assert.equal(await get("bullet", "vx"), -120);
+  } finally {
+    r.destroy();
+  }
+});
+
+test("the grid finds a body's contact with a static mesh once", async () => {
+  const { r, context } = await meshWorld();
+  try {
+    const add = (id: string, rest: object) => r({ "$entityAdd": id, physics: true, ...rest }, context);
+    await r({ "$physicsInit": true, gravity: [0, 0, -10], start: false }, context);
+    await add("floor", { type: "mesh", mesh: "cube", scale: [20, 20, 1], mass: 0 });
+    await add("box", { translation: [3, 3, 0.99], scale: [1, 1, 1] });
+    for (let i = 0; i < 30; i++) await add(`far${i}`, { translation: [i * 20, 5000], scale: [10, 10], mass: 0 });
+    assert.equal(await r({ "$physicsStep": true }, context), 1);
+  } finally {
+    r.destroy();
+  }
+});
+
 /** A world on `#game` with one falling body, its context, and a reader for the body's height. */
 async function world(resolver: ReturnType<typeof physicsResolver>, start: boolean) {
   const context: Context = {};
