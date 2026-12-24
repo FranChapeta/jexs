@@ -493,6 +493,23 @@ test("a ccd body hits a thin mesh", async () => {
   }
 });
 
+// Lies along x until `angle: 90` stands it up about its middle, reaching 200 to each side.
+const TURNED_WALL = { translation: [0, -2], scale: [400, 4], mass: 0, restitution: 1 };
+
+test("a turned wall in 2D stops a body, whatever their z", async () => {
+  for (const z of [0, 5]) {
+    const { r, add, step, get } = await ccdWorld({ ccd: false, vx: 120 });
+    try {
+      await add("wall", { ...TURNED_WALL, translation: [0, -2, z], angle: 90 });
+      assert.equal((await step(120)).filter(Boolean).length, 1);
+      assert.equal(await get("bullet", "vx"), -120);
+      assert.equal(await get("bullet", "tz"), 0);
+    } finally {
+      r.destroy();
+    }
+  }
+});
+
 /** A world on `#game` with one falling body, its context, and a reader for the body's height. */
 async function world(resolver: ReturnType<typeof physicsResolver>, start: boolean) {
   const context: Context = {};

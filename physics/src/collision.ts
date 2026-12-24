@@ -249,7 +249,11 @@ function obbVsObb(d: Float64Array, slotA: number, slotB: number): Contact | null
   let minOverlap = Infinity;
   let bestNx = 0, bestNy = 0, bestNz = 0;
 
+  // Two flat entities collide in 2D whatever their z, as zOverlap has it
+  const flat = d[ba+F_SZ] === 0 && d[bb+F_SZ] === 0;
+
   const testAxis = (axX: number, axY: number, axZ: number): boolean => {
+    if (flat) axZ = 0;
     const len = Math.sqrt(axX*axX + axY*axY + axZ*axZ);
     if (len < 1e-6) return true;
     const nx = axX/len, ny = axY/len, nz = axZ/len;
