@@ -214,8 +214,8 @@ export class EntityStore {
   meta: (EntityMeta | null)[];
   idToSlot: Map<string, number> = new Map();
   order: number[] = [];
-  /** Reverse index: slot → position in `order` array. Enables O(1) removal. */
-  private slotToOrderIdx: Map<number, number> = new Map();
+  /** Reverse index: slot → position in `order` array, for every slot in use. Enables O(1) removal. */
+  private slotToOrderIdx: number[] = [];
   count = 0;
   capacity: number;
   width = 0;
@@ -548,11 +548,18 @@ export class EntityStore {
     this.motion[slot] = 0;
     this.sleepFrames[slot] = 0;
 
-    this.meta[slot] = { id, type, group, mask, vertices, dirty: 0, children: [], worldTransform: null, custom: {} };
+    // With every field from the start, all are laid out alike, which makes them faster to read
+    this.meta[slot] = {
+      id, type, group, mask, vertices, dirty: 0, children: [], worldTransform: null, custom: {},
+      parent: undefined, meshId: undefined, textureName: undefined, normalMap: undefined, normalScale: undefined,
+      lineWidth: undefined, shader: undefined, blend: undefined, borderRadius: undefined, emissive: undefined,
+      castShadow: undefined, billboard: undefined, anim: undefined, text: undefined,
+      radius: undefined, coneAngle: undefined, dirX: undefined, dirY: undefined, dirZ: undefined,
+    };
     this.repackCollision(slot);
     this.idToSlot.set(id, slot);
     if (reused === undefined) {
-      this.slotToOrderIdx.set(slot, this.order.length);
+      this.slotToOrderIdx[slot] = this.order.length;
       this.order.push(slot);
     } else {
       // It keeps its place in the draw order, which may not suit its new z.
@@ -616,18 +623,11 @@ export class EntityStore {
     this.idToSlot.delete(id);
 
     // Remove from draw order (swap-and-pop for O(1))
-    const orderIdx = this.slotToOrderIdx.get(slot);
-    if (orderIdx !== undefined) {
-      const lastOrderIdx = this.order.length - 1;
-      if (orderIdx !== lastOrderIdx) {
-        const movedSlot = this.order[lastOrderIdx];
-        this.order[orderIdx] = movedSlot;
-        this.slotToOrderIdx.set(movedSlot, orderIdx);
-      }
-      this.order.pop();
-      this.slotToOrderIdx.delete(slot);
-      this.zDirty = true; // swap-and-pop may disturb draw order; re-sort next frame
-    }
+    const orderIdx = this.slotToOrderIdx[slot], movedSlot = this.order[this.order.length - 1];
+    this.order[orderIdx] = movedSlot;
+    this.slotToOrderIdx[movedSlot] = orderIdx;
+    this.order.pop();
+    this.zDirty = true; // swap-and-pop may disturb draw order; re-sort next frame
 
     if (slot !== last) {
       // Copy last entity's data into the vacated slot
@@ -660,12 +660,9 @@ export class EntityStore {
       }
 
       // Update draw order: the entity that was at `last` is now at `slot`
-      const movedOrderIdx = this.slotToOrderIdx.get(last);
-      if (movedOrderIdx !== undefined) {
-        this.order[movedOrderIdx] = slot;
-        this.slotToOrderIdx.set(slot, movedOrderIdx);
-        this.slotToOrderIdx.delete(last);
-      }
+      const movedOrderIdx = this.slotToOrderIdx[last];
+      this.order[movedOrderIdx] = slot;
+      this.slotToOrderIdx[slot] = movedOrderIdx;
     }
 
     this.meta[last] = null;
@@ -704,7 +701,7 @@ export class EntityStore {
     this.count = 0;
     this.idToSlot.clear();
     this.order.length = 0;
-    this.slotToOrderIdx.clear();
+    this.slotToOrderIdx.length = 0;
     this.pool.clear();
     this.deferredRemovals.length = 0;
     this.deferringRemovals = false;
@@ -942,23 +939,25 @@ export class EntityStore {
       const b = i * STRIDE, pb = i * 3;
       const cx = d[b + F_TX], cy = d[b + F_TY], cz = d[b + F_TZ];
       const q = b + F_QX, t = i * 4;
-      let toOld = 0, toNew = 1;
-      if (i === skipSlot || alpha >= 1) {
+      const raw = i === skipSlot || alpha >= 1;
+      if (raw) {
         r[pb] = cx; r[pb + 1] = cy; r[pb + 2] = cz;
       } else {
-        if (d[b + F_WX] !== 0 || d[b + F_WY] !== 0 || d[b + F_WZ] !== 0) {
-          // The short way round: a quaternion and its opposite are the same rotation
-          const along = from[t] * d[q] + from[t + 1] * d[q + 1] + from[t + 2] * d[q + 2] + from[t + 3] * d[q + 3];
-          toOld = along < 0 ? -oneMinusAlpha : oneMinusAlpha;
-          toNew = alpha;
-        }
-        r[pb]     = p[pb]     * oneMinusAlpha + cx * alpha;
-        r[pb + 1] = p[pb + 1] * oneMinusAlpha + cy * alpha;
-        r[pb + 2] = p[pb + 2] * oneMinusAlpha + cz * alpha;
+        // What hasn't moved stays exactly where it is, whatever the alpha
+        r[pb]     = cx + (p[pb]     - cx) * oneMinusAlpha;
+        r[pb + 1] = cy + (p[pb + 1] - cy) * oneMinusAlpha;
+        r[pb + 2] = cz + (p[pb + 2] - cz) * oneMinusAlpha;
       }
-      const x = from[t] * toOld + d[q] * toNew, y = from[t + 1] * toOld + d[q + 1] * toNew;
-      const z = from[t + 2] * toOld + d[q + 2] * toNew, w = from[t + 3] * toOld + d[q + 3] * toNew;
-      const size = toOld === 0 ? 1 : Math.sqrt(x * x + y * y + z * z + w * w) || 1;
+      if (raw || (d[b + F_WX] === 0 && d[b + F_WY] === 0 && d[b + F_WZ] === 0)) {
+        turned[t] = d[q]; turned[t + 1] = d[q + 1]; turned[t + 2] = d[q + 2]; turned[t + 3] = d[q + 3];
+        continue;
+      }
+      // The short way round: a quaternion and its opposite are the same rotation
+      const along = from[t] * d[q] + from[t + 1] * d[q + 1] + from[t + 2] * d[q + 2] + from[t + 3] * d[q + 3];
+      const toOld = along < 0 ? -oneMinusAlpha : oneMinusAlpha;
+      const x = from[t] * toOld + d[q] * alpha, y = from[t + 1] * toOld + d[q + 1] * alpha;
+      const z = from[t + 2] * toOld + d[q + 2] * alpha, w = from[t + 3] * toOld + d[q + 3] * alpha;
+      const size = Math.sqrt(x * x + y * y + z * z + w * w) || 1;
       turned[t] = x / size; turned[t + 1] = y / size; turned[t + 2] = z / size; turned[t + 3] = w / size;
     }
   }
@@ -970,7 +969,7 @@ export class EntityStore {
    */
   sortByZ(): void {
     const d = this.data;
-    if (this.zDirtyCount < 10) {
+    if (this.zDirtyCount < Math.max(10, this.order.length / 64)) {
       // Insertion sort: fast for nearly-sorted arrays (few Z changes per frame)
       for (let i = 1; i < this.order.length; i++) {
         const key = this.order[i];
@@ -986,10 +985,7 @@ export class EntityStore {
       this.order.sort((a, b) => d[a * STRIDE + F_TZ] - d[b * STRIDE + F_TZ]);
     }
     // Rebuild reverse index — the sort changes every entry's position.
-    this.slotToOrderIdx.clear();
-    for (let i = 0; i < this.order.length; i++) {
-      this.slotToOrderIdx.set(this.order[i], i);
-    }
+    for (let i = 0; i < this.order.length; i++) this.slotToOrderIdx[this.order[i]] = i;
     this.zDirty = false;
     this.zDirtyCount = 0;
   }

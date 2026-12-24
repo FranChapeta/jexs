@@ -3,7 +3,7 @@
  * Extracted from GlNode.ts for modularity.
  */
 
-import { EntityStore } from "@jexs/physics";
+import { EntityStore, type Bounds } from "@jexs/physics";
 import { Context } from "@jexs/core";
 import type { MsdfFont } from "./msdfText.js";
 import type { EquirectSkyProgram } from "./skybox.js";
@@ -265,6 +265,10 @@ export interface GlInstance {
   spheres: Float32Array;
   /** How far along the view each slot's entity is in 3D this frame, Infinity when it isn't seen, be it out of view, hidden or only casting a shadow. */
   distances: Float32Array;
+  /** What each slot's matrix and sphere were last worked out from, see `hasMoved`. */
+  placed: Float64Array;
+  /** The bounds of the mesh each slot had then. */
+  placedBounds: (Bounds | undefined)[];
   lightDir: [number, number, number];
   lightColor: [number, number, number];
   ambientColor: [number, number, number];

@@ -1635,6 +1635,52 @@ test("a text update keeps what it leaves out", async () => {
   }
 });
 
+test("the draw order goes by z, through entities added, moved, removed and reused", () => {
+  const store = new EntityStore();
+  let added = 0, turn = 0;
+  // Spread out, and the same every time
+  const next = (count: number) => (turn = (turn * 73 + 41) % 10007) % count;
+  const add = () => {
+    store.add(`e${added++}`, "cube", "", [], undefined, { translation: [0, 0, next(500)] }, true);
+    store.zDirty = true;
+    store.zDirtyCount++;
+  };
+  for (let i = 0; i < 1500; i++) add();
+  // Few changes at a time and many
+  for (const changes of [0, 3, 20, 400, 5, 900, 1]) {
+    for (let i = 0; i < changes; i++) {
+      const { id } = store.meta[next(store.count)]!, slot = store.slot(id);
+      // A released one is no longer found by its id
+      if (slot === -1 || i % 4 === 0) add();
+      else if (i % 4 === 1) store.remove(id);
+      else if (i % 4 === 2) store.poolRelease(id);
+      else {
+        store.data[slot * STRIDE + F_TZ] = next(500);
+        store.zDirty = true;
+        store.zDirtyCount++;
+      }
+    }
+    store.sortByZ();
+    assert.deepEqual([...store.order].sort((a, b) => a - b), Array.from({ length: store.count }, (_, slot) => slot));
+    const depths = store.order.map(slot => store.data[slot * STRIDE + F_TZ]);
+    assert.deepEqual(depths, [...depths].sort((a, b) => a - b));
+  }
+});
+
+test("what hasn't moved is drawn exactly where it is between two steps", () => {
+  const store = new EntityStore();
+  const still = store.add("still", "cube", "", [], undefined, { translation: [1.1, 2.3, 3.7], rotation: [0, 0.6, 0, 0.8] });
+  const moving = store.add("moving", "cube", "", [], undefined, { translation: [0, 0, 0] });
+  store.data[moving * STRIDE + F_TX] = 10;
+  for (const alpha of [0.1, 0.3, 0.7, 0.9]) {
+    store.interpolationAlpha = alpha;
+    store.computeRenderPositions();
+    assert.deepEqual([...store.renderPos.slice(still * 3, still * 3 + 3)], [1.1, 2.3, 3.7]);
+    assert.deepEqual([...store.renderRot.slice(still * 4, still * 4 + 4)], [0, 0.6, 0, 0.8]);
+    assert.ok(Math.abs(store.renderPos[moving * 3] - 10 * alpha) < 1e-9);
+  }
+});
+
 test("destroying the resolver stops its worlds' loops", async () => {
   const r = physicsResolver();
   const { y } = await world(r, true);

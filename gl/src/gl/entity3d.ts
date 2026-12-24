@@ -21,8 +21,10 @@ export function placeModels(inst: GlInstance): void {
     inst.models = new Float32Array(store.count * 32);
     inst.spheres = new Float32Array(store.count * 8);
     inst.distances = new Float32Array(store.count * 2);
+    inst.placed = new Float64Array(store.count * 2 * PLACED).fill(NaN);
+    inst.placedBounds = [];
   }
-  const { spheres, distances } = inst;
+  const { spheres, distances, placed } = inst;
   setCameraMatrices(inst);
   const planes = viewPlanes(mat4Multiply(_projM, _viewM));
   for (let slot = 0; slot < store.count; slot++) {
@@ -30,13 +32,56 @@ export function placeModels(inst: GlInstance): void {
     distances[slot] = Infinity;
     if (!(store.data[slot * STRIDE + F_FLAGS] & FLAG_VISIBLE)) {
       spheres[s + 3] = -Infinity;
+      placed[slot * PLACED] = NaN;
       continue;
     }
-    placeModel(inst, slot);
-    placeSphere(inst, slot);
+    updateModel(inst, slot);
     if (store.meta[slot]?.castShadow === "only" || !inSight(spheres, slot, planes)) continue;
     distances[slot] = -(_viewM[2] * spheres[s] + _viewM[6] * spheres[s + 1] + _viewM[10] * spheres[s + 2] + _viewM[14]);
   }
+}
+
+/** Work out an entity's model matrix and the sphere around it, unless it is where it was. */
+export function updateModel(inst: GlInstance, slot: number): void {
+  if (!hasMoved(inst, slot)) return;
+  placeModel(inst, slot);
+  placeSphere(inst, slot);
+}
+
+/** How many numbers `placed` holds for a slot: its place, size and rotation, and what kind of shape it has. */
+const PLACED = 11;
+
+/** Whether what a slot's matrix and sphere are worked out from isn't what it last was, and keep what it is now. */
+function hasMoved({ store, placed, placedBounds }: GlInstance, slot: number): boolean {
+  const meta = store.meta[slot], at = slot * PLACED;
+  // It moves with what it is attached to, or turns with the camera
+  if (meta?.parent || meta?.billboard) {
+    placed[at] = NaN;
+    return true;
+  }
+  const bounds = meta?.meshId ? store.meshes.get(meta.meshId)?.bounds : undefined;
+  const kind = (store.turnsInPlace(slot) ? 1 : 0) + (reachesAnywhere(meta) ? 2 : 0);
+  const { data, renderPos, renderRot } = store, p = slot * 3, b = slot * STRIDE, q = slot * 4;
+  if (
+    placed[at] === renderPos[p] && placed[at + 1] === renderPos[p + 1] && placed[at + 2] === renderPos[p + 2]
+    && placed[at + 3] === data[b + F_SX] && placed[at + 4] === data[b + F_SY] && placed[at + 5] === data[b + F_SZ]
+    && placed[at + 6] === renderRot[q] && placed[at + 7] === renderRot[q + 1]
+    && placed[at + 8] === renderRot[q + 2] && placed[at + 9] === renderRot[q + 3]
+    && placed[at + 10] === kind && placedBounds[slot] === bounds
+  ) return false;
+  for (let i = 0; i < 3; i++) {
+    placed[at + i] = renderPos[p + i];
+    placed[at + 3 + i] = data[b + F_SX + i];
+  }
+  for (let i = 0; i < 4; i++) placed[at + 6 + i] = renderRot[q + i];
+  placed[at + 10] = kind;
+  placedBounds[slot] = bounds;
+  return true;
+}
+
+/** Whether an entity can be drawn anywhere: vertices of its own can put it there, and MSDF text is over the scene, not in it. */
+function reachesAnywhere(meta: EntityMeta | null | undefined): boolean {
+  return !!(meta?.vertices || meta?.text?.msdf);
 }
 
 /** The six planes around what a view and projection show (Gribb-Hartmann method). */
@@ -85,8 +130,7 @@ function placeSphere({ store, models, spheres }: GlInstance, slot: number): void
   spheres[s] = m0 * cx + m4 * cy + m8 * cz + models[m + 12];
   spheres[s + 1] = m1 * cx + m5 * cy + m9 * cz + models[m + 13];
   spheres[s + 2] = m2 * cx + m6 * cy + m10 * cz + models[m + 14];
-  // Vertices of its own can put an entity anywhere, and MSDF text is over the scene, not in it
-  spheres[s + 3] = meta?.vertices || meta?.text?.msdf ? Infinity : Math.sqrt(
+  spheres[s + 3] = reachesAnywhere(meta) ? Infinity : Math.sqrt(
     hx * hx * (m0 * m0 + m1 * m1 + m2 * m2)
     + hy * hy * (m4 * m4 + m5 * m5 + m6 * m6)
     + hz * hz * (m8 * m8 + m9 * m9 + m10 * m10),
@@ -94,7 +138,7 @@ function placeSphere({ store, models, spheres }: GlInstance, slot: number): void
 }
 
 /** Work out the model matrix of an entity, into its place in `models`. */
-export function placeModel(inst: GlInstance, slot: number): void {
+function placeModel(inst: GlInstance, slot: number): void {
   const { store, camera: cam, models } = inst, at = slot * 16;
   const meta = store.meta[slot];
   const d = store.data, rp = store.renderPos, rq = store.renderRot;

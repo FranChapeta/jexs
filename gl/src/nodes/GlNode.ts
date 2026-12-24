@@ -42,7 +42,7 @@ import {
 } from "../gl/geometry.js";
 import { FlatBatch, CORNER } from "../gl/flatBatch.js";
 import {
-  placeModel, placeModels, entityGeometry, entityDrawMode, isOutline,
+  updateModel, placeModels, entityGeometry, entityDrawMode, isOutline,
   instanceRoom, shapeBuffer, drawCopies, sortNearest,
 } from "../gl/entity3d.js";
 import {
@@ -790,6 +790,7 @@ export class GlNode extends Node {
       geoVBOs: new Map(), instanceBuf: null,
       instanceData: new Float32Array(0),
       models: new Float32Array(0), spheres: new Float32Array(0), distances: new Float32Array(0),
+      placed: new Float64Array(0), placedBounds: [],
       lightDir: [-0.5, -0.7, -1.0],
       lightColor: [1, 1, 1],
       ambientColor: [1, 1, 1],
@@ -2660,7 +2661,7 @@ export class GlNode extends Node {
         }
         meta.dirty &= ~DIRTY_TEXT;
         store.invalidateWorldTransform(slot);
-        if (is3d) placeModel(inst, slot);
+        if (is3d) updateModel(inst, slot);
       }
 
       // Skip what is out of view in 2D. Vertices of its own can put an entity anywhere, so it is drawn
