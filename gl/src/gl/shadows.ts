@@ -159,7 +159,8 @@ export function computeShadowCascades(inst: GlInstance): void {
     const radius = Math.ceil(Math.sqrt(maxR2) * 16) / 16;
 
     const lp = [scx - ld[0] * radius * 2, scy - ld[1] * radius * 2, scz - ld[2] * radius * 2];
-    const lv = mat4LookAt(lp, [scx, scy, scz], [0, 1, 0]);
+    // A light along y needs another axis to be up.
+    const lv = mat4LookAt(lp, [scx, scy, scz], ld[0] || ld[2] ? [0, 1, 0] : [0, 0, 1]);
     const lo = mat4Ortho(-radius, radius, -radius, radius, 0.1, radius * 4);
     const lvp = mat4Multiply(lo, lv);
 
