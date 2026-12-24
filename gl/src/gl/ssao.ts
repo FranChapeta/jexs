@@ -34,7 +34,7 @@ export function renderSsaoPass(
   const sdl = inst.ssaoDepthLocs;
   const camFar = cam.far;
 
-  // 1. Depth-only pass: render all entities to ssaoDepthFbo
+  // 1. Depth-only pass: render the entities in view to ssaoDepthFbo
   gl.bindFramebuffer(gl.FRAMEBUFFER, inst.ssaoDepthFbo);
   gl.viewport(0, 0, w, h);
   gl.clearColor(1, 1, 1, 1);
@@ -48,7 +48,8 @@ export function renderSsaoPass(
   gl.uniformMatrix4fv(sdl.uView, false, _viewM);
   gl.uniform1f(sdl.uFar, camFar);
 
-  drawSolids(inst, gatherSolids(inst, true), sdl.aPosition, sdl.aModel);
+  const solids = gatherSolids(inst, true, slot => inst.distances[slot] === Infinity ? 0 : 1);
+  drawSolids(inst, solids, 0, sdl.aPosition, sdl.aModel);
 
   // 2. SSAO sampling pass (half-res)
   if (inst.ssaoProg && inst.ssaoLocs && inst.ssaoFbo && inst.ssaoDepthTex) {

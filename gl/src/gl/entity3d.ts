@@ -4,7 +4,7 @@ import {
   STRIDE, F_SX, F_SY, F_SZ, F_FLAGS, FLAG_VISIBLE, type EntityMeta,
 } from "@jexs/physics";
 import type { GlInstance, GpuMesh } from "./types.js";
-import { mat4Billboard, mat4ModelQuat, mat4Multiply, turnInPlace, _frustum, _projM, _viewM } from "./math.js";
+import { mat4Billboard, mat4ModelQuat, mat4Multiply, turnInPlace, _projM, _viewM } from "./math.js";
 import { setCameraMatrices } from "./camera.js";
 import { CUBE_VERTS, FLAT_QUAD_VERTS, SHAPE_3D, SHAPE_FLAT, getRoundedCubeVerts } from "./geometry.js";
 import { GEO_STRIDE_BYTES, INST_STRIDE, MESH_STRIDE_BYTES } from "./shaders.js";
@@ -19,20 +19,29 @@ export function placeModels(inst: GlInstance): void {
   const { store } = inst;
   if (store.count > inst.distances.length) {
     inst.models = new Float32Array(store.count * 32);
+    inst.spheres = new Float32Array(store.count * 8);
     inst.distances = new Float32Array(store.count * 2);
   }
+  const { spheres, distances } = inst;
   setCameraMatrices(inst);
-  setFrustum();
+  const planes = viewPlanes(mat4Multiply(_projM, _viewM));
   for (let slot = 0; slot < store.count; slot++) {
-    const visible = store.data[slot * STRIDE + F_FLAGS] & FLAG_VISIBLE;
-    if (visible) placeModel(inst, slot);
-    inst.distances[slot] = visible ? distanceInView(inst, slot) : Infinity;
+    const s = slot * 4;
+    distances[slot] = Infinity;
+    if (!(store.data[slot * STRIDE + F_FLAGS] & FLAG_VISIBLE)) {
+      spheres[s + 3] = -Infinity;
+      continue;
+    }
+    placeModel(inst, slot);
+    placeSphere(inst, slot);
+    if (!inSight(spheres, slot, planes)) continue;
+    distances[slot] = -(_viewM[2] * spheres[s] + _viewM[6] * spheres[s + 1] + _viewM[10] * spheres[s + 2] + _viewM[14]);
   }
 }
 
-/** Work out the six planes around what the camera sees (Gribb-Hartmann method). */
-function setFrustum(): void {
-  const vp = mat4Multiply(_projM, _viewM);
+/** The six planes around what a view and projection show (Gribb-Hartmann method). */
+function viewPlanes(vp: Float32Array): Float32Array {
+  const planes = new Float32Array(24);
   for (let i = 0; i < 6; i++) {
     const row = i >> 1; // 0,0,1,1,2,2
     const sign = (i & 1) ? -1 : 1;
@@ -41,15 +50,25 @@ function setFrustum(): void {
     const c = vp[11] + sign * vp[8 + row];
     const d = vp[15] + sign * vp[12 + row];
     const len = Math.sqrt(a * a + b * b + c * c) || 1;
-    _frustum[i * 4] = a / len;
-    _frustum[i * 4 + 1] = b / len;
-    _frustum[i * 4 + 2] = c / len;
-    _frustum[i * 4 + 3] = d / len;
+    planes[i * 4] = a / len;
+    planes[i * 4 + 1] = b / len;
+    planes[i * 4 + 2] = c / len;
+    planes[i * 4 + 3] = d / len;
   }
+  return planes;
 }
 
-/** How far along the view the center of a placed entity is, or Infinity when it is out of view. */
-function distanceInView({ store, models }: GlInstance, slot: number): number {
+/** Whether any of a slot's sphere is within the six planes around a view. */
+function inSight(spheres: Float32Array, slot: number, planes: Float32Array): boolean {
+  const s = slot * 4, x = spheres[s], y = spheres[s + 1], z = spheres[s + 2], radius = spheres[s + 3];
+  for (let i = 0; i < 24; i += 4) {
+    if (planes[i] * x + planes[i + 1] * y + planes[i + 2] * z + planes[i + 3] < -radius) return false;
+  }
+  return true;
+}
+
+/** Work out the sphere around a placed entity, into its place in `spheres`. */
+function placeSphere({ store, models, spheres }: GlInstance, slot: number): void {
   const meta = store.meta[slot], m = slot * 16;
   // Half its size, and its center, before it is placed
   let hx = 0.5, hy = 0.5, hz = 0.5, cx = 0.5, cy = 0.5, cz = 0.5;
@@ -62,21 +81,16 @@ function distanceInView({ store, models }: GlInstance, slot: number): number {
   const m0 = models[m], m1 = models[m + 1], m2 = models[m + 2];
   const m4 = models[m + 4], m5 = models[m + 5], m6 = models[m + 6];
   const m8 = models[m + 8], m9 = models[m + 9], m10 = models[m + 10];
-  const x = m0 * cx + m4 * cy + m8 * cz + models[m + 12];
-  const y = m1 * cx + m5 * cy + m9 * cz + models[m + 13];
-  const z = m2 * cx + m6 * cy + m10 * cz + models[m + 14];
+  const s = slot * 4;
+  spheres[s] = m0 * cx + m4 * cy + m8 * cz + models[m + 12];
+  spheres[s + 1] = m1 * cx + m5 * cy + m9 * cz + models[m + 13];
+  spheres[s + 2] = m2 * cx + m6 * cy + m10 * cz + models[m + 14];
   // Vertices of its own can put an entity anywhere
-  if (!meta?.vertices) {
-    const radius = Math.sqrt(
-      hx * hx * (m0 * m0 + m1 * m1 + m2 * m2)
-      + hy * hy * (m4 * m4 + m5 * m5 + m6 * m6)
-      + hz * hz * (m8 * m8 + m9 * m9 + m10 * m10),
-    );
-    for (let i = 0; i < 24; i += 4) {
-      if (_frustum[i] * x + _frustum[i + 1] * y + _frustum[i + 2] * z + _frustum[i + 3] < -radius) return Infinity;
-    }
-  }
-  return -(_viewM[2] * x + _viewM[6] * y + _viewM[10] * z + _viewM[14]);
+  spheres[s + 3] = meta?.vertices ? Infinity : Math.sqrt(
+    hx * hx * (m0 * m0 + m1 * m1 + m2 * m2)
+    + hy * hy * (m4 * m4 + m5 * m5 + m6 * m6)
+    + hz * hz * (m8 * m8 + m9 * m9 + m10 * m10),
+  );
 }
 
 /** Work out the model matrix of an entity, into its place in `models`. */
@@ -182,57 +196,73 @@ interface Solids {
   /** Whether the shape is an entity's own `vertices`. */
   own: boolean;
   mode: number;
-  slots: number[];
+  /** The slots by the views they are in, for each view to need only runs next to each other. */
+  runs: number[][];
+  /** Where in the instance buffer each run starts, and where the last ends. */
+  starts: number[];
 }
 
 /**
- * Every solid entity by its shape, with their model matrices uploaded, for
- * `drawSolids`: what the shadow and SSAO passes read depth from.
+ * The run for an entity, by which of up to three views it is in, a bit each. View 0 draws runs 0
+ * to 2, view 1 runs 1 to 3 and view 2 runs 2 to 4, so some are drawn for one view too many.
  */
-export function gatherSolids(inst: GlInstance, emissive: boolean): Solids[] {
-  const { gl, store } = inst;
+const RUNS = [-1, 0, 1, 1, 4, 2, 3, 2];
+
+/**
+ * Every solid entity in any of up to three views by its shape, with their model matrices uploaded, for
+ * `drawSolids`: what the shadow and SSAO passes read depth from. `findViews` tells which views a slot is in, a bit each.
+ */
+export function gatherSolids(inst: GlInstance, emissive: boolean, findViews: (slot: number) => number): Solids[] {
+  const { gl, store, models } = inst;
   const groups = new Map<object, Solids>();
   for (let i = 0; i < store.count; i++) {
-    const b = i * STRIDE;
-    if (!(store.data[b + F_FLAGS] & FLAG_VISIBLE)) continue;
+    const views = findViews(i);
+    if (views === 0) continue;
     const meta = store.meta[i];
     if (!meta || (meta.emissive && !emissive)) continue;
     const mesh = meta.meshId ? store.meshes.get(meta.meshId)?.gpu as GpuMesh | undefined : undefined;
     if (!mesh && (meta.meshId || !SHAPE_3D[meta.type])) continue;
 
-    const shape = mesh ?? entityGeometry(meta, store.data[b + F_SZ]);
+    const shape = mesh ?? entityGeometry(meta, store.data[i * STRIDE + F_SZ]);
     const own = !mesh && !!meta.vertices;
-    const group = groups.get(own ? meta : shape);
-    if (group) group.slots.push(i);
-    else groups.set(own ? meta : shape, { shape, own, mode: own ? entityDrawMode(gl, meta) : gl.TRIANGLES, slots: [i] });
+    let group = groups.get(own ? meta : shape);
+    if (!group) {
+      group = { shape, own, mode: own ? entityDrawMode(gl, meta) : gl.TRIANGLES, runs: [[], [], [], [], []], starts: [] };
+      groups.set(own ? meta : shape, group);
+    }
+    group.runs[RUNS[views]].push(i);
   }
 
   const solids = [...groups.values()];
-  const matrices = instanceRoom(inst), { models } = inst;
+  const matrices = instanceRoom(inst);
   let offset = 0;
-  for (const { slots } of solids) {
-    for (const slot of slots) {
-      for (let i = 0; i < 16; i++) matrices[offset++] = models[slot * 16 + i];
+  for (const { runs, starts } of solids) {
+    for (const slots of runs) {
+      starts.push(offset / 16);
+      for (const slot of slots) {
+        for (let i = 0; i < 16; i++) matrices[offset++] = models[slot * 16 + i];
+      }
     }
+    starts.push(offset / 16);
   }
   gl.bindBuffer(gl.ARRAY_BUFFER, inst.instanceBuf);
   gl.bufferData(gl.ARRAY_BUFFER, matrices.subarray(0, offset), gl.DYNAMIC_DRAW);
   return solids;
 }
 
-/** Draw the position of what `gatherSolids` found with the program in use, where and as the main pass draws it. */
-export function drawSolids(inst: GlInstance, solids: Solids[], aPosition: number, aModel: number[]): void {
+/** Draw the position of what `gatherSolids` found in one of its views with the program in use, where and as the main pass draws it. */
+export function drawSolids(inst: GlInstance, solids: Solids[], view: number, aPosition: number, aModel: number[]): void {
   const { gl } = inst;
   gl.enableVertexAttribArray(aPosition);
   for (const column of aModel) {
     gl.enableVertexAttribArray(column);
     gl.vertexAttribDivisor(column, 1);
   }
-  let first = 0; // the byte the group's matrices start at
-  for (const { shape, own, mode, slots } of solids) {
+  for (const { shape, own, mode, starts } of solids) {
+    const first = starts[view], copies = starts[view + 3] - first;
+    if (copies === 0) continue;
     gl.bindBuffer(gl.ARRAY_BUFFER, inst.instanceBuf);
-    aModel.forEach((column, i) => gl.vertexAttribPointer(column, 4, gl.FLOAT, false, 64, first + i * 16));
-    first += slots.length * 64;
+    aModel.forEach((column, i) => gl.vertexAttribPointer(column, 4, gl.FLOAT, false, 64, first * 64 + i * 16));
 
     if (!(shape instanceof Float32Array)) {
       gl.bindBuffer(gl.ARRAY_BUFFER, shape.vbo);
@@ -243,7 +273,7 @@ export function drawSolids(inst: GlInstance, solids: Solids[], aPosition: number
       if (own) gl.bufferData(gl.ARRAY_BUFFER, shape, gl.DYNAMIC_DRAW);
       gl.vertexAttribPointer(aPosition, 3, gl.FLOAT, false, GEO_STRIDE_BYTES, 0);
     }
-    drawCopies(gl, shape, mode, slots.length);
+    drawCopies(gl, shape, mode, copies);
   }
   for (const column of aModel) {
     gl.vertexAttribDivisor(column, 0);

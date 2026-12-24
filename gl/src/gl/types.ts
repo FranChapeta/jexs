@@ -257,6 +257,8 @@ export interface GlInstance {
   instanceData: Float32Array;
   /** The model matrix of each visible entity in 3D this frame, 16 numbers for every slot. */
   models: Float32Array;
+  /** The sphere around each entity: its center and radius, 4 numbers for every slot. A hidden one has a radius of -Infinity. */
+  spheres: Float32Array;
   /** How far along the view each slot's entity is in 3D this frame, Infinity when it isn't seen. */
   distances: Float32Array;
   lightDir: [number, number, number];

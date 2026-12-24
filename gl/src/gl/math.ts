@@ -114,7 +114,6 @@ export function mat4Multiply(a: Float32Array, b: Float32Array): Float32Array {
 }
 
 export const _invM = new Float32Array(16);
-export const _frustum = new Float32Array(24); // 6 planes × (a,b,c,d)
 // Preallocated point light upload buffers (max 8 lights)
 export const _plPos = new Float32Array(24);   // 8 × 3
 export const _plCol = new Float32Array(24);   // 8 × 3

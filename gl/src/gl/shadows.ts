@@ -70,15 +70,31 @@ export function renderShadowPass(
   gl.enable(gl.DEPTH_TEST);
   gl.disable(gl.BLEND); // depth is packed into all four channels, alpha included
 
-  const solids = gatherSolids(inst, false);
+  const { shadowLightVP: m, spheres } = inst;
+  // How large a unit across the light and one along it are in each cascade
+  const scales = [0, 1, 2].map(c => [0, 2].map(axis => Math.hypot(m[c * 16 + axis], m[c * 16 + axis + 4], m[c * 16 + axis + 8])));
+  /** Which cascades hold any of a slot's sphere, a bit each. What the others leave out they would have cut off. */
+  const findCascades = (slot: number) => {
+    const s = slot * 4, x = spheres[s], y = spheres[s + 1], z = spheres[s + 2], radius = spheres[s + 3];
+    let found = 0;
+    for (let c = 0; c < 3; c++) {
+      const o = c * 16, across = 1 + radius * scales[c][0], along = 1 + radius * scales[c][1];
+      if (Math.abs(m[o] * x + m[o + 4] * y + m[o + 8] * z + m[o + 12]) > across) continue;
+      if (Math.abs(m[o + 1] * x + m[o + 5] * y + m[o + 9] * z + m[o + 13]) > across) continue;
+      if (Math.abs(m[o + 2] * x + m[o + 6] * y + m[o + 10] * z + m[o + 14]) > along) continue;
+      found |= 1 << c;
+    }
+    return found;
+  };
+
+  const solids = gatherSolids(inst, false, findCascades);
   gl.useProgram(inst.shadowProg);
 
   for (let cascade = 0; cascade < 3; cascade++) {
     gl.viewport(cascade * res, 0, res, res);
-    gl.uniformMatrix4fv(inst.shadowLocs.uLightViewProj, false,
-      inst.shadowLightVP.subarray(cascade * 16, cascade * 16 + 16));
+    gl.uniformMatrix4fv(inst.shadowLocs.uLightViewProj, false, inst.shadowLightVP, cascade * 16, 16);
 
-    drawSolids(inst, solids, inst.shadowLocs.aPosition, inst.shadowLocs.aModel);
+    drawSolids(inst, solids, cascade, inst.shadowLocs.aPosition, inst.shadowLocs.aModel);
   }
 
   // Restore state

@@ -791,7 +791,7 @@ export class GlNode extends Node {
       progInst: null, progInstLocs: null,
       geoVBOs: new Map(), instanceBuf: null,
       instanceData: new Float32Array(0),
-      models: new Float32Array(0), distances: new Float32Array(0),
+      models: new Float32Array(0), spheres: new Float32Array(0), distances: new Float32Array(0),
       lightDir: [-0.5, -0.7, -1.0],
       lightColor: [1, 1, 1],
       ambientColor: [1, 1, 1],
@@ -2624,7 +2624,8 @@ export class GlNode extends Node {
       if (is3d ? distances[slot] === Infinity : !(d[b + F_FLAGS] & FLAG_VISIBLE)) continue;
       const meta = store.meta[slot];
       if (!meta || meta.type === "pivot") continue;
-      const isPinned = store.isPinned(slot);
+      // Only what is drawn in 2D can be pinned, as MSDF text is in 3D too
+      const isPinned = (!is3d || !!meta.text?.msdf) && store.isPinned(slot);
 
       // Skip what is out of view in 2D. Vertices of its own can put an entity anywhere, so it is drawn
       if (!is3d && !meta.vertices) {
