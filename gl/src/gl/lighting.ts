@@ -68,7 +68,8 @@ export function collectPointLights(inst: GlInstance, store: EntityStore): void {
  */
 export interface SceneUniformLocs {
   uLightDir: WebGLUniformLocation;
-  uEyePos: WebGLUniformLocation; uShininess: WebGLUniformLocation;
+  uEyePos: WebGLUniformLocation;
+  uSurface: WebGLUniformLocation; uSurfaceMap: WebGLUniformLocation;
   uLightColor: WebGLUniformLocation; uAmbientColor: WebGLUniformLocation;
   uTexture: WebGLUniformLocation;
   uFogColor: WebGLUniformLocation; uFogNear: WebGLUniformLocation; uFogFar: WebGLUniformLocation;
@@ -83,6 +84,16 @@ export interface SceneUniformLocs {
   uSsaoRect: WebGLUniformLocation;
 }
 
+/** How much of the light that meets it head-on a surface that isn't metal reflects, whatever it is made of. */
+const REFLECTANCE = 0.04;
+
+/** `u_surface` for what a mesh's material says of its surface, and for the scene's `shininess` where it says nothing. */
+export function surfaceUniform({ shininess }: GlInstance, roughness?: number, metalness = 0): [number, number, number] {
+  return roughness !== undefined
+    ? [roughness, metalness, REFLECTANCE]
+    : [(2 / (shininess + 2)) ** 0.25, metalness, shininess > 0 ? REFLECTANCE : 0];
+}
+
 /** Upload shared scene uniforms (lighting, fog, shadow, texture unit) to a 3D program. */
 export function setSceneUniforms(
   gl: WebGL2RenderingContext, inst: GlInstance, locs: SceneUniformLocs,
@@ -90,7 +101,8 @@ export function setSceneUniforms(
 ): void {
   gl.uniform3fv(locs.uLightDir, inst.lightDir);
   gl.uniform3f(locs.uEyePos, eyeX, eyeY, eyeZ);
-  gl.uniform1f(locs.uShininess, inst.shininess);
+  gl.uniform3fv(locs.uSurface, surfaceUniform(inst));
+  gl.uniform1i(locs.uSurfaceMap, 5);
   const setLight = (at: WebGLUniformLocation, [r, g, b]: [number, number, number], strength = 1) =>
     gl.uniform3f(at, toLinear(r * strength), toLinear(g * strength), toLinear(b * strength));
   setLight(locs.uLightColor, inst.lightColor);

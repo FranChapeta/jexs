@@ -110,6 +110,24 @@ test("a glTF material glows as its factor and strength say", async () => {
   assert.deepEqual((await readMaterial({ materials: [{ emissiveFactor: [0, 0, 1] }] }))?.emissiveFactor, [0, 0, 1]);
 });
 
+test("a glTF material is as rough and metallic as it says, and wholly so when it doesn't", async () => {
+  const pbrMetallicRoughness = { roughnessFactor: 0.4, metallicFactor: 0, metallicRoughnessTexture: { index: 0 } };
+  const material = await readMaterial({ ...images, materials: [{ pbrMetallicRoughness }] });
+  assert.equal(material?.metallicRoughnessUri, "https://example.com/a.png");
+  assert.deepEqual([material?.roughnessFactor, material?.metallicFactor], [0.4, 0]);
+  const plain = await readMaterial({ materials: [{}] });
+  assert.deepEqual([plain?.roughnessFactor, plain?.metallicFactor], [1, 1]);
+});
+
+test("a glTF material of the older kind is as rough as it isn't glossy, and no metal", async () => {
+  const pbrMetallicRoughness = { metallicRoughnessTexture: { index: 0 } };
+  const older = (extension: object) => readMaterial({ ...images, materials: [{ pbrMetallicRoughness, extensions: { [OLDER]: extension } }] });
+  const material = await older({ glossinessFactor: 0.75 });
+  assert.deepEqual([material?.roughnessFactor, material?.metallicFactor, material?.metallicRoughnessUri], [0.25, undefined, undefined]);
+  // A texture of its glossiness isn't read, so how rough it is isn't known
+  assert.equal((await older({ glossinessFactor: 1, specularGlossinessTexture: { index: 0 } }))?.roughnessFactor, undefined);
+});
+
 test("a glTF material without a factor doesn't glow, though it has a texture for it", async () => {
   assert.deepEqual((await readMaterial({ ...images, materials: [{ emissiveTexture: { index: 0 } }] }))?.emissiveFactor, [0, 0, 0]);
   assert.equal((await readMaterial({ materials: [{}] }))?.emissiveFactor, undefined);

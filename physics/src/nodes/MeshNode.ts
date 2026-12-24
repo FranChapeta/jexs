@@ -43,7 +43,9 @@ export const MESH_SIBLINGS: Record<string, JexsPropertySchema> = {
       baseColorUri: { type: ["string", "object"], description: "The base color texture." },
       normalUri: { type: ["string", "object"], description: "The normal map." },
       normalScale: { type: "number", description: "How strongly the normal map perturbs the surface (default 1)." },
-      metallicRoughnessUri: { type: ["string", "object"], description: "The metallic-roughness texture." },
+      metallicRoughnessUri: { type: ["string", "object"], description: "The metallic-roughness texture: its green is how rough the surface is, and its blue how metallic." },
+      roughnessFactor: { type: "number", description: "How rough the surface is, from 0 for a mirror to 1 for chalk: the rougher, the wider and fainter its highlights. Multiplies the metallic-roughness texture, and is 1 by default with one. Without either, the scene's `shininess` says." },
+      metallicFactor: { type: "number", description: "How metallic the surface is, from 0 to 1. Metal reflects light in its own color. Multiplies the metallic-roughness texture, and is 1 by default with one and 0 without." },
       occlusionUri: { type: ["string", "object"], description: "The occlusion texture." },
       emissiveUri: { type: ["string", "object"], description: "The emissive texture: where the surface glows, and in what color." },
       emissiveFactor: { type: "array", items: { type: "number" }, tuple: 3, description: "The color the surface glows in, whatever light reaches it: `[r, g, b]` in linear light, over 1 for a strong glow. Multiplies the emissive texture, and is white by default with one." },
@@ -51,7 +53,7 @@ export const MESH_SIBLINGS: Record<string, JexsPropertySchema> = {
       wrap: { type: "array", items: { type: "string", enum: ["repeat", "clamp", "mirror"] }, tuple: 2, description: "How the textures go on past their edges, across and down: `repeat` (the default), `clamp` to the last pixel, or `mirror`." },
       linear: { type: "boolean", description: "`false` keeps the textures' hard pixels, as pixel art needs. They are smoothed by default." },
     },
-    description: "The mesh's textures, each a URL or an image as a blob, and its base color (optional).",
+    description: "The mesh's textures, each a URL or an image as a blob, its base color and what its surface is like (optional).",
   },
   store: STORE_SIBLING,
 };
@@ -473,10 +475,16 @@ function extractMaterialUris(gltf: Record<string, unknown>, materialIdx: number 
   const pbr = (m.pbrMetallicRoughness ?? {}) as Record<string, unknown>;
   const extensions = m.extensions as Record<string, Record<string, unknown>> | undefined;
   // Older files have their colors in this extension, and at most a stand-in without a picture in `pbr`
-  const older = extensions?.KHR_materials_pbrSpecularGlossiness;
-  const [baseColorTex, factor] = (older && !pbr.baseColorTexture
+  const older = pbr.baseColorTexture ? undefined : extensions?.KHR_materials_pbrSpecularGlossiness;
+  const [baseColorTex, factor] = (older
     ? [older.diffuseTexture, older.diffuseFactor]
     : [pbr.baseColorTexture, pbr.baseColorFactor]) as [Record<string, unknown> | undefined, unknown];
+  if (!older) {
+    out.roughnessFactor = Number(pbr.roughnessFactor ?? 1);
+    out.metallicFactor = Number(pbr.metallicFactor ?? 1);
+  } else if (!older.specularGlossinessTexture) {
+    out.roughnessFactor = 1 - Number(older.glossinessFactor ?? 1);
+  }
   out.baseColorUri = textureUri(baseColorTex?.index as number | undefined);
   const samplers = (gltf.samplers as Array<Record<string, number>> | undefined) ?? [];
   const normalTex = m.normalTexture as Record<string, unknown> | undefined;
@@ -489,7 +497,7 @@ function extractMaterialUris(gltf: Record<string, unknown>, materialIdx: number 
     const opaque = (m.alphaMode ?? "OPAQUE") === "OPAQUE";
     out.baseColorFactor = [factor[0], factor[1], factor[2], opaque ? 1 : factor[3]];
   }
-  const mrTex        = pbr.metallicRoughnessTexture as Record<string, unknown> | undefined;
+  const mrTex        = older ? undefined : pbr.metallicRoughnessTexture as Record<string, unknown> | undefined;
   out.metallicRoughnessUri = textureUri(mrTex?.index as number | undefined);
   const occTex       = m.occlusionTexture as Record<string, unknown> | undefined;
   const emissiveTex  = m.emissiveTexture  as Record<string, unknown> | undefined;
@@ -685,7 +693,7 @@ export class MeshNode extends Node {
               normals: { type: "array", items: { type: "number" }, description: "Per-vertex normals, when the mesh has them." },
               uvs: { type: "array", items: { type: "number" }, description: "Per-vertex texture coordinates, when the mesh has them." },
               indices: { type: "array", items: { type: "number" }, description: "Triangle vertex indices, when the mesh has them." },
-              material: { type: "object", description: "Its textures and base color, when it has them. A texture is a URL, or a blob when the image is inside the file." },
+              material: { type: "object", description: "Its textures, base color, roughness and metalness, when it has them. A texture is a URL, or a blob when the image is inside the file." },
             },
           },
         },

@@ -23,7 +23,12 @@ export interface MeshMaterial {
   normalUri?: string | Blob;
   /** How strongly the normal map perturbs the surface: 1 when absent. */
   normalScale?: number;
+  /** How rough the surface is in its green, and how metallic in its blue. Multiplied by the two factors, 1 each when absent. */
   metallicRoughnessUri?: string | Blob;
+  /** From 0 for a mirror to 1 for chalk. As the scene's `shininess` says when absent and there is no texture of it. */
+  roughnessFactor?: number;
+  /** From 0 to 1 for bare metal. 0 when absent and there is no texture of it. */
+  metallicFactor?: number;
   occlusionUri?: string | Blob;
   emissiveUri?: string | Blob;
   /** The light it gives off, in linear light: over 1 for a strong one. White when absent and there is an `emissiveUri`. */

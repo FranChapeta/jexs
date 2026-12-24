@@ -18,7 +18,7 @@ export type { GlCamera, GlInstance } from "../gl/types.js";
 import { EASINGS, TWEENABLE_KEYS } from "../gl/easing.js";
 import { tickTweens, cancelConflictingTweens, settleTweens } from "../gl/tweening.js";
 import { setCameraMatrices, updateCameraFollow, updateCameraShake } from "../gl/camera.js";
-import { collectPointLights, uploadPointLights, setSceneUniforms } from "../gl/lighting.js";
+import { collectPointLights, uploadPointLights, setSceneUniforms, surfaceUniform } from "../gl/lighting.js";
 import { parseBloom, ensureFBOs, applyPostProcessing } from "../gl/postProcess.js";
 import { emitGpuParticles, initGpuParticleProgram, renderGpuParticles, hasActiveParticles } from "../gl/particleSystem.js";
 import { updateTrails, renderTrails } from "../gl/trails.js";
@@ -133,7 +133,7 @@ const SCENE_SIBLINGS: Record<string, P> = {
   lightColor:   rgb("Directional light color `[r, g, b]`, each 0 to 1."),
   ambient:      { type: "number", description: "How bright a white surface looks where no other light reaches, from 0 to 1 (default 0.3)." },
   ambientColor: rgb("Ambient light color `[r, g, b]`, each 0 to 1."),
-  shininess:    { type: "number", description: "Specular exponent for lit surfaces." },
+  shininess:    { type: "number", description: "How small and bright the highlights of lit surfaces are (default 32), or 0 for none. An imported model's material says how rough it is instead." },
   skyTop:       rgb("Top color `[r, g, b]` of the procedural sky gradient, drawn when both `skyTop` and `skyBottom` are set."),
   skyBottom:    rgb("Bottom color `[r, g, b]` of the procedural sky gradient."),
   skybox: {
@@ -1220,13 +1220,20 @@ export class GlNode extends Node {
 
     // An entity's color is as the screen shows it, and a material's in linear light
     const [cr, cg, cb, ca] = entry.material?.baseColorFactor ?? WHITE;
-    const gpu: GpuMesh = { vbo, ibo, vertCount: vertexCount, indexCount, indexType, hasUvs, color: [toScreen(cr), toScreen(cg), toScreen(cb), ca] };
+    const {
+      baseColorUri, normalUri, normalScale, emissiveUri, emissiveFactor, metallicRoughnessUri,
+      roughnessFactor = metallicRoughnessUri ? 1 : undefined, metallicFactor = metallicRoughnessUri ? 1 : 0,
+    } = entry.material ?? {};
+    const gpu: GpuMesh = {
+      vbo, ibo, vertCount: vertexCount, indexCount, indexType, hasUvs, color: [toScreen(cr), toScreen(cg), toScreen(cb), ca],
+      roughness: roughnessFactor, metalness: metallicFactor,
+    };
     entry.gpu = gpu;
 
-    const { baseColorUri, normalUri, normalScale, emissiveUri, emissiveFactor } = entry.material ?? {};
     if (baseColorUri) gpu.texture = GlNode.loadMeshTexture(inst, baseColorUri, entry.material);
     if (normalUri && hasUvs) gpu.normalMap = GlNode.loadMeshTexture(inst, normalUri, entry.material);
     gpu.normalScale = normalScale;
+    if (metallicRoughnessUri && hasUvs) gpu.surfaceMap = GlNode.loadMeshTexture(inst, metallicRoughnessUri, entry.material);
     gpu.glow = emissiveFactor ?? (emissiveUri ? [1, 1, 1] : undefined);
     if (emissiveUri && hasUvs && gpu.glow?.some(c => c > 0)) gpu.glowMap = GlNode.loadMeshTexture(inst, emissiveUri, entry.material);
 
@@ -2494,6 +2501,15 @@ export class GlNode extends Node {
       if (glowTex) {
         gl.activeTexture(gl.TEXTURE4);
         gl.bindTexture(gl.TEXTURE_2D, glowTex);
+        gl.activeTexture(gl.TEXTURE0);
+      }
+      // Nor is one metal until the picture of where is loaded
+      const surfaceTex = mesh?.surfaceMap ? inst.textures.get(mesh.surfaceMap)?.tex : null;
+      gl.uniform3fv(il.uSurface, surfaceUniform(inst, mesh?.roughness, mesh?.surfaceMap && !surfaceTex ? 0 : mesh?.metalness));
+      gl.uniform1f(il.uSurfaceMapEnabled, surfaceTex ? 1.0 : 0.0);
+      if (surfaceTex) {
+        gl.activeTexture(gl.TEXTURE5);
+        gl.bindTexture(gl.TEXTURE_2D, surfaceTex);
         gl.activeTexture(gl.TEXTURE0);
       }
       applyBlendMode(b3dBlend);

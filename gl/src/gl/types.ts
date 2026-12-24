@@ -30,6 +30,9 @@ export interface GpuMesh {
   normalScale?: number;
   glow?: [number, number, number]; // the light it gives off, in linear light
   glowMap?: string;
+  roughness?: number;      // as the scene's `shininess` says when absent
+  metalness: number;
+  surfaceMap?: string;     // what the two are multiplied by: its green and its blue
   color: [number, number, number, number]; // the material's own, as the screen shows it
 }
 
@@ -175,7 +178,8 @@ export interface GlInstance {
     uTexture: WebGLUniformLocation;
     uLightDir: WebGLUniformLocation;
     uEyePos: WebGLUniformLocation;
-    uShininess: WebGLUniformLocation;
+    uSurface: WebGLUniformLocation;
+    uSurfaceMap: WebGLUniformLocation;
     uLightColor: WebGLUniformLocation;
     uAmbientColor: WebGLUniformLocation;
     uNumPL: WebGLUniformLocation;
@@ -225,7 +229,9 @@ export interface GlInstance {
     uTexture: WebGLUniformLocation;
     uLightDir: WebGLUniformLocation;
     uEyePos: WebGLUniformLocation;
-    uShininess: WebGLUniformLocation;
+    uSurface: WebGLUniformLocation;
+    uSurfaceMap: WebGLUniformLocation;
+    uSurfaceMapEnabled: WebGLUniformLocation;
     uLightColor: WebGLUniformLocation;
     uAmbientColor: WebGLUniformLocation;
     uNumPL: WebGLUniformLocation;

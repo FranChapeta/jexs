@@ -281,7 +281,10 @@ precision highp float;
 uniform sampler2D u_texture;
 uniform vec3 u_lightDir;
 uniform vec3 u_eyePos;
-uniform float u_shininess;
+// How rough and how metallic the surface is, how much it reflects seen head-on, and the picture of the first two
+uniform vec3 u_surface;
+uniform sampler2D u_surfaceMap;
+uniform float u_surfaceMapEnabled;
 uniform vec3 u_lightColor;
 uniform vec3 u_ambientColor;
 // Point/spot lights (max 8)
@@ -385,6 +388,18 @@ vec3 fogged(vec3 color) {
   return mix(u_fogColor, color, clamp((u_fogFar - dist) / (u_fogFar - u_fogNear), 0.0, 1.0));
 }
 
+// The part of a light from l that the surface reflects to v (GGX, as glTF has it), where a white one
+// facing the light gives back 1. f0 is what it reflects head-on, and a2 its roughness to the fourth
+vec3 highlight(vec3 n, vec3 v, vec3 l, vec3 f0, float a2) {
+  vec3 h = normalize(l + v);
+  float nl = max(dot(n, l), 0.0), nv = max(dot(n, v), 0.0001), nh = max(dot(n, h), 0.0);
+  float d = (nh * a2 - nh) * nh + 1.0;
+  float seen = 0.5 / max(nl * sqrt(nv * nv * (1.0 - a2) + a2) + nv * sqrt(nl * nl * (1.0 - a2) + a2), 0.0001);
+  float edge = min(dot(f0, vec3(16.5)), 1.0);
+  vec3 f = f0 + (edge - f0) * pow(1.0 - max(dot(v, h), 0.0), 5.0);
+  return f * (a2 / (d * d) * seen * nl);
+}
+
 void main() {
   vec4 base = v_color;
   if (v_useTexture > 0.5) {
@@ -417,15 +432,19 @@ void main() {
       n = normalize(mat3(T * inversesqrt(most), B * inversesqrt(most), n) * mapN);
     }
   }
+  vec3 color = toLinear(base.rgb);
+  vec2 surface = u_surface.xy;
+  if (u_surfaceMapEnabled > 0.5) surface *= texture2D(u_surfaceMap, v_uv).gb;
+  // The highlight of a perfect mirror is too small to see
+  float a2 = pow(clamp(surface.x, 0.045, 1.0), 4.0);
+  // Bumps too small for a pixel make it look rougher, where they would sparkle as they move
+  vec3 bumpX = dFdx(n), bumpY = dFdy(n);
+  a2 = min(a2 + min(0.5 * (dot(bumpX, bumpX) + dot(bumpY, bumpY)), 0.18), 1.0);
+  float metal = clamp(surface.y, 0.0, 1.0);
+  vec3 f0 = mix(vec3(u_surface.z), color, metal);
   vec3 viewDir = normalize(u_eyePos - v_worldPos);
   // Directional light
   vec3 ld = normalize(-u_lightDir);
-  float diff = max(dot(n, ld), 0.0);
-  float spec = 0.0;
-  if (diff > 0.0 && u_shininess > 0.0) {
-    vec3 halfDir = normalize(ld + viewDir);
-    spec = pow(max(dot(n, halfDir), 0.0), u_shininess);
-  }
   // Shadow attenuation for directional light (cascaded)
   float shadow = 1.0;
   if (u_shadowEnabled > 0.5) {
@@ -436,8 +455,8 @@ void main() {
   if (u_ssaoEnabled > 0.5) {
     ao = texture2D(u_ssaoMap, (gl_FragCoord.xy - u_ssaoRect.xy) * u_ssaoRect.zw).r;
   }
-  vec3 lit = u_ambientColor * ao + u_lightColor * diff * shadow;
-  vec3 shine = u_lightColor * spec * shadow;
+  vec3 lit = u_lightColor * max(dot(n, ld), 0.0) * shadow;
+  vec3 shine = u_lightColor * highlight(n, viewDir, ld, f0, a2) * shadow;
   // Point/spot lights
   for (int i = 0; i < 8; i++) {
     if (i >= u_numPL) break;
@@ -447,7 +466,6 @@ void main() {
     vec3 plD = toLight / dist;
     float atten = 1.0 - dist / u_plRadius[i];
     atten = atten * atten;
-    float plDiff = max(dot(n, plD), 0.0);
     // Spot cone
     if (u_plCone[i] > 0.0) {
       float cosA = dot(-plD, normalize(u_plDir[i]));
@@ -456,16 +474,14 @@ void main() {
       // The soft rim takes up at most half of a narrow cone, so its middle is fully lit
       atten *= smoothstep(cosC, min(cosC + 0.15, (cosC + 1.0) * 0.5), cosA);
     }
-    lit += u_plColor[i] * plDiff * atten;
-    if (plDiff > 0.0 && u_shininess > 0.0) {
-      vec3 plH = normalize(plD + viewDir);
-      shine += u_plColor[i] * pow(max(dot(n, plH), 0.0), u_shininess) * atten;
-    }
+    lit += u_plColor[i] * max(dot(n, plD), 0.0) * atten;
+    shine += u_plColor[i] * highlight(n, viewDir, plD, f0, a2) * atten;
   }
   vec3 glow = u_glow;
   if (u_glowMapEnabled > 0.5) glow *= toLinear(texture2D(u_glowMap, v_uv).rgb);
-  // A highlight is 0.3 of its light as the screen shows it, which is 0.073 in linear light
-  gl_FragColor = vec4(toScreen(fogged(toLinear(base.rgb) * lit + shine * 0.073 + glow)), base.a);
+  // Ambient light comes from all around, so metal reflects it in its own color where the rest scatters it
+  vec3 scattered = u_ambientColor * ao + lit * (1.0 - metal);
+  gl_FragColor = vec4(toScreen(fogged(color * scattered + shine + glow)), base.a);
 }`;
 
 // ─── Instanced 3D vertex shader (model matrix as per-instance attribute) ────
