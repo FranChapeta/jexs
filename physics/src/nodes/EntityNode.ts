@@ -18,7 +18,7 @@
  * - { "$entityGet": id }               — full entity object
  */
 
-import { Node, Context, getResolver, isOwnedKey, toBooleanValue } from "@jexs/core";
+import { Node, Context, getResolver, isObject, isOwnedKey, toBooleanValue } from "@jexs/core";
 import {
   EntityStore, EntityMeta, FIELD_OFFSETS,
   ENTITY_TYPES, BLEND_MODES,
@@ -331,7 +331,7 @@ export class EntityNode extends Node {
       siblings: {
         ...ENTITY_FIELDS,
         text: {
-          description: "Text to draw on the entity: `{ content, font, fill }`, or a bare string for the defaults (`16px sans-serif`, white).",
+          description: "Text to draw on the entity: `{ content, font, fill }`, or a bare string for the content alone. What is left out stays as it is, or starts as `16px sans-serif` in white.",
         },
         store: STORE_SIBLING,
       },
@@ -735,16 +735,15 @@ export class EntityNode extends Node {
         case "dirZ":        meta.dirZ      = Number(v); break;
         case "parent":      store.setParent(id, v ? String(v) : undefined); break;
         case "text": {
-          if (v && typeof v === "object") {
-            const t = v as Record<string, unknown>;
-            meta.text = {
-              content: String(t["content"] ?? ""),
-              font:    String(t["font"]    ?? "16px sans-serif"),
-              fill:    String(t["fill"]    ?? "#ffffff"),
-            };
-          } else {
-            meta.text = { content: String(v), font: "16px sans-serif", fill: "#ffffff" };
-          }
+          const { content, font, fill } = isObject(v) ? v : { content: v };
+          const { text } = meta;
+          meta.text = {
+            content: String(content ?? text?.content ?? ""),
+            font:    String(font ?? text?.font ?? "16px sans-serif"),
+            fill:    String(fill ?? text?.fill ?? "#ffffff"),
+            // A CSS font takes the place of an MSDF one
+            msdf:    font == null ? text?.msdf : undefined,
+          };
           meta.dirty |= DIRTY_TEXT;
           break;
         }

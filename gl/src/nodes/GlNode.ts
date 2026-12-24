@@ -2643,6 +2643,26 @@ export class GlNode extends Node {
       if (!meta || meta.type === "pivot") continue;
       const isPinned = !is3d && store.isPinned(slot);
 
+      // New text has another size, which may bring it into view
+      if (meta.dirty & DIRTY_TEXT && meta.text) {
+        const { msdf } = meta.text, font = msdf && inst.msdfFonts.get(msdf.font);
+        if (font) {
+          const { width, height } = entityTextLayout(meta.text, font.font, msdf.size);
+          d[b + F_SX] = width;
+          d[b + F_SY] = height;
+        } else {
+          renderTextTexture(inst, meta.id, meta, GlNode.createTexture);
+          const texInfo = inst.textures.get(meta.textureName!);
+          if (texInfo) {
+            d[b + F_SX] = texInfo.w;
+            d[b + F_SY] = texInfo.h;
+          }
+        }
+        meta.dirty &= ~DIRTY_TEXT;
+        store.invalidateWorldTransform(slot);
+        if (is3d) placeModel(inst, slot);
+      }
+
       // Skip what is out of view in 2D. Vertices of its own can put an entity anywhere, so it is drawn
       if (!is3d && !meta.vertices) {
         const wt = meta.parent ? store.getWorldTransform(slot, true) : null;
@@ -2680,17 +2700,6 @@ export class GlNode extends Node {
         }
       }
 
-      // Re-render text texture if dirty (canvas Tier-1 only — MSDF text lays out
-      // at draw time and has no texture), then clear all dirty bits.
-      if (meta.dirty & DIRTY_TEXT && !meta.text?.msdf) {
-        renderTextTexture(inst, meta.id, meta, GlNode.createTexture);
-        const texInfo = inst.textures.get(meta.textureName!);
-        if (texInfo) {
-          d[b + F_SX] = texInfo.w;
-          d[b + F_SY] = texInfo.h;
-          if (is3d) placeModel(inst, slot);
-        }
-      }
       meta.dirty = 0;
 
       if (meta.text?.msdf) {

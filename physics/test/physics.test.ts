@@ -1589,6 +1589,30 @@ test("what a pile does is its own, whatever else is in the world", () => {
   assert.deepEqual(build(8), build(0));
 });
 
+test("a text update keeps what it leaves out", async () => {
+  const r = physicsResolver();
+  try {
+    const context: Context = {};
+    await r({ "$entityInit": "#game" }, context);
+    await r({ "$entityAdd": "score", type: "quad" }, context);
+    const store = EntityNode.getStore(context, undefined), meta = store.meta[store.slot("score")]!;
+    const update = async (text: unknown) => {
+      await r({ "$entityUpdate": "score", text }, context);
+      const { content, font, fill, msdf } = meta.text!;
+      return [content, font, fill, msdf?.font];
+    };
+    assert.deepEqual(await update("1"), ["1", "16px sans-serif", "#ffffff", undefined]);
+    assert.deepEqual(await update({ content: "2", font: "24px Arial", fill: "red" }), ["2", "24px Arial", "red", undefined]);
+    assert.deepEqual(await update(3), ["3", "24px Arial", "red", undefined]);
+    assert.deepEqual(await update({ fill: "blue" }), ["3", "24px Arial", "blue", undefined]);
+    meta.text!.msdf = { font: "hud", size: 32 };
+    assert.deepEqual(await update("4"), ["4", "24px Arial", "blue", "hud"]);
+    assert.deepEqual(await update({ font: "12px Arial" }), ["4", "12px Arial", "blue", undefined]);
+  } finally {
+    r.destroy();
+  }
+});
+
 test("destroying the resolver stops its worlds' loops", async () => {
   const r = physicsResolver();
   const { y } = await world(r, true);
