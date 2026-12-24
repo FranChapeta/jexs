@@ -22,7 +22,7 @@ A single `GlNode` exposes the full renderer through JSON keys:
 | `glDestroy` | Tear down the context |
 | `glCamera` | Move / orient / look-at the camera, follow an entity, shake |
 | `glRegisterMesh` | Upload an imported mesh (typically from `parseGLB`) to the GPU for instanced rendering |
-| `glTexture` `glAtlas` `glFont` | Load textures, sprite atlases and bitmap fonts |
+| `glTexture` `glAtlas` `glFont` | Load textures, sprite atlases and bitmap fonts. Images are smoothed; `"linear": false` keeps the hard pixels of pixel art |
 | `glFrame` | Set a static atlas frame on an entity |
 | `glText` | Render bitmap text |
 | `glShader` | Bind a custom shader |

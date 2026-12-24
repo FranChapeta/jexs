@@ -306,7 +306,7 @@ export function applyPostProcessing(inst: GlInstance, cw: number, ch: number): n
 
   // Restore blend state
   gl.enable(gl.BLEND);
-  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 
   return drawCalls;
 }

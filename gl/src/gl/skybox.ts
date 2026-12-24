@@ -19,6 +19,7 @@ export interface EquirectSkyProgram {
   uIntensity: WebGLUniformLocation | null;
   uRotation: WebGLUniformLocation | null;
   buffer: WebGLBuffer;
+  sampler: WebGLSampler;
 }
 
 const VERT = `
@@ -60,8 +61,15 @@ export function initEquirectSky(
   const buffer = gl.createBuffer()!;
   gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  // Read at its full size: where its ends meet, it would look as if it were shrunk to nothing
+  const sampler = gl.createSampler()!;
+  gl.samplerParameteri(sampler, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.samplerParameteri(sampler, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.samplerParameteri(sampler, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.samplerParameteri(sampler, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   return {
     program,
+    sampler,
     aPos: gl.getAttribLocation(program, "a_pos"),
     uInvViewProj: gl.getUniformLocation(program, "u_invViewProj"),
     uEnv: gl.getUniformLocation(program, "u_env"),
@@ -84,11 +92,13 @@ export function drawEquirectSky(
   gl.vertexAttribPointer(sky.aPos, 2, gl.FLOAT, false, 0, 0);
   gl.activeTexture(gl.TEXTURE0);
   gl.bindTexture(gl.TEXTURE_2D, env);
+  gl.bindSampler(0, sky.sampler);
   gl.uniform1i(sky.uEnv, 0);
   gl.uniformMatrix4fv(sky.uInvViewProj, false, invViewProj);
   gl.uniform1f(sky.uIntensity, intensity);
   gl.uniform1f(sky.uRotation, rotation);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.bindSampler(0, null);
   gl.depthMask(true);
   gl.enable(gl.DEPTH_TEST);
 }

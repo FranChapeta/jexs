@@ -152,7 +152,7 @@ export function renderGpuParticles(
     for (const a of attrs) gl.vertexAttribDivisor(a, 0);
 
     if (em.blend === "additive") {
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     }
   }
 

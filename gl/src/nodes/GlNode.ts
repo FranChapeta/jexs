@@ -25,6 +25,7 @@ import { updateTrails, renderTrails } from "../gl/trails.js";
 import { initShadow, renderShadowPass } from "../gl/shadows.js";
 import { initSsao, renderSsaoPass } from "../gl/ssao.js";
 import { renderTextTexture } from "../gl/textRendering.js";
+import { smoothFrames, uploadPicture } from "../gl/textures.js";
 import { parseMsdfFont, layoutText } from "../gl/msdfText.js";
 import { initMsdfProgram, drawMsdfText } from "../gl/msdfRender.js";
 import { decodeHdr } from "../gl/hdr.js";
@@ -324,7 +325,7 @@ export class GlNode extends Node {
         },
         linear: {
           type: "boolean",
-          description: "Use LINEAR filtering instead of NEAREST (default). Set for smooth/upscaled textures and MSDF atlases.",
+          description: "Blend the image between its pixels, so it stays smooth larger, smaller or at a slant (default `true`). `false` draws its pixels hard-edged, as for pixel art.",
         },
         hdr: {
           type: "boolean",
@@ -362,6 +363,10 @@ export class GlNode extends Node {
         rows: {
           type: "number",
           description: "Number of rows in the grid.",
+        },
+        linear: {
+          type: "boolean",
+          description: "Blend each frame between its pixels, so it stays smooth larger or smaller (default `true`). `false` draws its pixels hard-edged, as for pixel art.",
         },
       },
     },
@@ -727,7 +732,7 @@ export class GlNode extends Node {
     if (!batchProg) return null;
     if (r.depth) gl.enable(gl.DEPTH_TEST);
     gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 
     const store = new EntityStore();
     store.drawn3d = !!(r.perspective || r.mode3d);
@@ -1102,7 +1107,7 @@ export class GlNode extends Node {
     }
     return GlNode.loadTextureSource(src).then((source) => {
       if (!source) { console.error("[GL] Failed to load texture:", src); return null; }
-      const tex = GlNode.createTexture(inst.gl, source, linear === true);
+      const tex = GlNode.createTexture(inst.gl, source, linear == null || toBooleanValue(linear));
       if (tex) inst.textures.set(name, { tex, w: source.width, h: source.height, clear: !!inst.mode3d && hasClearPart(source) });
       if ("close" in source) source.close(); // free the ImageBitmap after upload
       inst.dirty = true;
@@ -1151,8 +1156,8 @@ export class GlNode extends Node {
 
     const font = parseMsdfFont(metricsRaw as string | Record<string, unknown>);
 
-    // MSDF reconstruction needs LINEAR filtering on the atlas; the texture may
-    // have been registered with NEAREST, so set it here.
+    // An MSDF atlas holds distances, not colors: they are blended between its pixels,
+    // but mean nothing in smaller copies of it.
     const gl = inst.gl;
     gl.bindTexture(gl.TEXTURE_2D, texInfo.tex);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
@@ -1258,8 +1263,22 @@ export class GlNode extends Node {
     img.crossOrigin = "anonymous";
     return new Promise<unknown>((res) => {
       img.onload = () => {
-        const tex = GlNode.createTexture(inst.gl, img);
-        if (tex) inst.textures.set(name, { tex, w: img.width, h: img.height, clear: !!inst.mode3d && hasClearPart(img) });
+        const smooth = r["linear"] == null || toBooleanValue(r["linear"]), clear = !!inst.mode3d && hasClearPart(img);
+        const sheet = GlNode.createTexture(inst.gl, img, false);
+        const smoothed = sheet && smooth && cols * rows > 1 ? smoothFrames(inst.gl, sheet, img.width, img.height, cols, rows, GlNode.createProgram) : null;
+        // The sheet itself is drawn by a `uv` of one's own
+        const tex = smooth ? GlNode.createTexture(inst.gl, img) : sheet;
+        if (smooth && sheet) inst.gl.deleteTexture(sheet);
+        if (tex) inst.textures.set(name, { tex, w: img.width, h: img.height, clear });
+        if (smoothed) {
+          const texture = `__frames_${name}`, { frames, ...info } = smoothed;
+          inst.textures.set(texture, { ...info, clear });
+          inst.atlases.set(name, { texture, frames });
+          inst.dirty = true;
+          GlNode.scheduleRender(inst);
+          res(frames.length);
+          return;
+        }
         const frames: [number, number, number, number][] = [];
         const uW = 1 / cols, vH = 1 / rows;
         for (let ri = 0; ri < rows; ri++) {
@@ -1786,18 +1805,8 @@ export class GlNode extends Node {
 
   // ── Texture helpers ─────────────────────────────────────────────────────
 
-  private static createTexture(gl: WebGL2RenderingContext, source: TexImageSource, linear = false): WebGLTexture | null {
-    const tex = gl.createTexture();
-    if (!tex) return null;
-    gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    const filter = linear ? gl.LINEAR : gl.NEAREST;
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
-    gl.bindTexture(gl.TEXTURE_2D, null);
-    return tex;
+  private static createTexture(gl: WebGL2RenderingContext, source: ImageBitmap | HTMLImageElement | HTMLCanvasElement, linear = true): WebGLTexture | null {
+    return uploadPicture(gl, source, linear, GlNode.createProgram);
   }
 
   /** Parse a `skybox` setting: a texture name string, a `{texture, intensity,
@@ -2229,7 +2238,7 @@ export class GlNode extends Node {
         case "additive": gl.blendFunc(gl.SRC_ALPHA, gl.ONE); break;
         case "multiply": gl.blendFunc(gl.DST_COLOR, gl.ONE_MINUS_SRC_ALPHA); break;
         case "screen": gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_COLOR); break;
-        default: gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); break;
+        default: gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA); break;
       }
     };
 
@@ -2899,7 +2908,7 @@ export class GlNode extends Node {
           flushBatch(); // what comes before the text is under it
           placeEntity(slot, meta, 1, 1);
           gl.enable(gl.BLEND);
-          gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+          gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
           drawMsdfText(
             gl, inst.msdf, mf.font, mf.tex, meta.text.content, mt.size, proj, _xform9,
             [d[b + F_CR], d[b + F_CG], d[b + F_CB], d[b + F_CA] * d[b + F_OPACITY]],
