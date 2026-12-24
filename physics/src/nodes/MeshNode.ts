@@ -23,18 +23,16 @@ import type {
 } from "../Mesh.js";
 import type { JexsNodeSchema, JexsPropertySchema } from "@jexs/core";
 
-const XYZ: JexsPropertySchema = { type: "array", items: { type: "number" }, tuple: 3 };
-
 /** The geometry `meshRegister` takes, as a parsed mesh carries it. `glRegisterMesh` takes the same. */
 export const MESH_SIBLINGS: Record<string, JexsPropertySchema> = {
   bounds: {
     properties: {
-      min: { ...XYZ, required: true, description: "The lowest corner, `[x, y, z]`." },
-      max: { ...XYZ, required: true, description: "The highest corner, `[x, y, z]`." },
+      min: { $ref: "#/$defs/_vec", required: true, description: "The lowest corner, `[x, y, z]`." },
+      max: { $ref: "#/$defs/_vec", required: true, description: "The highest corner, `[x, y, z]`." },
     },
-    description: "The mesh's bounding box, `{ min, max }`.",
+    description: "The mesh's bounding box, `{ min, max }`: a box around its `positions` by default.",
   },
-  positions: { type: "array", items: { type: "number" }, description: "Vertex positions, three numbers (x, y, z) per vertex." },
+  positions: { type: "array", items: { type: "number" }, description: "Vertex positions, three numbers (x, y, z) per vertex. Needed unless a mesh is registered under this id already." },
   normals: { type: "array", items: { type: "number" }, description: "Per-vertex normals, three numbers per vertex (optional)." },
   uvs: { type: "array", items: { type: "number" }, description: "Per-vertex texture coordinates, two numbers per vertex (optional)." },
   indices: { type: "array", items: { type: "number" }, description: "Triangle vertex indices, three per triangle (optional)." },
@@ -752,7 +750,7 @@ export class MeshNode extends Node {
     meshRegister: {
       type: "string",
       output: "string",
-      outputDescription: "The mesh's id, or `null` when the id is not registered yet and `positions` or `bounds` is missing.",
+      outputDescription: "The mesh's id.",
       markdownDescription: "Registers a parsed mesh in the entity store's `meshes` map. Idempotent:\nre-registering the same id is a no-op. GL extends this via `glRegisterMesh`,\nwhich additionally uploads the geometry to the GPU.",
       examples: [
         "{ \"$foreach\": { \"$values\": { \"$var\": \"scene.meshes\" } }, \"item\": \"m\", \"do\": {\n    \"$meshRegister\": { \"$var\": \"m.id\" },\n    \"bounds\":    { \"$var\": \"m.bounds\" },\n    \"positions\": { \"$var\": \"m.positions\" },\n    \"normals\":   { \"$var\": \"m.normals\" },\n    \"uvs\":       { \"$var\": \"m.uvs\" },\n    \"indices\":   { \"$var\": \"m.indices\" },\n    \"material\":  { \"$var\": \"m.material\" }\n} }",
@@ -777,10 +775,7 @@ export class MeshNode extends Node {
 
   meshRegister(id: string, r: Readonly<Record<string, unknown>>, context: Context): unknown {
     const store = EntityNode.getStore(context, r.store);
-    if (store.meshes.has(id)) return id;
-    const entry = buildMeshEntry(r);
-    if (!entry) return null;
-    store.meshes.set(id, entry);
+    if (!store.meshes.has(id)) store.meshes.set(id, buildMeshEntry(r));
     return id;
   }
 }
@@ -797,14 +792,13 @@ const indices = (v: unknown): Uint16Array | Uint32Array | undefined =>
 /**
  * The mesh `meshRegister`'s resolved siblings describe, its vertex data in the
  * typed arrays GL uploads, whether they came from a parser or were written as
- * arrays of numbers; `null` without `positions` and `bounds`.
+ * arrays of numbers.
  */
-export function buildMeshEntry(r: Record<string, unknown>): MeshEntry | null {
+export function buildMeshEntry(r: Record<string, unknown>): MeshEntry {
   const positions = floats(r.positions);
-  const bounds = r.bounds as Bounds | undefined;
-  if (!positions || !bounds) return null;
+  if (!positions?.length) throw new Error("A mesh needs `positions`, three numbers for each of its vertices");
   return {
-    bounds,
+    bounds: r.bounds as Bounds | undefined ?? computeBounds(positions),
     positions,
     normals: floats(r.normals),
     uvs: floats(r.uvs),

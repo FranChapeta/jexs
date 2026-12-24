@@ -100,8 +100,8 @@ export interface BVH {
 /** A registered mesh in `EntityStore.meshes`. */
 export interface MeshEntry {
   bounds: Bounds;
-  /** CPU geometry — kept when the mesh is used for physics; also read by GL upload. */
-  positions?: Float32Array;
+  /** Three numbers per vertex. Read by the physics and by GL upload. */
+  positions: Float32Array;
   /** Per-vertex normals. Kept for GL upload; not needed by physics narrow-phase. */
   normals?: Float32Array;
   /** Per-vertex texture coords. Kept for GL upload. */

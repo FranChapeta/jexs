@@ -115,7 +115,6 @@ const _triCandidates: number[] = [];
  */
 export function ensureBvh(entry: MeshEntry): void {
   if (entry.bvh) return;
-  if (!entry.positions) return;
   entry.bvh = buildBvh(entry.positions, entry.indices ?? null);
   entry.minTriEdge = computeMinTriEdge(entry.positions, entry.indices ?? null);
 }
@@ -178,7 +177,7 @@ const _local = new Float64Array(6);
 function touchMesh(store: EntityStore, slotM: number, slotO: number, solid: Solid, entry: MeshEntry, dt: number): Touch | null {
   _leaves.length = 0;
   ensureBvh(entry);
-  if (!entry.bvh || !entry.positions) return null;
+  if (!entry.bvh) return null;
 
   const [tx, ty, tz, wsx, wsy, wsz, qx, qy, qz, qw] = store.getWorldTransform(slotM);
   const sx = wsx || 1e-6, sy = wsy || 1e-6, sz = wsz || 1e-6;

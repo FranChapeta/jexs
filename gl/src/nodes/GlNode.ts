@@ -320,7 +320,7 @@ export class GlNode extends Node {
     glRegisterMesh: {
       type: "string",
       output: "string",
-      outputDescription: "The mesh's id, or `null` when the id is not registered yet and `positions` or `bounds` is missing.",
+      outputDescription: "The mesh's id.",
       markdownDescription: "Uploads an imported mesh's geometry to the GPU and stores the handle on\n`MeshEntry.gpu` (interleaved layout: pos3 + normal3 + uv2 = 32 bytes/vert).\nIdempotent — re-uploading the same id is a no-op.\n\nAuto-registers in the physics EntityStore if not yet present (so callers\ncan skip the separate `meshRegister` step). If a baseColor texture URI is\npresent on the material, a texture load is also kicked off.",
       examples: [
         "{ \"$foreach\": { \"$values\": { \"$var\": \"scene.meshes\" } }, \"item\": \"m\", \"do\": {\n    \"$glRegisterMesh\": { \"$var\": \"m.id\" },\n    \"bounds\":    { \"$var\": \"m.bounds\" },\n    \"positions\": { \"$var\": \"m.positions\" },\n    \"normals\":   { \"$var\": \"m.normals\" },\n    \"uvs\":       { \"$var\": \"m.uvs\" },\n    \"indices\":   { \"$var\": \"m.indices\" },\n    \"material\":  { \"$var\": \"m.material\" }\n} }",
@@ -1146,17 +1146,11 @@ export class GlNode extends Node {
 
   glRegisterMesh(id: string, r: Readonly<Record<string, unknown>>, context: Context): unknown {
     const inst = GlNode.getInstance(context, r.store);
-    if (inst.store.meshes.get(id)?.gpu) return id; // already uploaded
+    const known = inst.store.meshes.get(id);
+    if (known?.gpu) return id; // already uploaded
 
-    // Auto-register in physics store if not yet present.
-    if (!inst.store.meshes.has(id)) {
-      const entry = buildMeshEntry(r);
-      if (!entry) return null;
-      inst.store.meshes.set(id, entry);
-    }
-
-    const entry = inst.store.meshes.get(id)!;
-    if (!entry.positions) return null;
+    const entry = known ?? buildMeshEntry(r);
+    inst.store.meshes.set(id, entry);
 
     const gl = inst.gl;
     const positions = entry.positions;

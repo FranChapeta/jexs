@@ -317,6 +317,8 @@ const cases: Case[] = [
   { label: "query create is not an op, table create is (FAIL)", schemaRef: "$defs/exprFlat", expectValid: false,
     expr: { $queryCreate: "users" } },
 
+  { label: "glRegisterMesh with bounds from vector ops (valid)", schemaRef: "$defs/exprFlat", expectValid: true,
+    expr: { "$glRegisterMesh": "lake", positions: { $var: "lake" }, bounds: { min: { $vectorSub: [{ $var: "w" }, [1, 1, 1]] }, max: [1, 1, 1] } } },
   // glCamera: follow-mode offsets belong to their mode, shake tuning to `shake`.
   { label: "glCamera tps with its distance (valid)", schemaRef: "$defs/exprFlat", expectValid: true,
     expr: { "$glCamera": true, follow: "player", followMode: "tps", tpsDistance: 10, yaw: 90 } },

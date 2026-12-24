@@ -49,7 +49,7 @@ test("what an instance has placed before is where a new one places it, whatever 
     (slot) => { store.meta[slot]!.castShadow = pick(2) ? "only" : undefined; },
     (slot) => { store.meta[slot]!.meshId = pick(2) ? `m${pick(3)}` : undefined; },
     // A mesh is registered late, or again with other bounds
-    () => { store.meshes.set(`m${pick(3)}`, { bounds: { min: [0, 0, 0], max: [between(1, 3), 1, 1] } }); },
+    () => { store.meshes.set(`m${pick(3)}`, { bounds: { min: [0, 0, 0], max: [between(1, 3), 1, 1] }, positions: new Float32Array(9) }); },
     // Entities attached to nothing, to what is attached to nothing
     (slot) => {
       const meta = store.meta[slot]!, parent = store.meta[pick(store.count)]!;

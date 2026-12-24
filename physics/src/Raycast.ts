@@ -61,7 +61,7 @@ export function rayEntity(
   dx: number, dy: number, dz: number,
 ): number {
   const meshId = store.meta[slot]?.meshId, entry = meshId ? store.meshes.get(meshId) : undefined;
-  if (!entry?.positions) return raySolid(readSolid(store, slot, _solid), ox, oy, oz, dx, dy, dz);
+  if (!entry) return raySolid(readSolid(store, slot, _solid), ox, oy, oz, dx, dy, dz);
 
   // Descend the mesh's BVH with the ray in the mesh's local space. Its direction is
   // scaled with it, not normalized again, so a distance along it is one along the

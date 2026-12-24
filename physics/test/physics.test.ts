@@ -169,7 +169,24 @@ test("a mesh written as arrays of numbers is held as the typed arrays GL uploads
   assert.ok(buildMeshEntry({ bounds, positions: [0, 0, 0], indices: [0, 70000, 2] })?.indices instanceof Uint32Array);
   const parsed = new Float32Array([0, 0, 0]);
   assert.equal(buildMeshEntry({ bounds, positions: parsed })?.positions, parsed);
-  assert.equal(buildMeshEntry({ bounds }), null);
+});
+
+test("a mesh's bounds are worked out from its positions when left out", () => {
+  const { bounds } = buildMeshEntry({ positions: [0, -2, 0, 1, 0, 5, 0, 1, 0] });
+  assert.deepEqual(bounds, { min: [0, -2, 0], max: [1, 1, 5] });
+});
+
+test("registering a mesh without positions says what is missing, unless its id is registered already", async () => {
+  const r = createResolver([...coreNodes(), new EntityNode(), new MeshNode()]);
+  try {
+    const context: Context = {};
+    await r({ "$entityInit": "#game" }, context);
+    await assert.rejects(async () => r({ "$meshRegister": "rock", bounds: { min: [0, 0, 0], max: [1, 1, 1] } }, context), /A mesh needs `positions`/);
+    assert.equal(await r({ "$meshRegister": "rock", positions: [0, 0, 0, 1, 0, 0, 0, 1, 0] }, context), "rock");
+    assert.equal(await r({ "$meshRegister": "rock" }, context), "rock");
+  } finally {
+    r.destroy();
+  }
 });
 
 /** A resolver with a store holding `cube`, a mesh 2 units across modeled around its origin. */
