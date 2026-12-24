@@ -47,11 +47,15 @@ test("whatever stands between the light and a point that is seen casts a shadow 
       const across = between(-1, 1) * half * 16 / 9, high = between(-1, 1) * half;
       const seen = eye.map((v, k) => v + [fx, fy, fz][k] * depth + right[k] * across + up[k] * high) as Vec;
       const cascade = depth < inst.shadowCascadeSplits[0] ? 0 : depth < inst.shadowCascadeSplits[1] ? 1 : 2;
+      // The shader moves the point off its surface, then reads around it, each by up to as many texels
+      const texel = 2 / 1024 / Math.hypot(...[0, 4, 8].map(k => inst.shadowLightVP[cascade * 16 + k]));
+      const aim = point(1), reach = 2 * texel * (2 * (1 + cascade * 0.5) * 1.25 + 0.75) / Math.hypot(...aim);
+      const moved = seen.map((v, k) => v + aim[k] * reach) as Vec;
       // Only what the map shows is read from it
-      if (project(inst.shadowLightVP, cascade, seen).some(v => Math.abs(v) > 1)) continue;
+      if (project(inst.shadowLightVP, cascade, moved).some(v => Math.abs(v) > 1)) continue;
 
       const away = between(0, 100), radius = between(0.1, 5);
-      const nearest = seen.map((v, k) => v - light[k] / steep * away) as Vec;
+      const nearest = moved.map((v, k) => v - light[k] / steep * away) as Vec;
       if (Math.abs(project(inst.shadowLightVP, cascade, nearest)[2]) > 1) continue;
       const aside = point(1), offset = between(0, radius) / Math.hypot(...aside);
       const sphere = new Float32Array([...nearest.map((v, k) => v + aside[k] * offset), radius]);

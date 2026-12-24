@@ -165,8 +165,8 @@ export function computeShadowCascades(inst: GlInstance): Float32Array[] {
     inst.shadowLightVP.set(lvp, c * 16);
     // The last one is read as far as its map goes, which is within four times its radius
     const seen = c === 2 ? findCorners(cNear, middle + radius * 4) : corners;
-    // The shader reads around a point, 1.25 times its softness away at most
-    return casterPlanes(lvp, seen, radius * texel * (softness * (1 + c * 0.5) * 1.25 + 1));
+    // The shader moves a point by as far as it reads around it, 1.25 times its softness, so it reads twice that away at most
+    return casterPlanes(lvp, seen, radius * texel * (softness * (1 + c * 0.5) * 2.5 + 2));
   });
 }
 

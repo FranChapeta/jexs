@@ -349,26 +349,32 @@ float poissonShadow(vec2 base, vec2 offset, float r, float ca, float sa, float d
 }
 
 // Cascaded shadow map with rotated Poisson disk PCF (8 samples)
-float calcShadow(vec3 worldPos, float viewZ) {
+float calcShadow(vec3 worldPos, vec3 normal, vec3 ld, float viewZ) {
   // Select cascade by view-space depth
   float ci;
-  vec4 ls;
+  mat4 light;
   if (viewZ < u_cascadeSplits.x) {
     ci = 0.0;
-    ls = u_lightViewProj[0] * vec4(worldPos, 1.0);
+    light = u_lightViewProj[0];
   } else if (viewZ < u_cascadeSplits.y) {
     ci = 1.0;
-    ls = u_lightViewProj[1] * vec4(worldPos, 1.0);
+    light = u_lightViewProj[1];
   } else {
     ci = 2.0;
-    ls = u_lightViewProj[2] * vec4(worldPos, 1.0);
+    light = u_lightViewProj[2];
   }
+  // Softer shadows for further cascades (covers larger area)
+  float r = u_shadowSoftness * u_shadowTexelSize * (1.0 + ci * 0.5);
+
+  // A surface the light grazes is nearer to it a sample away, and would shadow itself: move off it by
+  // as far as the samples reach, in the world, times the sine of the angle between its normal and the light
+  float reach = r * 1.25 + u_shadowTexelSize * 0.75;
+  float across = 2.0 / length(vec3(light[0].x, light[1].x, light[2].x));
+  vec4 ls = light * vec4(worldPos + normal * (reach * across * length(cross(normal, ld))), 1.0);
   vec3 pc = ls.xyz / ls.w * 0.5 + 0.5;
   if (pc.x < 0.0 || pc.x > 1.0 || pc.y < 0.0 || pc.y > 1.0 || pc.z > 1.0) return 1.0;
 
   float d = pc.z - u_shadowBias;
-  // Softer shadows for further cascades (covers larger area)
-  float r = u_shadowSoftness * u_shadowTexelSize * (1.0 + ci * 0.5);
 
   // Per-pixel Poisson disk rotation to reduce banding
   float n = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
@@ -453,7 +459,7 @@ void main() {
   // Shadow attenuation for directional light (cascaded)
   float shadow = 1.0;
   if (u_shadowEnabled > 0.5) {
-    shadow = calcShadow(v_worldPos, v_viewZ);
+    shadow = calcShadow(v_worldPos, normalize(v_normal), ld, v_viewZ);
   }
   // SSAO: attenuate ambient occlusion from screen-space texture
   float ao = 1.0;

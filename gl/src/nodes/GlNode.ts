@@ -146,7 +146,7 @@ const SCENE_SIBLINGS: Record<string, P> = {
   },
   shadow: {
     type: ["object", "boolean"],
-    description: "Directional-light shadows: `{ resolution, bias, softness, far }` (defaults 1024, 0.005, 2, 100). `glCamera` turns them off with `false`.",
+    description: "Directional-light shadows: `{ resolution, bias, softness, far }` (defaults 1024, 0.001, 2, 100). A higher `bias` clears grain from surfaces that shadow themselves, but moves shadows away from what casts them. `glCamera` turns them off with `false`.",
   },
 };
 
@@ -861,7 +861,7 @@ export class GlNode extends Node {
       const s = r["shadow"] as Record<string, unknown>;
       inst.shadow = {
         resolution: Number(s.resolution ?? 1024),
-        bias: Number(s.bias ?? 0.005),
+        bias: Number(s.bias ?? 0.001),
         softness: Number(s.softness ?? 2),
         far: Number(s.far ?? 100),
       };
@@ -1042,7 +1042,7 @@ export class GlNode extends Node {
         const s = r["shadow"] as Record<string, unknown>;
         inst.shadow = {
           resolution: Number(s.resolution ?? 1024),
-          bias: Number(s.bias ?? 0.005),
+          bias: Number(s.bias ?? 0.001),
           softness: Number(s.softness ?? 2),
           far: Number(s.far ?? 100),
         };
