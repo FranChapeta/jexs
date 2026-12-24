@@ -99,3 +99,4 @@ export { StdioNode } from "./nodes/Stdio.js";
 export { entryContext, safeRelative } from "./nodes/File.js";
 export { loadNodePackages } from "./discover.js";
 export { bundleFile } from "./bundleManifest.js";
+export { watchTemplates } from "./watchTemplates.js";

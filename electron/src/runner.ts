@@ -3,11 +3,11 @@
 
 import { app, protocol, net, BrowserWindow, globalShortcut } from "electron";
 import { pathToFileURL } from "node:url";
-import { existsSync, statSync, watch } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { createResolver } from "@jexs/core";
 import type { Context } from "@jexs/core";
-import { bundleFile, loadNodePackages, entryContext, safeRelative } from "@jexs/server";
+import { bundleFile, loadNodePackages, entryContext, safeRelative, watchTemplates } from "@jexs/server";
 import {
   listAllowedKeys, openWindow, pageForWindowName, reopenPrimary, shellTemplate, targetWindow,
   getWindowName, wrapPage,
@@ -166,21 +166,13 @@ function enableDevMode(templatesDir: string): void {
   for (const win of BrowserWindow.getAllWindows()) win.webContents.openDevTools();
 
   if (!existsSync(templatesDir)) return;
-  // Coalesce: an editor save often emits several events for one write, and each
-  // would otherwise be its own reload.
-  let pending: ReturnType<typeof setTimeout> | null = null;
   try {
-    watch(templatesDir, { recursive: true }, (_type, filename) => {
-      if (filename && !filename.endsWith(".json")) return;
+    watchTemplates(templatesDir, (files) => {
       // main.json now lives with the templates, but it is main-process startup
       // that already ran. Reloading windows would not pick up an edit to it, so
       // the reload would only be noise.
-      if (filename && path.basename(filename) === MAIN_TEMPLATE) return;
-      if (pending) clearTimeout(pending);
-      pending = setTimeout(() => {
-        pending = null;
-        for (const win of BrowserWindow.getAllWindows()) win.webContents.reload();
-      }, 80);
+      if (files.every(file => path.basename(file) === MAIN_TEMPLATE)) return;
+      for (const win of BrowserWindow.getAllWindows()) win.webContents.reload();
     });
     console.log(`[jexs-electron] dev mode: watching ${templatesDir}`);
   } catch (err) {

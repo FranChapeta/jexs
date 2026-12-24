@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseManifest } from "../src/manifest.js";
+import { watchTemplates } from "../src/watchTemplates.js";
 
 const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
 const tsx = import.meta.resolve("tsx");
@@ -60,6 +61,30 @@ test("the CLI's own flags are checked: a misspelled one stops it, and a value ma
   // After `--` every flag is the app's, whatever its name.
   const spaced = jexs("run", "app/index.json", "--log", "silent", "--", "--anything", "goes");
   assert.equal(spaced.status, 0, spaced.stderr);
+});
+
+test("--watch sees only templates change, even when no file is named", async () => {
+  const app = path.join(dir, "watched"), page = path.join(app, "page.json"), added = path.join(app, "added.json");
+  await fs.mkdir(app);
+  await fs.writeFile(page, "[]");
+  const seen: string[][] = [];
+  const watcher = watchTemplates(app, files => seen.push(files));
+  const wait = (ms: number) => new Promise(done => setTimeout(done, ms));
+  try {
+    await fs.writeFile(path.join(app, "app.db"), "x");
+    watcher.emit("change", "change", null);
+    await wait(400);
+    assert.deepEqual(seen, [], "no template changed");
+
+    // Reported by the system as well, by name: once is enough, as is one call for both
+    await fs.utimes(page, new Date(), new Date(Date.now() + 5000));
+    await fs.writeFile(added, "[]");
+    watcher.emit("change", "change", null);
+    await wait(400);
+    assert.deepEqual(seen.map(files => files.sort()), [[added, page]]);
+  } finally {
+    watcher.close();
+  }
 });
 
 test("a malformed jexs manifest throws, naming the package", () => {
