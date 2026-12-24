@@ -44,7 +44,7 @@ import {
 import { FlatBatch, CORNER } from "../gl/flatBatch.js";
 import {
   entityModel, entityGeometry, entityDrawMode, isOutline,
-  instanceRoom, shapeBuffer, drawCopies,
+  instanceRoom, shapeBuffer, drawCopies, sortNearest,
 } from "../gl/entity3d.js";
 import {
   mat4ModelQuat, turnInPlace,
@@ -2610,8 +2610,8 @@ export class GlNode extends Node {
       instCount++;
     };
 
-    // The solid copies of each shape and mesh, by it and the picture they show, to draw together
-    const copies = new Map<Float32Array | GpuMesh, Map<string | undefined, number[]>>();
+    // Solid shapes and meshes, and how far away each is
+    const solids: number[] = [], distances: number[] = [];
     // What can be seen through is drawn after the rest, the farthest first
     const seeThrough: { slot: number; depth: number; solid: boolean }[] = [];
 
@@ -2782,13 +2782,8 @@ export class GlNode extends Node {
         }
         // Flat shapes keep their order, for the first of those in one plane to be the one that is seen
         if ((meta.meshId || d[b + F_SZ] > 0) && !drawnAlone(meta)) {
-          const shape = meta.meshId ? meshOf(meta) : entityGeometry(meta, d[b + F_SZ]);
-          if (!shape) continue;
-          let looks = copies.get(shape);
-          if (!looks) copies.set(shape, looks = new Map());
-          const slots = looks.get(meta.textureName);
-          if (slots) slots.push(slot);
-          else looks.set(meta.textureName, [slot]);
+          solids.push(slot);
+          distances.push(-depth);
           continue;
         }
         draw3d(slot, meta);
@@ -2825,6 +2820,21 @@ export class GlNode extends Node {
 
     // Flush remaining batches
     flushBatch();
+
+    // ── Solid 3D pass ───────────────────────────────────────────────────────
+    // The nearest first, for the pixels it covers not to be worked out for what is behind it,
+    // and the copies of a shape or mesh that show the same picture together
+    const copies = new Map<Float32Array | GpuMesh, Map<string | undefined, number[]>>();
+    for (const slot of sortNearest(solids, distances)) {
+      const meta = store.meta[slot]!;
+      const shape = meta.meshId ? meshOf(meta) : entityGeometry(meta, d[slot * STRIDE + F_SZ]);
+      if (!shape) continue;
+      let looks = copies.get(shape);
+      if (!looks) copies.set(shape, looks = new Map());
+      const slots = looks.get(meta.textureName);
+      if (slots) slots.push(slot);
+      else looks.set(meta.textureName, [slot]);
+    }
     for (const looks of copies.values()) {
       for (const slots of looks.values()) for (const slot of slots) draw3d(slot, store.meta[slot]!);
     }
