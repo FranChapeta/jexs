@@ -2179,9 +2179,10 @@ export class GlNode extends Node {
     }
 
     // ── Culling bounds (2D only) ────────────────────────────────────────────
-    // Camera visible region in world coords (axis-aligned bounding box)
-    const halfW = vw / (2 * z), halfH = vh / (2 * z);
-    const camCX = cam.x + vw / 2, camCY = cam.y + vh / 2;
+    // What the camera sees in world coords, as the box around it when it is turned
+    const halfW = (vw * Math.abs(cosR) + vh * Math.abs(sinR)) / (2 * z);
+    const halfH = (vw * Math.abs(sinR) + vh * Math.abs(cosR)) / (2 * z);
+    const camCX = cx - tx, camCY = cy - ty;
     const cullL = camCX - halfW, cullR = camCX + halfW;
     const cullT = camCY - halfH, cullB = camCY + halfH;
     // Pinned entities use virtual viewport bounds
@@ -2701,8 +2702,9 @@ export class GlNode extends Node {
         cullQX = wt[6]; cullQY = wt[7]; cullQZ = wt[8]; cullQW = wt[9];
       }
 
-      // Frustum cull
-      if (is3d) {
+      // Frustum cull. Vertices of its own can put an entity anywhere, so it is drawn
+      const bounded = !meta_?.vertices;
+      if (bounded && is3d) {
         let minX = 0, minY = 0, minZ = 0;
         let maxX = 1, maxY = 1, maxZ = 1;
         if (meta_?.meshId) {
@@ -2739,12 +2741,12 @@ export class GlNode extends Node {
           if (dist < -radius) { culled = true; break; }
         }
         if (culled) continue;
-      } else {
-        // Turned, it reaches out of its box by up to half its diagonal
-        const turned = cullQZ !== 0 ? Math.hypot(ew, eh) : 0;
-        const outX = turned && (turned - Math.abs(ew)) / 2, outY = turned && (turned - Math.abs(eh)) / 2;
+      } else if (bounded) {
+        // Turned, it reaches half its diagonal from its center
+        const midX = cullX + ew / 2, midY = cullY + eh / 2, turned = cullQZ !== 0 ? Math.hypot(ew, eh) / 2 : 0;
+        const reachX = turned || Math.abs(ew) / 2, reachY = turned || Math.abs(eh) / 2;
         const [left, right, top, bottom] = isPinned ? [pinnedL, pinnedR, pinnedT, pinnedB] : [cullL, cullR, cullT, cullB];
-        if (cullX + ew + outX < left || cullX - outX > right || cullY + eh + outY < top || cullY - outY > bottom) continue;
+        if (midX + reachX < left || midX - reachX > right || midY + reachY < top || midY - reachY > bottom) continue;
       }
 
       const meta = store.meta[slot];
