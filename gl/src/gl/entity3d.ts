@@ -85,7 +85,7 @@ function reachesAnywhere(meta: EntityMeta | null | undefined): boolean {
 }
 
 /** The six planes around what a view and projection show (Gribb-Hartmann method). */
-function viewPlanes(vp: Float32Array): Float32Array {
+export function viewPlanes(vp: Float32Array): Float32Array {
   const planes = new Float32Array(24);
   for (let i = 0; i < 6; i++) {
     const row = i >> 1; // 0,0,1,1,2,2
@@ -103,10 +103,10 @@ function viewPlanes(vp: Float32Array): Float32Array {
   return planes;
 }
 
-/** Whether any of a slot's sphere is within the six planes around a view. */
-function inSight(spheres: Float32Array, slot: number, planes: Float32Array): boolean {
+/** Whether any of a slot's sphere is within planes, such as those around a view. */
+export function inSight(spheres: Float32Array, slot: number, planes: Float32Array): boolean {
   const s = slot * 4, x = spheres[s], y = spheres[s + 1], z = spheres[s + 2], radius = spheres[s + 3];
-  for (let i = 0; i < 24; i += 4) {
+  for (let i = 0; i < planes.length; i += 4) {
     if (planes[i] * x + planes[i + 1] * y + planes[i + 2] * z + planes[i + 3] < -radius) return false;
   }
   return true;

@@ -6,7 +6,7 @@
 import type { CreateProgram, GlInstance } from "./types.js";
 import { mat4LookAt, mat4Ortho, mat4Multiply } from "./math.js";
 import { SHADOW_VERT_SRC, SHADOW_FRAG_SRC, MODEL_ATTRIBS } from "./shaders.js";
-import { drawSolids, gatherSolids } from "./entity3d.js";
+import { drawSolids, gatherSolids, inSight, viewPlanes } from "./entity3d.js";
 
 export function initShadow(inst: GlInstance, createProgram: CreateProgram): void {
   const gl = inst.gl;
@@ -60,7 +60,7 @@ export function renderShadowPass(
   if (!inst.shadow || !inst.shadowFbo || !inst.shadowProg || !inst.shadowLocs) return;
 
   const gl = inst.gl;
-  computeShadowCascades(inst);
+  const casters = computeShadowCascades(inst);
   const res = inst.shadow.resolution;
 
   gl.bindFramebuffer(gl.FRAMEBUFFER, inst.shadowFbo);
@@ -70,22 +70,13 @@ export function renderShadowPass(
   gl.enable(gl.DEPTH_TEST);
   gl.disable(gl.BLEND); // depth is packed into all four channels, alpha included
 
-  const { shadowLightVP: m, spheres, store } = inst;
-  // How large a unit across the light and one along it are in each cascade
-  const scales = [0, 1, 2].map(c => [0, 2].map(axis => Math.hypot(m[c * 16 + axis], m[c * 16 + axis + 4], m[c * 16 + axis + 8])));
-  /** Which cascades hold any of the sphere of a slot that casts a shadow, a bit each. What the others leave out they would have cut off. */
+  const { spheres, store } = inst;
+  /** Which cascades a slot may cast a shadow in that is seen, a bit each. */
   const findCascades = (slot: number) => {
     const meta = store.meta[slot];
     if (!(meta?.castShadow ?? !meta?.emissive)) return 0;
-    const s = slot * 4, x = spheres[s], y = spheres[s + 1], z = spheres[s + 2], radius = spheres[s + 3];
     let found = 0;
-    for (let c = 0; c < 3; c++) {
-      const o = c * 16, across = 1 + radius * scales[c][0], along = 1 + radius * scales[c][1];
-      if (Math.abs(m[o] * x + m[o + 4] * y + m[o + 8] * z + m[o + 12]) > across) continue;
-      if (Math.abs(m[o + 1] * x + m[o + 5] * y + m[o + 9] * z + m[o + 13]) > across) continue;
-      if (Math.abs(m[o + 2] * x + m[o + 6] * y + m[o + 10] * z + m[o + 14]) > along) continue;
-      found |= 1 << c;
-    }
+    for (let c = 0; c < 3; c++) if (inSight(spheres, slot, casters[c])) found |= 1 << c;
     return found;
   };
 
@@ -105,8 +96,10 @@ export function renderShadowPass(
   gl.clearColor(clearColor[0], clearColor[1], clearColor[2], clearColor[3]);
 }
 
-export function computeShadowCascades(inst: GlInstance): void {
-  if (!inst.shadow) return;
+/** Work out how far each cascade goes and its light matrix. Gives the planes around what may cast a shadow seen in each. */
+export function computeShadowCascades(inst: GlInstance): Float32Array[] {
+  if (!inst.shadow) return [];
+  const { resolution, softness } = inst.shadow;
   const cam = inst.camera;
   const near = cam.near;
   const far = Math.min(cam.far, inst.shadow.far);
@@ -132,28 +125,22 @@ export function computeShadowCascades(inst: GlInstance): void {
     splits[i] = 0.5 * (near * Math.pow(far / near, p)) + 0.5 * (near + (far - near) * p);
   }
 
-  for (let c = 0; c < 3; c++) {
+  /** The corners of what is seen from one distance to another. */
+  const findCorners = (from: number, to: number): number[] => [from, to].flatMap(z => {
+    const hh = inst.ortho ? halfView : z * halfView, hw = hh * aspect;
+    return [[-1, -1], [-1, 1], [1, -1], [1, 1]].flatMap(([sx, sy]) => [
+      ex + fx * z + rx * hw * sx + ux * hh * sy,
+      ey + fy * z + ry * hw * sx + uy * hh * sy,
+      ez + fz * z + rz * hw * sx + uz * hh * sy,
+    ]);
+  });
+
+  return [0, 1, 2].map(c => {
     const cNear = c === 0 ? near : splits[c - 1];
     const cFar = splits[c];
-
-    let scx = 0, scy = 0, scz = 0;
-    const corners = new Float32Array(24);
-    let ci = 0;
-    for (let zi = 0; zi < 2; zi++) {
-      const z = zi === 0 ? cNear : cFar;
-      const hh = inst.ortho ? halfView : z * halfView, hw = hh * aspect;
-      for (let sx = -1; sx <= 1; sx += 2) {
-        for (let sy = -1; sy <= 1; sy += 2) {
-          const px = ex + fx * z + rx * hw * sx + ux * hh * sy;
-          const py = ey + fy * z + ry * hw * sx + uy * hh * sy;
-          const pz = ez + fz * z + rz * hw * sx + uz * hh * sy;
-          corners[ci] = px; corners[ci + 1] = py; corners[ci + 2] = pz;
-          scx += px; scy += py; scz += pz;
-          ci += 3;
-        }
-      }
-    }
-    scx /= 8; scy /= 8; scz /= 8;
+    const corners = findCorners(cNear, cFar);
+    const middle = (cNear + cFar) / 2;
+    const scx = ex + fx * middle, scy = ey + fy * middle, scz = ez + fz * middle;
 
     let maxR2 = 0;
     for (let j = 0; j < 24; j += 3) {
@@ -170,11 +157,40 @@ export function computeShadowCascades(inst: GlInstance): void {
     const lo = mat4Ortho(-radius, radius, -radius, radius, 0.1, radius * 4);
     const lvp = mat4Multiply(lo, lv);
 
-    const res = inst.shadow!.resolution;
-    const worldPerTexel = (radius * 2) / res;
+    const worldPerTexel = (radius * 2) / resolution;
     lvp[12] = Math.round(lvp[12] / worldPerTexel) * worldPerTexel;
     lvp[13] = Math.round(lvp[13] / worldPerTexel) * worldPerTexel;
 
     inst.shadowLightVP.set(lvp, c * 16);
+    // The last one is read as far as its map goes, which is within four times its radius
+    const seen = c === 2 ? findCorners(cNear, middle + radius * 4) : corners;
+    // The shader reads around a point, 1.25 times its softness away at most
+    return casterPlanes(lvp, seen, worldPerTexel * (softness * (1 + c * 0.5) * 1.25 + 1));
+  });
+}
+
+/**
+ * The planes around what may cast a shadow on a part of the view: those around what the light's
+ * matrix shows, and those along the light around the part's outline as the light sees it, `margin` further out.
+ */
+function casterPlanes(lightVP: Float32Array, corners: number[], margin: number): Float32Array {
+  const box = viewPlanes(lightVP), planes = [...box];
+  // Two of the box's planes face right and up across the light
+  const [rx, ry, rz] = box, [ux, uy, uz] = box.subarray(8);
+  const points: [number, number][] = [];
+  for (let i = 0; i < corners.length; i += 3) {
+    const x = corners[i], y = corners[i + 1], z = corners[i + 2];
+    points.push([rx * x + ry * y + rz * z, ux * x + uy * y + uz * z]);
   }
+  for (const [ax, ay] of points) {
+    for (const [bx, by] of points) {
+      const length = Math.hypot(bx - ax, by - ay);
+      if (length < margin * 0.001) continue;
+      // A line between two corners is part of the outline when all the others are on its left
+      const nx = (ay - by) / length, ny = (bx - ax) / length;
+      if (points.some(([x, y]) => nx * (x - ax) + ny * (y - ay) < margin * -0.001)) continue;
+      planes.push(nx * rx + ny * ux, nx * ry + ny * uy, nx * rz + ny * uz, margin - nx * ax - ny * ay);
+    }
+  }
+  return new Float32Array(planes);
 }
