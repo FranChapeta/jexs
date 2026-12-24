@@ -75,22 +75,21 @@ export function turnInPlace(m: Float32Array, o: number, w: number, h: number, de
   m[o+14] += (Math.fround(depth) - m[o+2] - m[o+6] - m[o+10] * deep) / 2;
 }
 
-/** Write a model matrix that faces the camera into `m`, from its number `o` on. */
+/** Write a model matrix that faces the camera, whose up is `up`, into `m`, from its number `o` on. */
 export function mat4Billboard(
   m: Float32Array, o: number,
   x: number, y: number, z: number,
   w: number, h: number, depth: number,
-  camX: number, camY: number, camZ: number,
+  camX: number, camY: number, camZ: number, up: number[],
 ): void {
   // Compute forward vector (entity → camera)
   let fx = camX - x, fy = camY - y, fz = camZ - z;
   const fLen = Math.sqrt(fx * fx + fy * fy + fz * fz) || 1;
   fx /= fLen; fy /= fLen; fz /= fLen;
-  // Right = cross(worldUp, forward)
-  // worldUp = (0, 1, 0) for Y-up, but engine uses Y-down, so (0, -1, 0)
-  let rx = -fz, ry = 0, rz = fx;
-  const rLen = Math.sqrt(rx * rx + rz * rz) || 1;
-  rx /= rLen; rz /= rLen;
+  // Right = cross(up, forward)
+  let rx = up[1] * fz - up[2] * fy, ry = up[2] * fx - up[0] * fz, rz = up[0] * fy - up[1] * fx;
+  const rLen = Math.sqrt(rx * rx + ry * ry + rz * rz) || 1;
+  rx /= rLen; ry /= rLen; rz /= rLen;
   // Up = cross(forward, right)
   const ux = fy * rz - fz * ry, uy = fz * rx - fx * rz, uz = fx * ry - fy * rx;
   // Scale columns

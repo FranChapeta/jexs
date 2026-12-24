@@ -560,7 +560,7 @@ void main() {
   gl_Position = u_projection * u_view * vec4(worldPos, 1.0);
   v_color = vec4(mix(a_colorStart.rgb, a_colorEnd.rgb, lifeT),
                  mix(a_colorStart.a, 0.0, lifeT));
-  v_uv = a_corner + 0.5;
+  v_uv = vec2(a_corner.x + 0.5, 0.5 - a_corner.y);
 }`;
 
 export const GPU_PARTICLE_FRAG_SRC = `

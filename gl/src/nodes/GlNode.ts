@@ -2491,7 +2491,7 @@ export class GlNode extends Node {
         for (let j = 0; j < 6; j++) _singleBuf[to + j] = verts[from + j]; // position and normal
         _singleBuf.set(color, to + 6);
         _singleBuf[to + 10] = d[b + F_U] + verts[from] * d[b + F_UW];
-        _singleBuf[to + 11] = d[b + F_V] + verts[from + 1] * d[b + F_UH];
+        _singleBuf[to + 11] = d[b + F_V] + (1 - verts[from + 1]) * d[b + F_UH]; // y goes up, and v down the picture
         _singleBuf[to + 12] = tex ? 1.0 : 0.0;
       }
       useEntityProgram(slot, meta);
@@ -2581,9 +2581,9 @@ export class GlNode extends Node {
       // color (4 floats)
       instData.set(entityColor(slot, meta), instOffset);
       instOffset += 4;
-      // uvRect (4 floats): the part of its picture a shape shows. A mesh has its own laid out
-      instData[instOffset++] = mesh ? 0 : d[b + F_U]; instData[instOffset++] = mesh ? 0 : d[b + F_V];
-      instData[instOffset++] = mesh ? 1 : d[b + F_UW]; instData[instOffset++] = mesh ? 1 : d[b + F_UH];
+      // uvRect (4 floats): the part of its picture a shape shows, from its bottom up, as y goes. A mesh has its own laid out
+      instData[instOffset++] = mesh ? 0 : d[b + F_U]; instData[instOffset++] = mesh ? 0 : d[b + F_V] + d[b + F_UH];
+      instData[instOffset++] = mesh ? 1 : d[b + F_UW]; instData[instOffset++] = mesh ? 1 : -d[b + F_UH];
       // extra (4 floats): invScale² for normal matrix + packed(useTex + emissive*2)
       instData[instOffset++] = invSq(0); instData[instOffset++] = invSq(4);
       instData[instOffset++] = invSq(8); instData[instOffset++] = (tex ? 1 : 0) + (meta.emissive ? 2 : 0);
