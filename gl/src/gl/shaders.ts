@@ -57,42 +57,6 @@ void main() {
   }
 }`;
 
-// ─── Batched shaders (per-vertex color/uv, CPU pre-transformed positions) ──
-
-export const BATCH_VERT_SRC = `
-attribute vec2 a_position;
-attribute vec4 a_color;
-attribute vec2 a_uv;
-attribute float a_useTexture;
-uniform mat3 u_projection;
-varying vec2 v_uv;
-varying vec4 v_color;
-varying float v_useTexture;
-void main() {
-  v_uv = a_uv;
-  v_color = a_color;
-  v_useTexture = a_useTexture;
-  vec3 pos = u_projection * vec3(a_position, 1.0);
-  gl_Position = vec4(pos.xy, 0.0, 1.0);
-}`;
-
-export const BATCH_FRAG_SRC = `
-precision mediump float;
-uniform sampler2D u_texture;
-varying vec2 v_uv;
-varying vec4 v_color;
-varying float v_useTexture;
-void main() {
-  if (v_useTexture > 0.5) {
-    gl_FragColor = texture2D(u_texture, v_uv) * v_color;
-  } else {
-    gl_FragColor = v_color;
-  }
-}`;
-
-export const BATCH_STRIDE_FLOATS = 9;
-export const BATCH_STRIDE_BYTES = BATCH_STRIDE_FLOATS * 4; // 36
-
 // ─── Post-process shaders ────────────────────────────────────────────────────
 
 export const POST_VERT_SRC = `

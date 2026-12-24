@@ -8,6 +8,7 @@ import { Context } from "@jexs/core";
 import type { MsdfFont } from "./msdfText.js";
 import type { MsdfProgram } from "./msdfRender.js";
 import type { EquirectSkyProgram } from "./skybox.js";
+import type { FlatBatch } from "./flatBatch.js";
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -133,19 +134,8 @@ export interface GlInstance {
   metricsTime: number;
   metricsFps: number;
   metricsDrawCalls: number;
-  // Batched rendering
-  batchProg: WebGLProgram;
-  batchBuf: WebGLBuffer;
-  batchData: Float32Array;
-  batchCap: number;
-  batchLocs: {
-    aPosition: number;
-    aColor: number;
-    aUv: number;
-    aUseTex: number;
-    uProjection: WebGLUniformLocation;
-    uTexture: WebGLUniformLocation;
-  };
+  /** Draws flat entities, trails and tilemaps. */
+  batch: FlatBatch;
   // Post-processing (lazily allocated)
   fboA: WebGLFramebuffer | null;
   fboTexA: WebGLTexture | null;
@@ -210,7 +200,6 @@ export interface GlInstance {
     uSsaoRect: WebGLUniformLocation;
   } | null;
   prog3dBuf: WebGLBuffer | null;
-  batchShrinkFrames: number;     // frames below 25% usage (shrink after 120)
   // Instanced 3D rendering
   progInst: WebGLProgram | null;
   progInstLocs: {

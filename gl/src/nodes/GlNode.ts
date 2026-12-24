@@ -34,15 +34,14 @@ import {
   upgradeVert, upgradeFrag,
   VERTEX_ATTRIBS,
   VERT_SRC, FRAG_SRC,
-  BATCH_VERT_SRC, BATCH_FRAG_SRC,
-  BATCH_STRIDE_FLOATS, BATCH_STRIDE_BYTES,
   STRIDE_3D, STRIDE_3D_BYTES,
   INST_STRIDE_BYTES, GEO_STRIDE_BYTES, MESH_STRIDE_BYTES,
   GPU_PARTICLE_INST_STRIDE,
 } from "../gl/shaders.js";
 import {
-  QUAD_VERTS, TRI_VERTS, CIRCLE_VERTS, CIRCLE_TRI_VERTS, CUBE_VERTS, flatShape,
+  QUAD_VERTS, TRI_VERTS, CIRCLE_VERTS, CUBE_VERTS, FLAT_SHAPES, flatShape,
 } from "../gl/geometry.js";
+import { FlatBatch, CORNER } from "../gl/flatBatch.js";
 import {
   entityModel, entityGeometry, entityDrawMode, isOutline,
   instanceRoom, shapeBuffer, drawCopies,
@@ -65,9 +64,8 @@ const _color4 = new Float32Array(4);
 const _uv4 = new Float32Array(4);
 const WHITE: [number, number, number, number] = [1, 1, 1, 1];
 const _xform9 = new Float32Array(9);
-/** The geometry of each flat shape in 2D, drawn alone and in a batch. */
+/** The geometry of each flat shape in 2D when it is drawn alone. */
 const FLAT_VERTS = { circle: CIRCLE_VERTS, triangle: TRI_VERTS, quad: QUAD_VERTS };
-const FLAT_BATCH_VERTS = { circle: CIRCLE_TRI_VERTS, triangle: TRI_VERTS, quad: QUAD_VERTS };
 const _projCam9 = new Float32Array(9);
 const _projBase9 = new Float32Array(9);
 // Scratch buffer for non-batchable 3D entity vertex data (grows as needed)
@@ -717,8 +715,8 @@ export class GlNode extends Node {
 
     const program = GlNode.createProgram(gl, VERT_SRC, FRAG_SRC);
     if (!program) return null;
-    const batchProg = GlNode.createProgram(gl, BATCH_VERT_SRC, BATCH_FRAG_SRC);
-    if (!batchProg) return null;
+    const batch = FlatBatch.create(gl, GlNode.createProgram);
+    if (!batch) return null;
     if (r.depth) gl.enable(gl.DEPTH_TEST);
     gl.enable(gl.BLEND);
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -746,16 +744,7 @@ export class GlNode extends Node {
       uUseTexture: gl.getUniformLocation(program, "u_useTexture")!,
       uTexture: gl.getUniformLocation(program, "u_texture")!,
       aPosition: gl.getAttribLocation(program, "a_position"),
-      batchProg,
-      batchBuf: gl.createBuffer()!,
-      batchLocs: {
-        aPosition: gl.getAttribLocation(batchProg, "a_position"),
-        aColor: gl.getAttribLocation(batchProg, "a_color"),
-        aUv: gl.getAttribLocation(batchProg, "a_uv"),
-        aUseTex: gl.getAttribLocation(batchProg, "a_useTexture"),
-        uProjection: gl.getUniformLocation(batchProg, "u_projection")!,
-        uTexture: gl.getUniformLocation(batchProg, "u_texture")!,
-      },
+      batch,
       store,
       clearColor,
       rafId: null,
@@ -793,8 +782,6 @@ export class GlNode extends Node {
       metricsTime: 0,
       metricsFps: 0,
       metricsDrawCalls: 0,
-      batchData: new Float32Array(1024 * 6 * BATCH_STRIDE_FLOATS),
-      batchCap: 1024 * 6,
       fboA: null, fboTexA: null, fboDepthA: null,
       fboB: null, fboTexB: null,
       fboWidth: 0, fboHeight: 0,
@@ -803,7 +790,6 @@ export class GlNode extends Node {
       tweens: [],
       mode3d: !!(r.perspective || r.mode3d),
       prog3d: null, prog3dLocs: null, prog3dBuf: null,
-      batchShrinkFrames: 0,
       progInst: null, progInstLocs: null,
       geoVBOs: new Map(), instanceBuf: null,
       instanceData: new Float32Array(0),
@@ -1433,8 +1419,7 @@ export class GlNode extends Node {
         if (data[r][c] > 0) count++;
       }
     }
-    // 6 verts per tile, BATCH_STRIDE_FLOATS (9) floats per vert
-    const vertData = new Float32Array(count * 6 * BATCH_STRIDE_FLOATS);
+    const vertData = new Float32Array(count * 6 * CORNER); // 6 corners per tile
     let offset = 0;
 
     const emitVert = (x: number, y: number, u: number, v: number) => {
@@ -1788,8 +1773,7 @@ export class GlNode extends Node {
     for (const { tex } of inst.textures.values()) inst.gl.deleteTexture(tex);
     for (const { tex } of inst.textCache.values()) inst.gl.deleteTexture(tex);
     for (const { program } of inst.shaders.values()) inst.gl.deleteProgram(program);
-    inst.gl.deleteProgram(inst.batchProg);
-    inst.gl.deleteBuffer(inst.batchBuf);
+    inst.batch.destroy();
     // Post-processing cleanup
     const gl = inst.gl;
     if (inst.fboA) gl.deleteFramebuffer(inst.fboA);
@@ -2227,26 +2211,12 @@ export class GlNode extends Node {
     const pinnedL = 0, pinnedR = vw, pinnedT = 0, pinnedB = vh;
 
     // ── Batch state ──────────────────────────────────────────────────────────
-    const batchLocs = inst.batchLocs;
-    let bd = inst.batchData;
-
-    // Grow batch buffer if needed (estimate 12 verts per entity, circles use more but are rare)
-    const neededFloats = store.count * 12 * BATCH_STRIDE_FLOATS;
-    if (neededFloats > bd.length) {
-      inst.batchCap = neededFloats * 2;
-      bd = inst.batchData = new Float32Array(inst.batchCap);
-    }
-
-    let batchOffset = 0;       // write position in floats
-    let batchStart = 0;        // start vertex of current batch
-    let batchTex: WebGLTexture | null = null;
-    let batchProj: Float32Array = projCam;
-    let batchTexName: string | null = null;
+    const { batch } = inst;
+    batch.open();
     let batchPinned = false;
     let batchBlend: string | undefined;
-    let inBatch = false;
-    /** Which 2D program is in use, null when it is neither: a frame starts with whatever was last. */
-    let program2d: "batch" | "single" | null = null;
+    /** Whether the program of entities drawn alone in 2D is in use. */
+    let single = false;
 
     const applyBlendMode = (mode: string | undefined) => {
       switch (mode) {
@@ -2259,70 +2229,24 @@ export class GlNode extends Node {
 
     // ── Helpers ──────────────────────────────────────────────────────────────
 
-    const setupBatchAttribs = (vertices = inst.batchBuf) => {
-      gl.bindBuffer(gl.ARRAY_BUFFER, vertices);
-      gl.enableVertexAttribArray(batchLocs.aPosition);
-      gl.vertexAttribPointer(batchLocs.aPosition, 2, gl.FLOAT, false, BATCH_STRIDE_BYTES, 0);
-      gl.enableVertexAttribArray(batchLocs.aColor);
-      gl.vertexAttribPointer(batchLocs.aColor, 4, gl.FLOAT, false, BATCH_STRIDE_BYTES, 8);
-      gl.enableVertexAttribArray(batchLocs.aUv);
-      gl.vertexAttribPointer(batchLocs.aUv, 2, gl.FLOAT, false, BATCH_STRIDE_BYTES, 24);
-      gl.enableVertexAttribArray(batchLocs.aUseTex);
-      gl.vertexAttribPointer(batchLocs.aUseTex, 1, gl.FLOAT, false, BATCH_STRIDE_BYTES, 32);
-    };
-
-    const disableBatchAttribs = () => {
-      gl.disableVertexAttribArray(batchLocs.aColor);
-      gl.disableVertexAttribArray(batchLocs.aUv);
-      gl.disableVertexAttribArray(batchLocs.aUseTex);
-    };
-
-    const switchToBatchProg = () => {
-      gl.useProgram(inst.batchProg);
-      setupBatchAttribs();
-      gl.uniform1i(batchLocs.uTexture, 0);
-      program2d = "batch";
-    };
-
     const switchToSingleProg = () => {
-      disableBatchAttribs();
+      batch.release();
       gl.useProgram(program);
       gl.bindBuffer(gl.ARRAY_BUFFER, positionBuf);
       gl.enableVertexAttribArray(inst.aPosition);
       gl.vertexAttribPointer(inst.aPosition, 2, gl.FLOAT, false, 0, 0);
       gl.uniform1i(inst.uTexture, 0);
-      program2d = "single";
+      single = true;
     };
 
     const flushBatch = () => {
-      if (!inBatch) return;
-      const vertCount = (batchOffset / BATCH_STRIDE_FLOATS) - batchStart;
-      if (vertCount === 0) { inBatch = false; return; }
-
-      if (program2d !== "batch") switchToBatchProg();
-
-      // Upload used portion
-      gl.bindBuffer(gl.ARRAY_BUFFER, inst.batchBuf);
-      gl.bufferData(gl.ARRAY_BUFFER, bd.subarray(0, batchOffset), gl.DYNAMIC_DRAW);
-      setupBatchAttribs();
-
-      gl.uniformMatrix3fv(batchLocs.uProjection, false, batchProj);
-
-      // Bind texture
-      if (batchTex) {
-        if (currentTexture !== batchTex) {
-          currentTexture = bindTex(gl, batchTex, currentTexture);
-        }
-      }
-
       applyBlendMode(batchBlend);
-      gl.drawArrays(gl.TRIANGLES, 0, vertCount);
-      drawCalls++;
+      const draws = batch.flush(batchPinned ? projBase : projCam);
       if (batchBlend) applyBlendMode(undefined); // restore normal
-
-      batchOffset = 0;
-      batchStart = 0;
-      inBatch = false;
+      if (draws === 0) return;
+      drawCalls += draws;
+      single = false;
+      currentTexture = null; // the batch binds its own
     };
 
     /** Set `_xform9` to put an entity's geometry, made at `w` by `h` to the unit, where the entity is in 2D. */
@@ -2339,7 +2263,7 @@ export class GlNode extends Node {
     };
 
     const drawSingleEntity = (slot: number) => {
-      if (program2d !== "single") switchToSingleProg();
+      if (!single) switchToSingleProg();
 
       const b = slot * STRIDE;
       const meta = store.meta[slot];
@@ -2686,8 +2610,8 @@ export class GlNode extends Node {
       instCount++;
     };
 
-    // The solid copies of each imported mesh, by the mesh and the picture they show, to draw together
-    const copies = new Map<string, number[]>();
+    // The solid copies of each shape and mesh, by it and the picture they show, to draw together
+    const copies = new Map<Float32Array | GpuMesh, Map<string | undefined, number[]>>();
     // What can be seen through is drawn after the rest, the farthest first
     const seeThrough: { slot: number; depth: number; solid: boolean }[] = [];
 
@@ -2702,25 +2626,13 @@ export class GlNode extends Node {
     }
 
     // ── Tilemap rendering (before entities, typically z < 0) ─────────────────
-    if (!is3d && inst.tilemaps.size > 0) {
-      if (program2d !== "batch") switchToBatchProg();
+    if (!is3d) {
       for (const tm of inst.tilemaps.values()) {
         if (tm.vertCount === 0) continue;
-        const texInfo = inst.textures.get(tm.textureName);
-        if (texInfo) currentTexture = bindTex(gl, texInfo.tex, currentTexture);
-        gl.uniformMatrix3fv(batchLocs.uProjection, false, projCam);
-        setupBatchAttribs(tm.vbo);
-        gl.drawArrays(gl.TRIANGLES, 0, tm.vertCount);
+        batch.drawBuffer(tm.vbo, tm.vertCount, inst.textures.get(tm.textureName)?.tex ?? null, projCam);
         drawCalls++;
       }
-      // Restore batch buffer binding for entity batching
-      setupBatchAttribs();
-    }
-
-    // ── Trail rendering ─────────────────────────────────────────────────────
-    if (!is3d && inst.trails.size > 0) {
       drawCalls += renderTrails(inst, projCam, projBase);
-      program2d = "batch";
     }
 
     // ── Main pass over store.order ───────────────────────────────────────────
@@ -2852,7 +2764,7 @@ export class GlNode extends Node {
             gl, inst.msdf, mf.font, mf.tex, meta.text.content, mt.size, proj, _xform9,
             [d[b + F_CR], d[b + F_CG], d[b + F_CB], d[b + F_CA] * d[b + F_OPACITY]],
           );
-          program2d = null;
+          single = false;
           currentTexture = mf.tex;
           drawCalls++;
         }
@@ -2863,16 +2775,20 @@ export class GlNode extends Node {
       if (is3d) {
         // One that is see-through all over hides nothing, and a picture only where it is solid
         const solid = entityColor(slot, meta)[3] >= 1 && (meta.blend ?? "normal") === "normal";
-        const picture = d[b + F_SZ] === 0 && !meta.meshId && meta.textureName && inst.textures.get(meta.textureName)?.clear;
+        const picture = !meta.meshId && meta.textureName && inst.textures.get(meta.textureName)?.clear;
         if (!solid || picture) {
           seeThrough.push({ slot, depth, solid });
           continue;
         }
-        if (meta.meshId && !drawnAlone(meta)) {
-          const look = `${meta.meshId}\n${meta.textureName ?? ""}`;
-          const slots = copies.get(look);
+        // Flat shapes keep their order, for the first of those in one plane to be the one that is seen
+        if ((meta.meshId || d[b + F_SZ] > 0) && !drawnAlone(meta)) {
+          const shape = meta.meshId ? meshOf(meta) : entityGeometry(meta, d[b + F_SZ]);
+          if (!shape) continue;
+          let looks = copies.get(shape);
+          if (!looks) copies.set(shape, looks = new Map());
+          const slots = looks.get(meta.textureName);
           if (slots) slots.push(slot);
-          else copies.set(look, [slot]);
+          else looks.set(meta.textureName, [slot]);
           continue;
         }
         draw3d(slot, meta);
@@ -2892,64 +2808,25 @@ export class GlNode extends Node {
         continue;
       }
 
-      // Determine batch key
-      const texInfo = meta.textureName ? inst.textures.get(meta.textureName) : null;
-      const entityTex = texInfo?.tex ?? null;
-      const entityTexName = texInfo ? meta.textureName! : null;
-
-      // Break batch if key changed
-      const texChanged = entityTex && entityTexName !== batchTexName;
-      if (inBatch && (isPinned !== batchPinned || texChanged || meta.blend !== batchBlend)) {
+      const picture = (meta.textureName && inst.textures.get(meta.textureName)?.tex) || null;
+      if (isPinned !== batchPinned || meta.blend !== batchBlend || (picture && !batch.hasRoom(picture))) {
         flushBatch();
-      }
-
-      if (!inBatch) {
-        inBatch = true;
-        batchProj = isPinned ? projBase : projCam;
-        batchTex = entityTex;
-        batchTexName = entityTexName;
         batchPinned = isPinned;
         batchBlend = meta.blend;
-        batchStart = batchOffset / BATCH_STRIDE_FLOATS;
       }
-
-      // Pre-transform vertices into batchData
-      const baseVerts = FLAT_BATCH_VERTS[flatShape(meta.type)];
-      const vertCount = baseVerts.length / 2;
-
-      // Grow buffer if needed (circles have 120 verts, initial estimate may be too small)
-      const vertsNeeded = batchOffset + vertCount * BATCH_STRIDE_FLOATS;
-      if (vertsNeeded > bd.length) {
-        inst.batchCap = vertsNeeded * 2;
-        const newBd = new Float32Array(inst.batchCap);
-        newBd.set(bd.subarray(0, batchOffset));
-        bd = inst.batchData = newBd;
-      }
-
       placeEntity(slot, meta, d[b + F_SX], d[b + F_SY]);
-      const opacity = d[b + F_OPACITY];
-      const cr = d[b + F_CR], cg = d[b + F_CG], cb = d[b + F_CB], ca = d[b + F_CA] * opacity;
-      const u = d[b + F_U], v = d[b + F_V], uW = d[b + F_UW], uH = d[b + F_UH];
-      const useTex = texInfo ? 1.0 : 0.0;
-
-      for (let i = 0; i < vertCount; i++) {
-        const bx = baseVerts[i * 2], by = baseVerts[i * 2 + 1];
-        bd[batchOffset++] = _xform9[0] * bx + _xform9[3] * by + _xform9[6];  // world x
-        bd[batchOffset++] = _xform9[1] * bx + _xform9[4] * by + _xform9[7];  // world y
-        bd[batchOffset++] = cr;
-        bd[batchOffset++] = cg;
-        bd[batchOffset++] = cb;
-        bd[batchOffset++] = ca;
-        bd[batchOffset++] = u + bx * uW;  // uv x
-        bd[batchOffset++] = v + by * uH;  // uv y
-        bd[batchOffset++] = useTex;
+      for (let i = 0; i < 4; i++) {
+        _color4[i] = d[b + F_CR + i];
+        _uv4[i] = d[b + F_U + i];
       }
+      _color4[3] *= d[b + F_OPACITY];
+      batch.add(FLAT_SHAPES[flatShape(meta.type)], _xform9, _color4, _uv4, picture);
     }
 
     // Flush remaining batches
     flushBatch();
-    for (const slots of copies.values()) {
-      for (const slot of slots) draw3d(slot, store.meta[slot]!);
+    for (const looks of copies.values()) {
+      for (const slots of looks.values()) for (const slot of slots) draw3d(slot, store.meta[slot]!);
     }
     flush3dBatch();
 
@@ -2976,17 +2853,6 @@ export class GlNode extends Node {
         GlNode.scheduleRender(inst);
       }
     }
-
-    // ── Buffer shrink (reclaim memory after sustained low usage) ───────────
-    const SHRINK_THRESHOLD = 120; // ~2 seconds at 60fps
-    // 2D batch
-    if (batchOffset * 4 < bd.length && bd.length > 1024 * 6 * BATCH_STRIDE_FLOATS) {
-      if (++inst.batchShrinkFrames >= SHRINK_THRESHOLD) {
-        inst.batchCap = Math.max(1024 * 6, batchOffset * 2);
-        bd = inst.batchData = new Float32Array(inst.batchCap * BATCH_STRIDE_FLOATS);
-        inst.batchShrinkFrames = 0;
-      }
-    } else { inst.batchShrinkFrames = 0; }
 
     // ── Post-processing ─────────────────────────────────────────────────────
     if (needsPost && inst.fboA) {

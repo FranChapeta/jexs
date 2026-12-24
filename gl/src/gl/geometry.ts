@@ -13,18 +13,15 @@ export const CIRCLE_VERTS = (() => {
   return new Float32Array(pts);
 })();
 
-// Circle as explicit triangles for batching (TRIANGLE_FAN can't mix with TRIANGLES)
-export const CIRCLE_TRI_VERTS = (() => {
-  const N = 40, pts: number[] = [];
-  for (let i = 0; i < N; i++) {
-    const a0 = (2 * Math.PI * i) / N;
-    const a1 = (2 * Math.PI * (i + 1)) / N;
-    pts.push(0.5, 0.5);
-    pts.push(0.5 + 0.5 * Math.cos(a0), 0.5 + 0.5 * Math.sin(a0));
-    pts.push(0.5 + 0.5 * Math.cos(a1), 0.5 + 0.5 * Math.sin(a1));
-  }
-  return new Float32Array(pts);
-})();
+/** A flat shape as its corners, `x` and `y` each, and the triangles between them. */
+export interface FlatShape { corners: Float32Array; indexes: Uint8Array }
+
+/** The flat shapes as triangles, for all to be drawn together. */
+export const FLAT_SHAPES: Record<"quad" | "triangle" | "circle", FlatShape> = {
+  quad: { corners: new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), indexes: new Uint8Array([0, 1, 2, 1, 3, 2]) },
+  triangle: { corners: TRI_VERTS, indexes: new Uint8Array([0, 1, 2]) },
+  circle: { corners: CIRCLE_VERTS, indexes: Uint8Array.from({ length: CIRCLE_VERTS.length / 2 * 3 - 6 }, (_, i) => i % 3 === 0 ? 0 : Math.floor(i / 3) + i % 3) },
+};
 
 // ─── 3D flat geometry (pos3+normal3 interleaved, matching CUBE_VERTS format) ─
 // Flat quad: 6 verts, normal = (0,0,1)
