@@ -223,6 +223,9 @@ export function loadJoints(store: EntityStore, held: Held[]): number {
   return _held.length;
 }
 
+/** The groups of bodies that joints hold. */
+export const jointGroups = (): Set<number> => new Set(_held.map(({ a, b }) => sharedGroup(a, b)));
+
 /** What a joint's anchors and bodies have been parted and turned by since the step moved them. */
 function readChange({ a, b, ra, rb }: Held, since: number, sinceTurn: number): { part: number[]; turn: number[] } {
   const o = bodies, i = a * BODY, j = b * BODY;

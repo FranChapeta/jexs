@@ -243,7 +243,7 @@ export function touchSolids(a: Solid, b: Solid, plane: boolean, near = 0): Touch
   const apart = gjk(radius + near, size * 1e-10);
   if (apart < 0) return null;
   if (apart > 0) return touch(-_near[0] / apart, -_near[1] / apart, -_near[2] / apart, radius - apart);
-  const deep = plane ? epaPlane(size * 1e-10, small * 1e-7) : epa(size * 1e-10, small * 1e-7);
+  const deep = plane ? epaPlane(size * 1e-10, small * 1e-7) : hasSides(a) && hasSides(b) ? partSides() : epa(size * 1e-10, small * 1e-7);
   // Just apart, they may pass for overlapping: the depth is less than nothing then
   deep.depth += radius;
   return deep.depth > -near ? deep : null;
@@ -515,6 +515,75 @@ function epaPlane(eps: number, tolerance: number): Touch {
     if (depth < _touch.depth) touch(nx, ny, 0, depth);
     if (depth - dist <= tolerance) break;
     outline.splice(after, 0, [_w[0], _w[1]]);
+  }
+  return _touch;
+}
+
+// ─── Boxes and triangles ────────────────────────────────────────────────────
+// The shortest way out of what has flat sides is straight out of one of them, or across
+// an edge of each. There are few enough of those to try them all.
+
+/** How much shorter the way across two edges has to be than the one out of a side, which holds a solid better. */
+const EDGE_GAIN = 1 - 1e-6;
+
+const hasSides = (s: Solid): boolean => s.kind === "box" || s.kind === "face";
+
+const _edgesA = new Float64Array(9), _edgesB = new Float64Array(9);
+let _up = 0, _down = 0;
+
+/** Write to `out` the three ways the edges of a box or a triangle run. */
+function readEdges(s: Solid, out: Float64Array): void {
+  if (s.kind === "box") { out.set(s.axes); return; }
+  for (let i = 0; i < 9; i++) out[i] = s.corners[(i + 3) % 9] - s.corners[i];
+}
+
+/** Set `_up` to how far a box or a triangle reaches from its center toward a vector, and `_down` to how far the other way, in its lengths. */
+function readReach(s: Solid, x: number, y: number, z: number): void {
+  if (s.kind === "box") {
+    const m = s.axes, h = s.half;
+    _up = _down = h[0] * Math.abs(m[0] * x + m[1] * y + m[2] * z) + h[1] * Math.abs(m[3] * x + m[4] * y + m[5] * z) + h[2] * Math.abs(m[6] * x + m[7] * y + m[8] * z);
+    return;
+  }
+  const c = s.corners, p = c[0] * x + c[1] * y + c[2] * z, q = c[3] * x + c[4] * y + c[5] * z, r = c[6] * x + c[7] * y + c[8] * z;
+  _up = Math.max(p, q, r);
+  _down = -Math.min(p, q, r);
+}
+
+/** Keep the way along (x, y, z), or against it, if two solids are parted sooner than by `gain` of the best one yet. `size2` is what its length squared would be if it weren't of two edges that run alike. */
+function tryWay(x: number, y: number, z: number, size2: number, gain: number): void {
+  const len2 = x * x + y * y + z * z;
+  if (len2 <= 1e-12 * size2) return;
+  const len = Math.sqrt(len2);
+  x /= len; y /= len; z /= len;
+  const off = _offset[0] * x + _offset[1] * y + _offset[2] * z;
+  readReach(_a, x, y, z);
+  const up = _up, down = _down;
+  readReach(_b, x, y, z);
+  const along = off + up + _down, against = _up + down - off;
+  if (Math.min(along, against) >= _touch.depth * gain) return;
+  if (along <= against) touch(x, y, z, along);
+  else touch(-x, -y, -z, against);
+}
+
+/** The shortest way to part two overlapping solids that are boxes or triangles. */
+function partSides(): Touch {
+  touch(0, 0, 1, Infinity);
+  const a = _edgesA, b = _edgesB;
+  readEdges(_a, a);
+  readEdges(_b, b);
+  for (const [s, e] of [[_a, a], [_b, b]] as const) {
+    if (s.kind === "box") {
+      for (let i = 0; i < 9; i += 3) tryWay(e[i], e[i + 1], e[i + 2], 1, 1);
+    } else {
+      const size2 = (e[0] * e[0] + e[1] * e[1] + e[2] * e[2]) * (e[3] * e[3] + e[4] * e[4] + e[5] * e[5]);
+      tryWay(e[1] * e[5] - e[2] * e[4], e[2] * e[3] - e[0] * e[5], e[0] * e[4] - e[1] * e[3], size2, 1);
+    }
+  }
+  for (let i = 0; i < 9; i += 3) {
+    for (let j = 0; j < 9; j += 3) {
+      const size2 = (a[i] * a[i] + a[i + 1] * a[i + 1] + a[i + 2] * a[i + 2]) * (b[j] * b[j] + b[j + 1] * b[j + 1] + b[j + 2] * b[j + 2]);
+      tryWay(a[i + 1] * b[j + 2] - a[i + 2] * b[j + 1], a[i + 2] * b[j] - a[i] * b[j + 2], a[i] * b[j + 1] - a[i + 1] * b[j], size2, EDGE_GAIN);
+    }
   }
   return _touch;
 }

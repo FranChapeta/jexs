@@ -13,7 +13,7 @@ import {
   clearSpeeds, isAwake, leastReach, openBodies, pairKey, placeBodies, slotAt, useBody, writeSpeeds,
 } from "./bodies.js";
 import type { Contact, PhysicsConfig } from "./nodes/Physics.js";
-import { applySprings, holdJoints, keepJoints, loadJoints, pullJoints, recallJoints, closeJoints, type Held } from "./constraints.js";
+import { applySprings, holdJoints, keepJoints, loadJoints, pullJoints, recallJoints, closeJoints, jointGroups, type Held } from "./constraints.js";
 import { groupBodies, sharedGroup, openGroups, sleepAtRest, wakeBody } from "./sleep.js";
 import { makeSolid, readBounds, readSolid } from "./shapes.js";
 import { addEdgePoints, type ContactPoint } from "./manifold.js";
@@ -174,10 +174,36 @@ function closeSet(from: number): void {
   o[r + R_SUM] = a; o[r + R_GOAL] = b; o[r + R_BEFORE] = count;
 }
 
+/** The points of bodies that hold each other, and the pairs of them with more than one, as indexes in `_sets`. What they are given is nothing to others, so each group is solved on its own. */
+interface Group { points: number[]; sets: number[]; /** How far its smallest body reaches. */ least: number; /** Whether joints hold any of them. */ jointed: boolean }
+
+/** Part the points into groups. All that joints hold are one, as the joints are gone through together. */
+function readGroups(joints: number): Group[] {
+  const groups = new Map<number, Group>(), all: Group[] = [];
+  if (joints > 0) {
+    const held: Group = { points: [], sets: [], least: leastReach(), jointed: true };
+    all.push(held);
+    for (const id of jointGroups()) groups.set(id, held);
+  }
+  let set = 0;
+  for (let n = 0; n < _count; n++) {
+    const a = _pairs[n * 2], b = _pairs[n * 2 + 1], id = sharedGroup(a, b);
+    let group = groups.get(id);
+    if (!group) {
+      groups.set(id, group = { points: [], sets: [], least: Infinity, jointed: false });
+      all.push(group);
+    }
+    group.points.push(n);
+    if (_sets[set] === n) group.sets.push(set++);
+    for (const body of [a, b]) if (bodies[body * BODY + B_INV] > 0) group.least = Math.min(group.least, bodies[body * BODY + B_REACH]);
+  }
+  return all;
+}
+
 /** Push the points of every pair alike, by what they lack on average: what a body that lands flat needs, which one after the other they only near. */
-function pushTogether(): void {
+function pushTogether(sets: number[]): void {
   const o = _together, B = bodies;
-  for (let set = 0; set < _sets.length; set++) {
+  for (const set of sets) {
     const r = set * ROW, from = _sets[set], a = o[r + R_SUM], b = o[r + R_GOAL], count = o[r + R_BEFORE];
     const i = a * BODY + B_V, j = b * BODY + B_V;
     let lack = 0, least = Infinity;
@@ -255,16 +281,16 @@ function remember(store: EntityStore, dt: number): void {
 }
 
 /**
- * Go through every point once: hold it by friction, and part it at least as fast as its
- * goal. There and back in turn, as a pile that is always gone through the same way leans.
+ * Go through every point of a group once: hold it by friction, and part it at least as fast as
+ * its goal. There and back in turn, as a pile that is always gone through the same way leans.
  * Returns the most it changed the speed of any.
  */
-function pushPoints(back: boolean): number {
+function pushPoints({ points, sets }: Group, back: boolean): number {
   const o = _rows;
   let most = 0;
-  pushTogether();
-  for (let i = 0; i < _count; i++) {
-    const n = back ? _count - 1 - i : i;
+  pushTogether(sets);
+  for (let i = 0; i < points.length; i++) {
+    const n = points[back ? points.length - 1 - i : i];
     const a = _pairs[n * 2], b = _pairs[n * 2 + 1], r = n * ROW * 3, s = r + ROW, t = s + ROW;
     const grip = o[s + R_BEFORE] * o[r + R_SUM];
     const wasS = o[s + R_SUM], wasT = o[t + R_SUM];
@@ -301,22 +327,26 @@ function aimApart(dt: number): void {
 }
 
 /** Part the bodies that were already in each other when the step began. It only moves them: an overlap is no speed to go on with. */
-function pushApart(store: EntityStore): void {
-  const o = _rows;
-  let deepest = 0;
-  for (let n = 0; n < _count; n++) deepest = Math.max(deepest, o[n * ROW * 3 + ROW + R_DEPTH]);
-  if (deepest === 0) return;
+function pushApart(store: EntityStore, groups: Group[]): void {
+  const o = _rows, deep = groups.filter(({ points }) => points.some(n => o[n * ROW * 3 + ROW + R_DEPTH] > 0));
+  if (deep.length === 0) return;
   clearSpeeds();
-  for (let n = 0; n < _count; n++) {
-    const r = n * ROW * 3;
-    o[r + R_SUM] = 0;
-    o[r + R_GOAL] = o[r + ROW + R_DEPTH] * PUSH_APART;
-  }
-  for (let i = 0; i < PART_ITERATIONS; i++) {
-    pushTogether();
-    for (let n = 0; n < _count; n++) {
-      const r = n * ROW * 3, a = _pairs[n * 2], b = _pairs[n * 2 + 1];
-      give(r, a, b, Math.max(-o[r + R_SUM], (o[r + R_GOAL] - readSpeed(r, a, b)) * o[r + R_MASS]));
+  for (const { points, sets, least } of deep) {
+    for (const n of points) {
+      const r = n * ROW * 3;
+      o[r + R_SUM] = 0;
+      o[r + R_GOAL] = o[r + ROW + R_DEPTH] * PUSH_APART;
+    }
+    for (let i = 0; i < PART_ITERATIONS; i++) {
+      let most = 0;
+      pushTogether(sets);
+      for (const n of points) {
+        const r = n * ROW * 3, a = _pairs[n * 2], b = _pairs[n * 2 + 1];
+        const by = Math.max(-o[r + R_SUM], (o[r + R_GOAL] - readSpeed(r, a, b)) * o[r + R_MASS]);
+        give(r, a, b, by);
+        most = Math.max(most, Math.abs(by) / (o[r + R_MASS] || Infinity));
+      }
+      if (most < AGREED * least) break;
     }
   }
   placeBodies(store, 1);
@@ -427,15 +457,17 @@ export function solveStep(
   }
   const ends = readEnds(store, config);
   if (ends > 0) addEnds(store, slots, ends, dt, plane, LAND_STEPS * dt * gravity, config);
-  const joints = loadJoints(store, held);
+  const joints = loadJoints(store, held), groups = readGroups(joints);
 
-  if (_count > 0 || joints > 0) {
+  if (groups.length > 0) {
     recall(_memories.get(store), dt);
     recallJoints(dt);
-    const agreed = AGREED * leastReach() / dt;
-    for (let i = 0; i < ITERATIONS; i++) {
-      const pulled = pullJoints(dt);
-      if (Math.max(pushPoints(i % 2 === 1), pulled) < agreed) break;
+    for (const group of groups) {
+      const agreed = AGREED * group.least / dt;
+      for (let i = 0; i < ITERATIONS; i++) {
+        const pulled = group.jointed ? pullJoints(dt) : 0;
+        if (Math.max(pushPoints(group, i % 2 === 1), pulled) < agreed) break;
+      }
     }
     placeBodies(store, dt);
     if (_count > 0) {
@@ -443,10 +475,12 @@ export function solveStep(
       holdJoints(dt);
     }
     applySprings(dt);
-    if (_count > 0) {
+    for (const group of groups) {
+      if (group.points.length === 0) continue;
+      const agreed = AGREED * group.least / dt * 10;
       for (let i = 0; i < PART_ITERATIONS; i++) {
-        const pulled = keepJoints();
-        if (Math.max(pushPoints(i % 2 === 1), pulled) < agreed * 10) break;
+        const pulled = group.jointed ? keepJoints() : 0;
+        if (Math.max(pushPoints(group, i % 2 === 1), pulled) < agreed) break;
       }
     }
     writeSpeeds(store);
@@ -458,7 +492,7 @@ export function solveStep(
     for (let n = starts[c]; n < starts[c + 1]; n++) pressed ||= _keys[n] === pairKey(contact.slotA, contact.slotB) && _rows[n * ROW * 3 + R_SUM] > 0;
     if (pressed) contacts.push(contact);
   });
-  pushApart(store);
+  pushApart(store, groups);
   closeJoints(store, dt);
 
   if (ends > 0) keepInside(store, slots, ends);

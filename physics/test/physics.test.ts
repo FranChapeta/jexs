@@ -1524,6 +1524,71 @@ test("bodies left as they are hold on a slope, don't bounce, and aren't slowed",
   }
 });
 
+// ─── Worlds of many bodies ───────────────────────────────────────────────────
+
+/** Numbers from 0 to 1 that are the same in every run. */
+function numbers(seed: number): () => number {
+  return () => (seed = (seed * 1664525 + 1013904223) % 2 ** 32) / 2 ** 32;
+}
+
+test("all that touch are found, however big they and their world are", () => {
+  for (const [size, dims] of [[0.01, 3], [1, 3], [1000, 3], [100, 2]]) {
+    const { store, add, step } = bodyWorld([0, 0, 0]), next = numbers(5);
+    const some = (range: number) => (next() - 0.5) * range * size;
+    // Triggers touch without being moved by it
+    for (let i = 0; i < 250; i++) {
+      const long = i % 25 === 0 ? 12 : 1, scale = [1, 2, 3].map(() => long * size * (0.2 + next()));
+      add(`body${i}`, [some(20), some(12), some(16)], dims === 2 ? scale.slice(0, 2) : scale, {
+        type: (["quad", "circle", "sphere"] as const)[i % 3], angle: some(360) / size, axis: dims === 2 ? [0, 0, 1] : [0.6, 0, 0.8], trigger: true, fixed: i % 4 === 0,
+      });
+    }
+    const want: string[] = [];
+    for (let a = 0; a < store.count; a++) {
+      for (let b = a + 1; b < store.count; b++) {
+        if ((a % 4 === 0 && b % 4 === 0) || !detectCollision(store, a, b, 0)) continue;
+        want.push(`${a} ${b}`);
+      }
+    }
+    assert.ok(want.length > 100, `${want.length} touch`);
+    // They are found again once they have fallen asleep
+    for (const times of [1, 1, 120]) {
+      step(times - 1);
+      const found = physicsStep(store, { gravity: [0, 0, 0], damping: 0, bounds: null }, 1 / 60);
+      const pairs = found.map(({ slotA, slotB }) => `${Math.min(slotA, slotB)} ${Math.max(slotA, slotB)}`);
+      assert.deepEqual(pairs.sort(), want.slice().sort(), `at size ${size} in ${dims}D`);
+    }
+    assert.ok(store.data[STRIDE + F_FLAGS] & FLAG_SLEEPING, "they fell asleep");
+  }
+});
+
+test("a body that moves among sleeping ones hits the one in its way", () => {
+  const { store, add, at, step } = bodyWorld([0, 0, 0]);
+  const rows = Array.from({ length: 100 }, (_, i) => add(`box${i}`, [(i % 10) * 4, Math.floor(i / 10) * 4, 0], [1, 1, 1]));
+  step(100);
+  assert.ok(rows.every(slot => at(slot).asleep), "they sleep");
+  add("ball", [-10, 12, 0], [1, 1, 1], { type: "sphere", vx: 20 });
+  step(35);
+  assert.deepEqual(rows.filter(slot => !at(slot).asleep), [rows[30]], "the one it hit is awake");
+  // Put straight into one, without a word to the engine
+  const wall = add("wall", [100, 100, 0], [1, 1, 1], { fixed: true });
+  step(2);
+  store.data.set([20 - 0.2, 20 - 0.5, -0.5], wall * STRIDE + F_TX);
+  step(1);
+  assert.ok(!at(rows[55]).asleep, "the one the wall is in is awake");
+});
+
+test("what a pile does is its own, whatever else is in the world", () => {
+  const build = (others: number) => {
+    const { add, at, step } = bodyWorld(DOWN_3D, { damping: 0.01 });
+    add("floor", [0, 0, -0.5], [400, 400, 1], { fixed: true });
+    const pile = Array.from({ length: 6 }, (_, i) => add(`box${i}`, [i * 0.1, 0, 0.6 + i * 1.1], [1, 1, 1], { angle: i * 7 }));
+    for (let i = 0; i < others; i++) add(`other${i}`, [20 + i * 0.05, 20, 0.2 + i * 0.4], [0.3, 0.3, 0.3], { type: i % 2 ? "sphere" : "quad" });
+    step(90);
+    return pile.map(slot => { const { x, y, z, spin } = at(slot); return [x, y, z, ...spin]; });
+  };
+  assert.deepEqual(build(8), build(0));
+});
+
 test("destroying the resolver stops its worlds' loops", async () => {
   const r = physicsResolver();
   const { y } = await world(r, true);
