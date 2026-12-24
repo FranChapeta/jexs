@@ -321,3 +321,12 @@ export const SHAPE_FLAT: Record<string, Float32Array> = {
   cone: FLAT_TRI_VERTS,
   ramp: FLAT_TRI_VERTS,
 };
+
+/** What a type is drawn as in 2D, as in 3D when it is flat. */
+export function flatShape(type: string): "circle" | "triangle" | "quad" {
+  switch (SHAPE_FLAT[type]) {
+    case FLAT_CIRCLE_VERTS: return "circle";
+    case FLAT_TRI_VERTS: return "triangle";
+    default: return "quad";
+  }
+}

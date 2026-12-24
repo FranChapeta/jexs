@@ -149,6 +149,8 @@ export const SHAPE_RECT = 0;
 export const SHAPE_CIRCLE = 1;
 export const SHAPE_RAMP = 2;
 export const SHAPE_MESH = 3;
+export const SHAPE_SPHERE = 4;
+export const SHAPE_CONE = 5;
 
 /** Max distinct collision groups: each group is one bit of a 32-bit mask. */
 export const MAX_GROUPS = 32;
@@ -217,6 +219,8 @@ export class EntityStore {
   onChange: (() => void) | null = null;
   /** Called after the physics loop steps the store. Set by renderer (e.g. GlNode). */
   onStep: (() => void) | null = null;
+  /** Set by a renderer that draws the store in 3D, where a child is scaled by a flat parent too. */
+  drawn3d = false;
   /** Set true by EntityNode when z changes. Renderer resets after sorting. */
   zDirty = false;
   /** Count of z-dirty entities since last sort. Used to pick insertion vs built-in sort. */
@@ -384,8 +388,10 @@ export class EntityStore {
     for (const g of m.mask) bits |= 1 << this.internGroup(g);
     this.maskBits[slot] = bits;
     this.shapeType[slot] =
-      m.type === "circle" ? SHAPE_CIRCLE :
-      m.type === "ramp"   ? SHAPE_RAMP :
+      m.type === "circle" || m.type === "cylinder" ? SHAPE_CIRCLE :
+      m.type === "sphere" ? SHAPE_SPHERE :
+      m.type === "triangle" || m.type === "cone" ? SHAPE_CONE :
+      m.type === "ramp" ? SHAPE_RAMP :
       (m.type === "mesh" && m.meshId) ? SHAPE_MESH : SHAPE_RECT;
     this.meshIndex[slot] = m.meshId ? this.internMesh(m.meshId) : -1;
   }
@@ -734,8 +740,15 @@ export class EntityStore {
     }
   }
 
+  /** Whether an entity turns about its center. A mesh turns about the origin it was modeled around, and a pivot about its own point: both at their translation. */
+  turnsInPlace(slot: number): boolean {
+    const meta = this.meta[slot];
+    return !meta?.meshId && meta?.type !== "pivot";
+  }
+
   /**
    * Get world transform for a slot: [wtx, wty, wtz, wsx, wsy, wsz, wqx, wqy, wqz, wqw].
+   * As with a root's own fields, its rotation turns it from there about its center.
    * Computes from parent chain if not cached. Caches the result.
    */
   getWorldTransform(slot: number, interpolated = false): Float64Array {
@@ -784,18 +797,23 @@ export class EntityStore {
     const psx = pwt[3], psy = pwt[4], psz = pwt[5];
     const pqx = pwt[6], pqy = pwt[7], pqz = pwt[8], pqw = pwt[9];
 
-    // World scale: component-wise multiply
-    const wsx = psx * lsx, wsy = psy * lsy, wsz = psz * lsz;
+    // World scale: component-wise multiply. In 2D a child is drawn at its own size
+    const own = psz === 0 && !this.drawn3d;
+    const wsx = own ? lsx : psx * lsx, wsy = own ? lsy : psy * lsy, wsz = own ? lsz : psz * lsz;
 
-    // Scale local translation by parent world scale, then rotate by parent world quaternion
-    const slx = psx * lx, sly = psy * ly, slz = psz * lz;
+    // Scale local translation by parent world scale, then rotate by parent world
+    // quaternion, from what the parent turns about to what the child does
+    const inPlace = this.turnsInPlace(slot) ? 0.5 : 0, parentInPlace = this.turnsInPlace(parentSlot) ? 0.5 : 0;
+    const cx = wsx * inPlace, cy = wsy * inPlace, cz = wsz * inPlace;
+    const pcx = psx * parentInPlace, pcy = psy * parentInPlace, pcz = psz * parentInPlace;
+    const slx = psx * lx + cx - pcx, sly = psy * ly + cy - pcy, slz = psz * lz + cz - pcz;
     const x2=pqx+pqx, y2=pqy+pqy, z2=pqz+pqz;
     const xx=pqx*x2, xy=pqx*y2, xz=pqx*z2;
     const yy=pqy*y2, yz=pqy*z2, zz=pqz*z2;
     const wx=pqw*x2, wy=pqw*y2, wz=pqw*z2;
-    const wtx = px + (1-yy-zz)*slx + (xy-wz)*sly + (xz+wy)*slz;
-    const wty = py + (xy+wz)*slx + (1-xx-zz)*sly + (yz-wx)*slz;
-    const wtz = pz + (xz-wy)*slx + (yz+wx)*sly + (1-xx-yy)*slz;
+    const wtx = px + pcx - cx + (1-yy-zz)*slx + (xy-wz)*sly + (xz+wy)*slz;
+    const wty = py + pcy - cy + (xy+wz)*slx + (1-xx-zz)*sly + (yz-wx)*slz;
+    const wtz = pz + pcz - cz + (xz-wy)*slx + (yz+wx)*sly + (1-xx-yy)*slz;
 
     // World rotation: Hamilton product (parent * child)
     const wqx = pqw*lqx + pqx*lqw + pqy*lqz - pqz*lqy;
@@ -814,39 +832,33 @@ export class EntityStore {
   }
 
   /**
-   * The box an entity takes up, `[x, y, z, w, h, depth]`: its min corner and size.
-   * A shape fills its scale from its translation; a mesh fills its bounds × scale,
-   * placed where the mesh is drawn. A rotated box is given unrotated about its own
-   * center, as `obbVsObb` reads it.
+   * The box an entity takes up in the world, `[x, y, z, w, h, depth]`: its min corner
+   * and size. A shape fills its scale from its translation; a mesh, whatever the type
+   * drawn with it, fills its bounds × scale, placed where the mesh is drawn. The box of
+   * a turned entity is given unturned about its center.
    *
    * Returns a shared array that the next call overwrites.
    */
   getBox(slot: number): Float64Array {
-    const b = slot * STRIDE, d = this.data;
-    _box[0] = d[b + F_TX]; _box[1] = d[b + F_TY]; _box[2] = d[b + F_TZ];
-    _box[3] = d[b + F_SX]; _box[4] = d[b + F_SY]; _box[5] = d[b + F_SZ];
-    if (this.shapeType[slot] !== SHAPE_MESH) return _box;
-
     const meta = this.meta[slot];
+    // Only a parented entity needs the cached world transform; reading a root's own
+    // fields keeps the box right after physics moves it within a step.
+    const t = meta?.parent ? this.getWorldTransform(slot) : this.data, b = meta?.parent ? 0 : slot * STRIDE;
+    for (let k = 0; k < 6; k++) _box[k] = t[b + F_TX + k];
     const bounds = meta?.meshId ? this.meshes.get(meta.meshId)?.bounds : undefined;
     if (!bounds) return _box;
 
-    // Only a parented mesh needs the cached world transform; reading a root's own
-    // fields keeps the box right after physics moves it within a step.
-    const [tx, ty, tz, sx, sy, sz, qx, qy, qz, qw] = meta?.parent
-      ? this.getWorldTransform(slot)
-      : d.subarray(b + F_TX, b + F_QW + 1);
-    const { min, max } = bounds;
+    const { min, max } = bounds, sx = _box[3], sy = _box[4], sz = _box[5];
     const [cx, cy, cz] = rotateVecByQuat(
       (min[0] + max[0]) / 2 * sx, (min[1] + max[1]) / 2 * sy, (min[2] + max[2]) / 2 * sz,
-      qx, qy, qz, qw,
+      t[b + F_QX], t[b + F_QY], t[b + F_QZ], t[b + F_QW],
     );
     _box[3] = (max[0] - min[0]) * Math.abs(sx);
     _box[4] = (max[1] - min[1]) * Math.abs(sy);
     _box[5] = (max[2] - min[2]) * Math.abs(sz);
-    _box[0] = tx + cx - _box[3] / 2;
-    _box[1] = ty + cy - _box[4] / 2;
-    _box[2] = tz + cz - _box[5] / 2;
+    _box[0] += cx - _box[3] / 2;
+    _box[1] += cy - _box[4] / 2;
+    _box[2] += cz - _box[5] / 2;
     return _box;
   }
 

@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createResolver, coreNodes, childContext, type Context } from "@jexs/core";
-import { EntityNode, PhysicsNode, CollisionNode, JointNode, MeshNode, EntityStore, offloadWorld, buildMeshEntry, type PhysicsConfig } from "../src/index.js";
+import { detectCollision } from "../src/collision.js";
+import { EntityNode, PhysicsNode, CollisionNode, JointNode, MeshNode, EntityStore, STRIDE, offloadWorld, buildMeshEntry, type PhysicsConfig } from "../src/index.js";
 
 const physicsResolver = () =>
   createResolver([...coreNodes(), new EntityNode(), new PhysicsNode(), new CollisionNode(), new JointNode()]);
@@ -26,6 +27,26 @@ test("a raycast takes array vectors and reports where it hit as one", async () =
     const hits = await r({ "$physicsRaycast": true, from: [0, 1, 1], dir: [1, 0, 0] }, context);
     assert.ok(Array.isArray(hits) && hits.length === 1);
     assert.deepEqual(hits[0].point, [10, 1, 1]);
+  } finally {
+    r.destroy();
+  }
+});
+
+test("a ray hits a turned box where it is turned to", async () => {
+  const r = physicsResolver();
+  try {
+    const context: Context = {};
+    const distances = async (from: number[], dir: number[]) =>
+      (await r({ "$physicsRaycast": true, from, dir }, context) as { distance: number }[]).map(h => Math.round(h.distance * 1e6) / 1e6);
+    await r({ "$entityInit": "#game" }, context);
+    await r({ "$entityAdd": "wall", translation: [0, -2], scale: [400, 4], angle: 90 }, context);
+    for (const y of [-180, 0, 180]) assert.deepEqual(await distances([0, y], [1, 0]), [198], `at ${y}`);
+    assert.deepEqual(await distances([20, -100], [0, 1]), []);
+    // Tilted, its top is met higher up the further along it.
+    await r({ "$entityUpdate": "wall", translation: [-200, -200, -2], scale: [400, 400, 4], angle: 0, ry: 45 }, context);
+    const [low, middle, high] = await Promise.all([100, 0, -100].map(x => distances([x, 0, 500], [0, 0, -1])));
+    assert.ok(Math.abs(middle[0] - (500 - Math.SQRT2 * 2)) < 1e-5);
+    assert.ok(Math.abs(low[0] - middle[0] - 100) < 1e-5 && Math.abs(middle[0] - high[0] - 100) < 1e-5);
   } finally {
     r.destroy();
   }
@@ -555,6 +576,272 @@ test("a ccd body hits a turned wall all along it", async () => {
     assert.ok(Math.abs(await get("bullet", "vx") + 6000) < 1e-3);
   } finally {
     r.destroy();
+  }
+});
+
+test("a circle hits a turned wall all along it, and nothing where it would be unturned", async () => {
+  for (const ccd of [false, true]) {
+    for (const y of [-180, 0, 180]) {
+      const { r, add, step, get } = await ccdWorld({ type: "circle", ccd, vx: ccd ? 6000 : 120, translation: [0, y] });
+      try {
+        await add("wall", { ...TURNED_WALL, translation: [-50, -2], angle: 90 });
+        const counts = await step(ccd ? 5 : 120);
+        assert.equal(counts.filter(Boolean).length, 1, `at ${y}, ccd ${ccd}`);
+        assert.ok(await get("bullet", "vx") < 0);
+        assert.ok(Math.abs(await get("bullet", "vy")) < 1e-3);
+      } finally {
+        r.destroy();
+      }
+    }
+  }
+  const { r, add, step } = await ccdWorld({ type: "circle", ccd: false, vy: 120, translation: [20, -100] });
+  try {
+    await add("wall", { ...TURNED_WALL, translation: [-50, -2], angle: 90 });
+    assert.equal((await step(120)).filter(Boolean).length, 0);
+  } finally {
+    r.destroy();
+  }
+});
+
+test("a circle bounces off a slope square to it", async () => {
+  const flat = await ccdWorld({ type: "circle", ccd: false, vx: 120, translation: [-100, -5] });
+  try {
+    await flat.add("slope", { ...TURNED_WALL, translation: [-200, -2], angle: 45 });
+    await flat.step(120);
+    assert.ok(Math.abs(await flat.get("bullet", "vx")) < 1e-3);
+    assert.ok(Math.abs(await flat.get("bullet", "vy") - 120) < 1e-3);
+  } finally {
+    flat.r.destroy();
+  }
+  // Tilted out of the xy plane, it pushes a circle up as well.
+  const deep = await ccdWorld({ type: "circle", ccd: false, vz: -120, translation: [-5, -5, 100], scale: [10, 10, 10] });
+  try {
+    await deep.add("slope", { translation: [-200, -200, -2], scale: [400, 400, 4], ry: 45, mass: 0, restitution: 1 });
+    await deep.step(120);
+    assert.ok(Math.abs(await deep.get("bullet", "vz")) < 1e-3);
+    assert.ok(Math.abs(await deep.get("bullet", "vx") - 120) < 1e-3);
+  } finally {
+    deep.r.destroy();
+  }
+});
+
+// ─── Every shape as it is drawn ─────────────────────────────────────────────
+
+/** A 3D world with a floor under z 0, falling toward it. */
+const floorWorld = async (bullet: object) => {
+  const world = await ccdWorld({ ccd: false, restitution: 0, scale: [10, 10, 10], ...bullet }, [0, 0, -100]);
+  await world.add("floor", { translation: [-50, -50, -10], scale: [100, 100, 10], mass: 0 });
+  return world;
+};
+
+const near = (got: number, want: number, what: string, by = 0.05) => assert.ok(Math.abs(got - want) < by, `${what}: ${got}, not ${want}`);
+
+test("every shape lands on a floor and rests on it", async () => {
+  for (const type of ["quad", "circle", "cylinder", "sphere", "cone", "triangle", "ramp"]) {
+    const { r, step, get } = await floorWorld({ type, translation: [20, 0, 20] });
+    try {
+      await step(180);
+      near(await get("bullet", "tz"), 0, type);
+      near(await get("bullet", "tx"), 20, type);
+    } finally {
+      r.destroy();
+    }
+  }
+});
+
+test("a turned shape rests on the part of it that is lowest", async () => {
+  // How high its center ends up: a box on its edge, a cylinder on its side, a cone on its tip and a ball as ever
+  for (const [type, turn, height] of [
+    ["quad", { rx: 45 }, 5 * Math.SQRT2], ["cylinder", { rx: 90 }, 5], ["cone", { rx: 180 }, 5], ["sphere", { rx: 45 }, 5],
+  ] as const) {
+    const { r, step, get } = await floorWorld({ type, ...turn, scale: [10, 10, 10], translation: [20, 0, 20] });
+    try {
+      await step(180);
+      near(await get("bullet", "tz") + 5, height, type);
+    } finally {
+      r.destroy();
+    }
+  }
+});
+
+test("a ball goes past the corners of its box, and past a cone's side", async () => {
+  // Flying along x at a height where the ball's or the cone's box would be hit
+  for (const [type, y, z, contacts] of [["sphere", 8.5, 8.5, 0], ["sphere", 5, 0, 1], ["cone", 8, 8, 0], ["cone", 0, -4, 1]] as const) {
+    const { r, add, step } = await ccdWorld({ type: "sphere", ccd: false, vx: 300, scale: [10, 10, 10], translation: [-100, y - 5, z - 5] });
+    try {
+      await add("target", { type, translation: [-5, -5, -5], scale: [10, 10, 10], mass: 0 });
+      assert.equal((await step(60)).filter(Boolean).length > 0 ? 1 : 0, contacts, `${type} at ${y}, ${z}`);
+    } finally {
+      r.destroy();
+    }
+  }
+});
+
+test("a ramp turned a quarter rises the other way", async () => {
+  // Full height at the low end of y; turned by 90 degrees, at the high end of x
+  for (const [angle, translation] of [[0, [7, 5, 40]], [90, [19, 12, 40]]] as const) {
+    const { r, add, step, get } = await floorWorld({ friction: 0, scale: [6, 6, 6], translation });
+    try {
+      await add("ramp", { type: "ramp", angle, translation: [0, 0, 0], scale: [30, 30, 30], mass: 0 });
+      await step(45);
+      const [x, y, z] = [await get("bullet", "tx"), await get("bullet", "ty"), await get("bullet", "tz")];
+      // Its lower edge is on the slope
+      near(z, angle === 0 ? 30 - y : x + 6, `at ${angle}`, 0.5);
+    } finally {
+      r.destroy();
+    }
+  }
+});
+
+test("shapes at any turn are parted along the shortest way, and no farther", async () => {
+  const store = new EntityStore();
+  const types = ["quad", "cylinder", "sphere", "cone", "ramp"] as const;
+  let seed = 7;
+  const random = (from: number, to: number) => {
+    seed = seed * 16807 % 2147483647;
+    return from + seed / 2147483647 * (to - from);
+  };
+  const place = (slot: number, spread: number) => {
+    const turn = [random(-1, 1), random(-1, 1), random(-1, 1), random(-1, 1)], length = Math.hypot(...turn);
+    store.data.set([
+      ...[0, 0, 0].map(() => random(-spread, spread)), ...[0, 0, 0].map(() => random(4, 20)), ...turn.map(n => n / length),
+    ], slot * STRIDE);
+  };
+  for (let slot = 0; slot < types.length * 2; slot++) store.add(`${slot}`, types[slot % 5], "", [], undefined, {});
+  let touching = 0;
+  for (let i = 0; i < 1000; i++) {
+    const a = i % 5, b = 5 + Math.floor(i / 5) % 5;
+    place(a, 7);
+    place(b, 7);
+    const contact = detectCollision(store, a, b, 0);
+    if (!contact) continue;
+    touching++;
+    const { nx, ny, nz, depth } = contact, at = b * STRIDE, what = `${types[a]} and ${types[b - 5]}`;
+    const [x, y, z] = store.data.subarray(at, at + 3);
+    const moved = (by: number) => {
+      store.data.set([x + nx * by, y + ny * by, z + nz * by], at);
+      return detectCollision(store, a, b, 0);
+    };
+    assert.equal(moved(depth + 1e-3), null, `${what} are apart`);
+    assert.ok(moved(depth - 1e-2), `${what} still touch`);
+    // No other way out is shorter
+    for (let j = 0; j < 20; j++) {
+      const way = [random(-1, 1), random(-1, 1), random(-1, 1)], by = depth * 0.99 / Math.hypot(...way);
+      store.data.set([x + way[0] * by, y + way[1] * by, z + way[2] * by], at);
+      assert.ok(detectCollision(store, a, b, 0), `${what} have no shorter way out`);
+    }
+  }
+  assert.ok(touching > 500);
+});
+
+test("a turned box rests on a mesh by its edge", async () => {
+  const { r, context, step, get } = await meshWorld();
+  try {
+    await r({ "$physicsInit": true, gravity: [0, 0, -10], start: false }, context);
+    await r({ "$entityAdd": "floor", type: "mesh", mesh: "cube", scale: [20, 20, 1], physics: true, mass: 0 }, context);
+    await r({ "$entityAdd": "box", translation: [3, 3, 3], scale: [2, 2, 2], rx: 45, restitution: 0, physics: true }, context);
+    await step(180);
+    near(await get("box", "tz") as number + 1, 1 + Math.SQRT2, "its center");
+  } finally {
+    r.destroy();
+  }
+});
+
+test("another shape drawn with a mesh collides where the mesh is", async () => {
+  const { r, context, step, get } = await meshWorld();
+  try {
+    await r({ "$physicsInit": true, gravity: [0, 0, -10], start: false }, context);
+    await r({ "$entityAdd": "floor", type: "mesh", mesh: "cube", scale: [20, 20, 1], physics: true, mass: 0 }, context);
+    await r({ "$entityAdd": "ball", type: "sphere", mesh: "cube", translation: [3, 3, 5], scale: [2, 2, 2], restitution: 0, physics: true }, context);
+    await step(240);
+    near(await get("ball", "tz") as number, 3, "its center, where the mesh's is");
+  } finally {
+    r.destroy();
+  }
+});
+
+test("a ray hits every shape on the outside it is drawn with", async () => {
+  const r = physicsResolver();
+  try {
+    const context: Context = {};
+    await r({ "$entityInit": "#game" }, context);
+    const down = async (id: string, x: number, y: number) =>
+      (await r({ "$physicsRaycast": true, from: [x, y, 100], dir: [0, 0, -1], mask: [id] }, context) as { point: number[] }[])[0]?.point[2];
+    for (const type of ["sphere", "cylinder", "cone", "ramp"]) {
+      await r({ "$entityAdd": type, type, group: type, translation: [-10, -10, -10], scale: [20, 20, 20] }, context);
+    }
+    near(await down("sphere", 6, 0), 8, "a ball");
+    near(await down("cylinder", 6, 0), 10, "a cylinder");
+    near(await down("cone", 5, 0), 0, "a cone");
+    near(await down("ramp", 0, 5), -5, "a ramp");
+    for (const type of ["sphere", "cylinder", "cone"]) assert.equal(await down(type, 9, 9), undefined, `the corner of a ${type}'s box`);
+  } finally {
+    r.destroy();
+  }
+});
+
+// ─── Entities with a parent ─────────────────────────────────────────────────
+
+test("a child is met where its parent puts it", async () => {
+  const { r, context, add, step, get } = await ccdWorld({ ccd: false, vx: 120, translation: [0, 80] });
+  try {
+    await add("hub", { type: "pivot", physics: false, translation: [100, 0], angle: 90 });
+    // Along x from the hub, so along y once turned: from (100, 60) to (100, 100)
+    await add("wall", { parent: "hub", translation: [60, -2], scale: [40, 4], mass: 0, restitution: 1 });
+    const [hit] = await r({ "$physicsRaycast": true, from: [50, 80], dir: [1, 0], mask: ["default"] }, context) as { id: string; distance: number }[];
+    assert.equal(hit.id, "wall");
+    near(hit.distance, 48, "the ray");
+    assert.equal((await step(90)).filter(Boolean).length, 1);
+    near(await get("bullet", "vx"), -120, "bounced");
+  } finally {
+    r.destroy();
+  }
+});
+
+test("a child turns with its parent about the parent's center", async () => {
+  const r = physicsResolver();
+  try {
+    const context: Context = {};
+    const get = async (prop: string) => Number(await r({ "$entityGet": "hand", prop }, context));
+    await r({ "$entityInit": "#game" }, context);
+    await r({ "$entityAdd": "body", translation: [0, 0], scale: [10, 10] }, context);
+    // Its center is at (17, 5): 12 to the right of the body's
+    await r({ "$entityAdd": "hand", parent: "body", translation: [1.6, 0.4], scale: [2, 2] }, context);
+    near(await get("worldX"), 16, "x");
+    await r({ "$entityUpdate": "body", angle: 90 }, context);
+    // Now 12 below it, at (5, 17)
+    near(await get("worldX"), 4, "x");
+    near(await get("worldY"), 16, "y");
+  } finally {
+    r.destroy();
+  }
+});
+
+test("an immovable child is part of the body that carries it", async () => {
+  const { r, add, step, get } = await ccdWorld({ ccd: false, vx: 60, restitution: 0 });
+  try {
+    // Held out from x 20 to 30, over its holder's own box too in part
+    await add("shield", { parent: "bullet", translation: [0.5, 0], scale: [25, 10], mass: 0, restitution: 0 });
+    await add("wall", { translation: [80, -50], scale: [5, 100], mass: 0 });
+    assert.deepEqual([...new Set(await step(30))], [0], "they don't collide with each other");
+    await step(90);
+    near(await get("bullet", "tx"), 50, "the holder stops when the shield does");
+  } finally {
+    r.destroy();
+  }
+});
+
+test("a flat body is stopped by a wall with depth, not slipped under it", async () => {
+  for (const type of ["quad", "circle"]) {
+    const { r, add, step, get } = await ccdWorld({ type, ccd: false, vx: 60, restitution: 0 });
+    try {
+      await add("wall", { translation: [50, -50, 0], scale: [5, 100, 20], mass: 0 });
+      await step(120);
+      near(await get("bullet", "tx"), 40, type);
+      assert.equal(await get("bullet", "tz"), 0);
+    } finally {
+      r.destroy();
+    }
   }
 });
 

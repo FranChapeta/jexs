@@ -11,7 +11,6 @@ import {
   EntityStore,
   STRIDE,
   F_TX, F_TY, F_TZ,
-  F_SZ,
   F_VX, F_VY, F_VZ, F_AX, F_AY, F_AZ,
   F_INV_MASS, F_RESTITUTION, F_DAMPING,
   F_MOVE_X, F_MOVE_Y, F_FLAGS,
@@ -24,7 +23,9 @@ import { SPACE_DIMS, toVec } from "@jexs/core";
 import { EntityNode, STORE_SIBLING } from "./EntityNode.js";
 import { offloadWorld, readContacts, type WorldOffload } from "../sharedPhysics.js";
 import type { WorkerLike } from "@jexs/core";
-import { detectCollision, resolveCollision, wakeBody, isRotated, enclosingBox, readBoxAxes, usesMeshCollision, maskAllows } from "../collision.js";
+import { detectCollision, resolveCollision, wakeBody, usesMeshCollision, maskAllows } from "../collision.js";
+import { makeSolid, readBounds, readSolid } from "../shapes.js";
+import { findBody, findParent, isFamily, push, toOwn, toWorld } from "../family.js";
 import { solveConstraints, type Constraint, type ConstraintType } from "../constraints.js";
 import { SpatialGrid } from "../SpatialGrid.js";
 import type { JexsNodeSchema, JexsPropertySchema } from "@jexs/core";
@@ -158,7 +159,6 @@ function cancelFrame(id: number, tickMs: number | null): void {
   else clearTimeout(id);
 }
 
-const _pairSet = new Set<number>();
 let _grid: SpatialGrid | null = null;
 const DEFAULT_CELL_SIZE = 128;
 
@@ -170,49 +170,60 @@ let _stepStart = new Float64Array(0);
 /** Contacts with triggers that a CCD body went through during the step. */
 const _crossed: Contact[] = [];
 
-const _boxA = new Float64Array(6);
 const _moveA = new Float64Array(3), _moveB = new Float64Array(3);
-// What firstImpact works with: the axes of the two boxes, and one box seen from the other
-const _axesA = new Float32Array(9), _axesB = new Float32Array(9);
+// What firstImpact works with: the two solids, and one seen from the other
+const _solidA = makeSolid(), _solidB = makeSolid();
 const _from = new Float64Array(3), _move = new Float64Array(3);
 
-/** Read how far a body moved this step into `out`. */
+const _part = new Float64Array(3);
+
+/** Read how far an entity moved in the world this step into `out`, with what carries it. */
 function readStepMove(store: EntityStore, slot: number, out: Float64Array): void {
-  const b = slot * STRIDE + F_TX, s = slot * 3;
-  for (let k = 0; k < 3; k++) out[k] = store.data[b + k] - _stepStart[s + k];
+  out.fill(0);
+  for (let i = slot; i !== -1; i = findParent(store, i)) {
+    const b = i * STRIDE;
+    if (!(store.data[b + F_FLAGS] & FLAG_PHYSICS)) continue;
+    for (let k = 0; k < 3; k++) _part[k] = store.data[b + F_TX + k] - _stepStart[i * 3 + k];
+    toWorld(store, i, _part);
+    for (let k = 0; k < 3; k++) out[k] += _part[k];
+  }
 }
 
 /** Put a body where it was a fraction `t` of the way through its `move` this step. */
 function placeInStep(store: EntityStore, slot: number, move: Float64Array, t: number): void {
-  if (store.data[slot * STRIDE + F_INV_MASS] === 0) return;
-  const b = slot * STRIDE + F_TX, s = slot * 3;
-  for (let k = 0; k < 3; k++) store.data[b + k] = _stepStart[s + k] + move[k] * t;
-  store.invalidateWorldTransform(slot);
+  const body = findBody(store, slot);
+  if (store.data[body * STRIDE + F_INV_MASS] === 0) return;
+  const b = body * STRIDE + F_TX, s = body * 3;
+  _part.set(move);
+  toOwn(store, body, _part);
+  for (let k = 0; k < 3; k++) store.data[b + k] = _stepStart[s + k] + _part[k] * t;
+  store.invalidateWorldTransform(body);
 }
 
 /**
  * The first place in the step where `slot`, whose smallest dimension is `size`,
  * runs into `other`: how far through the step, and their contact there. Null when
  * it doesn't, or only at the end of the step, where the collision test sees it.
- * `_boxA` holds the box of `slot` when the step ended, `_moveA` how far it moved.
+ * `_solidA` holds what `slot` is when the step ended, `_moveA` how far it moved.
  *
- * The boxes only narrow down where to look, so what a body runs into is its
+ * Their boxes only narrow down where to look, so what a body runs into is its
  * neighbor's real shape. A solid it slides along is passed over: a surface it
  * moves toward by less than CCD_MOTION_THRESHOLD of its size can't be tunneled
  * through, and stopping there would pin it to the floor it moves on.
  */
 function firstImpact(store: EntityStore, slot: number, other: number, size: number): { t: number; contact: Contact } | null {
-  const box = store.getBox(other);
+  const { axes: axesA, half: halfA, center: centerA } = _solidA;
+  const { axes: axesB, half: halfB, center: centerB } = readSolid(store, other, _solidB);
   readStepMove(store, other, _moveB);
-  // Two flat entities collide in 2D whatever their z, as zOverlap has it
-  const dims = _boxA[5] === 0 && box[5] === 0 ? 2 : 3;
+  // Two flat entities collide in 2D whatever their z
+  const dims = _solidA.flat && _solidB.flat ? 2 : 3;
 
   // Where `other` is from `slot` as the step begins, and how much nearer it gets
-  const round = (_boxA[3] + _boxA[4] + _boxA[5] + box[3] + box[4] + box[5]) / 2 + 0.01;
+  const round = halfA[0] + halfA[1] + halfA[2] + halfB[0] + halfB[1] + halfB[2];
   let dist2 = 0;
   for (let k = 0; k < dims; k++) {
     _move[k] = _moveA[k] - _moveB[k];
-    _from[k] = box[k] + (box[k + 3] || 0.01) / 2 - _boxA[k] - (_boxA[k + 3] || 0.01) / 2 + _move[k];
+    _from[k] = centerB[k] - centerA[k] + _move[k];
     dist2 += _move[k] * _move[k];
     // Most pairs are nowhere near each other, however they are turned
     if (Math.min(_from[k], _from[k] - _move[k]) > round || Math.max(_from[k], _from[k] - _move[k]) < -round) return null;
@@ -220,10 +231,8 @@ function firstImpact(store: EntityStore, slot: number, other: number, size: numb
   if (dist2 === 0) return null;
 
   // The fractions of the step between which their boxes overlap, along the axes of both
-  readBoxAxes(store, slot, other, _axesA);
-  readBoxAxes(store, other, slot, _axesB);
   let tIn = 0, tOut = Infinity;
-  for (const axes of [_axesA, _axesB]) {
+  for (const axes of [axesA, axesB]) {
     for (let i = 0; i < 9; i += 3) {
       let from = 0, move = 0, reach = 0;
       for (let k = 0; k < dims; k++) {
@@ -233,10 +242,10 @@ function firstImpact(store: EntityStore, slot: number, other: number, size: numb
       for (let j = 0; j < 9; j += 3) {
         let alongA = 0, alongB = 0;
         for (let k = 0; k < dims; k++) {
-          alongA += _axesA[j + k] * axes[i + k];
-          alongB += _axesB[j + k] * axes[i + k];
+          alongA += axesA[j + k] * axes[i + k];
+          alongB += axesB[j + k] * axes[i + k];
         }
-        reach += (Math.abs(alongA) * (_boxA[j / 3 + 3] || 0.01) + Math.abs(alongB) * (box[j / 3 + 3] || 0.01)) / 2;
+        reach += Math.abs(alongA) * halfA[j / 3] + Math.abs(alongB) * halfB[j / 3];
       }
       if (reach === 0) continue; // the z axis of flat entities
       if (move === 0) {
@@ -286,11 +295,11 @@ function ccdPass(store: EntityStore, dynamicSlots: number[], staticSlots: number
     const flags = d[b + F_FLAGS];
 
     // Only process CCD-enabled, non-sleeping dynamic bodies
-    if (!(flags & FLAG_CCD) || (flags & FLAG_SLEEPING) || d[b + F_INV_MASS] === 0) continue;
+    if (!(flags & FLAG_CCD) || (flags & FLAG_SLEEPING) || !_moves[slot]) continue;
 
     // Skip if displacement is small relative to entity size
-    _boxA.set(store.getBox(slot));
-    const size = Math.min(_boxA[3], _boxA[4], _boxA[5] || Infinity);
+    const { half, flat } = readSolid(store, slot, _solidA);
+    const size = 2 * Math.min(half[0], half[1], flat ? Infinity : half[2]);
     readStepMove(store, slot, _moveA);
     if (Math.hypot(_moveA[0], _moveA[1], _moveA[2]) < CCD_MOTION_THRESHOLD * size) continue;
 
@@ -299,7 +308,7 @@ function ccdPass(store: EntityStore, dynamicSlots: number[], staticSlots: number
     for (const slots of [dynamicSlots, staticSlots]) {
       for (let j = 0; j < slots.length; j++) {
         const other = slots[j];
-        if (other === slot || !maskAllows(store, slot, other)) continue;
+        if (other === slot || !maskAllows(store, slot, other) || isFamily(store, slot, other)) continue;
         const hit = firstImpact(store, slot, other, size);
         if (!hit) continue;
         if (hit.contact.trigger) triggers.push(hit);
@@ -327,6 +336,8 @@ function ccdPass(store: EntityStore, dynamicSlots: number[], staticSlots: number
 let _dynamicSlots: number[] = [];
 let _staticSlots: number[] = [];
 let _contacts: Contact[] = [];
+
+const _box = new Float64Array(6);
 
 /** Hard cap on sub-step subdivisions per pair per frame. Protects against pathological cases. */
 const MESH_SUBSTEP_LIMIT = 8;
@@ -379,8 +390,7 @@ function meshNarrowphase(
     d[ba + F_TY] = prevY + dy * t;
     d[ba + F_TZ] = prevZ + dz * t;
     // Invalidate body's world-transform cache — it depends on local position.
-    const m = store.meta[bodySlot];
-    if (m && m.worldTransform) m.worldTransform = null;
+    store.invalidateWorldTransform(bodySlot);
     const c = detectCollision(store, sa, sb, dt / steps);
     if (c) {
       // Body stays at the sub-step where contact first appeared; the resolution
@@ -392,9 +402,40 @@ function meshNarrowphase(
   d[ba + F_TX] = curX;
   d[ba + F_TY] = curY;
   d[ba + F_TZ] = curZ;
-  const m = store.meta[bodySlot];
-  if (m && m.worldTransform) m.worldTransform = null;
+  store.invalidateWorldTransform(bodySlot);
   return null;
+}
+
+/** Which bodies move, by themselves or with one that carries them. */
+let _moves = new Uint8Array(0);
+
+/** What each physics body takes up: its lowest x, y and z, then its highest. */
+let _bounds = new Float64Array(0);
+/** Which of them are flat. */
+let _flat = new Uint8Array(0);
+
+/** Whether two bodies are close enough to touch, by their bounds. */
+function boundsMeet(sa: number, sb: number): boolean {
+  const a = sa * 6, b = sb * 6;
+  // Two flat entities collide in 2D whatever their z
+  const dims = _flat[sa] && _flat[sb] ? 2 : 3;
+  for (let k = 0; k < dims; k++) {
+    if (_bounds[a + k] >= _bounds[b + k + 3] || _bounds[b + k] >= _bounds[a + k + 3]) return false;
+  }
+  return true;
+}
+
+/** Add the contact between two bodies, if they have one, to `_contacts`. */
+function testPair(store: EntityStore, sa: number, sb: number, dt: number): void {
+  if (!maskAllows(store, sa, sb) || isFamily(store, sa, sb)) return;
+  let c: Contact | null;
+  if (store.shapeType[sb] === SHAPE_MESH && !_moves[sb]) {
+    c = meshNarrowphase(store, sa, sb, store.meta[sa]!, dt);
+    if (c) readBounds(store, sa, _bounds, sa * 6); // it may have been put back along its way
+  } else {
+    c = boundsMeet(sa, sb) ? detectCollision(store, sa, sb, dt) : null;
+  }
+  if (c) _contacts.push(c);
 }
 
 export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: number, constraints?: Constraint[]): Contact[] {
@@ -406,7 +447,10 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
 
   const _t0 = performance.now();
 
-  if (_stepStart.length < store.count * 3) _stepStart = new Float64Array(store.count * 6);
+  if (_stepStart.length < store.count * 3) {
+    _stepStart = new Float64Array(store.count * 6);
+    _moves = new Uint8Array(store.count * 2);
+  }
 
   // 1. Integrate + collect physics slots in a single pass
   for (let i = 0; i < store.count; i++) {
@@ -417,7 +461,13 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
     _stepStart[i * 3 + 1] = d[b + F_TY];
     _stepStart[i * 3 + 2] = d[b + F_TZ];
     const invMass = d[b + F_INV_MASS];
-    if (invMass === 0) { _staticSlots.push(i); continue; }
+    if (invMass === 0) {
+      const body = findBody(store, i);
+      _moves[i] = body !== i ? 1 : 0;
+      (body !== i ? _dynamicSlots : _staticSlots).push(i);
+      continue;
+    }
+    _moves[i] = 1;
 
     // Skip sleeping bodies (still add to dynamic list for wake-on-collision)
     if (flags & FLAG_SLEEPING) {
@@ -427,9 +477,11 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
 
     _dynamicSlots.push(i);
 
-    let vx = d[b + F_VX] + (gx + d[b + F_AX]) * dt;
-    let vy = d[b + F_VY] + (gy + d[b + F_AY]) * dt;
-    let vz = d[b + F_VZ] + (gz + d[b + F_AZ]) * dt;
+    _part[0] = gx; _part[1] = gy; _part[2] = gz;
+    toOwn(store, i, _part);
+    let vx = d[b + F_VX] + (_part[0] + d[b + F_AX]) * dt;
+    let vy = d[b + F_VY] + (_part[1] + d[b + F_AY]) * dt;
+    let vz = d[b + F_VZ] + (_part[2] + d[b + F_AZ]) * dt;
     const damp = d[b + F_DAMPING] >= 0 ? d[b + F_DAMPING] : config.damping;
     const dampFactor = Math.pow(1 - damp, dt * REFERENCE_FPS);
     vx *= dampFactor;
@@ -474,124 +526,51 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
 
   // 3. Collision detection — skip static-vs-static entirely
   _contacts.length = 0;
-  let _maskSkips = 0, _zSkips = 0, _narrowTests = 0;
 
-  // Build spatial grid for broadphase (dynamic + static entities)
-  const totalPhysics = _dynamicSlots.length + _staticSlots.length;
-  const useGrid = totalPhysics > GRID_ACTIVATION_THRESHOLD;
+  if (_flat.length < store.count) {
+    _bounds = new Float64Array(store.count * 12);
+    _flat = new Uint8Array(store.count * 2);
+  }
+  for (const slots of [_dynamicSlots, _staticSlots]) {
+    for (const slot of slots) _flat[slot] = readBounds(store, slot, _bounds, slot * 6) ? 1 : 0;
+  }
+
+  // A spatial grid finds what is near each body in a world of many
+  const useGrid = _dynamicSlots.length + _staticSlots.length > GRID_ACTIVATION_THRESHOLD;
   if (useGrid) {
-    if (!_grid) _grid = new SpatialGrid(DEFAULT_CELL_SIZE);
+    _grid ??= new SpatialGrid(DEFAULT_CELL_SIZE);
     _grid.clear();
     for (const slots of [_dynamicSlots, _staticSlots]) {
       for (let i = 0; i < slots.length; i++) {
-        const box = enclosingBox(store, slots[i]);
-        _grid.insert(slots[i], box[0], box[1], box[3], box[4]);
+        const b = slots[i] * 6;
+        _grid.insert(slots[i], _bounds[b], _bounds[b + 1], _bounds[b + 3] - _bounds[b], _bounds[b + 4] - _bounds[b + 1]);
       }
     }
   }
 
-  // Deduplicate pairs when using grid (a pair can be found from either side)
-  const _pairsSeen = useGrid ? _pairSet : null;
-  if (_pairsSeen) _pairsSeen.clear();
-
-  // 3a. Dynamic vs dynamic
-  if (useGrid) {
+  // Dynamic bodies against each other, each pair once, and then against static ones
+  for (const statics of [false, true]) {
     for (let i = 0; i < _dynamicSlots.length; i++) {
-      const sa = _dynamicSlots[i], box = enclosingBox(store, sa);
-      const neighbors = _grid!.query(box[0], box[1], box[3], box[4], sa);
-      for (let j = 0; j < neighbors.length; j++) {
-        const sb = neighbors[j];
-        if (d[sb * STRIDE + F_INV_MASS] === 0) continue; // skip statics in this pass
-        // Deduplicate: only process pair once (lower slot first)
-        const pairKey = sa < sb ? sa * 0x100000 + sb : sb * 0x100000 + sa;
-        if (_pairsSeen!.has(pairKey)) continue;
-        _pairsSeen!.add(pairKey);
-        if (!maskAllows(store, sa, sb)) { _maskSkips++; continue; }
-        _narrowTests++;
-        const c = detectCollision(store, sa, sb, dt);
-        if (c) _contacts.push(c);
+      const sa = _dynamicSlots[i], b = sa * 6;
+      const near = useGrid
+        ? _grid!.query(_bounds[b], _bounds[b + 1], _bounds[b + 3] - _bounds[b], _bounds[b + 4] - _bounds[b + 1], sa)
+        : statics ? _staticSlots : _dynamicSlots;
+      for (let j = 0; j < near.length; j++) {
+        const sb = near[j];
+        if ((_moves[sb] === 0) !== statics) continue;
+        if (statics ? useGrid && store.shapeType[sb] === SHAPE_MESH : sb <= sa) continue;
+        testPair(store, sa, sb, dt);
       }
-    }
-  } else {
-    for (let i = 0; i < _dynamicSlots.length; i++) {
-      for (let j = i + 1; j < _dynamicSlots.length; j++) {
-        const sa = _dynamicSlots[i], sb = _dynamicSlots[j];
-        if (!maskAllows(store, sa, sb)) { _maskSkips++; continue; }
-        _narrowTests++;
-        const c = detectCollision(store, sa, sb, dt);
-        if (c) _contacts.push(c);
-      }
-    }
-  }
-
-  // 3b. Dynamic vs static — early AABB broadphase on Z to skip irrelevant pairs
-  if (useGrid) {
-    for (let i = 0; i < _dynamicSlots.length; i++) {
-      const sa = _dynamicSlots[i], box = enclosingBox(store, sa);
-      const az = box[2], ad = box[5] || 0.01;
-      const aTop = az + ad, aFlat = box[5] === 0;
-      const neighbors = _grid!.query(box[0], box[1], box[3], box[4], sa);
-      for (let j = 0; j < neighbors.length; j++) {
-        const sb = neighbors[j];
-        if (d[sb * STRIDE + F_INV_MASS] !== 0) continue; // skip dynamics in this pass
-        if (store.shapeType[sb] === SHAPE_MESH) continue; // 3c tests every static mesh
-        if (!maskAllows(store, sa, sb)) { _maskSkips++; continue; }
-        const bb = sb * STRIDE;
-        if (!isRotated(d, bb) && !(aFlat && d[bb + F_SZ] === 0)) {
-          const bz = d[bb + F_TZ], bd = d[bb + F_SZ] || 0.01;
-          if (az > bz + bd || bz > aTop) { _zSkips++; continue; }
-        }
-        _narrowTests++;
-        const c = detectCollision(store, sa, sb, dt);
-        if (c) _contacts.push(c);
-      }
-    }
-  } else {
-    for (let i = 0; i < _dynamicSlots.length; i++) {
-      const sa = _dynamicSlots[i], box = enclosingBox(store, sa);
-      const ma = store.meta[sa]!;
-      const az = box[2], ad = box[5] || 0.01;
-      const aTop = az + ad, aFlat = box[5] === 0;
-
+      // Every static mesh, past the grid: a fast body can end the step beyond the
+      // cells of a mesh it went through
+      if (!statics || !useGrid) continue;
       for (let j = 0; j < _staticSlots.length; j++) {
-        const sb = _staticSlots[j];
-        if (!maskAllows(store, sa, sb)) { _maskSkips++; continue; }
-
-        // Quick Z-overlap pre-check before full collision test
-        // Skip broadphase for rotated statics — their Z extent differs from raw d
-        // Two flat entities collide in 2D whatever their z, as zOverlap has it
-        const bb = sb * STRIDE;
-        const meshB = store.shapeType[sb] === SHAPE_MESH;
-        if (!meshB && !isRotated(d, bb) && !(aFlat && d[bb + F_SZ] === 0)) {
-          const bz = d[bb + F_TZ], bd = d[bb + F_SZ] || 0.01;
-          if (az > bz + bd || bz > aTop) { _zSkips++; continue; }
-        }
-
-        _narrowTests++;
-        const c = meshB ? meshNarrowphase(store, sa, sb, ma, dt) : detectCollision(store, sa, sb, dt);
-        if (c) _contacts.push(c);
+        if (store.shapeType[_staticSlots[j]] === SHAPE_MESH) testPair(store, sa, _staticSlots[j], dt);
       }
     }
   }
 
-  // 3c. Dynamic vs every static mesh, past the grid: a fast body can end the step
-  // beyond the cells of a mesh it went through
-  if (useGrid) {
-    for (let i = 0; i < _dynamicSlots.length; i++) {
-      const sa = _dynamicSlots[i];
-      const ma = store.meta[sa]!;
-      for (let j = 0; j < _staticSlots.length; j++) {
-        const sb = _staticSlots[j];
-        if (store.shapeType[sb] !== SHAPE_MESH) continue;
-        if (!maskAllows(store, sa, sb)) { _maskSkips++; continue; }
-        _narrowTests++;
-        const c = meshNarrowphase(store, sa, sb, ma, dt);
-        if (c) _contacts.push(c);
-      }
-    }
-  }
-
-  // 3d. Triggers a CCD body went through and is no longer in
+  // 3b. Triggers a CCD body went through and is no longer in
   for (const c of _crossed) {
     const found = _contacts.some(({ slotA, slotB }) =>
       (slotA === c.slotA && slotB === c.slotB) || (slotA === c.slotB && slotB === c.slotA));
@@ -619,7 +598,6 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
 
   // 5. Bounds
   if (config.bounds) {
-    const bx = 0, by = 0;
     let bw: number, bh: number;
     let bz = 0, bd = 0;
     if (config.bounds === "canvas") {
@@ -631,17 +609,17 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
     for (let i = 0; i < _dynamicSlots.length; i++) {
       const slot = _dynamicSlots[i];
       const b = slot * STRIDE;
-      const [x, y, z, w, h, ed] = store.getBox(slot);
-      // From the box's corner back to the position it moves with.
-      const ox = d[b + F_TX] - x, oy = d[b + F_TY] - y, oz = d[b + F_TZ] - z;
+      if (d[b + F_INV_MASS] === 0) continue; // the body that carries it stays inside
+      readBounds(store, slot, _box);
       const rest = d[b + F_RESTITUTION];
-      if (x < bx)           { d[b + F_TX] = bx + ox;           d[b + F_VX] =  Math.abs(d[b + F_VX]) * rest; }
-      if (y < by)           { d[b + F_TY] = by + oy;           d[b + F_VY] =  Math.abs(d[b + F_VY]) * rest; }
-      if (x + w > bx + bw) { d[b + F_TX] = bx + bw - w + ox;  d[b + F_VX] = -Math.abs(d[b + F_VX]) * rest; }
-      if (y + h > by + bh) { d[b + F_TY] = by + bh - h + oy;  d[b + F_VY] = -Math.abs(d[b + F_VY]) * rest; }
-      if (bd > 0) {
-        if (z < bz)            { d[b + F_TZ] = bz + oz;            d[b + F_VZ] =  Math.abs(d[b + F_VZ]) * rest; }
-        if (z + ed > bz + bd)  { d[b + F_TZ] = bz + bd - ed + oz;  d[b + F_VZ] = -Math.abs(d[b + F_VZ]) * rest; }
+      const low = [0, 0, bz], size = [bw, bh, bd];
+      for (let k = 0; k < (bd > 0 ? 3 : 2); k++) {
+        // How far it is out past the near edge, or else the far one
+        const near = low[k] - _box[k], far = low[k] + size[k] - _box[k + 3];
+        const back = near > 0 ? near : far < 0 ? far : 0;
+        if (back === 0) continue;
+        push(store, slot, F_TX, k === 0 ? back : 0, k === 1 ? back : 0, k === 2 ? back : 0);
+        d[b + F_VX + k] = Math.sign(back) * Math.abs(d[b + F_VX + k]) * rest;
       }
     }
   }
@@ -657,6 +635,15 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
   }
 
   return _contacts;
+}
+
+/** Whether any body has a parent or a mesh, which only the thread that owns the store knows of. */
+function needsMeta(store: EntityStore): boolean {
+  for (let i = 0; i < store.count; i++) {
+    if (!(store.data[i * STRIDE + F_FLAGS] & FLAG_PHYSICS)) continue;
+    if (store.meshIndex[i] !== -1 || store.meta[i]?.parent) return true;
+  }
+  return false;
 }
 
 /** Apply an impulse to an entity by slot. Wakes sleeping bodies. */
@@ -1222,9 +1209,9 @@ function startLoop(world: PhysicsWorld): void {
 
     // Off-thread path: batch all accumulated steps to the host's worker, then run
     // only the `thread:"main"` handlers on the marshaled contacts (the worker
-    // already ran `thread:"physics"` ones). Constraints aren't marshaled, so fall
-    // back to the main-thread loop while any exist.
-    if (world.offload && world.constraints.length === 0) {
+    // already ran `thread:"physics"` ones). Constraints, parents and meshes aren't
+    // marshaled, so fall back to the main-thread loop while any exist.
+    if (world.offload && world.constraints.length === 0 && !needsMeta(world.store)) {
       const want = Math.floor(world.accumulator / FIXED_DT);
       if (want > 0) {
         const off = world.offload;

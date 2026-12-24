@@ -87,6 +87,16 @@ export function mat4ModelQuat(
   return m;
 }
 
+/** Make a model matrix turn the unit box about its center, where the box's own corner is `w`, `h` and `depth` from. */
+export function turnInPlace(m: Float32Array, w: number, h: number, depth: number): Float32Array {
+  // Rounded as the matrix is, so that an unturned one isn't moved at all
+  const deep = depth ? 1 : 0;
+  m[12] += (Math.fround(w) - m[0] - m[4] - m[8] * deep) / 2;
+  m[13] += (Math.fround(h) - m[1] - m[5] - m[9] * deep) / 2;
+  m[14] += (Math.fround(depth) - m[2] - m[6] - m[10] * deep) / 2;
+  return m;
+}
+
 // Billboard: face the camera while preserving position and scale
 export const _bbM = new Float32Array(16);
 export function mat4Billboard(

@@ -57,14 +57,14 @@ export const STORE_SIBLING: P = {
 const ENTITY_FIELDS: Record<string, P> = {
   group:    { type: "string", description: "Collision group name (default `\"default\"`)." },
   mask:     { type: "array", items: { type: "string" }, description: "Collision groups this entity is tested against (default `[\"default\"]`)." },
-  mesh:     { type: "string", description: "Id of a mesh registered in the store. An entity of `type: \"mesh\"` also collides as it; on any other shape the mesh is render-only." },
+  mesh:     { type: "string", description: "Id of a mesh registered in the store. An entity of `type: \"mesh\"` also collides as it; any other type draws it and collides as its own shape, as big as the mesh." },
   vertices: { type: "array", items: { type: "number" }, description: "Flat vertex list, for the `line`, `line-strip` and `points` types." },
-  parent:   { type: "string", description: "Id of a parent entity: this entity's transform becomes relative to it. Pass an empty value to detach." },
+  parent:   { type: "string", description: "Id of a parent entity: this entity's transform becomes relative to it. It never collides with its parent, and with `mass: 0` it is part of a parent that moves: what it hits stops the parent. Pass an empty value to detach." },
 
   translation: point("Position `[x, y, z]` (default `[0, 0, 0]`), or `[x, y]` to leave z as it is (0 on a new entity). This is the position field; there is no `x`/`y`."),
   scale:       point("Size `[sx, sy, sz]` (default `[1, 1, 1]`), or `[sx, sy]` to leave the depth as it is (0, flat, on a new entity). This is the size field; there is no `w`/`h`. A mesh already has a size, which this multiplies: `[1, 1, 1]` is the size it was modeled at, and `[sx, sy]` keeps its depth."),
   rotation:    vec("Rotation quaternion `[qx, qy, qz, qw]` (default `[0, 0, 0, 1]`)."),
-  angle:       { type: "number", description: "Z-axis rotation in degrees, converted to `rotation` for you." },
+  angle:       { type: "number", description: "Z-axis rotation in degrees, converted to `rotation` for you. An entity turns about its center, and a mesh about the origin it was modeled around." },
   rx:          { type: "number", description: "X-axis rotation in degrees, converted to `rotation` for you." },
   ry:          { type: "number", description: "Y-axis rotation in degrees, converted to `rotation` for you." },
   "rotation-velocity": point("Derive `rotation` from a velocity vector `[x, y, z]`, so the entity faces the way it travels."),
@@ -248,7 +248,7 @@ export class EntityNode extends Node {
           type: "string",
           enum: [...ENTITY_TYPES],
           default: "quad",
-          markdownDescription: "Entity shape (default `\"quad\"`). A shape with depth (`scale[2]` above 0) is drawn solid and flat otherwise, so a `circle` is a disc or a cylinder and a `triangle` a triangle or a cone.\r\n`line`, `line-strip` and `points` take their geometry from `vertices`; `mesh` draws the mesh named by `mesh`, its geometry multiplied by `scale`, and collides against its triangles, or as its bounding box against another mesh; `ramp` collides as a slope rather than a box; `light` and `pivot` are never drawn.",
+          markdownDescription: "Entity shape (default `\"quad\"`). A shape with depth (`scale[2]` above 0) is drawn solid and flat otherwise, so a `circle` is a disc or a cylinder and a `triangle` a triangle or a cone. It collides as the shape it is drawn as, turned as it is.\r\n`line`, `line-strip` and `points` take their geometry from `vertices`; `mesh` draws the mesh named by `mesh`, its geometry multiplied by `scale`, and collides against its triangles, or as its bounding box against another mesh; `light` and `pivot` are never drawn.",
           variants: {
             light: {
               siblings: { radius },

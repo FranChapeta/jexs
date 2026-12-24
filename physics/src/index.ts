@@ -15,7 +15,7 @@ export {
   F_U, F_V, F_UW, F_UH, F_OPACITY,
   FLAG_VISIBLE, FLAG_PHYSICS, FLAG_FIXED, FLAG_POOLED, FLAG_SLEEPING, FLAG_TRIGGER, FLAG_CCD,
   DIRTY_TRANSFORM, DIRTY_VISUAL, DIRTY_TEXT, DIRTY_Z, DIRTY_WORLD,
-  SHAPE_RECT, SHAPE_CIRCLE, SHAPE_RAMP, SHAPE_MESH, MAX_GROUPS,
+  SHAPE_RECT, SHAPE_CIRCLE, SHAPE_RAMP, SHAPE_MESH, SHAPE_SPHERE, SHAPE_CONE, MAX_GROUPS,
 } from "./EntityStore.js";
 
 // ── Entity Node ──
@@ -39,7 +39,7 @@ export {
 } from "./nodes/Physics.js";
 
 // ── Raycast ──
-export { rayAABB, raycastStore, type RayHit } from "./Raycast.js";
+export { rayAABB, rayEntity, raycastStore, type RayHit } from "./Raycast.js";
 
 // The generic worker offload (`runOnWorker` / `runWorkerRuntime`) lives in
 // @jexs/core. Physics provides only the job (`physicsSetup`) + a thin host helper

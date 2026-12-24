@@ -4,7 +4,7 @@ import {
   STRIDE, F_SX, F_SY, F_SZ, F_QX, F_QY, F_QZ, F_QW, F_FLAGS, FLAG_VISIBLE, type EntityMeta,
 } from "@jexs/physics";
 import type { GlInstance, GpuMesh } from "./types.js";
-import { mat4Billboard, mat4ModelQuat } from "./math.js";
+import { mat4Billboard, mat4ModelQuat, turnInPlace } from "./math.js";
 import { CUBE_VERTS, FLAT_QUAD_VERTS, SHAPE_3D, SHAPE_FLAT, getRoundedCubeVerts } from "./geometry.js";
 
 /** Whether an entity is given as points to join or dot, not as a surface. */
@@ -22,10 +22,10 @@ export function entityModel(inst: GlInstance, slot: number): Float32Array {
   let w = d[b + F_SX], h = d[b + F_SY], depth = d[b + F_SZ];
   let qx = d[b + F_QX], qy = d[b + F_QY], qz = d[b + F_QZ], qw = d[b + F_QW];
   if (meta?.parent) [x, y, z, w, h, depth, qx, qy, qz, qw] = store.getWorldTransform(slot, true);
-  depth ||= 0.01;
-  return meta?.billboard
-    ? mat4Billboard(x, y, z, w, h, depth, cam.x + cam.shakeX, cam.y + cam.shakeY, cam.z)
-    : mat4ModelQuat(x, y, z, w, h, depth, qx, qy, qz, qw);
+  const model = meta?.billboard
+    ? mat4Billboard(x, y, z, w, h, depth || 0.01, cam.x + cam.shakeX, cam.y + cam.shakeY, cam.z)
+    : mat4ModelQuat(x, y, z, w, h, depth || 0.01, qx, qy, qz, qw);
+  return store.turnsInPlace(slot) ? turnInPlace(model, w, h, depth) : model;
 }
 
 /** Custom vertices as geometry, kept by the array they were given in, which is replaced and never changed. */

@@ -7,6 +7,7 @@
 
 import { EntityStore, STRIDE, F_FLAGS, FLAG_VISIBLE } from "./EntityStore.js";
 import { raycastBvh } from "./Bvh.js";
+import { makeSolid, raySolid, readSolid } from "./shapes.js";
 import { ensureBvh, worldToMeshLocal } from "./collision.js";
 
 // ─── Ray-AABB intersection ──────────────────────────────────────────────────
@@ -40,12 +41,39 @@ export function rayAABB(
 
 // ─── Store-level ray query ──────────────────────────────────────────────────
 
+const _solid = makeSolid();
+
 export interface RayHit {
   id: string;
   slot: number;
   distance: number;
   /** Where the ray hit, `[x, y, z]`. */
   point: [number, number, number];
+}
+
+/**
+ * How far along a ray it meets an entity, or -1: what it is drawn as, a mesh by its
+ * triangles. A distance is counted in lengths of (dx, dy, dz).
+ */
+export function rayEntity(
+  store: EntityStore, slot: number,
+  ox: number, oy: number, oz: number,
+  dx: number, dy: number, dz: number,
+): number {
+  const meshId = store.meta[slot]?.meshId, entry = meshId ? store.meshes.get(meshId) : undefined;
+  if (!entry?.positions) return raySolid(readSolid(store, slot, _solid), ox, oy, oz, dx, dy, dz);
+
+  // Descend the mesh's BVH with the ray in the mesh's local space. Its direction is
+  // scaled with it, not normalized again, so a distance along it is one along the
+  // world ray.
+  ensureBvh(entry);
+  const [tx, ty, tz, wsx, wsy, wsz, qx, qy, qz, qw] = store.getWorldTransform(slot);
+  const sx = wsx || 1e-6, sy = wsy || 1e-6, sz = wsz || 1e-6;
+  const [lox, loy, loz] = worldToMeshLocal(ox, oy, oz, tx, ty, tz, sx, sy, sz, -qx, -qy, -qz, qw);
+  const [ldx, ldy, ldz] = worldToMeshLocal(dx, dy, dz, 0, 0, 0, sx, sy, sz, -qx, -qy, -qz, qw);
+  const out = { t: Infinity };
+  const hit = raycastBvh(entry.bvh!, entry.positions, entry.indices ?? null, lox, loy, loz, ldx, ldy, ldz, Infinity, out);
+  return hit < 0 ? -1 : out.t;
 }
 
 /**
@@ -69,45 +97,10 @@ export function raycastStore(
     const b = i * STRIDE;
     if (!(d[b + F_FLAGS] & FLAG_VISIBLE)) continue;
     const meta = store.meta[i];
-    if (!meta) continue;
+    if (!meta || (maskGroups && !maskGroups.has(meta.group))) continue;
 
-    if (maskGroups && !maskGroups.has(meta.group)) continue;
-
-    // Mesh entity: an exact triangle hit, by descending the BVH with the ray in
-    // the mesh's local space. Its direction is scaled with it, not normalized
-    // again, so a distance along it is one along the world ray.
-    if (meta.meshId) {
-      const entry = store.meshes.get(meta.meshId);
-      if (entry && entry.positions) {
-        ensureBvh(entry);
-        const [tx, ty, tz, wsx, wsy, wsz, qx, qy, qz, qw] = store.getWorldTransform(i);
-        const sx = wsx || 1e-6, sy = wsy || 1e-6, sz = wsz || 1e-6;
-        const [lox, loy, loz] = worldToMeshLocal(ox, oy, oz, tx, ty, tz, sx, sy, sz, -qx, -qy, -qz, qw);
-        const [ldx, ldy, ldz] = worldToMeshLocal(dx, dy, dz, 0, 0, 0, sx, sy, sz, -qx, -qy, -qz, qw);
-        const out = { t: Infinity };
-        const triHit = raycastBvh(
-          entry.bvh!, entry.positions, entry.indices ?? null,
-          lox, loy, loz, ldx, ldy, ldz, Infinity, out,
-        );
-        if (triHit < 0) continue;
-        hits.push({
-          id: meta.id, slot: i, distance: out.t,
-          point: [ox + dx * out.t, oy + dy * out.t, oz + dz * out.t],
-        });
-        continue;
-      }
-    }
-
-    const [x, y, z, w, h, depth] = store.getBox(i);
-    const t = rayAABB(ox, oy, oz, dx, dy, dz, x, y, z, x + w, y + h, z + (depth || 0.01));
-    if (t < 0) continue;
-
-    hits.push({
-      id: meta.id,
-      slot: i,
-      distance: t,
-      point: [ox + dx * t, oy + dy * t, oz + dz * t],
-    });
+    const t = rayEntity(store, i, ox, oy, oz, dx, dy, dz);
+    if (t >= 0) hits.push({ id: meta.id, slot: i, distance: t, point: [ox + dx * t, oy + dy * t, oz + dz * t] });
   }
 
   hits.sort((a, b) => a.distance - b.distance);

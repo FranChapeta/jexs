@@ -3,7 +3,6 @@ import { getResolver, runSteps, toBooleanValue } from "@jexs/core";
 import {
   EntityStore,
   STRIDE,
-  F_TX, F_TY,
   F_SX, F_SY, F_SZ,
   F_QX, F_QY, F_QZ, F_QW,
   F_CR, F_CG, F_CB, F_CA,
@@ -42,18 +41,18 @@ import {
   GPU_PARTICLE_INST_STRIDE,
 } from "../gl/shaders.js";
 import {
-  QUAD_VERTS, TRI_VERTS, CIRCLE_VERTS, CIRCLE_TRI_VERTS,
+  QUAD_VERTS, TRI_VERTS, CIRCLE_VERTS, CIRCLE_TRI_VERTS, flatShape,
 } from "../gl/geometry.js";
 import { entityModel, entityGeometry, entityDrawMode, isOutline } from "../gl/entity3d.js";
 import {
-  normalMat3, mat4ModelQuat,
-  mat4Multiply, mat4Invert, unprojectRay, rayAABB,
+  normalMat3, mat4ModelQuat, turnInPlace,
+  mat4Multiply, mat4Invert, unprojectRay,
   MAT4_IDENTITY, bindTex,
   _projM, _viewM,
   _frustum,
 } from "../gl/math.js";
 import { initEquirectSky, drawEquirectSky } from "../gl/skybox.js";
-import { raycastStore, EntityNode, STORE_SIBLING, MESH_SIBLINGS, buildMeshEntry, type Bounds } from "@jexs/physics";
+import { rayEntity, raycastStore, EntityNode, STORE_SIBLING, MESH_SIBLINGS, buildMeshEntry, type Bounds } from "@jexs/physics";
 import type { GpuMesh } from "../gl/types.js";
 import { SPACE_DIMS, toVec, type JexsNodeSchema, type JexsPropertySchema } from "@jexs/core";
 
@@ -62,6 +61,9 @@ import { SPACE_DIMS, toVec, type JexsNodeSchema, type JexsPropertySchema } from 
 const _color4 = new Float32Array(4);
 const _uv4 = new Float32Array(4);
 const _xform9 = new Float32Array(9);
+/** The geometry of each flat shape in 2D, drawn alone and in a batch. */
+const FLAT_VERTS = { circle: CIRCLE_VERTS, triangle: TRI_VERTS, quad: QUAD_VERTS };
+const FLAT_BATCH_VERTS = { circle: CIRCLE_TRI_VERTS, triangle: TRI_VERTS, quad: QUAD_VERTS };
 const _projCam9 = new Float32Array(9);
 const _projBase9 = new Float32Array(9);
 // Scratch buffer for non-batchable 3D entity vertex data (grows as needed)
@@ -207,7 +209,7 @@ export class GlNode extends Node {
     glHit: {
       type: "boolean",
       output: "string",
-      markdownDescription: "Hit-tests a point against all visible entities (front-to-back). Returns the topmost entity id or `null`.\nSupports 2D (AABB/circle) and 3D (ray-AABB) automatically based on the current render mode.",
+      markdownDescription: "Hit-tests a point against all visible entities (front-to-back). Returns the topmost entity id or `null`.\nTests each entity as the shape it is drawn as, turned as it is, in 2D and in 3D.",
       examples: [
         "{ \"$glHit\": true, \"x\": { \"$var\": \"event.offsetX\" }, \"y\": { \"$var\": \"event.offsetY\" } }",
       ],
@@ -712,6 +714,7 @@ export class GlNode extends Node {
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 
     const store = new EntityStore();
+    store.drawn3d = !!(r.perspective || r.mode3d);
     const vw = r["virtualWidth"] ? Number(r["virtualWidth"]) : 0;
     const vh = r["virtualHeight"] ? Number(r["virtualHeight"]) : 0;
     store.width = vw || canvas.width;
@@ -943,6 +946,11 @@ export class GlNode extends Node {
     // Nothing is drawn in the bars `fit` leaves.
     if (px < 0 || py < 0 || px > store.width || py > store.height) return null;
 
+    // Nothing is drawn for a pivot or a light, and too little of a line
+    const canHit = (slot: number, { type }: EntityMeta) => (d[slot * STRIDE + F_FLAGS] & FLAG_VISIBLE) !== 0
+      && type !== "pivot" && type !== "light" && type !== "line" && type !== "line-strip"
+      && !(type === "points" && inst.mode3d);
+
     // ── 3D ray-cast hit testing ──────────────────────────────────────────
     if (inst.mode3d && inst.prog3dLocs) {
       setCameraMatrices(inst);
@@ -955,13 +963,9 @@ export class GlNode extends Node {
       let bestDist = Infinity;
       let bestId: string | null = null;
       for (let i = store.order.length - 1; i >= 0; i--) {
-        const slot = store.order[i];
-        const b = slot * STRIDE;
-        if (!(d[b + F_FLAGS] & FLAG_VISIBLE)) continue;
-        const meta = store.meta[slot]!;
-        if (meta.type === "pivot" || meta.type === "line" || meta.type === "line-strip" || meta.type === "points") continue;
-        const [ex, ey, ez, ew, eh, ed] = store.getBox(slot);
-        const t = rayAABB(ox, oy, oz, rdx, rdy, rdz, ex, ey, ez, ex + ew, ey + eh, ez + (ed || 0.01));
+        const slot = store.order[i], meta = store.meta[slot]!;
+        if (!canHit(slot, meta)) continue;
+        const t = rayEntity(store, slot, ox, oy, oz, rdx, rdy, rdz);
         if (t >= 0 && t < bestDist) {
           bestDist = t;
           bestId = meta.id;
@@ -979,22 +983,9 @@ export class GlNode extends Node {
     py = mx * sin + my * cos + cam.y - cam.shakeY + store.height / 2;
 
     for (let i = store.order.length - 1; i >= 0; i--) {
-      const slot = store.order[i];
-      const b = slot * STRIDE;
-      if (!(d[b + F_FLAGS] & FLAG_VISIBLE)) continue;
-      const meta = store.meta[slot];
-      if (!meta) continue;
-      if (meta.type === "pivot") continue;
-      const x = d[b + F_TX], y = d[b + F_TY], w = d[b + F_SX], h = d[b + F_SY];
-      if (meta.type === "circle") {
-        const cx = x + w / 2, cy = y + h / 2;
-        const rx = w / 2, ry = h / 2;
-        if (rx <= 0 || ry <= 0) continue;
-        const dx = (px - cx) / rx, dy = (py - cy) / ry;
-        if (dx * dx + dy * dy <= 1) return meta.id;
-      } else if (meta.type !== "line" && meta.type !== "line-strip") {
-        if (px >= x && px <= x + w && py >= y && py <= y + h) return meta.id;
-      }
+      const slot = store.order[i], meta = store.meta[slot]!;
+      // Straight down on it, from above anything there is
+      if (canHit(slot, meta) && rayEntity(store, slot, px, py, 1e6, 0, 0, -1) >= 0) return meta.id;
     }
     return null;
   }
@@ -2318,9 +2309,7 @@ export class GlNode extends Node {
       // Geometry
       const verts = meta.vertices
         ? customVerts(meta.vertices)
-        : meta.type === "triangle" ? TRI_VERTS
-          : meta.type === "circle" ? CIRCLE_VERTS
-            : QUAD_VERTS;
+        : FLAT_VERTS[flatShape(meta.type)];
       gl.bufferData(gl.ARRAY_BUFFER, verts, gl.DYNAMIC_DRAW);
 
       // Color
@@ -2360,9 +2349,13 @@ export class GlNode extends Node {
       const qz = wt ? wt[8] : d[b + F_QZ], qw = wt ? wt[9] : d[b + F_QW];
       const cos = qw * qw - qz * qz, sin = 2 * qz * qw;
       const ew = d[b + F_SX], eh = d[b + F_SY];
+      const inPlace = store.turnsInPlace(slot) ? 0.5 : 0;
+      const ex = wt ? wt[0] : rp[slot * 3], ey = wt ? wt[1] : rp[slot * 3 + 1];
       _xform9[0] = ew * cos; _xform9[1] = ew * sin; _xform9[2] = 0;
       _xform9[3] = -eh * sin; _xform9[4] = eh * cos; _xform9[5] = 0;
-      _xform9[6] = wt ? wt[0] : rp[slot * 3]; _xform9[7] = wt ? wt[1] : rp[slot * 3 + 1]; _xform9[8] = 1;
+      _xform9[6] = ex + (ew - ew * cos + eh * sin) * inPlace;
+      _xform9[7] = ey + (eh - ew * sin - eh * cos) * inPlace;
+      _xform9[8] = 1;
       gl.uniformMatrix3fv(transformLoc, false, _xform9);
 
       // Line width
@@ -2371,7 +2364,7 @@ export class GlNode extends Node {
       }
 
       const mode = meta.type === "points" ? gl.POINTS
-        : meta.type === "circle" ? gl.TRIANGLE_FAN
+        : (meta.vertices ? meta.type : flatShape(meta.type)) === "circle" ? gl.TRIANGLE_FAN
           : meta.type === "line" ? gl.LINES
             : meta.type === "line-strip" ? gl.LINE_STRIP
               : gl.TRIANGLES;
@@ -2728,6 +2721,7 @@ export class GlNode extends Node {
         const hyLocal = Math.max((maxY - minY) * 0.5, 0.001);
         const hzLocal = Math.max((maxZ - minZ) * 0.5, 0.001);
         const model = mat4ModelQuat(cullX, cullY, cullZ, cullSX, cullSY, cullSZ, cullQX, cullQY, cullQZ, cullQW);
+        if (store.turnsInPlace(slot)) turnInPlace(model, cullSX, cullSY, cullSZ);
         const cx3 = model[0] * cxLocal + model[4] * cyLocal + model[8] * czLocal + model[12];
         const cy3 = model[1] * cxLocal + model[5] * cyLocal + model[9] * czLocal + model[13];
         const cz3 = model[2] * cxLocal + model[6] * cyLocal + model[10] * czLocal + model[14];
@@ -2743,11 +2737,11 @@ export class GlNode extends Node {
         }
         if (culled) continue;
       } else {
-        if (isFixed) {
-          if (cullX + ew < fixedL || cullX > fixedR || cullY + eh < fixedT || cullY > fixedB) continue;
-        } else {
-          if (cullX + ew < cullL || cullX > cullR || cullY + eh < cullT || cullY > cullB) continue;
-        }
+        // Turned, it reaches out of its box by up to half its diagonal
+        const turned = cullQZ !== 0 ? Math.hypot(ew, eh) : 0;
+        const outX = turned && (turned - Math.abs(ew)) / 2, outY = turned && (turned - Math.abs(eh)) / 2;
+        const [left, right, top, bottom] = isFixed ? [fixedL, fixedR, fixedT, fixedB] : [cullL, cullR, cullT, cullB];
+        if (cullX + ew + outX < left || cullX - outX > right || cullY + eh + outY < top || cullY - outY > bottom) continue;
       }
 
       const meta = store.meta[slot];
@@ -2937,8 +2931,7 @@ export class GlNode extends Node {
       }
 
       // Pre-transform vertices into batchData
-      const baseVerts = meta.type === "circle" ? CIRCLE_TRI_VERTS
-        : meta.type === "triangle" ? TRI_VERTS : QUAD_VERTS;
+      const baseVerts = FLAT_BATCH_VERTS[flatShape(meta.type)];
       const vertCount = baseVerts.length / 2;
 
       // Grow buffer if needed (circles have 120 verts, initial estimate may be too small)
@@ -2951,10 +2944,12 @@ export class GlNode extends Node {
       }
 
       const wt = meta.parent ? store.getWorldTransform(slot, true) : null;
-      const x = wt ? wt[0] : rp[b3], y = wt ? wt[1] : rp[b3 + 1];
       const w = d[b + F_SX], h = d[b + F_SY];
       const qz2 = wt ? wt[8] : d[b + F_QZ], qw2 = wt ? wt[9] : d[b + F_QW];
       const cos = qw2 * qw2 - qz2 * qz2, sin = 2 * qz2 * qw2;
+      const inPlace = store.turnsInPlace(slot) ? 0.5 : 0;
+      const x = (wt ? wt[0] : rp[b3]) + (w - w * cos + h * sin) * inPlace;
+      const y = (wt ? wt[1] : rp[b3 + 1]) + (h - w * sin - h * cos) * inPlace;
       const opacity = d[b + F_OPACITY];
       const cr = d[b + F_CR], cg = d[b + F_CG], cb = d[b + F_CB], ca = d[b + F_CA] * opacity;
       const u = d[b + F_U], v = d[b + F_V], uW = d[b + F_UW], uH = d[b + F_UH];
