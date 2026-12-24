@@ -103,6 +103,15 @@ test("unique / flatten rewrite the source array in place", () => {
   assert.deepEqual(fa.xs, [1, 2, 3]);
 });
 
+test("unique / flatten take a list longer than a call takes arguments", () => {
+  const long = Array.from({ length: 300_000 }, (_, i) => i);
+  const ctx = { xs: [...long, 0], nested: [long.slice(0, 7), long.slice(7)] };
+  assert.equal(resolve({ $unique: { $var: "xs" } }, ctx), ctx.xs);
+  assert.deepEqual(ctx.xs, long);
+  assert.equal(resolve({ $flatten: { $var: "nested" } }, ctx), ctx.nested);
+  assert.deepEqual(ctx.nested, long);
+});
+
 // ── clone: true opts out of mutation, returning a copy ──
 
 test("clone: reordering verbs return a copy, leaving the source untouched", () => {

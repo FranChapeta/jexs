@@ -392,8 +392,7 @@ export class ArrayNode extends Node implements Methods<typeof schema> {
     if (isNumberArray(v) && !clone) refuseTyped("unique");
     const u = [...new Set(toArray(v))];
     if (clone || !Array.isArray(v)) return u;
-    editable(v, "unique").splice(0, v.length, ...u);
-    return v;
+    return refill(editable(v, "unique"), u);
   }
 
   flatten(v: unknown, { clone, depth = Infinity }: Options<typeof schema.flatten>): unknown[] {
@@ -401,8 +400,7 @@ export class ArrayNode extends Node implements Methods<typeof schema> {
     if (isNumberArray(v) && !clone) refuseTyped("flatten");
     const f = toArray(v).flat(depth);
     if (clone || !Array.isArray(v)) return f;
-    editable(v, "flatten").splice(0, v.length, ...f);
-    return v;
+    return refill(editable(v, "flatten"), f);
   }
 
   sort(v: unknown, { order, clone }: Options<typeof schema.sort>): List {
@@ -548,6 +546,14 @@ function refuseTyped(op: string): never {
  *  `$setVars` with `readonly` writes it). */
 function editable(arr: unknown[], op: string): unknown[] {
   if (Object.isFrozen(arr)) throw new Error(`$${op}: the array is read-only data; pass \`clone: true\` to change a copy`);
+  return arr;
+}
+
+/** Make `arr` hold `items` instead. A loop rather than `splice(0, n, ...items)`: a call
+ *  takes only so many arguments, and a long list overflows the stack. */
+function refill(arr: unknown[], items: unknown[]): unknown[] {
+  for (let i = 0; i < items.length; i++) arr[i] = items[i];
+  arr.length = items.length;
   return arr;
 }
 
