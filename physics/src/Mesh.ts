@@ -26,6 +26,8 @@ export interface MeshMaterial {
   metallicRoughnessUri?: string | Blob;
   occlusionUri?: string | Blob;
   emissiveUri?: string | Blob;
+  /** The light it gives off, in linear light: over 1 for a strong one. White when absent and there is an `emissiveUri`. */
+  emissiveFactor?: [number, number, number];
   /** In linear light, as glTF has it. */
   baseColorFactor?: [number, number, number, number];
   /** Along u and v. Both repeat when absent. */

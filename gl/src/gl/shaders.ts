@@ -307,6 +307,10 @@ uniform float u_shadowSoftness;
 uniform sampler2D u_normalMap;
 uniform float u_normalMapEnabled;
 uniform float u_normalScale;
+// What the surface gives off itself, in linear light, and the picture of where
+uniform vec3 u_glow;
+uniform sampler2D u_glowMap;
+uniform float u_glowMapEnabled;
 // SSAO (sampled in screen space, multiplied into ambient)
 uniform sampler2D u_ssaoMap;
 uniform float u_ssaoEnabled;
@@ -458,8 +462,10 @@ void main() {
       shine += u_plColor[i] * pow(max(dot(n, plH), 0.0), u_shininess) * atten;
     }
   }
+  vec3 glow = u_glow;
+  if (u_glowMapEnabled > 0.5) glow *= toLinear(texture2D(u_glowMap, v_uv).rgb);
   // A highlight is 0.3 of its light as the screen shows it, which is 0.073 in linear light
-  gl_FragColor = vec4(toScreen(fogged(toLinear(base.rgb) * lit + shine * 0.073)), base.a);
+  gl_FragColor = vec4(toScreen(fogged(toLinear(base.rgb) * lit + shine * 0.073 + glow)), base.a);
 }`;
 
 // ─── Instanced 3D vertex shader (model matrix as per-instance attribute) ────

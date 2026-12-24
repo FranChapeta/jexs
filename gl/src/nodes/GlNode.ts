@@ -1248,10 +1248,12 @@ export class GlNode extends Node {
     const gpu: GpuMesh = { vbo, ibo, vertCount: vertexCount, indexCount, indexType, hasUvs, color: [toScreen(cr), toScreen(cg), toScreen(cb), ca] };
     entry.gpu = gpu;
 
-    const { baseColorUri, normalUri, normalScale } = entry.material ?? {};
+    const { baseColorUri, normalUri, normalScale, emissiveUri, emissiveFactor } = entry.material ?? {};
     if (baseColorUri) gpu.texture = GlNode.loadMeshTexture(inst, baseColorUri, entry.material);
     if (normalUri && hasUvs) gpu.normalMap = GlNode.loadMeshTexture(inst, normalUri, entry.material);
     gpu.normalScale = normalScale;
+    gpu.glow = emissiveFactor ?? (emissiveUri ? [1, 1, 1] : undefined);
+    if (emissiveUri && hasUvs && gpu.glow?.some(c => c > 0)) gpu.glowMap = GlNode.loadMeshTexture(inst, emissiveUri, entry.material);
 
     inst.dirty = true;
     GlNode.scheduleRender(inst);
@@ -2579,6 +2581,7 @@ export class GlNode extends Node {
       }
       gl.uniformMatrix4fv(inst.prog3dLocs!.uModel, false, MAT4_IDENTITY);
       gl.uniform1f(inst.prog3dLocs!.uEmissive, 0);
+      gl.uniform3f(inst.prog3dLocs!.uGlow, 0, 0, 0);
       applyBlendMode(b3dBlend);
       gl.drawArrays(gl.TRIANGLES, 0, b3dOffset / STRIDE_3D);
       drawCalls++;
@@ -2637,6 +2640,16 @@ export class GlNode extends Node {
         gl.activeTexture(gl.TEXTURE0);
       } else {
         gl.uniform1f(locs3d.uNormalMapEnabled, 0.0);
+      }
+      // A mesh with a picture of its glow has none until that is loaded, or it would light up all over
+      const glowTex = mesh?.glowMap ? inst.textures.get(mesh.glowMap)?.tex : null;
+      const [r, g, b] = mesh?.glow && (glowTex || !mesh.glowMap) ? mesh.glow : [0, 0, 0];
+      gl.uniform3f(locs3d.uGlow, r, g, b);
+      gl.uniform1f(locs3d.uGlowMapEnabled, glowTex ? 1.0 : 0.0);
+      if (glowTex) {
+        gl.activeTexture(gl.TEXTURE4);
+        gl.bindTexture(gl.TEXTURE_2D, glowTex);
+        gl.activeTexture(gl.TEXTURE0);
       }
     };
 

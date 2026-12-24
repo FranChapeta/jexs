@@ -28,6 +28,8 @@ export interface GpuMesh {
   texture?: string;        // name of the material's own texture
   normalMap?: string;      // and of its normal map
   normalScale?: number;
+  glow?: [number, number, number]; // the light it gives off, in linear light
+  glowMap?: string;
   color: [number, number, number, number]; // the material's own, as the screen shows it
 }
 
@@ -195,6 +197,9 @@ export interface GlInstance {
     uShadowSoftness: WebGLUniformLocation;
     // Normal mapping uniforms
     uNormalMap: WebGLUniformLocation;
+    uGlow: WebGLUniformLocation;
+    uGlowMap: WebGLUniformLocation;
+    uGlowMapEnabled: WebGLUniformLocation;
     uNormalMapEnabled: WebGLUniformLocation;
     uNormalScale: WebGLUniformLocation;
     // SSAO uniforms
@@ -246,6 +251,9 @@ export interface GlInstance {
     uShadowSoftness: WebGLUniformLocation;
     // Normal mapping uniforms
     uNormalMap: WebGLUniformLocation;
+    uGlow: WebGLUniformLocation;
+    uGlowMap: WebGLUniformLocation;
+    uGlowMapEnabled: WebGLUniformLocation;
     uNormalMapEnabled: WebGLUniformLocation;
     uNormalScale: WebGLUniformLocation;
     // SSAO uniforms

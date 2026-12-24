@@ -101,3 +101,16 @@ test("a glTF normal map comes with its strength, and says how to read it when it
   assert.equal(material?.normalScale, 0.3);
   assert.deepEqual(material?.wrap, ["clamp", "repeat"]);
 });
+
+test("a glTF material glows as its factor and strength say", async () => {
+  const strong = { KHR_materials_emissive_strength: { emissiveStrength: 4 } };
+  const material = await readMaterial({ ...images, materials: [{ emissiveTexture: { index: 0 }, emissiveFactor: [1, 0.5, 0], extensions: strong }] });
+  assert.equal(material?.emissiveUri, "https://example.com/a.png");
+  assert.deepEqual(material?.emissiveFactor, [4, 2, 0]);
+  assert.deepEqual((await readMaterial({ materials: [{ emissiveFactor: [0, 0, 1] }] }))?.emissiveFactor, [0, 0, 1]);
+});
+
+test("a glTF material without a factor doesn't glow, though it has a texture for it", async () => {
+  assert.deepEqual((await readMaterial({ ...images, materials: [{ emissiveTexture: { index: 0 } }] }))?.emissiveFactor, [0, 0, 0]);
+  assert.equal((await readMaterial({ materials: [{}] }))?.emissiveFactor, undefined);
+});

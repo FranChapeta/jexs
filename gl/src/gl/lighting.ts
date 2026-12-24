@@ -78,6 +78,7 @@ export interface SceneUniformLocs {
   uShadowTexelSize: WebGLUniformLocation; uShadowSoftness: WebGLUniformLocation;
   uNormalMap: WebGLUniformLocation; uNormalMapEnabled: WebGLUniformLocation;
   uNormalScale: WebGLUniformLocation;
+  uGlowMap: WebGLUniformLocation;
   uSsaoMap: WebGLUniformLocation; uSsaoEnabled: WebGLUniformLocation;
   uSsaoRect: WebGLUniformLocation;
 }
@@ -117,6 +118,7 @@ export function setSceneUniforms(
   gl.uniform1f(locs.uNormalMapEnabled, 0.0);
   gl.uniform1f(locs.uNormalScale, 1.0);
   gl.uniform1i(locs.uNormalMap, 2);
+  gl.uniform1i(locs.uGlowMap, 4);
   // SSAO
   if (inst.ssao && inst.ssaoBlurTex) {
     gl.uniform1f(locs.uSsaoEnabled, 1.0);

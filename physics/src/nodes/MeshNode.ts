@@ -45,7 +45,8 @@ export const MESH_SIBLINGS: Record<string, JexsPropertySchema> = {
       normalScale: { type: "number", description: "How strongly the normal map perturbs the surface (default 1)." },
       metallicRoughnessUri: { type: ["string", "object"], description: "The metallic-roughness texture." },
       occlusionUri: { type: ["string", "object"], description: "The occlusion texture." },
-      emissiveUri: { type: ["string", "object"], description: "The emissive texture." },
+      emissiveUri: { type: ["string", "object"], description: "The emissive texture: where the surface glows, and in what color." },
+      emissiveFactor: { type: "array", items: { type: "number" }, tuple: 3, description: "The color the surface glows in, whatever light reaches it: `[r, g, b]` in linear light, over 1 for a strong glow. Multiplies the emissive texture, and is white by default with one." },
       baseColorFactor: { type: "array", items: { type: "number" }, tuple: 4, description: "The color its base color texture is multiplied by, or its whole color without one: `[r, g, b, a]` from 0 to 1, in linear light as glTF has it." },
       wrap: { type: "array", items: { type: "string", enum: ["repeat", "clamp", "mirror"] }, tuple: 2, description: "How the textures go on past their edges, across and down: `repeat` (the default), `clamp` to the last pixel, or `mirror`." },
       linear: { type: "boolean", description: "`false` keeps the textures' hard pixels, as pixel art needs. They are smoothed by default." },
@@ -470,8 +471,9 @@ function extractMaterialUris(gltf: Record<string, unknown>, materialIdx: number 
   };
 
   const pbr = (m.pbrMetallicRoughness ?? {}) as Record<string, unknown>;
+  const extensions = m.extensions as Record<string, Record<string, unknown>> | undefined;
   // Older files have their colors in this extension, and at most a stand-in without a picture in `pbr`
-  const older = (m.extensions as Record<string, Record<string, unknown>> | undefined)?.KHR_materials_pbrSpecularGlossiness;
+  const older = extensions?.KHR_materials_pbrSpecularGlossiness;
   const [baseColorTex, factor] = (older && !pbr.baseColorTexture
     ? [older.diffuseTexture, older.diffuseFactor]
     : [pbr.baseColorTexture, pbr.baseColorFactor]) as [Record<string, unknown> | undefined, unknown];
@@ -495,6 +497,10 @@ function extractMaterialUris(gltf: Record<string, unknown>, materialIdx: number 
   if (typeof normalTex?.scale === "number") out.normalScale = normalTex.scale;
   out.occlusionUri = textureUri(occTex?.index       as number | undefined);
   out.emissiveUri  = textureUri(emissiveTex?.index  as number | undefined);
+  // glTF has no glow unless its factor says so, texture or not
+  const [r, g, b] = Array.isArray(m.emissiveFactor) ? m.emissiveFactor : [0, 0, 0];
+  const strength = Number(extensions?.KHR_materials_emissive_strength?.emissiveStrength ?? 1);
+  if (out.emissiveUri || r || g || b) out.emissiveFactor = [r * strength, g * strength, b * strength];
 
   return out;
 }
