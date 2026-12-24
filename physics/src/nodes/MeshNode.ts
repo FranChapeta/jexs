@@ -40,16 +40,16 @@ export const MESH_SIBLINGS: Record<string, JexsPropertySchema> = {
   indices: { type: "array", items: { type: "number" }, description: "Triangle vertex indices, three per triangle (optional)." },
   material: {
     properties: {
-      baseColorUri: { type: "string", description: "The base color texture." },
-      normalUri: { type: "string", description: "The normal map." },
-      metallicRoughnessUri: { type: "string", description: "The metallic-roughness texture." },
-      occlusionUri: { type: "string", description: "The occlusion texture." },
-      emissiveUri: { type: "string", description: "The emissive texture." },
+      baseColorUri: { type: ["string", "object"], description: "The base color texture." },
+      normalUri: { type: ["string", "object"], description: "The normal map." },
+      metallicRoughnessUri: { type: ["string", "object"], description: "The metallic-roughness texture." },
+      occlusionUri: { type: ["string", "object"], description: "The occlusion texture." },
+      emissiveUri: { type: ["string", "object"], description: "The emissive texture." },
       baseColorFactor: { type: "array", items: { type: "number" }, tuple: 4, description: "The color its base color texture is multiplied by, or its whole color without one: `[r, g, b, a]` from 0 to 1, in linear light as glTF has it." },
       wrap: { type: "array", items: { type: "string", enum: ["repeat", "clamp", "mirror"] }, tuple: 2, description: "How the textures go on past their edges, across and down: `repeat` (the default), `clamp` to the last pixel, or `mirror`." },
       linear: { type: "boolean", description: "`false` keeps the textures' hard pixels, as pixel art needs. They are smoothed by default." },
     },
-    description: "The mesh's texture URIs and base color (optional).",
+    description: "The mesh's textures, each a URL or an image as a blob, and its base color (optional).",
   },
   store: STORE_SIBLING,
 };
@@ -430,25 +430,7 @@ function boundsFromAccessor(acc: Record<string, unknown> | undefined, positions:
   return computeBounds(positions);
 }
 
-function uint8ToBase64(bytes: Uint8Array): string {
-  if (typeof btoa === "function") {
-    let bin = "";
-    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-    return btoa(bin);
-  }
-  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  let out = "", i = 0;
-  while (i < bytes.length) {
-    const a = bytes[i++], b = bytes[i++] ?? 0, c = bytes[i++] ?? 0;
-    const n = (a << 16) | (b << 8) | c;
-    out += chars[(n >> 18) & 63] + chars[(n >> 12) & 63]
-        + (i - 1 < bytes.length + 1 ? chars[(n >> 6) & 63] : "=")
-        + (i     < bytes.length + 1 ? chars[n & 63]        : "=");
-  }
-  return out;
-}
-
-function extractMaterialUris(gltf: Record<string, unknown>, materialIdx: number | undefined, bufferBytes: Uint8Array[], basePath?: string): MeshMaterial | undefined {
+function extractMaterialUris(gltf: Record<string, unknown>, materialIdx: number | undefined, bufferBytes: Uint8Array[], pictures: Map<number, Blob>, basePath?: string): MeshMaterial | undefined {
   if (materialIdx == null) return undefined;
   const materials = gltf.materials as Array<Record<string, unknown>> | undefined;
   if (!materials || !materials[materialIdx]) return undefined;
@@ -457,7 +439,7 @@ function extractMaterialUris(gltf: Record<string, unknown>, materialIdx: number 
 
   const textures = (gltf.textures as Array<Record<string, unknown>> | undefined) ?? [];
   const images   = (gltf.images   as Array<Record<string, unknown>> | undefined) ?? [];
-  const textureUri = (textureIdx: number | undefined): string | undefined => {
+  const textureUri = (textureIdx: number | undefined): string | Blob | undefined => {
     if (textureIdx == null) return undefined;
     const tex = textures[textureIdx];
     if (!tex) return undefined;
@@ -472,12 +454,16 @@ function extractMaterialUris(gltf: Record<string, unknown>, materialIdx: number 
       return uri;
     }
     if (img?.bufferView != null) {
+      const made = pictures.get(sourceIdx);
+      if (made) return made;
       const bv = (gltf.bufferViews as Array<Record<string, unknown>>)[img.bufferView as number];
       const buf = bufferBytes[bv.buffer as number];
       const off = (bv.byteOffset as number | undefined) ?? 0;
       const len = bv.byteLength as number;
       const mime = (img.mimeType as string | undefined) ?? "image/png";
-      return `data:${mime};base64,${uint8ToBase64(buf.subarray(off, off + len))}`;
+      const picture = new Blob([buf.slice(off, off + len)], { type: mime });
+      pictures.set(sourceIdx, picture);
+      return picture;
     }
     return undefined;
   };
@@ -532,6 +518,8 @@ function parseGltfJson(
   const meshDefs = (json.meshes as Array<Record<string, unknown>> | undefined) ?? [];
   const meshes: Record<string, MeshData> = {};
   const meshIdToPrimIds: string[][] = [];
+  // The images inside the file by index, each made once however many materials use it
+  const pictures = new Map<number, Blob>();
 
   for (let mi = 0; mi < meshDefs.length; mi++) {
     const meshDef = meshDefs[mi];
@@ -572,7 +560,7 @@ function parseGltfJson(
 
       const accessors = json.accessors as Array<Record<string, unknown>>;
       const bounds = boundsFromAccessor(accessors[attribs.POSITION], positions);
-      const material = extractMaterialUris(json, prim.material as number | undefined, bufferBytes, basePath);
+      const material = extractMaterialUris(json, prim.material as number | undefined, bufferBytes, pictures, basePath);
 
       const id = `${name}/${defName}/${pi}`;
       const data: MeshData = { id, positions, normals, uvs, indices, bounds, material };
@@ -689,7 +677,7 @@ export class MeshNode extends Node {
               normals: { type: "array", items: { type: "number" }, description: "Per-vertex normals, when the mesh has them." },
               uvs: { type: "array", items: { type: "number" }, description: "Per-vertex texture coordinates, when the mesh has them." },
               indices: { type: "array", items: { type: "number" }, description: "Triangle vertex indices, when the mesh has them." },
-              material: { type: "object", description: "Its texture URIs and base color, when it has them." },
+              material: { type: "object", description: "Its textures and base color, when it has them. A texture is a URL, or a blob when the image is inside the file." },
             },
           },
         },

@@ -66,3 +66,29 @@ test("a glTF material is see-through only when it says it blends", async () => {
   assert.equal((await readMaterial({ materials: [{ pbrMetallicRoughness }] }))?.baseColorFactor?.[3], 1);
   assert.equal((await readMaterial({ materials: [{ pbrMetallicRoughness, alphaMode: "BLEND" }] }))?.baseColorFactor?.[3], 0.5);
 });
+
+test("an image inside the file is given as itself, once for all that use it", async () => {
+  const image = new Uint8Array([1, 2, 3, 4]);
+  const bytes = new Uint8Array(40);
+  bytes.set(image, 36);
+  const inside = { baseColorTexture: { index: 0 }, metallicRoughnessTexture: { index: 0 } };
+  const scene = await new MeshNode().parseGLTF({
+    json: {
+      meshes: [{ primitives: [0, 1].map(material => ({ attributes: { POSITION: 0 }, material })) }],
+      accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: "VEC3", min: [0, 0, 0], max: [1, 1, 0] }],
+      bufferViews: [{ buffer: 0, byteLength: 36 }, { buffer: 0, byteOffset: 36, byteLength: 4 }],
+      buffers: [{ byteLength: 40 }],
+      images: [{ bufferView: 1, mimeType: "image/jpeg" }],
+      textures: [{ source: 0 }],
+      materials: [{ pbrMetallicRoughness: inside }, { pbrMetallicRoughness: inside }],
+    },
+    buffers: [bytes.buffer],
+  }, { name: "m" }) as Scene;
+  const [a, b] = Object.values(scene.meshes).map(mesh => mesh.material);
+  const picture = a?.baseColorUri;
+  assert.ok(picture instanceof Blob);
+  assert.equal(picture.type, "image/jpeg");
+  assert.deepEqual(new Uint8Array(await picture.arrayBuffer()), image);
+  assert.equal(a?.metallicRoughnessUri, picture);
+  assert.equal(b?.baseColorUri, picture);
+});

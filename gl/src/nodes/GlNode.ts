@@ -81,6 +81,17 @@ function customVerts(v: number[]): Float32Array {
   return f;
 }
 
+const _pictureNames = new WeakMap<Blob, string>();
+let _pictures = 0;
+
+/** What the texture of a mesh's image goes by: its URL, or a name of its own for one that has none. */
+function pictureName(picture: string | Blob): string {
+  if (typeof picture === "string") return picture;
+  let name = _pictureNames.get(picture);
+  if (!name) _pictureNames.set(picture, name = `__picture_${_pictures++}`);
+  return name;
+}
+
 /** Whether an image can be seen through anywhere, looked at 64 by 64 pixels in size. */
 function hasClearPart(image: ImageBitmap | HTMLImageElement): boolean {
   const canvas = document.createElement("canvas");
@@ -790,6 +801,7 @@ export class GlNode extends Node {
       vpHeight: canvas.height,
       camera: { x: 0, y: 0, zoom: 1, rotation: 0, follow: null, shake: 0, shakeDuration: 0.3, shakeDecay: 1, shakeElapsed: 0, shakeX: 0, shakeY: 0, shakeAngle: 0, trauma: 0, traumaDecay: 1, maxShake: 10, maxShakeAngle: 3, z: 0, fov: 60, near: 0.1, far: 1000, lookAt: [0, 0, 0], up: [0, 1, 0], pitch: 0, yaw: 0, followMode: null, followOffsetZ: 0, tpsDistance: 8, tpsHeight: 6 },
       textures: new Map(),
+      loading: new Set(),
       textCache: new Map(),
       atlases: new Map(),
       tilemaps: new Map(),
@@ -1123,10 +1135,11 @@ export class GlNode extends Node {
    * only the `texImage2D` upload is main-thread (GL is thread-affine). Falls back
    * to `new Image()` where `createImageBitmap` is unavailable.
    */
-  private static loadTextureSource(src: string): Promise<ImageBitmap | HTMLImageElement | null> {
+  private static loadTextureSource(src: string | Blob): Promise<ImageBitmap | HTMLImageElement | null> {
     if (typeof createImageBitmap === "function" && typeof fetch === "function") {
-      return fetch(src, { mode: "cors" })
-        .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      const blob = src instanceof Blob ? Promise.resolve(src) : fetch(src, { mode: "cors" })
+        .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(`HTTP ${r.status}`))));
+      return blob
         // Colors as they are in the file: blending is what applies alpha to them
         .then((blob) => createImageBitmap(blob, { premultiplyAlpha: "none" }))
         .catch(() => GlNode.loadImageElement(src));
@@ -1134,14 +1147,15 @@ export class GlNode extends Node {
     return GlNode.loadImageElement(src);
   }
 
-  private static loadImageElement(src: string): Promise<HTMLImageElement | null> {
-    return new Promise((res) => {
+  private static loadImageElement(src: string | Blob): Promise<HTMLImageElement | null> {
+    const url = src instanceof Blob ? URL.createObjectURL(src) : src;
+    return new Promise<HTMLImageElement | null>((res) => {
       const img = new Image();
       img.crossOrigin = "anonymous";
       img.onload = () => res(img);
       img.onerror = () => res(null);
-      img.src = src;
-    });
+      img.src = url;
+    }).finally(() => { if (src instanceof Blob) URL.revokeObjectURL(url); });
   }
 
   // ── glFont (register an MSDF font: atlas texture + parsed metrics) ───────
@@ -1234,30 +1248,31 @@ export class GlNode extends Node {
     const gpu: GpuMesh = { vbo, ibo, vertCount: vertexCount, indexCount, indexType, hasUvs, color: [toScreen(cr), toScreen(cg), toScreen(cb), ca] };
     entry.gpu = gpu;
 
-    // Kick off a texture load for the baseColor if the mesh advertises a URI.
+    // Load its texture, once however many meshes share it
     const { baseColorUri, wrap, linear } = entry.material ?? {};
-    // Meshes may read one picture in different ways
-    const texture = baseColorUri && [baseColorUri, ...wrap ?? [], ...linear === false ? ["hard"] : []].join(" ");
-    gpu.texture = texture;
-    if (baseColorUri && texture && !inst.textures.has(texture)) {
-      const img = new Image();
-      img.crossOrigin = "anonymous";
-      img.onload = () => {
-        const tex = GlNode.createTexture(gl, img, linear !== false);
-        if (tex) {
-          const [across, down] = wrap ?? ["repeat", "repeat"];
-          const wraps = { repeat: gl.REPEAT, clamp: gl.CLAMP_TO_EDGE, mirror: gl.MIRRORED_REPEAT };
-          gl.bindTexture(gl.TEXTURE_2D, tex);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wraps[across]);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wraps[down]);
-          gl.bindTexture(gl.TEXTURE_2D, null);
-          inst.textures.set(texture, { tex, w: img.width, h: img.height });
-        }
-        inst.dirty = true;
-        GlNode.scheduleRender(inst);
-      };
-      img.onerror = () => console.error("[GL] Failed to load mesh texture:", baseColorUri);
-      img.src = baseColorUri;
+    if (baseColorUri) {
+      // Meshes may read one picture in different ways
+      const texture = gpu.texture = [pictureName(baseColorUri), ...wrap ?? [], ...linear === false ? ["hard"] : []].join(" ");
+      if (!inst.textures.has(texture) && !inst.loading.has(texture)) {
+        inst.loading.add(texture);
+        GlNode.loadTextureSource(baseColorUri).then((source) => {
+          inst.loading.delete(texture);
+          if (!source) { console.error("[GL] Failed to load the texture of mesh:", id); return; }
+          const tex = GlNode.createTexture(gl, source, linear !== false);
+          if (tex) {
+            const [across, down] = wrap ?? ["repeat", "repeat"];
+            const wraps = { repeat: gl.REPEAT, clamp: gl.CLAMP_TO_EDGE, mirror: gl.MIRRORED_REPEAT };
+            gl.bindTexture(gl.TEXTURE_2D, tex);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wraps[across]);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wraps[down]);
+            gl.bindTexture(gl.TEXTURE_2D, null);
+            inst.textures.set(texture, { tex, w: source.width, h: source.height });
+          }
+          if ("close" in source) source.close(); // free the ImageBitmap after upload
+          inst.dirty = true;
+          GlNode.scheduleRender(inst);
+        });
+      }
     }
 
     inst.dirty = true;

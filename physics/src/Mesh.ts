@@ -17,12 +17,13 @@ export interface Bounds {
 /** How a texture goes on past its edges. */
 export type TextureWrap = "repeat" | "clamp" | "mirror";
 
+/** Its textures are URLs, or the images themselves when they come inside the file. */
 export interface MeshMaterial {
-  baseColorUri?: string;
-  normalUri?: string;
-  metallicRoughnessUri?: string;
-  occlusionUri?: string;
-  emissiveUri?: string;
+  baseColorUri?: string | Blob;
+  normalUri?: string | Blob;
+  metallicRoughnessUri?: string | Blob;
+  occlusionUri?: string | Blob;
+  emissiveUri?: string | Blob;
   /** In linear light, as glTF has it. */
   baseColorFactor?: [number, number, number, number];
   /** Along u and v. Both repeat when absent. */

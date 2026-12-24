@@ -100,6 +100,7 @@ export interface GlInstance {
   camera: GlCamera;
   /** `clear` is set in 3D on a texture that can be seen through somewhere. */
   textures: Map<string, { tex: WebGLTexture; w: number; h: number; float?: boolean; clear?: boolean }>;
+  loading: Set<string>; // names of the mesh textures on their way
   textCache: Map<string, { tex: WebGLTexture; w: number; h: number }>;
   atlases: Map<string, { texture: string; frames: [number, number, number, number][] }>;
   tilemaps: Map<string, { vbo: WebGLBuffer; vertCount: number; textureName: string; z: number; dirty: boolean; data: number[][]; atlas: string; tileW: number; tileH: number }>;
