@@ -30,7 +30,7 @@ import {
   F_VX, F_VY, F_VZ, F_AX, F_AY, F_AZ, F_WX, F_WY, F_WZ,
   F_MASS, F_RESTITUTION, F_FRICTION, F_DAMPING,
   F_MOVE_X, F_MOVE_Y, F_FLAGS, F_U, F_V, F_UW, F_UH, F_OPACITY,
-  FLAG_VISIBLE, FLAG_PHYSICS, FLAG_FIXED, FLAG_POOLED, FLAG_TRIGGER, FLAG_CCD, FLAG_PINNED, FLAG_FIXED_ROTATION,
+  FLAG_HIDDEN, FLAG_PHYSICS, FLAG_FIXED, FLAG_POOLED, FLAG_TRIGGER, FLAG_CCD, FLAG_PINNED, FLAG_FIXED_ROTATION,
   DIRTY_TRANSFORM, DIRTY_VISUAL, DIRTY_TEXT, DIRTY_Z,
 } from "../EntityStore.js";
 import { wakeAround } from "../sleep.js";
@@ -91,7 +91,7 @@ const ENTITY_FIELDS: Record<string, P> = {
   fixed:   { type: "boolean", description: "Immovable body, as a wall or a floor is: things collide with it, but neither they nor gravity move it, whatever its `mass`." },
   fixedRotation: { type: "boolean", description: "Keep a body from turning, whatever hits it, as a character that shouldn't fall over. It still turns when told to." },
   pinned:  { type: "boolean", description: "Keep this entity in place on the screen in 2D, whatever the camera does, as a score or a menu is. Its children stay with it." },
-  visible: { type: "boolean", description: "Draw this entity (default `true`). Hiding one hides its children too." },
+  visible: { type: "boolean", description: "Draw this entity (default `true`). While it is hidden, so is all attached to it, whatever its own `visible`." },
   trigger: { type: "boolean", description: "Report collisions without resolving them, so the entity is a sensor rather than a solid." },
   ccd:     { type: "boolean", description: "Continuous collision detection, for a body fast enough to tunnel through a wall in one step." },
 
@@ -676,11 +676,9 @@ export class EntityNode extends Node {
         case "moveX": d[b + F_MOVE_X] = v == null ? NaN : Number(v); break;
         case "moveY": d[b + F_MOVE_Y] = v == null ? NaN : Number(v); break;
         case "visible": {
-          const vis = toBooleanValue(v);
-          if (vis) d[b + F_FLAGS] |= FLAG_VISIBLE;
-          else d[b + F_FLAGS] &= ~FLAG_VISIBLE;
-          meta.dirty |= DIRTY_VISUAL;
-          store.setChildrenVisible(slot, vis);
+          if (toBooleanValue(v)) d[b + F_FLAGS] &= ~FLAG_HIDDEN;
+          else                   d[b + F_FLAGS] |= FLAG_HIDDEN;
+          store.updateVisible(slot);
           break;
         }
         case "physics": {
@@ -850,7 +848,7 @@ export class EntityNode extends Node {
 
     const b = slot * STRIDE;
     const d = store.data;
-    if (prop === "visible") return !!(d[b + F_FLAGS] & FLAG_VISIBLE);
+    if (prop === "visible") return !(d[b + F_FLAGS] & FLAG_HIDDEN);
     if (prop === "physics") return !!(d[b + F_FLAGS] & FLAG_PHYSICS);
     if (prop === "fixed")   return !!(d[b + F_FLAGS] & FLAG_FIXED);
     if (prop === "trigger") return !!(d[b + F_FLAGS] & FLAG_TRIGGER);

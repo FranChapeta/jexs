@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createResolver, coreNodes, childContext, type Context } from "@jexs/core";
 import { detectCollision } from "../src/collision.js";
-import { EntityNode, PhysicsNode, CollisionNode, JointNode, MeshNode, EntityStore, STRIDE, F_TX, F_TY, F_TZ, F_SX, F_QX, F_VX, F_WX, F_WY, F_WZ, F_FLAGS, FLAG_SLEEPING, physicsStep, wakeBody, offloadWorld, buildMeshEntry, type PhysicsConfig, type Constraint } from "../src/index.js";
+import { EntityNode, PhysicsNode, CollisionNode, JointNode, MeshNode, EntityStore, STRIDE, F_TX, F_TY, F_TZ, F_SX, F_QX, F_VX, F_WX, F_WY, F_WZ, F_FLAGS, FLAG_SLEEPING, FLAG_VISIBLE, physicsStep, wakeBody, offloadWorld, buildMeshEntry, type PhysicsConfig, type Constraint } from "../src/index.js";
 
 const physicsResolver = () =>
   createResolver([...coreNodes(), new EntityNode(), new PhysicsNode(), new CollisionNode(), new JointNode()]);
@@ -1678,6 +1678,41 @@ test("what hasn't moved is drawn exactly where it is between two steps", () => {
     assert.deepEqual([...store.renderPos.slice(still * 3, still * 3 + 3)], [1.1, 2.3, 3.7]);
     assert.deepEqual([...store.renderRot.slice(still * 4, still * 4 + 4)], [0, 0.6, 0, 0.8]);
     assert.ok(Math.abs(store.renderPos[moving * 3] - 10 * alpha) < 1e-9);
+  }
+});
+
+test("an entity is drawn while neither it nor one it is attached to is hidden", async () => {
+  const r = physicsResolver();
+  try {
+    const context: Context = {};
+    await r({ "$entityInit": "#game" }, context);
+    const store = EntityNode.getStore(context, undefined);
+    const drawn = () => ["boat", "lamp", "flame"].filter(id => store.data[store.slot(id) * STRIDE + F_FLAGS] & FLAG_VISIBLE);
+    const show = (id: string, visible: boolean) => r({ "$entityUpdate": id, visible }, context);
+    await r({ "$entityAdd": "boat", type: "pivot" }, context);
+    await r({ "$entityAdd": "lamp", type: "quad", parent: "boat" }, context);
+    await r({ "$entityAdd": "flame", type: "quad", parent: "lamp", visible: false }, context);
+    assert.deepEqual(drawn(), ["boat", "lamp"]);
+
+    await show("boat", false);
+    assert.deepEqual(drawn(), []);
+    assert.equal(await r({ "$entityGet": "lamp", prop: "visible" }, context), true);
+    await show("boat", true);
+    assert.deepEqual(drawn(), ["boat", "lamp"], "the flame stays hidden");
+
+    await show("lamp", false);
+    await show("flame", true);
+    assert.deepEqual(drawn(), ["boat"]);
+    await show("lamp", true);
+    assert.deepEqual(drawn(), ["boat", "lamp", "flame"]);
+
+    await show("boat", false);
+    await r({ "$entityUpdate": "lamp", parent: null }, context);
+    assert.deepEqual(drawn(), ["lamp", "flame"]);
+    await r({ "$entityUpdate": "lamp", parent: "boat" }, context);
+    assert.deepEqual(drawn(), []);
+  } finally {
+    r.destroy();
   }
 });
 

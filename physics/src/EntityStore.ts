@@ -46,6 +46,7 @@ export const F_WX = 33, F_WY = 34, F_WZ = 35;
 // The group of touching bodies it fell asleep with, which wake together
 export const F_ISLAND = 36;
 
+/** It is drawn: neither it nor one it is attached to is hidden. */
 export const FLAG_VISIBLE = 1;
 export const FLAG_PHYSICS = 2;
 export const FLAG_FIXED = 4;
@@ -55,6 +56,8 @@ export const FLAG_TRIGGER = 32;
 export const FLAG_CCD = 64;
 export const FLAG_PINNED = 128;
 export const FLAG_FIXED_ROTATION = 256;
+/** It is hidden itself, by its own `visible`. */
+export const FLAG_HIDDEN = 512;
 
 // ─── Per-entity dirty bitmask ───────────────────────────────────────────────
 
@@ -522,8 +525,7 @@ export class EntityStore {
     d[base + F_MOVE_X] = numerics.moveX != null ? numerics.moveX : NaN;
     d[base + F_MOVE_Y] = numerics.moveY != null ? numerics.moveY : NaN;
 
-    let flags = 0;
-    if (numerics.visible !== false) flags |= FLAG_VISIBLE;
+    let flags = numerics.visible === false ? FLAG_HIDDEN : FLAG_VISIBLE;
     if (numerics.physics === true) flags |= FLAG_PHYSICS;
     if (numerics.fixed === true) flags |= FLAG_FIXED;
     if (numerics.trigger === true) flags |= FLAG_TRIGGER;
@@ -751,6 +753,7 @@ export class EntityStore {
 
     // Invalidate world transform for child and all descendants
     this.invalidateWorldTransform(childSlot);
+    this.updateVisible(childSlot);
   }
 
   /** Recursively invalidate cached world transforms (dirty propagation down the tree). */
@@ -903,19 +906,16 @@ export class EntityStore {
     return false;
   }
 
-  /** Recursively set visibility on all children of the given slot. */
-  setChildrenVisible(slot: number, visible: boolean): void {
+  /** Work out whether an entity and what is attached to it are drawn. Call it after hiding or showing the entity itself. */
+  updateVisible(slot: number): void {
     const meta = this.meta[slot];
     if (!meta) return;
-    for (const childId of meta.children) {
-      const cs = this.slot(childId);
-      if (cs === -1) continue;
-      if (visible) this.data[cs * STRIDE + F_FLAGS] |= FLAG_VISIBLE;
-      else this.data[cs * STRIDE + F_FLAGS] &= ~FLAG_VISIBLE;
-      const childMeta = this.meta[cs];
-      if (childMeta) childMeta.dirty |= DIRTY_VISUAL;
-      this.setChildrenVisible(cs, visible);
-    }
+    const flags = this.data[slot * STRIDE + F_FLAGS], parentSlot = meta.parent ? this.slot(meta.parent) : -1;
+    const visible = !(flags & FLAG_HIDDEN) && (parentSlot === -1 || (this.data[parentSlot * STRIDE + F_FLAGS] & FLAG_VISIBLE) !== 0);
+    if (visible === ((flags & FLAG_VISIBLE) !== 0)) return;
+    this.data[slot * STRIDE + F_FLAGS] = flags ^ FLAG_VISIBLE;
+    meta.dirty |= DIRTY_VISUAL;
+    for (const childId of meta.children) this.updateVisible(this.slot(childId));
   }
 
   /**
