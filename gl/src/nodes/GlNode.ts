@@ -1232,13 +1232,24 @@ export class GlNode extends Node {
     entry.gpu = gpu;
 
     // Kick off a texture load for the baseColor if the mesh advertises a URI.
-    const baseColorUri = entry.material?.baseColorUri;
-    if (baseColorUri && !inst.textures.has(baseColorUri)) {
+    const { baseColorUri, wrap, linear } = entry.material ?? {};
+    // Meshes may read one picture in different ways
+    const texture = baseColorUri && [baseColorUri, ...wrap ?? [], ...linear === false ? ["hard"] : []].join(" ");
+    gpu.texture = texture;
+    if (baseColorUri && texture && !inst.textures.has(texture)) {
       const img = new Image();
       img.crossOrigin = "anonymous";
       img.onload = () => {
-        const tex = GlNode.createTexture(inst.gl, img);
-        if (tex) inst.textures.set(baseColorUri, { tex, w: img.width, h: img.height });
+        const tex = GlNode.createTexture(gl, img, linear !== false);
+        if (tex) {
+          const [across, down] = wrap ?? ["repeat", "repeat"];
+          const wraps = { repeat: gl.REPEAT, clamp: gl.CLAMP_TO_EDGE, mirror: gl.MIRRORED_REPEAT };
+          gl.bindTexture(gl.TEXTURE_2D, tex);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wraps[across]);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wraps[down]);
+          gl.bindTexture(gl.TEXTURE_2D, null);
+          inst.textures.set(texture, { tex, w: img.width, h: img.height });
+        }
         inst.dirty = true;
         GlNode.scheduleRender(inst);
       };
@@ -2645,7 +2656,7 @@ export class GlNode extends Node {
       gl.disableVertexAttribArray(locs3d.aColor);
       gl.vertexAttrib4f(locs3d.aColor, d[b + F_CR], d[b + F_CG], d[b + F_CB], d[b + F_CA] * d[b + F_OPACITY]);
       gl.disableVertexAttribArray(locs3d.aUseTex);
-      const texName = meta.textureName ?? meshEntry?.material?.baseColorUri;
+      const texName = meta.textureName ?? gpu.texture;
       const texInfo = texName ? inst.textures.get(texName) : null;
       gl.vertexAttrib1f(locs3d.aUseTex, texInfo ? 1.0 : 0.0);
       if (texInfo) currentTexture = bindTex(gl, texInfo.tex, currentTexture);

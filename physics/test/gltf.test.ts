@@ -1,0 +1,41 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { MeshNode } from "../src/nodes/MeshNode.js";
+import type { Scene } from "../src/Mesh.js";
+
+/** The material of a triangle whose glTF has these materials, textures and samplers. */
+async function readMaterial(gltf: Record<string, unknown>) {
+  const scene = await new MeshNode().parseGLTF({
+    json: {
+      nodes: [{ mesh: 0 }],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0 }, material: 0 }] }],
+      accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: "VEC3", min: [0, 0, 0], max: [1, 1, 0] }],
+      bufferViews: [{ buffer: 0, byteLength: 36 }],
+      buffers: [{ byteLength: 36 }],
+      images: [{ uri: "https://example.com/a.png" }],
+      ...gltf,
+    },
+    buffers: [new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]).buffer],
+  }, { name: "m" }) as Scene;
+  return Object.values(scene.meshes)[0].material;
+}
+
+const textured = { materials: [{ pbrMetallicRoughness: { baseColorTexture: { index: 0 } } }] };
+
+test("a glTF texture without a sampler repeats and is smooth", async () => {
+  const material = await readMaterial({ ...textured, textures: [{ source: 0 }] });
+  assert.equal(material?.baseColorUri, "https://example.com/a.png");
+  assert.equal(material?.wrap, undefined);
+  assert.equal(material?.linear, undefined);
+});
+
+test("a glTF texture goes on past its edges as its sampler says", async () => {
+  const material = await readMaterial({ ...textured, textures: [{ source: 0, sampler: 1 }], samplers: [{}, { wrapS: 33071, wrapT: 33648 }] });
+  assert.deepEqual(material?.wrap, ["clamp", "mirror"]);
+});
+
+test("a glTF texture keeps its hard pixels when its sampler says so", async () => {
+  const material = await readMaterial({ ...textured, textures: [{ source: 0, sampler: 0 }], samplers: [{ magFilter: 9728 }] });
+  assert.equal(material?.linear, false);
+  assert.equal(material?.wrap, undefined);
+});

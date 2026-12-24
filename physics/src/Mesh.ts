@@ -14,6 +14,9 @@ export interface Bounds {
   max: [number, number, number];
 }
 
+/** How a texture goes on past its edges. */
+export type TextureWrap = "repeat" | "clamp" | "mirror";
+
 export interface MeshMaterial {
   baseColorUri?: string;
   normalUri?: string;
@@ -21,6 +24,10 @@ export interface MeshMaterial {
   occlusionUri?: string;
   emissiveUri?: string;
   baseColorFactor?: [number, number, number, number];
+  /** Along u and v. Both repeat when absent. */
+  wrap?: [TextureWrap, TextureWrap];
+  /** False for hard pixels. */
+  linear?: boolean;
 }
 
 /** Transient parser output for a single primitive. Consumed by `meshRegister`. */

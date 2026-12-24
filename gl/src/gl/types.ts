@@ -25,6 +25,7 @@ export interface GpuMesh {
   indexCount: number;      // for drawElements
   indexType: number;       // gl.UNSIGNED_SHORT or gl.UNSIGNED_INT
   hasUvs: boolean;
+  texture?: string;        // name of the material's own texture
 }
 
 export interface GlCamera {

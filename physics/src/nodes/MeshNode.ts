@@ -19,7 +19,7 @@ import { Node, Context } from "@jexs/core";
 import { EntityNode, STORE_SIBLING } from "./EntityNode.js";
 import { computeBounds } from "../Bvh.js";
 import type {
-  MeshData, MeshEntry, MeshMaterial, NodeData, Scene, Bounds,
+  MeshData, MeshEntry, MeshMaterial, NodeData, Scene, Bounds, TextureWrap,
 } from "../Mesh.js";
 import type { JexsNodeSchema, JexsPropertySchema } from "@jexs/core";
 
@@ -46,6 +46,8 @@ export const MESH_SIBLINGS: Record<string, JexsPropertySchema> = {
       occlusionUri: { type: "string", description: "The occlusion texture." },
       emissiveUri: { type: "string", description: "The emissive texture." },
       baseColorFactor: { type: "array", items: { type: "number" }, tuple: 4, description: "The base color, `[r, g, b, a]` from 0 to 1." },
+      wrap: { type: "array", items: { type: "string", enum: ["repeat", "clamp", "mirror"] }, tuple: 2, description: "How the textures go on past their edges, across and down: `repeat` (the default), `clamp` to the last pixel, or `mirror`." },
+      linear: { type: "boolean", description: "`false` keeps the textures' hard pixels, as pixel art needs. They are smoothed by default." },
     },
     description: "The mesh's texture URIs and base color (optional).",
   },
@@ -70,6 +72,11 @@ const COMPONENT_BYTE_SIZE: Record<number, number> = {
   [COMPONENT_SHORT]: 2, [COMPONENT_UNSIGNED_SHORT]: 2,
   [COMPONENT_UNSIGNED_INT]: 4, [COMPONENT_FLOAT]: 4,
 };
+
+// ─── glTF sampler constants ──────────────────────────────────────────────────
+
+const FILTER_NEAREST = 9728;
+const WRAPS: Record<number, TextureWrap> = { 10497: "repeat", 33071: "clamp", 33648: "mirror" };
 
 // ─── GLB header constants ────────────────────────────────────────────────────
 
@@ -480,6 +487,11 @@ function extractMaterialUris(gltf: Record<string, unknown>, materialIdx: number 
     const baseColorTex = pbr.baseColorTexture as Record<string, unknown> | undefined;
     const mrTex        = pbr.metallicRoughnessTexture as Record<string, unknown> | undefined;
     out.baseColorUri          = textureUri(baseColorTex?.index as number | undefined);
+    const samplers = (gltf.samplers as Array<Record<string, number>> | undefined) ?? [];
+    const sampler = samplers[textures[baseColorTex?.index as number]?.sampler as number];
+    const wrap: MeshMaterial["wrap"] = [WRAPS[sampler?.wrapS] ?? "repeat", WRAPS[sampler?.wrapT] ?? "repeat"];
+    if (wrap.some(w => w !== "repeat")) out.wrap = wrap;
+    if (sampler?.magFilter === FILTER_NEAREST) out.linear = false;
     out.metallicRoughnessUri  = textureUri(mrTex?.index as number | undefined);
     if (Array.isArray(pbr.baseColorFactor) && pbr.baseColorFactor.length === 4) {
       out.baseColorFactor = pbr.baseColorFactor as [number, number, number, number];
