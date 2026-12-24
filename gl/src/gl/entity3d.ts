@@ -6,6 +6,7 @@ import {
 import type { GlInstance, GpuMesh } from "./types.js";
 import { mat4Billboard, mat4ModelQuat, turnInPlace } from "./math.js";
 import { CUBE_VERTS, FLAT_QUAD_VERTS, SHAPE_3D, SHAPE_FLAT, getRoundedCubeVerts } from "./geometry.js";
+import { GEO_STRIDE_BYTES, INST_STRIDE, MESH_STRIDE_BYTES } from "./shaders.js";
 
 /** Whether an entity is given as points to join or dot, not as a surface. */
 export function isOutline(meta: EntityMeta): boolean {
@@ -61,43 +62,110 @@ export function entityDrawMode(gl: WebGL2RenderingContext, meta: EntityMeta): nu
   }
 }
 
+/** The buffer of a built-in shape's vertices, made when it is first drawn. */
+export function shapeBuffer(inst: GlInstance, verts: Float32Array): WebGLBuffer {
+  const { gl } = inst;
+  let buf = inst.geoVBOs.get(verts);
+  if (!buf) {
+    buf = gl.createBuffer()!;
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW);
+    inst.geoVBOs.set(verts, buf);
+  }
+  return buf;
+}
+
+/** The array instances are written to, with room for every entity. */
+export function instanceRoom(inst: GlInstance): Float32Array {
+  const needed = inst.store.count * INST_STRIDE;
+  if (needed > inst.instanceData.length) inst.instanceData = new Float32Array(needed * 2);
+  return inst.instanceData;
+}
+
+/** Draw `copies` of a shape whose attributes are set. */
+export function drawCopies(gl: WebGL2RenderingContext, shape: Float32Array | GpuMesh, mode: number, copies: number): void {
+  if (shape instanceof Float32Array) {
+    gl.drawArraysInstanced(mode, 0, shape.length / 6, copies);
+  } else if (shape.ibo) {
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, shape.ibo);
+    gl.drawElementsInstanced(mode, shape.indexCount, shape.indexType, 0, copies);
+  } else {
+    gl.drawArraysInstanced(mode, 0, shape.vertCount, copies);
+  }
+}
+
+/** Entities of one shape. Their model matrices are next to each other in the instance buffer. */
+interface Solids {
+  shape: Float32Array | GpuMesh;
+  /** Whether the shape is an entity's own `vertices`. */
+  own: boolean;
+  mode: number;
+  slots: number[];
+}
+
 /**
- * Draw the position of every solid entity with the program in use, where and as
- * the main pass draws it: what the shadow and SSAO passes read depth from.
+ * Every solid entity by its shape, with their model matrices uploaded, for
+ * `drawSolids`: what the shadow and SSAO passes read depth from.
  */
-export function drawSolids(
-  inst: GlInstance, aPosition: number, uModel: WebGLUniformLocation, emissive: boolean,
-): void {
+export function gatherSolids(inst: GlInstance, emissive: boolean): Solids[] {
   const { gl, store } = inst;
-  gl.enableVertexAttribArray(aPosition);
+  const groups = new Map<object, Solids>();
   for (let i = 0; i < store.count; i++) {
     const b = i * STRIDE;
     if (!(store.data[b + F_FLAGS] & FLAG_VISIBLE)) continue;
     const meta = store.meta[i];
     if (!meta || (meta.emissive && !emissive)) continue;
+    const mesh = meta.meshId ? store.meshes.get(meta.meshId)?.gpu as GpuMesh | undefined : undefined;
+    if (!mesh && (meta.meshId || !SHAPE_3D[meta.type])) continue;
 
-    if (meta.meshId) {
-      const gpu = store.meshes.get(meta.meshId)?.gpu as GpuMesh | undefined;
-      if (!gpu) continue;
-      gl.uniformMatrix4fv(uModel, false, entityModel(inst, i));
-      gl.bindBuffer(gl.ARRAY_BUFFER, gpu.vbo);
-      gl.vertexAttribPointer(aPosition, 3, gl.FLOAT, false, 32, 0);
-      if (gpu.ibo) {
-        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gpu.ibo);
-        gl.drawElements(gl.TRIANGLES, gpu.indexCount, gpu.indexType, 0);
-      } else {
-        gl.drawArrays(gl.TRIANGLES, 0, gpu.vertCount);
-      }
-      continue;
+    const shape = mesh ?? entityGeometry(meta, store.data[b + F_SZ]);
+    const own = !mesh && !!meta.vertices;
+    const group = groups.get(own ? meta : shape);
+    if (group) group.slots.push(i);
+    else groups.set(own ? meta : shape, { shape, own, mode: own ? entityDrawMode(gl, meta) : gl.TRIANGLES, slots: [i] });
+  }
+
+  const solids = [...groups.values()];
+  const matrices = instanceRoom(inst);
+  let offset = 0;
+  for (const { slots } of solids) {
+    for (const slot of slots) {
+      matrices.set(entityModel(inst, slot), offset);
+      offset += 16;
     }
+  }
+  gl.bindBuffer(gl.ARRAY_BUFFER, inst.instanceBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, matrices.subarray(0, offset), gl.DYNAMIC_DRAW);
+  return solids;
+}
 
-    if (!SHAPE_3D[meta.type]) continue;
-    const verts = entityGeometry(meta, store.data[b + F_SZ]);
-    const uploaded = inst.geoVBOs.get(verts);
-    gl.uniformMatrix4fv(uModel, false, entityModel(inst, i));
-    gl.bindBuffer(gl.ARRAY_BUFFER, uploaded ? uploaded.buf : inst.prog3dBuf);
-    if (!uploaded) gl.bufferData(gl.ARRAY_BUFFER, verts, gl.DYNAMIC_DRAW);
-    gl.vertexAttribPointer(aPosition, 3, gl.FLOAT, false, 24, 0);
-    gl.drawArrays(entityDrawMode(gl, meta), 0, verts.length / 6);
+/** Draw the position of what `gatherSolids` found with the program in use, where and as the main pass draws it. */
+export function drawSolids(inst: GlInstance, solids: Solids[], aPosition: number, aModel: number[]): void {
+  const { gl } = inst;
+  gl.enableVertexAttribArray(aPosition);
+  for (const column of aModel) {
+    gl.enableVertexAttribArray(column);
+    gl.vertexAttribDivisor(column, 1);
+  }
+  let first = 0; // the byte the group's matrices start at
+  for (const { shape, own, mode, slots } of solids) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, inst.instanceBuf);
+    aModel.forEach((column, i) => gl.vertexAttribPointer(column, 4, gl.FLOAT, false, 64, first + i * 16));
+    first += slots.length * 64;
+
+    if (!(shape instanceof Float32Array)) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, shape.vbo);
+      gl.vertexAttribPointer(aPosition, 3, gl.FLOAT, false, MESH_STRIDE_BYTES, 0);
+    } else {
+      // An entity's own vertices may be new every frame, so no buffer is kept for them
+      gl.bindBuffer(gl.ARRAY_BUFFER, own ? inst.prog3dBuf : shapeBuffer(inst, shape));
+      if (own) gl.bufferData(gl.ARRAY_BUFFER, shape, gl.DYNAMIC_DRAW);
+      gl.vertexAttribPointer(aPosition, 3, gl.FLOAT, false, GEO_STRIDE_BYTES, 0);
+    }
+    drawCopies(gl, shape, mode, slots.length);
+  }
+  for (const column of aModel) {
+    gl.vertexAttribDivisor(column, 0);
+    gl.disableVertexAttribArray(column);
   }
 }

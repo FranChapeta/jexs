@@ -472,6 +472,7 @@ void main() {
 export const VERT_3D_INST_SRC = `
 attribute vec3 a_position;
 attribute vec3 a_normal;
+attribute vec2 a_uv;
 attribute vec4 a_model0;
 attribute vec4 a_model1;
 attribute vec4 a_model2;
@@ -494,7 +495,7 @@ void main() {
   v_worldPos = worldPos.xyz;
   mat3 m3 = mat3(a_model0.xyz, a_model1.xyz, a_model2.xyz);
   v_normal = m3 * (a_normal * a_extra.xyz);
-  v_uv = a_uvRect.xy + a_position.xy * a_uvRect.zw;
+  v_uv = a_uvRect.xy + a_uv * a_uvRect.zw;
   v_color = a_color;
   float ew = a_extra.w;
   v_emissive = step(1.5, ew);
@@ -505,13 +506,20 @@ void main() {
 
 // ─── Shadow depth pass shaders ───────────────────────────────────────────────
 
-/** Vertex shader for shadow depth pass (non-instanced). Outputs light-space position. */
+/** The columns of an entity's model matrix, which every 3D shader that draws copies takes per instance. */
+export const MODEL_ATTRIBS = ["a_model0", "a_model1", "a_model2", "a_model3"];
+
+/** Vertex shader for shadow depth pass. Outputs light-space position. */
 export const SHADOW_VERT_SRC = `
 attribute vec3 a_position;
+attribute vec4 a_model0;
+attribute vec4 a_model1;
+attribute vec4 a_model2;
+attribute vec4 a_model3;
 uniform mat4 u_lightViewProj;
-uniform mat4 u_model;
 void main() {
-  gl_Position = u_lightViewProj * u_model * vec4(a_position, 1.0);
+  mat4 model = mat4(a_model0, a_model1, a_model2, a_model3);
+  gl_Position = u_lightViewProj * model * vec4(a_position, 1.0);
 }`;
 
 /** Fragment shader for shadow depth pass. Writes depth to color. */
@@ -526,22 +534,10 @@ void main() {
   gl_FragColor = enc;
 }`;
 
-/** Vertex shader for shadow depth pass (instanced). */
-export const SHADOW_INST_VERT_SRC = `
-attribute vec3 a_position;
-attribute vec4 a_model0;
-attribute vec4 a_model1;
-attribute vec4 a_model2;
-attribute vec4 a_model3;
-uniform mat4 u_lightViewProj;
-void main() {
-  mat4 model = mat4(a_model0, a_model1, a_model2, a_model3);
-  gl_Position = u_lightViewProj * model * vec4(a_position, 1.0);
-}`;
-
 export const INST_STRIDE = 28; // floats per instance: model(16) + color(4) + uvRect(4) + extra(4)
 export const INST_STRIDE_BYTES = INST_STRIDE * 4;
 export const GEO_STRIDE_BYTES = 24; // 6 floats per vertex (pos3+normal3) in geometry VBOs
+export const MESH_STRIDE_BYTES = 32; // and 8 (pos3+normal3+uv2) in those of imported meshes
 
 // ─── GPU Particle shaders (stateless: position computed from initial conditions + time) ──
 
@@ -607,23 +603,9 @@ export const GPU_PARTICLE_INST_BYTES = GPU_PARTICLE_INST_STRIDE * 4;
 
 // ─── SSAO Shaders (engine-standard: depth-only pass, reconstruct normals from depth) ────
 
-/** Minimal vertex shader for SSAO depth pass (non-instanced). */
+/** Minimal vertex shader for SSAO depth pass. */
 export const SSAO_DEPTH_VERT_SRC = `
 attribute vec3 a_position;
-uniform mat4 u_projection;
-uniform mat4 u_view;
-uniform mat4 u_model;
-varying vec3 v_worldPos;
-void main() {
-  vec4 wp = u_model * vec4(a_position, 1.0);
-  v_worldPos = wp.xyz;
-  gl_Position = u_projection * u_view * wp;
-}`;
-
-/** Minimal vertex shader for SSAO depth pass (instanced). */
-export const SSAO_DEPTH_INST_VERT_SRC = `
-attribute vec3 a_position;
-attribute vec3 a_normal;
 attribute vec4 a_model0;
 attribute vec4 a_model1;
 attribute vec4 a_model2;

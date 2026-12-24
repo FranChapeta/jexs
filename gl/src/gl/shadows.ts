@@ -5,10 +5,8 @@
 
 import type { CreateProgram, GlInstance } from "./types.js";
 import { mat4LookAt, mat4Ortho, mat4Multiply } from "./math.js";
-import {
-  SHADOW_VERT_SRC, SHADOW_FRAG_SRC, SHADOW_INST_VERT_SRC,
-} from "./shaders.js";
-import { drawSolids } from "./entity3d.js";
+import { SHADOW_VERT_SRC, SHADOW_FRAG_SRC, MODEL_ATTRIBS } from "./shaders.js";
+import { drawSolids, gatherSolids } from "./entity3d.js";
 
 export function initShadow(inst: GlInstance, createProgram: CreateProgram): void {
   const gl = inst.gl;
@@ -45,21 +43,8 @@ export function initShadow(inst: GlInstance, createProgram: CreateProgram): void
     inst.shadowProg = sp;
     inst.shadowLocs = {
       aPosition:      gl.getAttribLocation(sp, "a_position"),
+      aModel:         MODEL_ATTRIBS.map(name => gl.getAttribLocation(sp, name)),
       uLightViewProj: gl.getUniformLocation(sp, "u_lightViewProj")!,
-      uModel:         gl.getUniformLocation(sp, "u_model")!,
-    };
-  }
-
-  const sip = createProgram(gl, SHADOW_INST_VERT_SRC, SHADOW_FRAG_SRC);
-  if (sip) {
-    inst.shadowInstProg = sip;
-    inst.shadowInstLocs = {
-      aPosition: gl.getAttribLocation(sip, "a_position"),
-      aModel0:   gl.getAttribLocation(sip, "a_model0"),
-      aModel1:   gl.getAttribLocation(sip, "a_model1"),
-      aModel2:   gl.getAttribLocation(sip, "a_model2"),
-      aModel3:   gl.getAttribLocation(sip, "a_model3"),
-      uLightViewProj: gl.getUniformLocation(sip, "u_lightViewProj")!,
     };
   }
 }
@@ -85,6 +70,7 @@ export function renderShadowPass(
   gl.enable(gl.DEPTH_TEST);
   gl.disable(gl.BLEND); // depth is packed into all four channels, alpha included
 
+  const solids = gatherSolids(inst, false);
   gl.useProgram(inst.shadowProg);
 
   for (let cascade = 0; cascade < 3; cascade++) {
@@ -92,7 +78,7 @@ export function renderShadowPass(
     gl.uniformMatrix4fv(inst.shadowLocs.uLightViewProj, false,
       inst.shadowLightVP.subarray(cascade * 16, cascade * 16 + 16));
 
-    drawSolids(inst, inst.shadowLocs.aPosition, inst.shadowLocs.uModel, false);
+    drawSolids(inst, solids, inst.shadowLocs.aPosition, inst.shadowLocs.aModel);
   }
 
   // Restore state

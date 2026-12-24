@@ -9,10 +9,11 @@ import {
   POST_VERT_SRC,
   SSAO_DEPTH_VERT_SRC, SSAO_DEPTH_FRAG_SRC,
   SSAO_FRAG_SRC, SSAO_BLUR_FRAG_SRC, SSAO_COMPOSITE_FRAG_SRC,
+  MODEL_ATTRIBS,
 } from "./shaders.js";
 import { _projM, _viewM } from "./math.js";
 import { setCameraMatrices } from "./camera.js";
-import { drawSolids } from "./entity3d.js";
+import { drawSolids, gatherSolids } from "./entity3d.js";
 
 /**
  * Render the SSAO depth + sampling + blur passes (before main 3D render).
@@ -47,7 +48,7 @@ export function renderSsaoPass(
   gl.uniformMatrix4fv(sdl.uView, false, _viewM);
   gl.uniform1f(sdl.uFar, camFar);
 
-  drawSolids(inst, sdl.aPosition, sdl.uModel, true);
+  drawSolids(inst, gatherSolids(inst, true), sdl.aPosition, sdl.aModel);
 
   // 2. SSAO sampling pass (half-res)
   if (inst.ssaoProg && inst.ssaoLocs && inst.ssaoFbo && inst.ssaoDepthTex) {
@@ -148,15 +149,15 @@ export function initSsao(inst: GlInstance, createProgram: CreateProgram): void {
   const gl = inst.gl;
   initPostQuad(inst);
 
-  // Compile SSAO depth program (non-instanced)
+  // Compile SSAO depth program
   const dp = createProgram(gl, SSAO_DEPTH_VERT_SRC, SSAO_DEPTH_FRAG_SRC);
   if (dp) {
     inst.ssaoDepthProg = dp;
     inst.ssaoDepthLocs = {
       aPosition:   gl.getAttribLocation(dp, "a_position"),
+      aModel:      MODEL_ATTRIBS.map(name => gl.getAttribLocation(dp, name)),
       uProjection: gl.getUniformLocation(dp, "u_projection")!,
       uView:       gl.getUniformLocation(dp, "u_view")!,
-      uModel:      gl.getUniformLocation(dp, "u_model")!,
       uFar:        gl.getUniformLocation(dp, "u_far")!,
     };
   }

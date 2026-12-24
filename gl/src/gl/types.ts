@@ -197,9 +197,7 @@ export interface GlInstance {
     uShadowSoftness: WebGLUniformLocation;
     // Normal mapping uniforms
     uNormalMap: WebGLUniformLocation;
-    uGlow: WebGLUniformLocation;
     uGlowMap: WebGLUniformLocation;
-    uGlowMapEnabled: WebGLUniformLocation;
     uNormalMapEnabled: WebGLUniformLocation;
     uNormalScale: WebGLUniformLocation;
     // SSAO uniforms
@@ -208,15 +206,13 @@ export interface GlInstance {
     uSsaoRect: WebGLUniformLocation;
   } | null;
   prog3dBuf: WebGLBuffer | null;
-  batch3dData: Float32Array;
-  batch3dCap: number;
   batchShrinkFrames: number;     // frames below 25% usage (shrink after 120)
-  batch3dShrinkFrames: number;
   // Instanced 3D rendering
   progInst: WebGLProgram | null;
   progInstLocs: {
     aPosition: number;
     aNormal: number;
+    aUv: number;
     aModel0: number;
     aModel1: number;
     aModel2: number;
@@ -261,10 +257,9 @@ export interface GlInstance {
     uSsaoEnabled: WebGLUniformLocation;
     uSsaoRect: WebGLUniformLocation;
   } | null;
-  geoVBOs: Map<Float32Array, { buf: WebGLBuffer; vertCount: number }>;
+  geoVBOs: Map<Float32Array, WebGLBuffer>;
   instanceBuf: WebGLBuffer | null;
   instanceData: Float32Array;
-  instanceCap: number;
   lightDir: [number, number, number];
   lightColor: [number, number, number];
   ambientColor: [number, number, number];
@@ -326,12 +321,7 @@ export interface GlInstance {
   shadowFbo: WebGLFramebuffer | null;
   shadowTex: WebGLTexture | null;
   shadowProg: WebGLProgram | null;
-  shadowLocs: { aPosition: number; uLightViewProj: WebGLUniformLocation; uModel: WebGLUniformLocation } | null;
-  shadowInstProg: WebGLProgram | null;
-  shadowInstLocs: {
-    aPosition: number; aModel0: number; aModel1: number; aModel2: number; aModel3: number;
-    uLightViewProj: WebGLUniformLocation;
-  } | null;
+  shadowLocs: { aPosition: number; aModel: number[]; uLightViewProj: WebGLUniformLocation } | null;
   /** Light view-projection matrix (computed per frame, used by both shadow pass and main pass). */
   shadowLightVP: Float32Array;
   // SSAO (half-resolution, depth-only, bilateral blur — engine-standard)
@@ -347,8 +337,8 @@ export interface GlInstance {
   ssaoHeight: number;
   ssaoDepthProg: WebGLProgram | null;
   ssaoDepthLocs: {
-    aPosition: number;
-    uProjection: WebGLUniformLocation; uView: WebGLUniformLocation; uModel: WebGLUniformLocation;
+    aPosition: number; aModel: number[];
+    uProjection: WebGLUniformLocation; uView: WebGLUniformLocation;
     uFar: WebGLUniformLocation;
   } | null;
   ssaoProg: WebGLProgram | null;

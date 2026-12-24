@@ -48,32 +48,8 @@ export function mat4LookAt(eye: number[], target: number[], up: number[]): Float
   return m;
 }
 
-export const MAT4_IDENTITY = new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
-
 // Scratch buffer reused by mat4ModelQuat to avoid allocation per entity
 export const _m4 = new Float32Array(16);
-// Scratch buffer for inverse-transpose of upper-left 3x3 (normal matrix)
-export const _n9 = new Float32Array(9);
-
-/** Compute inverse-transpose of upper-left 3x3 of a 4x4 matrix (for correct normals under non-uniform scale). */
-export function normalMat3(m: Float32Array): Float32Array {
-  const a00 = m[0], a01 = m[1], a02 = m[2];
-  const a10 = m[4], a11 = m[5], a12 = m[6];
-  const a20 = m[8], a21 = m[9], a22 = m[10];
-  const det = a00*(a11*a22 - a12*a21) - a01*(a10*a22 - a12*a20) + a02*(a10*a21 - a11*a20);
-  if (Math.abs(det) < 1e-10) { _n9[0]=1;_n9[1]=0;_n9[2]=0;_n9[3]=0;_n9[4]=1;_n9[5]=0;_n9[6]=0;_n9[7]=0;_n9[8]=1; return _n9; }
-  const id = 1 / det;
-  _n9[0] = (a11*a22 - a12*a21) * id;
-  _n9[1] = (a02*a21 - a01*a22) * id;
-  _n9[2] = (a01*a12 - a02*a11) * id;
-  _n9[3] = (a12*a20 - a10*a22) * id;
-  _n9[4] = (a00*a22 - a02*a20) * id;
-  _n9[5] = (a02*a10 - a00*a12) * id;
-  _n9[6] = (a10*a21 - a11*a20) * id;
-  _n9[7] = (a01*a20 - a00*a21) * id;
-  _n9[8] = (a00*a11 - a01*a10) * id;
-  return _n9;
-}
 
 export function mat4ModelQuat(
   tx: number, ty: number, tz: number,

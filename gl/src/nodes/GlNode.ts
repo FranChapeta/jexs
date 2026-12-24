@@ -37,17 +37,20 @@ import {
   BATCH_VERT_SRC, BATCH_FRAG_SRC,
   BATCH_STRIDE_FLOATS, BATCH_STRIDE_BYTES,
   STRIDE_3D, STRIDE_3D_BYTES,
-  INST_STRIDE, INST_STRIDE_BYTES, GEO_STRIDE_BYTES,
+  INST_STRIDE_BYTES, GEO_STRIDE_BYTES, MESH_STRIDE_BYTES,
   GPU_PARTICLE_INST_STRIDE,
 } from "../gl/shaders.js";
 import {
-  QUAD_VERTS, TRI_VERTS, CIRCLE_VERTS, CIRCLE_TRI_VERTS, flatShape,
+  QUAD_VERTS, TRI_VERTS, CIRCLE_VERTS, CIRCLE_TRI_VERTS, CUBE_VERTS, flatShape,
 } from "../gl/geometry.js";
-import { entityModel, entityGeometry, entityDrawMode, isOutline } from "../gl/entity3d.js";
 import {
-  normalMat3, mat4ModelQuat, turnInPlace,
+  entityModel, entityGeometry, entityDrawMode, isOutline,
+  instanceRoom, shapeBuffer, drawCopies,
+} from "../gl/entity3d.js";
+import {
+  mat4ModelQuat, turnInPlace,
   mat4Multiply, mat4Invert, unprojectRay,
-  MAT4_IDENTITY, bindTex, toScreen,
+  bindTex, toScreen,
   _projM, _viewM,
   _frustum,
 } from "../gl/math.js";
@@ -152,32 +155,6 @@ const SCENE_SIBLINGS: Record<string, P> = {
   },
 };
 
-
-/** Pre-transform 3D vertices (pos3+normal3 interleaved) into a batch buffer. Returns new offset. */
-function writePreTransformed(
-  srcVerts: Float32Array, model: Float32Array,
-  cr: number, cg: number, cb: number, ca: number,
-  u: number, v: number, uW: number, uH: number, useTex: number,
-  out: Float32Array, offset: number,
-): number {
-  const totalVerts = srcVerts.length / 6;
-  const nm = normalMat3(model);
-  for (let i = 0; i < totalVerts; i++) {
-    const si = i * 6;
-    const px = srcVerts[si], py = srcVerts[si + 1], pz = srcVerts[si + 2];
-    const nx = srcVerts[si + 3], ny = srcVerts[si + 4], nz = srcVerts[si + 5];
-    out[offset++] = model[0] * px + model[4] * py + model[8] * pz + model[12];
-    out[offset++] = model[1] * px + model[5] * py + model[9] * pz + model[13];
-    out[offset++] = model[2] * px + model[6] * py + model[10] * pz + model[14];
-    out[offset++] = nm[0] * nx + nm[3] * ny + nm[6] * nz;
-    out[offset++] = nm[1] * nx + nm[4] * ny + nm[7] * nz;
-    out[offset++] = nm[2] * nx + nm[5] * ny + nm[8] * nz;
-    out[offset++] = cr; out[offset++] = cg; out[offset++] = cb; out[offset++] = ca;
-    out[offset++] = u + px * uW; out[offset++] = v + py * uH;
-    out[offset++] = useTex;
-  }
-  return offset;
-}
 
 // ─── GlNode ─────────────────────────────────────────────────────────────────
 
@@ -826,11 +803,10 @@ export class GlNode extends Node {
       tweens: [],
       mode3d: !!(r.perspective || r.mode3d),
       prog3d: null, prog3dLocs: null, prog3dBuf: null,
-      batch3dData: new Float32Array(0), batch3dCap: 0,
-      batchShrinkFrames: 0, batch3dShrinkFrames: 0,
+      batchShrinkFrames: 0,
       progInst: null, progInstLocs: null,
       geoVBOs: new Map(), instanceBuf: null,
-      instanceData: new Float32Array(0), instanceCap: 0,
+      instanceData: new Float32Array(0),
       lightDir: [-0.5, -0.7, -1.0],
       lightColor: [1, 1, 1],
       ambientColor: [1, 1, 1],
@@ -863,7 +839,6 @@ export class GlNode extends Node {
       shadowCascadeSplits: new Float32Array(3),
       shadowFbo: null, shadowTex: null,
       shadowProg: null, shadowLocs: null,
-      shadowInstProg: null, shadowInstLocs: null,
       shadowLightVP: new Float32Array(48),
       // SSAO (lazily initialized)
       ssao: null,
@@ -1825,13 +1800,12 @@ export class GlNode extends Node {
     if (inst.shadowFbo) gl.deleteFramebuffer(inst.shadowFbo);
     if (inst.shadowTex) gl.deleteTexture(inst.shadowTex);
     if (inst.shadowProg) gl.deleteProgram(inst.shadowProg);
-    if (inst.shadowInstProg) gl.deleteProgram(inst.shadowInstProg);
     // 3D cleanup
     if (inst.prog3d) gl.deleteProgram(inst.prog3d);
     if (inst.prog3dBuf) gl.deleteBuffer(inst.prog3dBuf);
     if (inst.progInst) gl.deleteProgram(inst.progInst);
     if (inst.instanceBuf) gl.deleteBuffer(inst.instanceBuf);
-    for (const { buf } of inst.geoVBOs.values()) gl.deleteBuffer(buf);
+    for (const buf of inst.geoVBOs.values()) gl.deleteBuffer(buf);
     if (inst.metricsEl) inst.metricsEl.remove();
     gl.getExtension("WEBGL_lose_context")?.loseContext();
   }
@@ -2144,8 +2118,7 @@ export class GlNode extends Node {
     gl.viewport(vpX, ch - vpY - vpH, vpW, vpH);
 
     // ── 3D mode setup ───────────────────────────────────────────────────────
-    const useInstancing = !!(inst.progInst && inst.progInstLocs);
-    const is3d = inst.mode3d && inst.prog3d && inst.prog3dLocs;
+    const is3d = inst.mode3d && inst.prog3d && inst.prog3dLocs && inst.progInst && inst.progInstLocs;
     if (is3d) {
       gl.enable(gl.DEPTH_TEST);
       const locs3d = inst.prog3dLocs!;
@@ -2156,14 +2129,12 @@ export class GlNode extends Node {
       setSceneUniforms(gl, inst, locs3d, cam.x + cam.shakeX, cam.y + cam.shakeY, cam.z);
 
       // Set up instanced program uniforms (shared view/projection/light)
-      if (useInstancing) {
-        const il = inst.progInstLocs!;
-        gl.useProgram(inst.progInst);
-        gl.uniformMatrix4fv(il.uProjection, false, _projM);
-        gl.uniformMatrix4fv(il.uView, false, _viewM);
-        setSceneUniforms(gl, inst, il, cam.x + cam.shakeX, cam.y + cam.shakeY, cam.z);
-        gl.useProgram(inst.prog3d); // restore for non-batchable entities
-      }
+      const il = inst.progInstLocs!;
+      gl.useProgram(inst.progInst);
+      gl.uniformMatrix4fv(il.uProjection, false, _projM);
+      gl.uniformMatrix4fv(il.uView, false, _viewM);
+      setSceneUniforms(gl, inst, il, cam.x + cam.shakeX, cam.y + cam.shakeY, cam.z);
+      gl.useProgram(inst.prog3d); // restore for non-batchable entities
 
       // ── Equirect env skybox (LDR panorama / HDR) — takes priority over the
       //    procedural gradient when an env texture is set ──────────────────────
@@ -2446,30 +2417,15 @@ export class GlNode extends Node {
       }
     };
 
-    // ── 3D batch state ────────────────────────────────────────────────────────
-    let b3dOffset = 0;
+    // ── 3D batch state: entities of one shape and look, drawn together ───────
+    let b3dShape: Float32Array | GpuMesh = CUBE_VERTS;
     let b3dTex: WebGLTexture | null = null;
-    let b3dTexName: string | null = null;
     let b3dBlend: string | undefined;
     let b3dNormalTex: WebGLTexture | null = null;
-    let b3dNormalName: string | null = null;
     let b3dNormalScale = 1.0;
-    let in3dBatch = false;
-
-    // Instanced batch state
     let instOffset = 0;        // write position in instance data (floats)
-    let instGeo: Float32Array | null = null;  // current geometry for instanced batch
     let instCount = 0;         // instances in current batch
-
-    if (is3d && useInstancing) {
-      // Instance buffer: INST_STRIDE floats per entity
-      const neededInst = store.count * INST_STRIDE;
-      if (neededInst > inst.instanceCap) {
-        inst.instanceCap = neededInst * 2;
-        inst.instanceData = new Float32Array(inst.instanceCap);
-      }
-    }
-    const instData = inst.instanceData;
+    const instData = is3d ? instanceRoom(inst) : inst.instanceData;
 
     const setup3dAttribs = () => {
       const locs3d = inst.prog3dLocs!;
@@ -2485,25 +2441,26 @@ export class GlNode extends Node {
       gl.vertexAttribPointer(locs3d.aUseTex, 1, gl.FLOAT, false, STRIDE_3D_BYTES, 48);
     };
 
-    const flushInstanced = () => {
-      if (instCount === 0 || !instGeo) return;
+    const flush3dBatch = () => {
+      if (instCount === 0) return;
       const il = inst.progInstLocs!;
+      const mesh = b3dShape instanceof Float32Array ? undefined : b3dShape;
+      const stride = mesh ? MESH_STRIDE_BYTES : GEO_STRIDE_BYTES;
       gl.useProgram(inst.progInst);
 
-      // Bind static geometry VBO (lazy-create for rounded shapes)
-      let geoInfo = inst.geoVBOs.get(instGeo);
-      if (!geoInfo) {
-        const buf = gl.createBuffer()!;
-        gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-        gl.bufferData(gl.ARRAY_BUFFER, instGeo, gl.STATIC_DRAW);
-        geoInfo = { buf, vertCount: instGeo.length / 6 };
-        inst.geoVBOs.set(instGeo, geoInfo);
-      }
-      gl.bindBuffer(gl.ARRAY_BUFFER, geoInfo.buf);
+      gl.bindBuffer(gl.ARRAY_BUFFER, b3dShape instanceof Float32Array ? shapeBuffer(inst, b3dShape) : b3dShape.vbo);
       gl.enableVertexAttribArray(il.aPosition);
-      gl.vertexAttribPointer(il.aPosition, 3, gl.FLOAT, false, GEO_STRIDE_BYTES, 0);
+      gl.vertexAttribPointer(il.aPosition, 3, gl.FLOAT, false, stride, 0);
       gl.enableVertexAttribArray(il.aNormal);
-      gl.vertexAttribPointer(il.aNormal, 3, gl.FLOAT, false, GEO_STRIDE_BYTES, 12);
+      gl.vertexAttribPointer(il.aNormal, 3, gl.FLOAT, false, stride, 12);
+      if (!mesh || mesh.hasUvs) {
+        // A built-in shape has its picture laid over its x and y
+        gl.enableVertexAttribArray(il.aUv);
+        gl.vertexAttribPointer(il.aUv, 2, gl.FLOAT, false, stride, mesh ? 24 : 0);
+      } else {
+        gl.disableVertexAttribArray(il.aUv);
+        gl.vertexAttrib2f(il.aUv, 0, 0);
+      }
 
       // Upload instance data
       gl.bindBuffer(gl.ARRAY_BUFFER, inst.instanceBuf);
@@ -2529,8 +2486,18 @@ export class GlNode extends Node {
       } else {
         gl.uniform1f(il.uNormalMapEnabled, 0.0);
       }
+      // A mesh with a picture of its glow has none until that is loaded, or it would light up all over
+      const glowTex = mesh?.glowMap ? inst.textures.get(mesh.glowMap)?.tex : null;
+      const [r, g, b] = mesh?.glow && (glowTex || !mesh.glowMap) ? mesh.glow : [0, 0, 0];
+      gl.uniform3f(il.uGlow, r, g, b);
+      gl.uniform1f(il.uGlowMapEnabled, glowTex ? 1.0 : 0.0);
+      if (glowTex) {
+        gl.activeTexture(gl.TEXTURE4);
+        gl.bindTexture(gl.TEXTURE_2D, glowTex);
+        gl.activeTexture(gl.TEXTURE0);
+      }
       applyBlendMode(b3dBlend);
-      gl.drawArraysInstanced(gl.TRIANGLES, 0, geoInfo.vertCount, instCount);
+      drawCopies(gl, b3dShape, gl.TRIANGLES, instCount);
       drawCalls++;
       if (b3dBlend) applyBlendMode(undefined);
 
@@ -2539,69 +2506,18 @@ export class GlNode extends Node {
 
       instOffset = 0;
       instCount = 0;
-      instGeo = null;
-      in3dBatch = false;
-    };
-
-    /** Add a shape to the pre-transformed batch, whose buffer grows to fit it. */
-    const batchShape = (slot: number, verts: Float32Array, model: Float32Array, useTex: number) => {
-      const needed = b3dOffset + verts.length / 6 * STRIDE_3D;
-      if (needed > inst.batch3dCap) {
-        const grown = new Float32Array(needed * 2);
-        grown.set(inst.batch3dData.subarray(0, b3dOffset));
-        inst.batch3dData = grown;
-        inst.batch3dCap = grown.length;
-      }
-      const b = slot * STRIDE;
-      b3dOffset = writePreTransformed(
-        verts, model,
-        d[b + F_CR], d[b + F_CG], d[b + F_CB], d[b + F_CA] * d[b + F_OPACITY],
-        d[b + F_U], d[b + F_V], d[b + F_UW], d[b + F_UH], useTex,
-        inst.batch3dData, b3dOffset,
-      );
-    };
-
-    const flushPreTransformed = () => {
-      if (b3dOffset === 0) { in3dBatch = false; return; }
-      if (b3dOffset > b3dPeakOffset) b3dPeakOffset = b3dOffset;
-      gl.useProgram(inst.prog3d);
-      gl.bindBuffer(gl.ARRAY_BUFFER, inst.prog3dBuf);
-      gl.bufferData(gl.ARRAY_BUFFER, inst.batch3dData.subarray(0, b3dOffset), gl.DYNAMIC_DRAW);
-      setup3dAttribs();
-      if (b3dTex) currentTexture = bindTex(gl, b3dTex, currentTexture);
-      // Normal map
-      if (b3dNormalTex) {
-        gl.activeTexture(gl.TEXTURE2);
-        gl.bindTexture(gl.TEXTURE_2D, b3dNormalTex);
-        gl.uniform1f(inst.prog3dLocs!.uNormalMapEnabled, 1.0);
-        gl.uniform1f(inst.prog3dLocs!.uNormalScale, b3dNormalScale);
-        gl.activeTexture(gl.TEXTURE0);
-      } else {
-        gl.uniform1f(inst.prog3dLocs!.uNormalMapEnabled, 0.0);
-      }
-      gl.uniformMatrix4fv(inst.prog3dLocs!.uModel, false, MAT4_IDENTITY);
-      gl.uniform1f(inst.prog3dLocs!.uEmissive, 0);
-      gl.uniform3f(inst.prog3dLocs!.uGlow, 0, 0, 0);
-      applyBlendMode(b3dBlend);
-      gl.drawArrays(gl.TRIANGLES, 0, b3dOffset / STRIDE_3D);
-      drawCalls++;
-      if (b3dBlend) applyBlendMode(undefined);
-      b3dOffset = 0;
-      in3dBatch = false;
-    };
-
-    const flush3dBatch = () => {
-      if (useInstancing) flushInstanced();
-      else flushPreTransformed();
     };
 
     /** Whether a 3D entity is drawn on its own, once whatever is batched is flushed. */
-    const drawnAlone = (meta: EntityMeta) => !!(meta.meshId || meta.shader || meta.vertices || isOutline(meta));
+    const drawnAlone = (meta: EntityMeta) => !!((meta.shader && inst.shaders.has(meta.shader))
+      || (!meta.meshId && (meta.vertices || isOutline(meta))));
+
+    const meshOf = (meta: EntityMeta) => meta.meshId ? store.meshes.get(meta.meshId)?.gpu as GpuMesh | undefined : undefined;
 
     /** An entity's color, over its mesh's own. The next call writes over it. */
     const entityColor = (slot: number, meta: EntityMeta): Float32Array => {
       const b = slot * STRIDE;
-      const own = (meta.meshId && (store.meshes.get(meta.meshId)?.gpu as GpuMesh | undefined)?.color) || WHITE;
+      const own = meshOf(meta)?.color ?? WHITE;
       for (let i = 0; i < 4; i++) _color4[i] = d[b + F_CR + i] * own[i];
       _color4[3] *= d[b + F_OPACITY];
       return _color4;
@@ -2625,9 +2541,7 @@ export class GlNode extends Node {
         gl.uniform1i(u.u_texture, 0);
         return;
       }
-      const mesh = meta.meshId ? store.meshes.get(meta.meshId)?.gpu as GpuMesh | undefined : undefined;
-      const normalMap = meta.normalMap ?? mesh?.normalMap;
-      const normalTex = normalMap ? inst.textures.get(normalMap)?.tex : null;
+      const normalTex = meta.normalMap ? inst.textures.get(meta.normalMap)?.tex : null;
       const locs3d = inst.prog3dLocs!;
       gl.useProgram(inst.prog3d);
       gl.uniformMatrix4fv(locs3d.uModel, false, model);
@@ -2636,20 +2550,10 @@ export class GlNode extends Node {
         gl.activeTexture(gl.TEXTURE2);
         gl.bindTexture(gl.TEXTURE_2D, normalTex);
         gl.uniform1f(locs3d.uNormalMapEnabled, 1.0);
-        gl.uniform1f(locs3d.uNormalScale, meta.normalScale ?? mesh?.normalScale ?? 1.0);
+        gl.uniform1f(locs3d.uNormalScale, meta.normalScale ?? 1.0);
         gl.activeTexture(gl.TEXTURE0);
       } else {
         gl.uniform1f(locs3d.uNormalMapEnabled, 0.0);
-      }
-      // A mesh with a picture of its glow has none until that is loaded, or it would light up all over
-      const glowTex = mesh?.glowMap ? inst.textures.get(mesh.glowMap)?.tex : null;
-      const [r, g, b] = mesh?.glow && (glowTex || !mesh.glowMap) ? mesh.glow : [0, 0, 0];
-      gl.uniform3f(locs3d.uGlow, r, g, b);
-      gl.uniform1f(locs3d.uGlowMapEnabled, glowTex ? 1.0 : 0.0);
-      if (glowTex) {
-        gl.activeTexture(gl.TEXTURE4);
-        gl.bindTexture(gl.TEXTURE_2D, glowTex);
-        gl.activeTexture(gl.TEXTURE0);
       }
     };
 
@@ -2660,15 +2564,18 @@ export class GlNode extends Node {
       const vertCount = verts.length / 6;
       if (vertCount * STRIDE_3D > _singleBuf.length) _singleBuf = new Float32Array(vertCount * STRIDE_3D * 2);
       const tex = meta.textureName ? inst.textures.get(meta.textureName)?.tex : undefined;
-      const floats = writePreTransformed(
-        verts, MAT4_IDENTITY,
-        d[b + F_CR], d[b + F_CG], d[b + F_CB], d[b + F_CA] * d[b + F_OPACITY],
-        d[b + F_U], d[b + F_V], d[b + F_UW], d[b + F_UH], tex ? 1.0 : 0.0,
-        _singleBuf, 0,
-      );
+      const color = entityColor(slot, meta);
+      for (let i = 0; i < vertCount; i++) {
+        const from = i * 6, to = i * STRIDE_3D;
+        for (let j = 0; j < 6; j++) _singleBuf[to + j] = verts[from + j]; // position and normal
+        _singleBuf.set(color, to + 6);
+        _singleBuf[to + 10] = d[b + F_U] + verts[from] * d[b + F_UW];
+        _singleBuf[to + 11] = d[b + F_V] + verts[from + 1] * d[b + F_UH];
+        _singleBuf[to + 12] = tex ? 1.0 : 0.0;
+      }
       useEntityProgram(slot, meta, model);
       gl.bindBuffer(gl.ARRAY_BUFFER, inst.prog3dBuf);
-      gl.bufferData(gl.ARRAY_BUFFER, _singleBuf.subarray(0, floats), gl.DYNAMIC_DRAW);
+      gl.bufferData(gl.ARRAY_BUFFER, _singleBuf.subarray(0, vertCount * STRIDE_3D), gl.DYNAMIC_DRAW);
       setup3dAttribs();
       if (tex) currentTexture = bindTex(gl, tex, currentTexture);
       if (isOutline(meta) && meta.lineWidth) gl.lineWidth(meta.lineWidth);
@@ -2678,23 +2585,20 @@ export class GlNode extends Node {
       if (meta.blend) applyBlendMode(undefined);
     };
 
-    /** Draw an imported mesh (GLB/GLTF) from the buffers `glRegisterMesh` uploaded. */
-    const drawMesh = (slot: number, meta: EntityMeta, model: Float32Array) => {
-      const meshEntry = store.meshes.get(meta.meshId!);
-      const gpu = meshEntry?.gpu as GpuMesh | undefined;
-      if (!gpu) return;
+    /** Draw an imported mesh (GLB/GLTF) with the shader its entity names. */
+    const drawMesh = (slot: number, meta: EntityMeta, gpu: GpuMesh, model: Float32Array) => {
       const locs3d = inst.prog3dLocs!;
       useEntityProgram(slot, meta, model);
 
       // Bind mesh geometry: pos3 + normal3 + uv2 (stride 32 bytes).
       gl.bindBuffer(gl.ARRAY_BUFFER, gpu.vbo);
       gl.enableVertexAttribArray(locs3d.aPosition);
-      gl.vertexAttribPointer(locs3d.aPosition, 3, gl.FLOAT, false, 32, 0);
+      gl.vertexAttribPointer(locs3d.aPosition, 3, gl.FLOAT, false, MESH_STRIDE_BYTES, 0);
       gl.enableVertexAttribArray(locs3d.aNormal);
-      gl.vertexAttribPointer(locs3d.aNormal, 3, gl.FLOAT, false, 32, 12);
+      gl.vertexAttribPointer(locs3d.aNormal, 3, gl.FLOAT, false, MESH_STRIDE_BYTES, 12);
       if (gpu.hasUvs) {
         gl.enableVertexAttribArray(locs3d.aUv);
-        gl.vertexAttribPointer(locs3d.aUv, 2, gl.FLOAT, false, 32, 24);
+        gl.vertexAttribPointer(locs3d.aUv, 2, gl.FLOAT, false, MESH_STRIDE_BYTES, 24);
       } else {
         gl.disableVertexAttribArray(locs3d.aUv);
         gl.vertexAttrib2f(locs3d.aUv, 0, 0);
@@ -2719,103 +2623,66 @@ export class GlNode extends Node {
       if (meta.blend) applyBlendMode(undefined);
     };
 
-    /** Draw a 3D entity after those before it: on its own, or along with the ones that share its look. */
+    /** Draw a 3D entity after those before it: on its own, or along with the ones that share its shape and look. */
     const draw3d = (slot: number, meta: EntityMeta) => {
       const b = slot * STRIDE;
-      const ca = d[b + F_CA] * d[b + F_OPACITY];
+      const mesh = meshOf(meta);
+      if (meta.meshId && !mesh) return;
       const model = entityModel(inst, slot);
       if (drawnAlone(meta)) {
         flush3dBatch();
-        (meta.meshId ? drawMesh : drawShape)(slot, meta, model);
+        if (mesh) drawMesh(slot, meta, mesh, model);
+        else drawShape(slot, meta, model);
         return;
       }
 
-      const texInfo = meta.textureName ? inst.textures.get(meta.textureName) : null;
-      const entityTex = texInfo?.tex ?? null;
-      const entityTexName = texInfo ? meta.textureName! : null;
-      // Normal map
-      const nmInfo = meta.normalMap ? inst.textures.get(meta.normalMap) : null;
-      const entityNormalTex = nmInfo?.tex ?? null;
-      const entityNormalName = nmInfo ? meta.normalMap! : null;
-      const entityNormalScale = meta.normalScale ?? 1.0;
-      const cr = d[b + F_CR], cg = d[b + F_CG], cb = d[b + F_CB];
-      const u = d[b + F_U], v = d[b + F_V], uW = d[b + F_UW], uH = d[b + F_UH];
-      const useTex = texInfo ? 1.0 : 0.0;
-      const emissiveF = meta.emissive ? 1.0 : 0.0;
-      const srcVerts = entityGeometry(meta, d[b + F_SZ]);
-
-      if (useInstancing) {
-        // ── Instanced path: 28 floats per entity ──────────────────────────
-        const texChanged = entityTex && entityTexName !== b3dTexName;
-        const nmChanged = entityNormalName !== b3dNormalName;
-        if (in3dBatch && (texChanged || nmChanged || meta.blend !== b3dBlend || srcVerts !== instGeo)) {
-          flushInstanced();
-        }
-        if (!in3dBatch) {
-          in3dBatch = true;
-          b3dTex = entityTex;
-          b3dTexName = entityTexName;
-          b3dBlend = meta.blend;
-          b3dNormalTex = entityNormalTex;
-          b3dNormalName = entityNormalName;
-          b3dNormalScale = entityNormalScale;
-          instGeo = srcVerts;
-        }
-        // Inverse squared scale for normal matrix in shader: 1/w², 1/h², 1/d², a parent's scale included
-        const invSq = (col: number) => 1 / (model[col] ** 2 + model[col + 1] ** 2 + model[col + 2] ** 2 || 1);
-        // model matrix (column-major, 16 floats)
-        instData[instOffset++] = model[0]; instData[instOffset++] = model[1];
-        instData[instOffset++] = model[2]; instData[instOffset++] = model[3];
-        instData[instOffset++] = model[4]; instData[instOffset++] = model[5];
-        instData[instOffset++] = model[6]; instData[instOffset++] = model[7];
-        instData[instOffset++] = model[8]; instData[instOffset++] = model[9];
-        instData[instOffset++] = model[10]; instData[instOffset++] = model[11];
-        instData[instOffset++] = model[12]; instData[instOffset++] = model[13];
-        instData[instOffset++] = model[14]; instData[instOffset++] = model[15];
-        // color (4 floats)
-        instData[instOffset++] = cr; instData[instOffset++] = cg;
-        instData[instOffset++] = cb; instData[instOffset++] = ca;
-        // uvRect (4 floats)
-        instData[instOffset++] = u; instData[instOffset++] = v;
-        instData[instOffset++] = uW; instData[instOffset++] = uH;
-        // extra (4 floats): invScale² for normal matrix + packed(useTex + emissive*2)
-        instData[instOffset++] = invSq(0); instData[instOffset++] = invSq(4);
-        instData[instOffset++] = invSq(8); instData[instOffset++] = useTex + emissiveF * 2.0;
-        instCount++;
-      } else {
-        // ── Fallback: pre-transform vertices on CPU ───────────────────────
-        const texChanged = entityTex && entityTexName !== b3dTexName;
-        const nmChanged = entityNormalName !== b3dNormalName;
-        if (in3dBatch && (texChanged || nmChanged || meta.blend !== b3dBlend)) {
-          flush3dBatch();
-        }
-        if (!in3dBatch) {
-          in3dBatch = true;
-          b3dTex = entityTex;
-          b3dTexName = entityTexName;
-          b3dBlend = meta.blend;
-          b3dNormalTex = entityNormalTex;
-          b3dNormalName = entityNormalName;
-          b3dNormalScale = entityNormalScale;
-        }
-        batchShape(slot, srcVerts, model, useTex);
+      const shape = mesh ?? entityGeometry(meta, d[b + F_SZ]);
+      const texName = meta.textureName ?? mesh?.texture;
+      const tex = (texName && inst.textures.get(texName)?.tex) || null;
+      const normalName = meta.normalMap ?? mesh?.normalMap;
+      const normalTex = (normalName && inst.textures.get(normalName)?.tex) || null;
+      const normalScale = normalTex ? meta.normalScale ?? mesh?.normalScale ?? 1.0 : 1.0;
+      if (shape !== b3dShape || (tex && tex !== b3dTex) || meta.blend !== b3dBlend
+        || normalTex !== b3dNormalTex || normalScale !== b3dNormalScale) {
+        flush3dBatch();
       }
+      if (instCount === 0) {
+        b3dShape = shape;
+        b3dTex = tex;
+        b3dBlend = meta.blend;
+        b3dNormalTex = normalTex;
+        b3dNormalScale = normalScale;
+      }
+      // Inverse squared scale for normal matrix in shader: 1/w², 1/h², 1/d², a parent's scale included
+      const invSq = (col: number) => 1 / (model[col] ** 2 + model[col + 1] ** 2 + model[col + 2] ** 2 || 1);
+      // model matrix (column-major, 16 floats)
+      instData.set(model, instOffset);
+      instOffset += 16;
+      // color (4 floats)
+      instData.set(entityColor(slot, meta), instOffset);
+      instOffset += 4;
+      // uvRect (4 floats): the part of its picture a shape shows. A mesh has its own laid out
+      instData[instOffset++] = mesh ? 0 : d[b + F_U]; instData[instOffset++] = mesh ? 0 : d[b + F_V];
+      instData[instOffset++] = mesh ? 1 : d[b + F_UW]; instData[instOffset++] = mesh ? 1 : d[b + F_UH];
+      // extra (4 floats): invScale² for normal matrix + packed(useTex + emissive*2)
+      instData[instOffset++] = invSq(0); instData[instOffset++] = invSq(4);
+      instData[instOffset++] = invSq(8); instData[instOffset++] = (tex ? 1 : 0) + (meta.emissive ? 2 : 0);
+      instCount++;
     };
 
+    // The solid copies of each imported mesh, by the mesh and the picture they show, to draw together
+    const copies = new Map<string, number[]>();
     // What can be seen through is drawn after the rest, the farthest first
     const seeThrough: { slot: number; depth: number; solid: boolean }[] = [];
-    let b3dPeakOffset = 0; // track peak 3D buffer usage for shrink logic
 
     // ── Collect point/spot lights from cached light slot list ──────────────
     if (is3d) {
       collectPointLights(inst, store);
       gl.useProgram(inst.prog3d);
       uploadPointLights(gl, inst, inst.prog3dLocs!);
-      if (useInstancing) {
-        gl.useProgram(inst.progInst);
-        uploadPointLights(gl, inst, inst.progInstLocs!);
-        gl.useProgram(inst.prog3d);
-      }
+      gl.useProgram(inst.progInst);
+      uploadPointLights(gl, inst, inst.progInstLocs!);
+      gl.useProgram(inst.prog3d);
     }
 
     // ── Tilemap rendering (before entities, typically z < 0) ─────────────────
@@ -2985,6 +2852,13 @@ export class GlNode extends Node {
           seeThrough.push({ slot, depth, solid });
           continue;
         }
+        if (meta.meshId && !drawnAlone(meta)) {
+          const look = `${meta.meshId}\n${meta.textureName ?? ""}`;
+          const slots = copies.get(look);
+          if (slots) slots.push(slot);
+          else copies.set(look, [slot]);
+          continue;
+        }
         draw3d(slot, meta);
         continue;
       }
@@ -3058,6 +2932,9 @@ export class GlNode extends Node {
 
     // Flush remaining batches
     flushBatch();
+    for (const slots of copies.values()) {
+      for (const slot of slots) draw3d(slot, store.meta[slot]!);
+    }
     flush3dBatch();
 
     // ── See-through 3D pass (depth test on, back to front) ──────────────────
@@ -3094,16 +2971,6 @@ export class GlNode extends Node {
         inst.batchShrinkFrames = 0;
       }
     } else { inst.batchShrinkFrames = 0; }
-    // 3D batch
-    if (is3d && inst.batch3dCap > 0) {
-      if (b3dPeakOffset * 4 < inst.batch3dCap && inst.batch3dCap > STRIDE_3D * 120) {
-        if (++inst.batch3dShrinkFrames >= SHRINK_THRESHOLD) {
-          inst.batch3dCap = Math.max(STRIDE_3D * 120, b3dPeakOffset * 2);
-          inst.batch3dData = new Float32Array(inst.batch3dCap);
-          inst.batch3dShrinkFrames = 0;
-        }
-      } else { inst.batch3dShrinkFrames = 0; }
-    }
 
     // ── Post-processing ─────────────────────────────────────────────────────
     if (needsPost && inst.fboA) {

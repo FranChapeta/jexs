@@ -1,5 +1,5 @@
 /**
- * 3D program initialization: main 3D shader, instanced shader, geometry VBOs, skybox.
+ * 3D program initialization: main 3D shader, instanced shader, skybox.
  * Extracted from GlNode.ts for modularity.
  */
 
@@ -9,10 +9,6 @@ import {
   SKYBOX_VERT_SRC, SKYBOX_FRAG_SRC,
   POST_QUAD_VERTS,
 } from "./shaders.js";
-import {
-  CUBE_VERTS, CYLINDER_VERTS, SPHERE_VERTS, CONE_VERTS, RAMP_VERTS,
-  FLAT_QUAD_VERTS, FLAT_CIRCLE_VERTS, FLAT_TRI_VERTS,
-} from "./geometry.js";
 
 export function init3dProgram(inst: GlInstance, createProgram: CreateProgram): void {
   const gl = inst.gl;
@@ -53,9 +49,7 @@ export function init3dProgram(inst: GlInstance, createProgram: CreateProgram): v
     uShadowTexelSize: gl.getUniformLocation(prog, "u_shadowTexelSize")!,
     uShadowSoftness:  gl.getUniformLocation(prog, "u_shadowSoftness")!,
     uNormalMap:        gl.getUniformLocation(prog, "u_normalMap")!,
-    uGlow:             gl.getUniformLocation(prog, "u_glow")!,
     uGlowMap:          gl.getUniformLocation(prog, "u_glowMap")!,
-    uGlowMapEnabled:   gl.getUniformLocation(prog, "u_glowMapEnabled")!,
     uNormalMapEnabled: gl.getUniformLocation(prog, "u_normalMapEnabled")!,
     uNormalScale:      gl.getUniformLocation(prog, "u_normalScale")!,
     uSsaoMap:          gl.getUniformLocation(prog, "u_ssaoMap")!,
@@ -70,6 +64,7 @@ export function init3dProgram(inst: GlInstance, createProgram: CreateProgram): v
     inst.progInstLocs = {
       aPosition: gl.getAttribLocation(ip, "a_position"),
       aNormal:   gl.getAttribLocation(ip, "a_normal"),
+      aUv:       gl.getAttribLocation(ip, "a_uv"),
       aModel0:   gl.getAttribLocation(ip, "a_model0"),
       aModel1:   gl.getAttribLocation(ip, "a_model1"),
       aModel2:   gl.getAttribLocation(ip, "a_model2"),
@@ -112,18 +107,6 @@ export function init3dProgram(inst: GlInstance, createProgram: CreateProgram): v
       uSsaoRect:         gl.getUniformLocation(ip, "u_ssaoRect")!,
     };
     inst.instanceBuf = gl.createBuffer()!;
-
-    // Create static geometry VBOs for all shape types
-    const shapes = [
-      CUBE_VERTS, CYLINDER_VERTS, SPHERE_VERTS, CONE_VERTS, RAMP_VERTS,
-      FLAT_QUAD_VERTS, FLAT_CIRCLE_VERTS, FLAT_TRI_VERTS,
-    ];
-    for (const geo of shapes) {
-      const buf = gl.createBuffer()!;
-      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-      gl.bufferData(gl.ARRAY_BUFFER, geo, gl.STATIC_DRAW);
-      inst.geoVBOs.set(geo, { buf, vertCount: geo.length / 6 });
-    }
   }
 
   // ── Skybox gradient program ───────────────────────────────────────────
