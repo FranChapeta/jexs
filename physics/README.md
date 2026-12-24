@@ -50,6 +50,38 @@ npm install @jexs/physics @jexs/core
 ]
 ```
 
+## Bodies
+
+A body moves and turns as a real one of its shape and `mass` would: it tips off an edge, rolls down a slope, and spins when it is hit off its center. Bodies that lie on each other fall asleep together once they rest, and cost nothing until something wakes them.
+
+- `spinX`, `spinY` and `spinZ` are how fast it turns, in degrees a second.
+- `fixedRotation` keeps it from turning, as a character that shouldn't fall over. One driven by `moveX` or `moveY` never turns by itself.
+- `fixed` keeps it from being moved at all, as a floor.
+- `friction` and `restitution` are how much it holds on to what it touches, and how much it bounces.
+- With a `gravity` of x and y the world is flat, and bodies turn only in its plane. With one of x, y and z they turn any way.
+
+`$physicsApply` pushes a body, and turns it too when the push is `at` a point off its center:
+
+```json
+{ "$physicsApply": "crate", "impulse": [0, -200], "at": [420, 300] }
+```
+
+## Joints
+
+| `type` | Holds |
+|---|---|
+| `distance` | two anchors at `restLength` from each other, as a rod |
+| `spring` | nothing, but pulls them toward `restLength` |
+| `ball` | them together, free to turn any way |
+| `hinge` | them together, free to turn only about `axis`, between `minAngle` and `maxAngle` |
+
+```json
+{ "$jointAdd": "door", "type": "hinge", "a": "frame", "b": "panel",
+  "anchorB": [0, 0.5, 10], "axis": [0, 0, 1], "minAngle": 0, "maxAngle": 100 }
+```
+
+What a joint holds doesn't collide with each other unless it has `"collide": true`.
+
 ## Using directly from TypeScript
 
 ```ts

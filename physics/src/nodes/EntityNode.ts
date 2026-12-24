@@ -27,13 +27,13 @@ import {
   F_SX, F_SY, F_SZ,
   F_QX, F_QY, F_QZ, F_QW,
   F_CR, F_CG, F_CB, F_CA,
-  F_VX, F_VY, F_VZ, F_AX, F_AY, F_AZ,
+  F_VX, F_VY, F_VZ, F_AX, F_AY, F_AZ, F_WX, F_WY, F_WZ,
   F_MASS, F_RESTITUTION, F_FRICTION, F_DAMPING,
   F_MOVE_X, F_MOVE_Y, F_FLAGS, F_U, F_V, F_UW, F_UH, F_OPACITY,
-  FLAG_VISIBLE, FLAG_PHYSICS, FLAG_FIXED, FLAG_POOLED, FLAG_TRIGGER, FLAG_CCD, FLAG_PINNED,
+  FLAG_VISIBLE, FLAG_PHYSICS, FLAG_FIXED, FLAG_POOLED, FLAG_TRIGGER, FLAG_CCD, FLAG_PINNED, FLAG_FIXED_ROTATION,
   DIRTY_TRANSFORM, DIRTY_VISUAL, DIRTY_TEXT, DIRTY_Z,
 } from "../EntityStore.js";
-import { wakeBody } from "../collision.js";
+import { wakeAround } from "../sleep.js";
 import type { JexsNodeSchema, JexsPropertySchema, Step } from "@jexs/core";
 
 type P = JexsPropertySchema;
@@ -73,6 +73,9 @@ const ENTITY_FIELDS: Record<string, P> = {
   vx: { type: "number", description: "Velocity along X." },
   vy: { type: "number", description: "Velocity along Y." },
   vz: { type: "number", description: "Velocity along Z." },
+  spinX: { type: "number", description: "How fast it turns about the x axis, in degrees a second." },
+  spinY: { type: "number", description: "How fast it turns about the y axis, in degrees a second." },
+  spinZ: { type: "number", description: "How fast it turns about the z axis, in degrees a second: the way `angle` grows, and the only way a body turns in 2D." },
   ax: { type: "number", description: "Constant acceleration along X, added to gravity each step." },
   ay: { type: "number", description: "Constant acceleration along Y, added to gravity each step." },
   az: { type: "number", description: "Constant acceleration along Z, added to gravity each step." },
@@ -80,12 +83,13 @@ const ENTITY_FIELDS: Record<string, P> = {
   mass:        { type: "number", description: "Body mass (default `1`). `0` makes it infinitely heavy, so collisions never move it." },
   restitution: { type: "number", description: "Bounciness from 0 (dead stop) to 1 (no energy lost)." },
   friction:    { type: "number", description: "Surface friction applied on contact." },
-  damping:     { type: "number", description: "Per-entity velocity damping from 0 to 1, overriding the world's `damping`." },
-  moveX:       { type: "number", description: "Pin the X velocity each step, after gravity and damping, for driven (character-style) movement. Pass `null` to hand the axis back to the simulation." },
+  damping:     { type: "number", description: "How much of its velocity and spin it loses, from 0 to 1, overriding the world's `damping`." },
+  moveX:       { type: "number", description: "Pin the X velocity each step, after gravity and damping, for driven (character-style) movement. A driven body stays upright: what it hits doesn't turn it. Pass `null` to hand the axis back to the simulation." },
   moveY:       { type: "number", description: "Pin the Y velocity each step, after gravity and damping, for driven (character-style) movement. Pass `null` to hand the axis back to the simulation." },
 
   physics: { type: "boolean", description: "Simulate this entity. Without it the entity is drawn but never stepped." },
   fixed:   { type: "boolean", description: "Immovable body, as a wall or a floor is: things collide with it, but neither they nor gravity move it, whatever its `mass`." },
+  fixedRotation: { type: "boolean", description: "Keep a body from turning, whatever hits it, as a character that shouldn't fall over. It still turns when told to." },
   pinned:  { type: "boolean", description: "Keep this entity in place on the screen in 2D, whatever the camera does, as a score or a menu is. Its children stay with it." },
   visible: { type: "boolean", description: "Draw this entity (default `true`). Hiding one hides its children too." },
   trigger: { type: "boolean", description: "Report collisions without resolving them, so the entity is a sensor rather than a solid." },
@@ -174,7 +178,11 @@ function resolveRotation(r: Record<string, unknown>): [number, number, number, n
 const MOTION_FIELDS = new Set([
   "translation", "scale", "rotation", "angle", "rx", "ry", "parent", "mesh", "group", "mask",
   "vx", "vy", "vz", "ax", "ay", "az", "moveX", "moveY", "mass", "physics", "fixed", "trigger",
+  "spinX", "spinY", "spinZ", "fixedRotation",
 ]);
+
+/** Degrees in a radian, which the store keeps spins in. */
+const DEGREES = 180 / Math.PI;
 
 /** Build a plain object from entity slot (shared by entityList, entityNearest, entityGet). */
 function entityToObject(store: EntityStore, slot: number): Record<string, unknown> {
@@ -188,6 +196,7 @@ function entityToObject(store: EntityStore, slot: number): Record<string, unknow
     scale: [d[b + F_SX], d[b + F_SY], d[b + F_SZ]],
     rotation: [d[b + F_QX], d[b + F_QY], d[b + F_QZ], d[b + F_QW]],
     vx: d[b + F_VX], vy: d[b + F_VY], vz: d[b + F_VZ],
+    spinX: d[b + F_WX] * DEGREES, spinY: d[b + F_WY] * DEGREES, spinZ: d[b + F_WZ] * DEGREES,
     mass: d[b + F_MASS],
     ...m.custom,
   };
@@ -216,6 +225,9 @@ export class EntityNode extends Node {
         vx: { type: "number", description: "Its velocity along x." },
         vy: { type: "number", description: "Its velocity along y." },
         vz: { type: "number", description: "Its velocity along z." },
+        spinX: { type: "number", description: "How fast it turns about x, in degrees a second." },
+        spinY: { type: "number", description: "How fast it turns about y, in degrees a second." },
+        spinZ: { type: "number", description: "How fast it turns about z, in degrees a second." },
         mass: { type: "number", description: "Its mass." },
       },
     },
@@ -472,6 +484,9 @@ export class EntityNode extends Node {
         vx:          r["vx"]          !== undefined ? Number(r["vx"])          : undefined,
         vy:          r["vy"]          !== undefined ? Number(r["vy"])          : undefined,
         vz:          r["vz"]          !== undefined ? Number(r["vz"])          : undefined,
+        spinX:       r["spinX"]       !== undefined ? Number(r["spinX"])       : undefined,
+        spinY:       r["spinY"]       !== undefined ? Number(r["spinY"])       : undefined,
+        spinZ:       r["spinZ"]       !== undefined ? Number(r["spinZ"])       : undefined,
         ax:          r["ax"]          !== undefined ? Number(r["ax"])          : undefined,
         ay:          r["ay"]          !== undefined ? Number(r["ay"])          : undefined,
         az:          r["az"]          !== undefined ? Number(r["az"])          : undefined,
@@ -487,6 +502,7 @@ export class EntityNode extends Node {
         trigger: r["trigger"] !== undefined ? toBooleanValue(r["trigger"]) : undefined,
         ccd:     r["ccd"]     !== undefined ? toBooleanValue(r["ccd"])     : undefined,
         pinned:  r["pinned"]  !== undefined ? toBooleanValue(r["pinned"])  : undefined,
+        fixedRotation: r["fixedRotation"] !== undefined ? toBooleanValue(r["fixedRotation"]) : undefined,
         uv:      r["uv"] ? r["uv"] as [number, number, number, number] : undefined,
       },
       pooled,
@@ -537,6 +553,8 @@ export class EntityNode extends Node {
     const store = EntityNode.getStore(context, r.store);
     const id     = value;
     const pooled = r["pooled"] !== undefined && toBooleanValue(r["pooled"]);
+    const slot = store.slot(id);
+    if (slot !== -1) wakeAround(store, slot);
     if (pooled) store.poolRelease(id);
     else store.remove(id);
     store.onChange?.();
@@ -552,6 +570,7 @@ export class EntityNode extends Node {
 
     const d = store.data, b = slot * STRIDE;
     const meta = store.meta[slot]!;
+    wakeAround(store, slot);
 
     if (r["translation"] !== undefined) {
       const t = r["translation"] as number[];
@@ -565,7 +584,6 @@ export class EntityNode extends Node {
 
     meta.dirty |= DIRTY_TRANSFORM;
     store.invalidateWorldTransform(slot);
-    wakeBody(store, slot);
     store.onChange?.();
     return null;
   }
@@ -580,6 +598,7 @@ export class EntityNode extends Node {
 
     const d    = store.data, b = slot * STRIDE;
     const meta = store.meta[slot]!;
+    if (Object.keys(def).some(key => MOTION_FIELDS.has(key))) wakeAround(store, slot);
 
     for (const key of Object.keys(def)) {
       if (isOwnedKey(key) || key === "store") continue;
@@ -626,6 +645,9 @@ export class EntityNode extends Node {
         case "vx":    d[b + F_VX]    = Number(v); meta.dirty |= DIRTY_TRANSFORM; break;
         case "vy":    d[b + F_VY]    = Number(v); meta.dirty |= DIRTY_TRANSFORM; break;
         case "vz":    d[b + F_VZ]    = Number(v); meta.dirty |= DIRTY_TRANSFORM; break;
+        case "spinX": d[b + F_WX]    = Number(v) / DEGREES; break;
+        case "spinY": d[b + F_WY]    = Number(v) / DEGREES; break;
+        case "spinZ": d[b + F_WZ]    = Number(v) / DEGREES; break;
         case "ax":    d[b + F_AX]    = Number(v); meta.dirty |= DIRTY_TRANSFORM; break;
         case "ay":    d[b + F_AY]    = Number(v); meta.dirty |= DIRTY_TRANSFORM; break;
         case "az":    d[b + F_AZ]    = Number(v); meta.dirty |= DIRTY_TRANSFORM; break;
@@ -673,6 +695,11 @@ export class EntityNode extends Node {
         case "trigger": {
           if (toBooleanValue(v)) d[b + F_FLAGS] |= FLAG_TRIGGER;
           else                   d[b + F_FLAGS] &= ~FLAG_TRIGGER;
+          break;
+        }
+        case "fixedRotation": {
+          if (toBooleanValue(v)) d[b + F_FLAGS] |= FLAG_FIXED_ROTATION;
+          else                   d[b + F_FLAGS] &= ~FLAG_FIXED_ROTATION;
           break;
         }
         case "ccd": {
@@ -728,7 +755,6 @@ export class EntityNode extends Node {
     }
 
     if (meta.dirty & DIRTY_TRANSFORM) store.invalidateWorldTransform(slot);
-    if (Object.keys(def).some(key => MOTION_FIELDS.has(key))) wakeBody(store, slot);
     store.onChange?.();
     return null;
   }
@@ -827,6 +853,10 @@ export class EntityNode extends Node {
     if (prop === "fixed")   return !!(d[b + F_FLAGS] & FLAG_FIXED);
     if (prop === "trigger") return !!(d[b + F_FLAGS] & FLAG_TRIGGER);
     if (prop === "ccd")     return !!(d[b + F_FLAGS] & FLAG_CCD);
+    if (prop === "spinX")   return d[b + F_WX] * DEGREES;
+    if (prop === "spinY")   return d[b + F_WY] * DEGREES;
+    if (prop === "spinZ")   return d[b + F_WZ] * DEGREES;
+    if (prop === "fixedRotation") return !!(d[b + F_FLAGS] & FLAG_FIXED_ROTATION);
     if (prop === "pinned")  return !!(d[b + F_FLAGS] & FLAG_PINNED);
     if (prop === "color")   return [d[b + F_CR], d[b + F_CG], d[b + F_CB], d[b + F_CA]] as unknown as unknown;
     if (prop === "uv")      return [d[b + F_U], d[b + F_V], d[b + F_UW], d[b + F_UH]] as unknown as unknown;

@@ -1,7 +1,7 @@
 /** Where a 3D entity is drawn, and what shape it has. */
 
 import {
-  STRIDE, F_SX, F_SY, F_SZ, F_QX, F_QY, F_QZ, F_QW, F_FLAGS, FLAG_VISIBLE, type EntityMeta,
+  STRIDE, F_SX, F_SY, F_SZ, F_FLAGS, FLAG_VISIBLE, type EntityMeta,
 } from "@jexs/physics";
 import type { GlInstance, GpuMesh } from "./types.js";
 import { mat4Billboard, mat4ModelQuat, turnInPlace } from "./math.js";
@@ -16,11 +16,11 @@ export function isOutline(meta: EntityMeta): boolean {
 export function entityModel(inst: GlInstance, slot: number): Float32Array {
   const { store, camera: cam } = inst;
   const meta = store.meta[slot];
-  const d = store.data, rp = store.renderPos;
-  const b = slot * STRIDE, p = slot * 3;
+  const d = store.data, rp = store.renderPos, rq = store.renderRot;
+  const b = slot * STRIDE, p = slot * 3, q = slot * 4;
   let x = rp[p], y = rp[p + 1], z = rp[p + 2];
   let w = d[b + F_SX], h = d[b + F_SY], depth = d[b + F_SZ];
-  let qx = d[b + F_QX], qy = d[b + F_QY], qz = d[b + F_QZ], qw = d[b + F_QW];
+  let qx = rq[q], qy = rq[q + 1], qz = rq[q + 2], qw = rq[q + 3];
   if (meta?.parent) [x, y, z, w, h, depth, qx, qy, qz, qw] = store.getWorldTransform(slot, true);
   const model = meta?.billboard
     ? mat4Billboard(x, y, z, w, h, depth || 0.01, cam.x + cam.shakeX, cam.y + cam.shakeY, cam.z)

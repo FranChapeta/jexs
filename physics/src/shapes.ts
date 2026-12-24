@@ -78,18 +78,25 @@ export function readSolid(store: EntityStore, slot: number, out: Solid): Solid {
     out.half[2] = FLAT_DEPTH / 2;
     for (let k = 0; k < 3; k++) out.center[k] += out.axes[6 + k] * FLAT_DEPTH / 2;
   }
-  out.kind =
-    shape === SHAPE_CIRCLE ? "cylinder" :
-    shape === SHAPE_SPHERE ? (out.flat ? "cylinder" : "sphere") :
-    shape === SHAPE_CONE ? (out.flat ? "triangle" : "cone") :
-    shape === SHAPE_RAMP ? (out.flat ? "triangle" : "ramp") : "box";
+  out.kind = readKind(shape, out.flat);
   return out;
+}
+
+/** The solid a shape is drawn as. */
+export function readKind(shape: number, flat: boolean): SolidKind {
+  switch (shape) {
+    case SHAPE_CIRCLE: return "cylinder";
+    case SHAPE_SPHERE: return flat ? "cylinder" : "sphere";
+    case SHAPE_CONE: return flat ? "triangle" : "cone";
+    case SHAPE_RAMP: return flat ? "triangle" : "ramp";
+    default: return "box";
+  }
 }
 
 // ─── Support ────────────────────────────────────────────────────────────────
 
 /** Add to `out` `scale` times the solid's farthest point from its center toward (dx, dy, dz). */
-function addSupport(s: Solid, dx: number, dy: number, dz: number, scale: number, out: Float64Array): void {
+export function addSupport(s: Solid, dx: number, dy: number, dz: number, scale: number, out: Float64Array): void {
   if (s.kind === "face") {
     const c = s.corners;
     let best = 0, most = -Infinity;
@@ -213,11 +220,12 @@ function touch(nx: number, ny: number, nz: number, depth: number): Touch {
 }
 
 /**
- * How two solids touch along the shortest way to part them, or null when they don't.
+ * How two solids touch along the shortest way to part them, or null when they are
+ * `near` or more apart. The depth of ones that don't touch is less than nothing.
  * `plane` compares their outlines in the xy plane, whatever their z. The result is
  * overwritten by the next call.
  */
-export function touchSolids(a: Solid, b: Solid, plane: boolean): Touch | null {
+export function touchSolids(a: Solid, b: Solid, plane: boolean, near = 0): Touch | null {
   _a = a; _b = b; _plane = plane;
   const ra = roundness(a), rb = roundness(b), radius = ra + rb;
   _pointA = ra > 0; _pointB = rb > 0;
@@ -232,13 +240,13 @@ export function touchSolids(a: Solid, b: Solid, plane: boolean): Touch | null {
     size += Math.abs(_offset[k]);
   }
 
-  const apart = gjk(radius, size * 1e-10);
+  const apart = gjk(radius + near, size * 1e-10);
   if (apart < 0) return null;
   if (apart > 0) return touch(-_near[0] / apart, -_near[1] / apart, -_near[2] / apart, radius - apart);
   const deep = plane ? epaPlane(size * 1e-10, small * 1e-7) : epa(size * 1e-10, small * 1e-7);
   // Just apart, they may pass for overlapping: the depth is less than nothing then
   deep.depth += radius;
-  return deep.depth > 0 ? deep : null;
+  return deep.depth > -near ? deep : null;
 }
 
 // ─── GJK ────────────────────────────────────────────────────────────────────

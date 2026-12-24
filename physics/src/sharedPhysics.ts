@@ -49,7 +49,7 @@ export function readContacts(view: Float64Array): Contact[] {
     out.push({
       slotA: view[o], slotB: view[o + 1],
       nx: view[o + 2], ny: view[o + 3], nz: view[o + 4],
-      depth: view[o + 5], trigger: view[o + 6] !== 0,
+      depth: view[o + 5], trigger: view[o + 6] !== 0, points: [],
     });
   }
   return out;

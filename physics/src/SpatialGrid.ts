@@ -9,7 +9,9 @@
 const HASH_PRIME_X = 92837111;
 const HASH_PRIME_Y = 689287499;
 
-const _querySet = new Set<number>();
+/** The last query each slot was found by. */
+let _found = new Uint32Array(1024);
+let _query = 0;
 
 export class SpatialGrid {
   cellSize: number;
@@ -30,6 +32,11 @@ export class SpatialGrid {
   }
 
   insert(slot: number, x: number, y: number, w: number, h: number): void {
+    if (slot >= _found.length) {
+      const more = new Uint32Array(slot * 2);
+      more.set(_found);
+      _found = more;
+    }
     const inv = this.invCell;
     const minCX = Math.floor(x * inv);
     const minCY = Math.floor(y * inv);
@@ -53,15 +60,16 @@ export class SpatialGrid {
     const maxCX = Math.floor((x + w) * inv);
     const maxCY = Math.floor((y + h) * inv);
     const result: number[] = [];
-    const seen = _querySet;
-    seen.clear();
+    if (++_query > 0xffffffff) { _found.fill(0); _query = 1; }
     for (let cx = minCX; cx <= maxCX; cx++) {
       for (let cy = minCY; cy <= maxCY; cy++) {
         const cell = this.cells.get(this.hash(cx, cy));
         if (!cell) continue;
         for (let i = 0; i < cell.length; i++) {
           const s = cell[i];
-          if (s !== exclude && !seen.has(s)) { seen.add(s); result.push(s); }
+          if (s === exclude || _found[s] === _query) continue;
+          _found[s] = _query;
+          result.push(s);
         }
       }
     }

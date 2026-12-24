@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createResolver, coreNodes, childContext, type Context } from "@jexs/core";
 import { detectCollision } from "../src/collision.js";
-import { EntityNode, PhysicsNode, CollisionNode, JointNode, MeshNode, EntityStore, STRIDE, F_TY, F_FLAGS, FLAG_SLEEPING, physicsStep, offloadWorld, buildMeshEntry, type PhysicsConfig, type Constraint } from "../src/index.js";
+import { EntityNode, PhysicsNode, CollisionNode, JointNode, MeshNode, EntityStore, STRIDE, F_TX, F_TY, F_TZ, F_SX, F_QX, F_VX, F_WX, F_WY, F_WZ, F_FLAGS, FLAG_SLEEPING, physicsStep, wakeBody, offloadWorld, buildMeshEntry, type PhysicsConfig, type Constraint } from "../src/index.js";
 
 const physicsResolver = () =>
   createResolver([...coreNodes(), new EntityNode(), new PhysicsNode(), new CollisionNode(), new JointNode()]);
@@ -272,10 +272,11 @@ test("a mesh stays inside the world's bounds by its box", async () => {
     await r({ "$physicsInit": true, gravity: [0, 0, 0], bounds: "canvas", start: false }, context);
     await r({ "$entityAdd": "ship", type: "mesh", mesh: "cube", translation: [100, 50, 0], scale: [2, 1, 1], physics: true }, context);
     await step(1);
-    assert.deepEqual(await get("ship", "translation"), [98, 50, 0]);
+    const at = async () => (await get("ship", "translation") as number[]).map(v => Math.round(v * 1e4) / 1e4 + 0);
+    assert.deepEqual(await at(), [98, 50, 0]);
     await r({ "$entityUpdate": "ship", translation: [0, 0, 0] }, context);
     await step(1);
-    assert.deepEqual(await get("ship", "translation"), [2, 1, 0]);
+    assert.deepEqual(await at(), [2, 1, 0]);
   } finally {
     r.destroy();
   }
@@ -508,7 +509,7 @@ test("a ccd body hits a thin mesh", async () => {
     await r({ "$entityAdd": "bullet", translation: [0, 0.3, 0.2], scale: [1, 1, 1], vx: 600, physics: true, ccd: true, restitution: 1 }, context);
     await step(4);
     assert.ok(Math.abs(await get("bullet", "tx") as number - 33.9) < 0.05);
-    assert.equal(await get("bullet", "vx"), -600);
+    assert.ok(Math.abs(Number(await get("bullet", "vx")) + 600) < 0.1);
   } finally {
     r.destroy();
   }
@@ -1149,6 +1150,347 @@ test("a joint wakes a sleeping body it has to move, and lets it sleep otherwise"
   step(1);
   assert.ok(!asleep(), "it is pulled along");
   about(store.data[ball * STRIDE + F_TY], 50, 0.01, "where it is pulled to");
+});
+
+// ─── Bodies that turn ────────────────────────────────────────────────────────
+
+const RADIANS = Math.PI / 180;
+
+/** A world stepped by hand, of bodies placed by their centers. */
+function bodyWorld(gravity: PhysicsConfig["gravity"], { damping = 0, bounds = null, joints = [] }: { damping?: number; bounds?: PhysicsConfig["bounds"]; joints?: Constraint[] } = {}) {
+  const store = new EntityStore(64);
+  const add = (id: string, center: number[], scale: number[], { type = "quad", angle = 0, axis = [0, 0, 1], ...more }: Record<string, unknown> & { type?: "quad" | "circle" | "sphere"; angle?: number; axis?: number[] } = {}) => {
+    const sin = Math.sin(angle * RADIANS / 2), [x, y, z = 0] = center, [w, h, d = 0] = scale;
+    return store.add(id, type, "all", ["all"], undefined, {
+      translation: [x - w / 2, y - h / 2, z - d / 2], scale: [w, h, d], rotation: [axis[0] * sin, axis[1] * sin, axis[2] * sin, Math.cos(angle * RADIANS / 2)],
+      physics: true, restitution: 0, friction: 0.5, ...more,
+    });
+  };
+  const at = (slot: number) => {
+    const b = slot * STRIDE, d = store.data;
+    return {
+      x: d[b + F_TX] + d[b + F_SX] / 2, y: d[b + F_TY] + d[b + F_SX + 1] / 2, z: d[b + F_TZ] + d[b + F_SX + 2] / 2,
+      vx: d[b + F_VX], vy: d[b + F_VX + 1], vz: d[b + F_VX + 2],
+      spin: [d[b + F_WX], d[b + F_WY], d[b + F_WZ]], angle: 2 * Math.atan2(d[b + F_QX + 2], d[b + F_QX + 3]) / RADIANS,
+      asleep: (d[b + F_FLAGS] & FLAG_SLEEPING) !== 0,
+    };
+  };
+  const step = (times: number, each?: () => void) => {
+    for (let i = 0; i < times; i++) { physicsStep(store, { gravity, damping, bounds }, 1 / 60, joints); each?.(); }
+  };
+  return { store, add, at, step };
+}
+
+const DOWN: [number, number] = [0, 980], DOWN_3D: [number, number, number] = [0, 0, -9.8];
+
+test("a box that lands on its corner falls over and comes to rest on a side", () => {
+  for (const [angle, want] of [[30, 0], [50, 90]]) {
+    const { add, at, step } = bodyWorld(DOWN, { damping: 0.01 });
+    add("floor", [0, 100], [1000, 40], { fixed: true });
+    const box = add("box", [0, 0], [40, 40], { angle });
+    step(300);
+    about(at(box).angle, want, 0.1, `turned by ${angle}, its angle`);
+    about(at(box).y, 60, 0.05, `turned by ${angle}, where it lies`);
+    assert.ok(at(box).asleep, "it rests");
+  }
+  const { add, at, step } = bodyWorld(DOWN_3D, { damping: 0.01 });
+  add("floor", [0, 0, -0.5], [50, 50, 1], { fixed: true });
+  const box = add("box", [0, 0, 3], [1, 1, 1], { angle: 40, axis: [0.6, 0.8, 0] });
+  step(400);
+  about(at(box).z, 0.5, 0.002, "in 3D, where it lies");
+  assert.ok(at(box).asleep, "in 3D, it rests");
+});
+
+test("a ball rolls down a slope as fast as its shape lets it", () => {
+  const sin = Math.sin(20 * RADIANS), cos = Math.cos(20 * RADIANS);
+  const flat = bodyWorld(DOWN);
+  flat.add("slope", [0, 0], [4000, 40], { fixed: true, angle: 20 });
+  const disc = flat.add("disc", [sin * 40, -cos * 40], [40, 40], { type: "circle" });
+  flat.step(60);
+  const { vx, vy, spin } = flat.at(disc), want = 980 * sin * 2 / 3;
+  about(Math.hypot(vx, vy), want, want / 100, "a disc's speed");
+  about(spin[2] * 20, want, want / 100, "a disc's spin");
+
+  const deep = bodyWorld(DOWN_3D);
+  deep.add("slope", [0, 0, 0], [100, 100, 1], { fixed: true, angle: 20, axis: [0, 1, 0] });
+  const ball = deep.add("ball", [sin, 0, cos], [1, 1, 1], { type: "sphere" });
+  deep.step(60);
+  const at = deep.at(ball), speed = 9.8 * sin * 5 / 7;
+  about(Math.hypot(at.vx, at.vz), speed, speed / 100, "a ball's speed");
+  about(Math.hypot(...at.spin) / 2, speed, speed / 100, "a ball's spin");
+});
+
+test("friction holds a box on a slope, or slows it as it slides", () => {
+  const slope = (angle: number) => {
+    const w = bodyWorld(DOWN);
+    w.add("slope", [0, 0], [9000, 40], { fixed: true, angle });
+    return { ...w, box: w.add("box", [Math.sin(angle * RADIANS) * 40, -Math.cos(angle * RADIANS) * 40], [40, 40], { angle }) };
+  };
+  const held = slope(20), { x, y } = held.at(held.box);
+  held.step(300);
+  about(Math.hypot(held.at(held.box).x - x, held.at(held.box).y - y), 0, 0.01, "how far it slid");
+
+  const slides = slope(35);
+  slides.step(60);
+  const { vx, vy, angle } = slides.at(slides.box), want = 980 * (Math.sin(35 * RADIANS) - 0.5 * Math.cos(35 * RADIANS));
+  about(Math.hypot(vx, vy), want, want / 50, "its speed");
+  about(angle, 35, 0.1, "its angle");
+});
+
+test("a body hit off its center turns, and nothing is lost of how they moved and turned", () => {
+  const { add, at, step } = bodyWorld([0, 0]);
+  const a = add("a", [0, 0], [40, 40], { vx: 300, restitution: 0.5 }), b = add("b", [100, 25], [40, 40], { mass: 2, restitution: 0.5 });
+  step(60);
+  const p = at(a), q = at(b), inertia = 1600 / 6;
+  about(p.vx + 2 * q.vx, 300, 0.01, "their momentum along x");
+  about(p.vy + 2 * q.vy, 0, 0.01, "their momentum along y");
+  const turning = (o: typeof p, mass: number) => mass * (o.x * o.vy - o.y * o.vx + inertia * o.spin[2]);
+  about(turning(p, 1) + turning(q, 2), 0, 60, "their angular momentum"); // of 300 × 40
+  assert.ok(Math.abs(p.spin[2]) > 1 && Math.abs(q.spin[2]) > 1, "both turn");
+});
+
+test("a stack stands still, sleeps, and wakes together", () => {
+  const { store, add, at, step } = bodyWorld(DOWN, { damping: 0.01 });
+  add("floor", [0, 100], [1000, 40], { fixed: true });
+  const boxes = Array.from({ length: 10 }, (_, i) => add("box" + i, [0, 60 - i * 40], [40, 40]));
+  step(400);
+  about(at(boxes[9]).y, -300, 0.05, "the top one's height");
+  about(at(boxes[9]).x, 0, 1, "how far it leans");
+  assert.ok(boxes.every(b => at(b).asleep), "all rest");
+  wakeBody(store, boxes[0]);
+  assert.ok(boxes.every(b => !at(b).asleep), "all are awake");
+});
+
+test("a heavy body lies on a light one without sinking into it", () => {
+  const { add, at, step } = bodyWorld(DOWN, { damping: 0.01 });
+  add("floor", [0, 100], [1000, 40], { fixed: true });
+  add("light", [0, 60], [40, 40]);
+  const heavy = add("heavy", [0, 20], [40, 40], { mass: 100 });
+  step(300);
+  about(at(heavy).y, 20, 0.2, "its height");
+});
+
+test("a plank falls off an edge only when its middle is past it", () => {
+  for (const [x, falls] of [[90, false], [110, true]] as const) {
+    const { add, at, step } = bodyWorld(DOWN, { damping: 0.01 });
+    add("ledge", [0, 100], [200, 40], { fixed: true });
+    const plank = add("plank", [x, 70], [100, 20]);
+    step(60);
+    assert.equal(at(plank).y > 100, falls, `at ${x}`);
+    if (!falls) about(at(plank).angle, 0, 0.1, "its angle");
+  }
+});
+
+test("a ball that loses nothing bounces back as high as it fell from", () => {
+  const { add, at, step } = bodyWorld(DOWN);
+  add("floor", [0, 520], [1000, 40], { fixed: true, restitution: 1 });
+  const ball = add("ball", [0, 380], [40, 40], { type: "circle", restitution: 1 });
+  step(400);
+  let highest = Infinity;
+  step(120, () => { highest = Math.min(highest, at(ball).y); });
+  about(highest, 380, 1, "how high it gets");
+});
+
+test("a body that isn't round keeps its angular momentum as it tumbles", () => {
+  const { add, at, step } = bodyWorld([0, 0, 0]);
+  const brick = add("brick", [0, 0, 0], [1, 2, 3], { spinX: 5, spinY: 300, spinZ: 5 });
+  const speed = () => Math.hypot(...at(brick).spin), start = speed();
+  let least = Infinity, most = 0;
+  step(3600, () => { least = Math.min(least, speed()); most = Math.max(most, speed()); });
+  // About its middle axis it doesn't stay, but it never turns faster than its energy allows
+  assert.ok(least > start * 0.9 && most < start * 3, `from ${start}, between ${least} and ${most}`);
+  assert.ok(most > start * 1.1, "it tumbles");
+});
+
+test("a world with a gravity of x and y turns bodies only in its plane", () => {
+  const w = bodyWorld([0, 9.8]);
+  w.add("floor", [0, 5, 0], [50, 1, 50], { fixed: true });
+  const box = w.add("box", [0, 0, 0], [1, 1, 1], { angle: 30, spinX: 100 });
+  w.step(200);
+  const { spin } = w.at(box), b = box * STRIDE + F_QX;
+  assert.deepEqual([spin[0], spin[1], w.store.data[b], w.store.data[b + 1]], [0, 0, 0, 0]);
+});
+
+test("a character that drives itself, or has `fixedRotation`, stays upright", () => {
+  const w = bodyWorld(DOWN, { damping: 0.01 });
+  w.add("floor", [0, 100], [4000, 40], { fixed: true });
+  w.add("wall", [300, 40], [40, 80], { fixed: true });
+  const walker = w.add("walker", [0, 60], [40, 40], { moveX: 100 }), stiff = w.add("stiff", [-300, 0], [20, 80], { fixedRotation: true });
+  w.add("ball", [-400, 0], [40, 40], { type: "circle", vx: 400 });
+  w.step(60);
+  about(w.at(walker).x, 100, 0.5, "how far it walked");
+  w.step(240);
+  about(w.at(walker).x, 260, 0.5, "where the wall stops it");
+  assert.deepEqual([w.at(walker).angle, w.at(stiff).angle], [0, 0]);
+  assert.ok(w.at(stiff).x > -300, "it is still pushed");
+});
+
+test("the world's bounds hold a body as a floor would, from where they start", () => {
+  const w = bodyWorld(DOWN, { damping: 0.01, bounds: { x: 100, y: 50, w: 400, h: 200 } });
+  const box = w.add("box", [300, 200], [40, 40], { angle: 30 }), thrown = w.add("thrown", [200, 100], [40, 40], { vx: -900, fixedRotation: true });
+  let least = Infinity;
+  w.step(300, () => { least = Math.min(least, w.at(thrown).x); });
+  about(w.at(box).y, 230, 0.05, "where it lies");
+  about(Math.sin(2 * w.at(box).angle * RADIANS), 0, 0.002, "how far it is from lying on a side");
+  about(least, 120, 0.5, "the left end");
+});
+
+test("a rotation between two steps is drawn between them, unless it was only set", async () => {
+  const { store, add, step } = bodyWorld([0, 0]);
+  const spun = add("spun", [0, 0], [40, 40], { spinZ: 600 }), aimed = add("aimed", [300, 0], [40, 40]);
+  store.prevRotations.set(store.data.subarray(spun * STRIDE + F_QX, spun * STRIDE + F_QX + 4), spun * 4);
+  step(1);
+  store.data.set([0, 0, Math.SQRT1_2, Math.SQRT1_2], aimed * STRIDE + F_QX);
+  store.interpolationAlpha = 0.5;
+  store.computeRenderPositions();
+  const drawn = (slot: number) => 2 * Math.atan2(store.renderRot[slot * 4 + 2], store.renderRot[slot * 4 + 3]) / RADIANS;
+  about(drawn(spun), 5, 1e-6, "halfway of the 10 degrees it turned");
+  about(drawn(aimed), 90, 1e-6, "where it was aimed");
+});
+
+test("a world stepped over shared memory does the same as one on its own", () => {
+  const build = (shared: boolean) => {
+    const store = new EntityStore(64, shared);
+    const add = (id: string, x: number, y: number, more: object = {}) =>
+      store.add(id, "quad", "all", ["all"], undefined, { translation: [x, y, 0], scale: [40, 40, 0], physics: true, friction: 0.5, ...more });
+    add("floor", -500, 100, { scale: [1000, 40, 0], fixed: true });
+    for (let i = 0; i < 4; i++) add("box" + i, i * 15, 40 - i * 60, { spinZ: 90 * i });
+    return store;
+  };
+  const alone = build(false), host = build(true), buffers = host.getSharedBuffers();
+  assert.ok(buffers);
+  const view = EntityStore.viewShared(buffers, host.count);
+  for (let i = 0; i < 100; i++) for (const store of [alone, view]) physicsStep(store, { gravity: DOWN, damping: 0.01, bounds: null }, 1 / 60);
+  for (let slot = 0; slot < alone.count; slot++) {
+    for (const field of [F_TX, F_TY, F_QX + 2, F_WZ]) about(host.data[slot * STRIDE + field], alone.data[slot * STRIDE + field], 1e-9, `${slot}'s ${field}`);
+  }
+});
+
+test("what is written as degrees a second is what a body turns by", async () => {
+  const w = await jointWorld([0, 0], [{ "$entityAdd": "ball", spinZ: 90 }], []);
+  try {
+    await w.step(60);
+    about(await w.get("ball", "angle"), 90, 0.01, "its angle after a second");
+    about(await w.get("ball", "spinZ"), 90, 1e-9, "how fast it turns");
+    await w.run({ "$entityUpdate": "ball", fixedRotation: true });
+    await w.step(60);
+    about(await w.get("ball", "angle"), 90, 0.01, "its angle once it is not to turn");
+    assert.equal(await w.run({ "$entityGet": "ball", prop: "fixedRotation" }), true);
+  } finally {
+    w.destroy();
+  }
+});
+
+test("a push at a point turns a body, and one without only moves it", async () => {
+  const w = await jointWorld([0, 0], [{ "$entityAdd": "ball", scale: [60, 60] }], []);
+  try {
+    await w.run({ "$physicsApply": "ball", impulse: [0, 100] });
+    about(await w.get("ball", "spinZ"), 0, 1e-9, "its spin from a push at its center");
+    await w.run({ "$physicsApply": "ball", impulse: [0, 100], at: [50, 30] });
+    about(await w.get("ball", "vy"), 200, 1e-6, "its speed");
+    // 100 at 20 from the center, of a mass whose inertia is 60² / 6 (a square)
+    about(await w.get("ball", "spinZ"), 100 * 20 / 600 / RADIANS, 1e-3, "its spin");
+  } finally {
+    w.destroy();
+  }
+});
+
+test("what rested on a body falls when that is taken away or moved", async () => {
+  const floor = { "$entityAdd": "floor", fixed: true, group: "all", mask: ["all"], scale: [400, 10] }, box = { "$entityAdd": "ball", translation: [0, -10], group: "all", mask: ["all"] };
+  for (const change of [{ "$entityRemove": "floor" }, { "$entityUpdate": "floor", translation: [0, 300] }]) {
+    const w = await jointWorld([0, 600], [floor, box], []);
+    try {
+      await w.step(200);
+      about(await w.get("ball", "ty"), -10, 0.05, "where it rests");
+      await w.run(change);
+      await w.step(20);
+      assert.ok(await w.get("ball", "ty") > 10, `it falls after ${Object.keys(change)[0]}`);
+    } finally {
+      w.destroy();
+    }
+  }
+});
+
+test("a bar hung by its end swings with its own inertia", async () => {
+  const w = await jointWorld([0, 600], [{ "$entityAdd": "bar", scale: [100, 10], translation: [50, 0], damping: 0 }], [{ "$jointAdd": "j", type: "hinge", b: "bar", anchorB: [0, 5] }]);
+  try {
+    let most = 0, highest = 0;
+    for (let i = 0; i < 600; i++) {
+      await w.step(1);
+      most = Math.max(most, Math.abs(await w.get("bar", "spinZ")));
+      if (i > 300) highest = Math.max(highest, await w.get("bar", "angle"));
+    }
+    // Its energy: m g l / 2 = I w² / 2, with I = m (l² / 3 + h² / 12) about its end
+    const want = Math.sqrt(600 * 100 / (100 ** 2 / 3 + 10 ** 2 / 12)) / RADIANS;
+    about(most, want, want / 100, "its spin at the bottom");
+    about(highest, 180, 4, "how far it swings");
+  } finally {
+    w.destroy();
+  }
+});
+
+test("a hinge in 3D turns only about its axis, and a ball any way", async () => {
+  const door = { "$entityAdd": "door", scale: [10, 1, 20], translation: [5, 0, 0], damping: 0 };
+  const swing = async (joint: object) => {
+    const w = await jointWorld([0, 0, -10], [door], [{ "$jointAdd": "j", b: "door", anchorB: [0, 0.5, 10], ...joint }]);
+    try {
+      await w.run({ "$physicsApply": "door", impulse: [0, 20, 0], at: [10, 0, 0] });
+      let leans = 0, opens = 0;
+      for (let i = 0; i < 300; i++) {
+        await w.step(1);
+        const rotation = await w.run({ "$entityGet": "door", prop: "rotation" });
+        assert.ok(Array.isArray(rotation));
+        leans = Math.max(leans, Math.hypot(rotation[0], rotation[1]));
+        opens = Math.max(opens, Math.abs(2 * Math.atan2(rotation[2], rotation[3]) / RADIANS));
+      }
+      return { leans, opens };
+    } finally {
+      w.destroy();
+    }
+  };
+  const hinge = await swing({ type: "hinge", axis: [0, 0, 1], minAngle: -100, maxAngle: 100 });
+  about(hinge.leans, 0, 1e-3, "how far a door leans");
+  assert.ok(hinge.opens > 60 && hinge.opens < 101, `a door opens to its limit, not ${hinge.opens}`);
+  assert.ok((await swing({ type: "ball" })).leans > 0.2, "on a ball it falls down");
+});
+
+test("what a joint holds together collides only with `collide`", async () => {
+  const gap = async (more: object) => {
+    const both = { group: "all", mask: ["all"], scale: [40, 40] };
+    const w = await jointWorld([0, 0], [{ "$entityAdd": "a", ...both }, { "$entityAdd": "ball", ...both, translation: [30, 0] }], [{ "$jointAdd": "j", a: "a", type: "spring", restLength: 30, ...more }]);
+    try {
+      await w.step(60);
+      return await w.get("ball", "tx") - await w.get("a", "tx");
+    } finally {
+      w.destroy();
+    }
+  };
+  about(await gap({}), 30, 0.01, "how far apart they are");
+  assert.ok(await gap({ collide: true }) > 38, "they part");
+});
+
+test("joints that can't all be right never throw their bodies away", () => {
+  let seed = 1;
+  const random = (from: number, to: number) => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return from + (to - from) * seed / 2147483648;
+  };
+  for (let round = 0; round < 24; round++) {
+    const joints: Constraint[] = [], deep = round % 2 === 1;
+    const { add, at, step } = bodyWorld(deep ? [0, 0, -600] : [0, 600], { joints });
+    const bodies = Array.from({ length: 12 }, (_, i) => add("e" + i, [random(0, 200), random(0, 200), deep ? random(0, 200) : 0], [10, 10, deep ? 10 : 0], { mass: random(0.1, 20), fixed: i < 2 }));
+    for (let i = 0; i < 16; i++) {
+      const a = Math.floor(random(0, 12)), b = Math.floor(random(0, 12)), limit = i % 8 === 1 ? 20 : NaN;
+      if (a === b) continue;
+      joints.push({
+        id: "j" + i, type: (["distance", "hinge", "spring", "ball"] as const)[i % 4], entityA: "e" + a, entityB: "e" + b,
+        restLength: random(0, 150), stiffness: 0.5, damping: 0.1, minAngle: -limit, maxAngle: limit, anchorA: i % 2 ? [random(-20, 20), random(-20, 20), 0] : undefined,
+      });
+    }
+    step(300);
+    // Falling freely for all that time gives 3000
+    for (const body of bodies) assert.ok(Math.hypot(at(body).vx, at(body).vy, at(body).vz) < 9000, `round ${round}`);
+  }
 });
 
 test("destroying the resolver stops its worlds' loops", async () => {

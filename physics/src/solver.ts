@@ -1,0 +1,466 @@
+/**
+ * What contacts and joints do to the bodies they hold.
+ *
+ * A step has moved every body as if it were alone. The solver finds the velocity and
+ * spin each should have had to end it neither in another nor off its joints, all of them
+ * together, and puts it where that would have taken it: one that rests on the floor is
+ * back where it was, however many lie on top. Then it finds what they go on with: no
+ * longer into each other, bouncing off, and slowed by friction.
+ */
+import { EntityStore, STRIDE, F_TX, F_AX, F_RESTITUTION, F_FRICTION, F_FLAGS, F_INV_MASS, FLAG_SLEEPING } from "./EntityStore.js";
+import {
+  bodies, BODY, B_V, B_INV, B_GRIP, B_TURN, B_X, B_REACH,
+  clearSpeeds, isAwake, leastReach, openBodies, pairKey, placeBodies, slotAt, useBody, writeSpeeds,
+} from "./bodies.js";
+import type { Contact, PhysicsConfig } from "./nodes/Physics.js";
+import { applySprings, holdJoints, keepJoints, loadJoints, pullJoints, recallJoints, closeJoints, type Held } from "./constraints.js";
+import { groupBodies, sharedGroup, openGroups, sleepAtRest, wakeBody } from "./sleep.js";
+import { makeSolid, readBounds, readSolid } from "./shapes.js";
+import { addEdgePoints, type ContactPoint } from "./manifold.js";
+import { push } from "./family.js";
+
+/** How many times all contacts and joints are gone through, for a pile or a chain to agree, and then for how they part. */
+const ITERATIONS = 12, PART_ITERATIONS = 8;
+/** They agree once going through them moves none further than this, of its reach, in the step. */
+const AGREED = 1e-5;
+/** How much of an overlap is undone in a step. */
+const PUSH_APART = 1;
+/** How many steps of its fall a body may land with and still not bounce: it is only at rest. */
+const LAND_STEPS = 2;
+/** How far a point may have moved on a body, of its reach, to be the one it touched at in the last step. */
+const SAME_POINT = 0.15;
+/** How deep, of its reach, what doesn't move has to be in a sleeping body to wake it. */
+const DISTURB = 0.01;
+
+// ─── Contact points being solved ────────────────────────────────────────────
+// A point is three rows, along the contact and across it both ways. A row is what a unit
+// impulse along it does: which way it is, what turn it gives each body, and what comes of it.
+
+const ROW = 26;
+const R_D = 0, R_TA = 3, R_TB = 6, R_WA = 9, R_WB = 12, R_VA = 15, R_VB = 18;
+/** The impulse that changes its speed by one, the impulse it was given, and the speed it is to have. */
+const R_MASS = 21, R_SUM = 22, R_GOAL = 23;
+/** Along the contact, how it speeds before the solve. Across it, how much of the push along it friction can take. */
+const R_BEFORE = 24;
+/** Along the contact, how deep it is now, and across it one way how deep it was before the step. */
+const R_DEPTH = 25;
+
+let _rows = new Float64Array(ROW * 3 * 64);
+let _pairs = new Int32Array(2 * 64);
+/** The speed each point bounces off with. */
+let _bounce = new Float64Array(64);
+let _count = 0;
+let _plane = false;
+/** The points of each pair, as where they start, and one row that pushes all of them alike. */
+let _sets: number[] = [];
+let _together = new Float64Array(ROW * 64);
+
+/** What the points of two bodies were given in the last step: where it was from A, its friction and its push, by their slots. */
+type Memory = Map<number, number[]>;
+const _memories = new WeakMap<EntityStore, { points: Memory; dt: number }>();
+/** The key of each point. */
+let _keys: number[] = [];
+const _arms: number[] = [];
+
+function grow(): void {
+  if ((_count + 1) * ROW * 3 <= _rows.length) return;
+  const rows = new Float64Array(_rows.length * 2), pairs = new Int32Array(_pairs.length * 2), bounce = new Float64Array(_bounce.length * 2);
+  rows.set(_rows); pairs.set(_pairs); bounce.set(_bounce);
+  _rows = rows; _pairs = pairs; _bounce = bounce;
+}
+
+/** Write row `r`, along (x, y, z) at `ra` and `rb` from the bodies' centers. `inv` is where they keep how easily they are moved. */
+function writeRow(r: number, a: number, b: number, x: number, y: number, z: number, ra: Float64Array, rb: Float64Array, across: boolean): void {
+  const o = _rows, B = bodies;
+  let ease = 0;
+  o[r + R_D] = x; o[r + R_D + 1] = y; o[r + R_D + 2] = z;
+  for (const [body, arm, t, w, v] of [[a, ra, R_TA, R_WA, R_VA], [b, rb, R_TB, R_WB, R_VB]] as const) {
+    const i = body * BODY, m = i + B_TURN;
+    const tx = arm[1] * z - arm[2] * y, ty = arm[2] * x - arm[0] * z, tz = arm[0] * y - arm[1] * x;
+    const wx = B[m] * tx + B[m + 1] * ty + B[m + 2] * tz;
+    const wy = B[m + 1] * tx + B[m + 3] * ty + B[m + 4] * tz;
+    const wz = B[m + 2] * tx + B[m + 4] * ty + B[m + 5] * tz;
+    const g = across ? i + B_GRIP : i + B_INV, step = across ? 1 : 0;
+    const vx = B[g] * x, vy = B[g + step] * y, vz = B[g + step * 2] * z;
+    o[r + t] = tx; o[r + t + 1] = ty; o[r + t + 2] = tz;
+    o[r + w] = wx; o[r + w + 1] = wy; o[r + w + 2] = wz;
+    o[r + v] = vx; o[r + v + 1] = vy; o[r + v + 2] = vz;
+    ease += vx * x + vy * y + vz * z + wx * tx + wy * ty + wz * tz;
+  }
+  o[r + R_MASS] = ease > 0 ? 1 / ease : 0;
+  o[r + R_SUM] = 0;
+}
+
+/** How fast B leaves A along a row. */
+function readSpeed(r: number, a: number, b: number): number {
+  const o = _rows, B = bodies, i = a * BODY + B_V, j = b * BODY + B_V;
+  return o[r] * (B[j] - B[i]) + o[r + 1] * (B[j + 1] - B[i + 1]) + o[r + 2] * (B[j + 2] - B[i + 2])
+    + o[r + R_TB] * B[j + 3] + o[r + R_TB + 1] * B[j + 4] + o[r + R_TB + 2] * B[j + 5]
+    - o[r + R_TA] * B[i + 3] - o[r + R_TA + 1] * B[i + 4] - o[r + R_TA + 2] * B[i + 5];
+}
+
+/** Give two bodies an impulse along a row, A against it and B with it. */
+function give(r: number, a: number, b: number, by: number): void {
+  const o = _rows, B = bodies, i = a * BODY + B_V, j = b * BODY + B_V;
+  o[r + R_SUM] += by;
+  B[i] -= o[r + R_VA] * by; B[i + 1] -= o[r + R_VA + 1] * by; B[i + 2] -= o[r + R_VA + 2] * by;
+  B[i + 3] -= o[r + R_WA] * by; B[i + 4] -= o[r + R_WA + 1] * by; B[i + 5] -= o[r + R_WA + 2] * by;
+  B[j] += o[r + R_VB] * by; B[j + 1] += o[r + R_VB + 1] * by; B[j + 2] += o[r + R_VB + 2] * by;
+  B[j + 3] += o[r + R_WB] * by; B[j + 4] += o[r + R_WB + 1] * by; B[j + 5] += o[r + R_WB + 2] * by;
+}
+
+const _ra = new Float64Array(3), _rb = new Float64Array(3);
+
+/** Take in a point two bodies touch at. `friction` is how much of the push between them it can take, `bounce` how much of the speed they
+ * meet at they part with, if that is over `fall`, and `pull` how much faster they get into each other in a second. */
+function addPoint(a: number, b: number, p: ContactPoint, friction: number, bounce: number, key: number, dt: number, fall: number, pull: number): void {
+  grow();
+  const n = _count++, r = n * ROW * 3, B = bodies, { nx, ny, nz } = p;
+  _pairs[n * 2] = a; _pairs[n * 2 + 1] = b;
+  _keys[n] = key;
+  for (let k = 0; k < 3; k++) {
+    const at = k === 0 ? p.x : k === 1 ? p.y : p.z;
+    _ra[k] = at - B[a * BODY + B_X + k];
+    _rb[k] = at - B[b * BODY + B_X + k];
+  }
+  _arms[n * 3] = _ra[0]; _arms[n * 3 + 1] = _ra[1]; _arms[n * 3 + 2] = _ra[2];
+
+  // Across the contact, one way in the xy plane if there is one
+  const flat = Math.hypot(nx, ny), sx = flat > 0.1 ? -ny / flat : 0, sy = flat > 0.1 ? nx / flat : nz, sz = flat > 0.1 ? 0 : -ny;
+  const len = Math.hypot(sx, sy, sz), tx = sx / len, ty = sy / len, tz = sz / len;
+  writeRow(r, a, b, nx, ny, nz, _ra, _rb, false);
+  writeRow(r + ROW, a, b, tx, ty, tz, _ra, _rb, true);
+  writeRow(r + ROW * 2, a, b, ny * tz - nz * ty, nz * tx - nx * tz, nx * ty - ny * tx, _ra, _rb, true);
+  // In the plane nothing slides along z
+  if (_plane) _rows[r + ROW * 2 + R_MASS] = 0;
+  const before = readSpeed(r, a, b);
+  _rows[r + R_BEFORE] = before;
+  _rows[r + R_DEPTH] = p.depth;
+  // Up to where they touch, or no deeper than they already were
+  const old = p.depth + before * dt;
+  _rows[r + R_GOAL] = Math.min(old, 0) / dt;
+  _rows[r + ROW + R_DEPTH] = Math.max(Math.min(old, p.depth), 0);
+  _rows[r + ROW + R_BEFORE] = friction;
+  // It bounces off with the speed it had when they met, not with what it fell faster since:
+  // one that loses none gets back as high as it came from
+  const kick = pull * dt / 2, met = (kick - before) ** 2 - 2 * pull * Math.max(p.depth, 0);
+  _bounce[n] = before < -fall ? bounce * Math.max(0, Math.sqrt(Math.max(met, 0)) + kick) : 0;
+}
+
+/** Take in the points added since `from` as those of one pair. */
+function closeSet(from: number): void {
+  const count = _count - from;
+  if (count < 2) return;
+  const set = _sets.length, r = set * ROW, first = from * ROW * 3, a = _pairs[from * 2], b = _pairs[from * 2 + 1];
+  _sets.push(from);
+  if (_together.length < r + ROW) {
+    const more = new Float64Array(_together.length * 2);
+    more.set(_together);
+    _together = more;
+  }
+  const o = _together;
+  o.fill(0, r, r + ROW);
+  for (let n = from; n < _count; n++) {
+    const p = n * ROW * 3;
+    // Points that face elsewhere, on another side of a mesh, don't push alike
+    if (_rows[p] * _rows[first] + _rows[p + 1] * _rows[first + 1] + _rows[p + 2] * _rows[first + 2] < 0.999) { _sets.pop(); return; }
+    for (let k = 0; k < R_MASS; k++) o[r + k] += _rows[p + k] / count;
+  }
+  let ease = 0;
+  for (let k = 0; k < 3; k++) {
+    ease += o[r + k] * (o[r + R_VA + k] + o[r + R_VB + k]) + o[r + R_TA + k] * o[r + R_WA + k] + o[r + R_TB + k] * o[r + R_WB + k];
+  }
+  o[r + R_MASS] = ease > 0 ? 1 / ease : 0;
+  o[r + R_SUM] = a; o[r + R_GOAL] = b; o[r + R_BEFORE] = count;
+}
+
+/** Push the points of every pair alike, by what they lack on average: what a body that lands flat needs, which one after the other they only near. */
+function pushTogether(): void {
+  const o = _together, B = bodies;
+  for (let set = 0; set < _sets.length; set++) {
+    const r = set * ROW, from = _sets[set], a = o[r + R_SUM], b = o[r + R_GOAL], count = o[r + R_BEFORE];
+    const i = a * BODY + B_V, j = b * BODY + B_V;
+    let lack = 0, least = Infinity;
+    for (let n = from; n < from + count; n++) {
+      const p = n * ROW * 3, off = _rows[p + R_GOAL] - readSpeed(p, a, b);
+      if (off <= 0 && _rows[p + R_SUM] === 0) { least = -1; break; }
+      lack += off / count;
+      least = Math.min(least, _rows[p + R_SUM]);
+    }
+    if (least < 0) continue;
+    const by = Math.max(-least * count, lack * o[r + R_MASS]);
+    for (let n = from; n < from + count; n++) _rows[n * ROW * 3 + R_SUM] += by / count;
+    for (let k = 0; k < 3; k++) {
+      B[i + k] -= o[r + R_VA + k] * by; B[i + 3 + k] -= o[r + R_WA + k] * by;
+      B[j + k] += o[r + R_VB + k] * by; B[j + 3 + k] += o[r + R_WB + k] * by;
+    }
+  }
+}
+
+/** Give every point what it was given in the last step, as far as that brings all that touch closer to right. It is about what a pile at rest needs. */
+function recall(memory: { points: Memory; dt: number } | undefined, dt: number): void {
+  if (!memory) return;
+  const o = _rows, same = dt / memory.dt, given: number[] = [], lacks: number[] = [];
+  const groups = new Map<number, { fits: number; does: number }>();
+  for (let n = 0; n < _count; n++) {
+    const r = n * ROW * 3;
+    for (let k = 0; k < 3; k++) lacks.push((k === 0 ? o[r + R_GOAL] : 0) - readSpeed(r + k * ROW, _pairs[n * 2], _pairs[n * 2 + 1]));
+  }
+  for (let n = 0; n < _count; n++) {
+    const old = memory.points.get(_keys[n]);
+    if (!old) continue;
+    const a = _pairs[n * 2], b = _pairs[n * 2 + 1], r = n * ROW * 3;
+    const near = (SAME_POINT * Math.min(bodies[a * BODY + B_REACH] || Infinity, bodies[b * BODY + B_REACH] || Infinity)) ** 2;
+    let least = near, at = -1;
+    for (let i = 0; i < old.length; i += 7) {
+      const off = (old[i] - _arms[n * 3]) ** 2 + (old[i + 1] - _arms[n * 3 + 1]) ** 2 + (old[i + 2] - _arms[n * 3 + 2]) ** 2;
+      if (off < least) { least = off; at = i; }
+    }
+    if (at === -1) continue;
+    give(r, a, b, old[at + 6] * same);
+    for (const t of [r + ROW, r + ROW * 2]) {
+      if (o[t + R_MASS] > 0) give(t, a, b, (o[t] * old[at + 3] + o[t + 1] * old[at + 4] + o[t + 2] * old[at + 5]) * same);
+    }
+    old[at] = Infinity; // no other point's
+    given.push(n);
+  }
+  for (const n of given) {
+    const a = _pairs[n * 2], b = _pairs[n * 2 + 1], group = sharedGroup(a, b);
+    let sum = groups.get(group);
+    if (!sum) groups.set(group, sum = { fits: 0, does: 0 });
+    for (let k = 0; k < 3; k++) {
+      const r = (n * 3 + k) * ROW, lack = lacks[n * 3 + k];
+      sum.fits += o[r + R_SUM] * lack;
+      sum.does += o[r + R_SUM] * (readSpeed(r, a, b) + lack - (k === 0 ? o[r + R_GOAL] : 0));
+    }
+  }
+  for (const n of given) {
+    const a = _pairs[n * 2], b = _pairs[n * 2 + 1], { fits, does } = groups.get(sharedGroup(a, b))!, by = (does > 0 ? Math.max(fits / does, 0) : 0) - 1;
+    for (let k = 0; k < 3; k++) { const r = (n * 3 + k) * ROW; give(r, a, b, o[r + R_SUM] * by); }
+  }
+}
+
+/** Keep what every point was given for the next step. */
+function remember(store: EntityStore, dt: number): void {
+  const points: Memory = new Map(), o = _rows;
+  for (let n = 0; n < _count; n++) {
+    const r = n * ROW * 3, push = o[r + R_SUM];
+    if (push === 0) continue;
+    let list = points.get(_keys[n]);
+    if (!list) points.set(_keys[n], list = []);
+    const s = o[r + ROW + R_SUM], t = o[r + ROW * 2 + R_SUM], u = r + ROW, w = r + ROW * 2;
+    list.push(_arms[n * 3], _arms[n * 3 + 1], _arms[n * 3 + 2], o[u] * s + o[w] * t, o[u + 1] * s + o[w + 1] * t, o[u + 2] * s + o[w + 2] * t, push);
+  }
+  _memories.set(store, { points, dt });
+}
+
+/**
+ * Go through every point once: hold it by friction, and part it at least as fast as its
+ * goal. There and back in turn, as a pile that is always gone through the same way leans.
+ * Returns the most it changed the speed of any.
+ */
+function pushPoints(back: boolean): number {
+  const o = _rows;
+  let most = 0;
+  pushTogether();
+  for (let i = 0; i < _count; i++) {
+    const n = back ? _count - 1 - i : i;
+    const a = _pairs[n * 2], b = _pairs[n * 2 + 1], r = n * ROW * 3, s = r + ROW, t = s + ROW;
+    const grip = o[s + R_BEFORE] * o[r + R_SUM];
+    const wasS = o[s + R_SUM], wasT = o[t + R_SUM];
+    if (grip > 0 || wasS !== 0 || wasT !== 0) {
+      const easyT = o[t + R_MASS];
+      let toS = wasS - readSpeed(s, a, b) * o[s + R_MASS], toT = easyT > 0 ? wasT - readSpeed(t, a, b) * easyT : 0;
+      const size = Math.sqrt(toS * toS + toT * toT);
+      if (size > grip) { toS *= grip / size; toT *= grip / size; }
+      give(s, a, b, toS - wasS);
+      most = Math.max(most, Math.abs(toS - wasS) / (o[s + R_MASS] || Infinity));
+      if (easyT > 0) {
+        give(t, a, b, toT - wasT);
+        most = Math.max(most, Math.abs(toT - wasT) / easyT);
+      }
+    }
+    const by = Math.max(-o[r + R_SUM], (o[r + R_GOAL] - readSpeed(r, a, b)) * o[r + R_MASS]);
+    if (by === 0) continue;
+    give(r, a, b, by);
+    most = Math.max(most, Math.abs(by) / (o[r + R_MASS] || Infinity));
+  }
+  return most;
+}
+
+/** Set how fast every point is to part now that its bodies are where they end the step. */
+function aimApart(dt: number): void {
+  const o = _rows;
+  for (let n = 0; n < _count; n++) {
+    const r = n * ROW * 3;
+    // One that isn't reached yet is free to close in: the step in which it is sees to it
+    const apart = (readSpeed(r, _pairs[n * 2], _pairs[n * 2 + 1]) - o[r + R_BEFORE]) * dt - o[r + R_DEPTH];
+    const open = o[r + R_SUM] === 0 && apart > 0;
+    o[r + R_GOAL] = open ? -Infinity : _bounce[n];
+  }
+}
+
+/** Part the bodies that were already in each other when the step began. It only moves them: an overlap is no speed to go on with. */
+function pushApart(store: EntityStore): void {
+  const o = _rows;
+  let deepest = 0;
+  for (let n = 0; n < _count; n++) deepest = Math.max(deepest, o[n * ROW * 3 + ROW + R_DEPTH]);
+  if (deepest === 0) return;
+  clearSpeeds();
+  for (let n = 0; n < _count; n++) {
+    const r = n * ROW * 3;
+    o[r + R_SUM] = 0;
+    o[r + R_GOAL] = o[r + ROW + R_DEPTH] * PUSH_APART;
+  }
+  for (let i = 0; i < PART_ITERATIONS; i++) {
+    pushTogether();
+    for (let n = 0; n < _count; n++) {
+      const r = n * ROW * 3, a = _pairs[n * 2], b = _pairs[n * 2 + 1];
+      give(r, a, b, Math.max(-o[r + R_SUM], (o[r + R_GOAL] - readSpeed(r, a, b)) * o[r + R_MASS]));
+    }
+  }
+  placeBodies(store, 1);
+}
+
+/** How much faster a body gets along a contact in a second, by gravity and by itself. */
+function pullAlong(store: EntityStore, body: number, { nx, ny, nz }: ContactPoint, { gravity: [x, y, z = 0] }: PhysicsConfig): number {
+  if (bodies[body * BODY + B_INV] === 0) return 0;
+  const b = slotAt(body) * STRIDE + F_AX, d = store.data;
+  return (x + d[b]) * nx + (y + d[b + 1]) * ny + (z + d[b + 2]) * nz;
+}
+
+// ─── The world's bounds ─────────────────────────────────────────────────────
+
+const _solid = makeSolid(), _box = new Float64Array(6);
+const _low = [0, 0, 0], _high = [0, 0, 0];
+const _edge: ContactPoint[] = [];
+
+/** Set where the world ends. Returns along how many axes it does. */
+function readEnds(store: EntityStore, { bounds }: PhysicsConfig): number {
+  if (!bounds) return 0;
+  const { x = 0, y = 0, z = 0, w, h, d = 0 } = bounds === "canvas" ? { w: store.width, h: store.height } : bounds;
+  _low[0] = x; _low[1] = y; _low[2] = z;
+  _high[0] = x + w; _high[1] = y + h; _high[2] = z + d;
+  return d > 0 ? 3 : 2;
+}
+
+/** How far a body is out past the near end of an axis, or else past the far one, less than nothing. */
+function outside(k: number): number {
+  const near = _low[k] - _box[k], far = _high[k] - _box[k + 3];
+  return near > 0 ? near : far < 0 ? far : 0;
+}
+
+/** Take in the points where a body is against the ends of the world, as if they were walls of what it is made of. */
+function addEnds(store: EntityStore, slots: number[], ends: number, dt: number, plane: boolean, fall: number, config: PhysicsConfig): void {
+  const d = store.data;
+  for (const slot of slots) {
+    const b = slot * STRIDE;
+    if (d[b + F_INV_MASS] === 0 || d[b + F_FLAGS] & FLAG_SLEEPING) continue;
+    const flat = readBounds(store, slot, _box);
+    for (let k = 0; k < ends; k++) {
+      const back = outside(k);
+      if (back === 0) continue;
+      const body = useBody(store, slot), way = -Math.sign(back);
+      _edge.length = 0;
+      addEdgePoints(readSolid(store, slot, _solid), k, way, way > 0 ? _high[k] : _low[k], plane && flat, _edge);
+      const from = _count;
+      for (const p of _edge) addPoint(body, 0, p, d[b + F_FRICTION], d[b + F_RESTITUTION], -(slot * 6 + k * 2 + (way > 0 ? 1 : 0)) - 1, dt, fall, pullAlong(store, body, p, config));
+      closeSet(from);
+      groupBodies(body, 0);
+    }
+  }
+}
+
+/** Put back in the world whatever others pushed out of it. */
+function keepInside(store: EntityStore, slots: number[], ends: number): void {
+  for (const slot of slots) {
+    if (store.data[slot * STRIDE + F_INV_MASS] === 0) continue;
+    readBounds(store, slot, _box);
+    for (let k = 0; k < ends; k++) {
+      const by = outside(k);
+      if (by === 0) continue;
+      push(store, slot, F_TX, k === 0 ? by : 0, k === 1 ? by : 0, k === 2 ? by : 0);
+      store.invalidateWorldTransform(slot);
+    }
+  }
+}
+
+// ─── The solve ──────────────────────────────────────────────────────────────
+
+/**
+ * Solve a step that has moved the bodies in `slots` for `dt`, by the contacts found where
+ * it put them and the joints they are `held` by. With `plane` they turn only in the xy plane.
+ * Contacts of bodies that were only near each other join the others if they were pressed together.
+ */
+export function solveStep(
+  store: EntityStore, contacts: Contact[], nearby: Contact[], held: Held[], config: PhysicsConfig, dt: number, slots: number[], plane: boolean,
+): void {
+  const d = store.data, gravity = Math.hypot(...config.gravity);
+  openBodies(store, plane);
+  openGroups(store);
+  _count = 0;
+  _plane = plane;
+  _sets.length = 0;
+
+  const starts: number[] = [], touching = contacts.length;
+  for (let c = 0; c < touching + nearby.length; c++) {
+    const { slotA, slotB, trigger, points, depth } = c < touching ? contacts[c] : nearby[c - touching];
+    if (c >= touching) starts.push(_count);
+    if (trigger) continue;
+    const a = useBody(store, slotA), b = useBody(store, slotB);
+    if (bodies[a * BODY + B_INV] + bodies[b * BODY + B_INV] === 0) continue;
+    if (!isAwake(store, a) && !isAwake(store, b)) {
+      // What rests is only touched, unless something was put into it
+      const deep = DISTURB * Math.min(bodies[a * BODY + B_REACH] || Infinity, bodies[b * BODY + B_REACH] || Infinity);
+      if (depth < deep) continue;
+    }
+    if (bodies[a * BODY + B_INV] > 0) wakeBody(store, slotAt(a));
+    if (bodies[b * BODY + B_INV] > 0) wakeBody(store, slotAt(b));
+    groupBodies(a, b);
+    const i = slotA * STRIDE, j = slotB * STRIDE;
+    const friction = Math.sqrt(d[i + F_FRICTION] * d[j + F_FRICTION]), bounce = Math.min(d[i + F_RESTITUTION], d[j + F_RESTITUTION]);
+    const own = (s: number) => s < 0 ? 0 : Math.hypot(d[s * STRIDE + F_AX], d[s * STRIDE + F_AX + 1], d[s * STRIDE + F_AX + 2]);
+    const fall = LAND_STEPS * dt * (gravity + Math.max(own(slotAt(a)), own(slotAt(b))));
+    const from = _count;
+    for (const p of points) addPoint(a, b, p, friction, bounce, pairKey(slotA, slotB), dt, fall, pullAlong(store, a, p, config) - pullAlong(store, b, p, config));
+    closeSet(from);
+  }
+  const ends = readEnds(store, config);
+  if (ends > 0) addEnds(store, slots, ends, dt, plane, LAND_STEPS * dt * gravity, config);
+  const joints = loadJoints(store, held);
+
+  if (_count > 0 || joints > 0) {
+    recall(_memories.get(store), dt);
+    recallJoints(dt);
+    const agreed = AGREED * leastReach() / dt;
+    for (let i = 0; i < ITERATIONS; i++) {
+      const pulled = pullJoints(dt);
+      if (Math.max(pushPoints(i % 2 === 1), pulled) < agreed) break;
+    }
+    placeBodies(store, dt);
+    if (_count > 0) {
+      aimApart(dt);
+      holdJoints(dt);
+    }
+    applySprings(dt);
+    if (_count > 0) {
+      for (let i = 0; i < PART_ITERATIONS; i++) {
+        const pulled = keepJoints();
+        if (Math.max(pushPoints(i % 2 === 1), pulled) < agreed * 10) break;
+      }
+    }
+    writeSpeeds(store);
+  }
+  remember(store, dt);
+  starts.push(_count);
+  nearby.forEach((contact, c) => {
+    let pressed = false;
+    for (let n = starts[c]; n < starts[c + 1]; n++) pressed ||= _keys[n] === pairKey(contact.slotA, contact.slotB) && _rows[n * ROW * 3 + R_SUM] > 0;
+    if (pressed) contacts.push(contact);
+  });
+  pushApart(store);
+  closeJoints(store, dt);
+
+  if (ends > 0) keepInside(store, slots, ends);
+  sleepAtRest(store, slots);
+}

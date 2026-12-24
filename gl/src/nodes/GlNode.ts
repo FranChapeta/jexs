@@ -4,7 +4,6 @@ import {
   EntityStore,
   STRIDE,
   F_SX, F_SY, F_SZ,
-  F_QX, F_QY, F_QZ, F_QW,
   F_CR, F_CG, F_CB, F_CA,
   F_FLAGS,
   F_U, F_V, F_UW, F_UH, F_OPACITY,
@@ -2081,6 +2080,7 @@ export class GlNode extends Node {
 
     const d = store.data;
     const rp = store.renderPos; // interpolated render positions (3/slot: x,y,z)
+    const rq = store.renderRot; // and rotations (4/slot: a quaternion)
     let drawCalls = 0;
     let currentTexture: WebGLTexture | null = null;
 
@@ -2304,7 +2304,7 @@ export class GlNode extends Node {
     /** Set `_xform9` to put an entity's geometry, made at `w` by `h` to the unit, where the entity is in 2D. */
     const placeEntity = (slot: number, meta: EntityMeta, w: number, h: number) => {
       const b = slot * STRIDE, wt = meta.parent ? store.getWorldTransform(slot, true) : null;
-      const qz = wt ? wt[8] : d[b + F_QZ], qw = wt ? wt[9] : d[b + F_QW];
+      const qz = wt ? wt[8] : store.renderRot[slot * 4 + 2], qw = wt ? wt[9] : store.renderRot[slot * 4 + 3];
       const cos = qw * qw - qz * qz, sin = 2 * qz * qw;
       const ew = d[b + F_SX], eh = d[b + F_SY], inPlace = store.turnsInPlace(slot) ? 0.5 : 0;
       _xform9[0] = w * cos; _xform9[1] = w * sin; _xform9[2] = 0;
@@ -2779,7 +2779,7 @@ export class GlNode extends Node {
 
     for (const slot of store.order) {
       const b = slot * STRIDE;
-      const b3 = slot * 3; // renderPos index
+      const b3 = slot * 3, b4 = slot * 4; // renderPos and renderRot index
       if (!(d[b + F_FLAGS] & FLAG_VISIBLE)) continue;
       const meta_ = store.meta[slot];
       if (meta_?.type === "pivot") continue;
@@ -2787,7 +2787,7 @@ export class GlNode extends Node {
       // Render position: interpolated (renderPos), not raw physics (data).
       const ex = rp[b3], ey = rp[b3 + 1], ew = d[b + F_SX], eh = d[b + F_SY];
       const ez = rp[b3 + 2], ed = d[b + F_SZ] || 0.01;
-      const eqx = d[b + F_QX], eqy = d[b + F_QY], eqz = d[b + F_QZ], eqw = d[b + F_QW];
+      const eqx = rq[b4], eqy = rq[b4 + 1], eqz = rq[b4 + 2], eqw = rq[b4 + 3];
       const isPinned = store.isPinned(slot);
       let cullX = ex, cullY = ey, cullZ = ez;
       let cullSX = ew, cullSY = eh, cullSZ = ed;

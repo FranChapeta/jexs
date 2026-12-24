@@ -2,7 +2,7 @@
  * Struct-of-arrays entity storage backed by Float64Array.
  *
  * Numeric fields are packed into a single interleaved Float64Array
- * (stride = 33 floats per entity). Non-numeric metadata (id, type,
+ * (stride = 37 floats per entity). Non-numeric metadata (id, type,
  * group, mask, vertices) lives in a parallel JS array.
  *
  * Transform layout (offsets 0-9) matches GLTF node format:
@@ -17,7 +17,7 @@ import { rotateVecByQuat } from "./quat.js";
 
 // ─── Field offsets within the stride ─────────────────────────────────────────
 
-export const STRIDE = 33;
+export const STRIDE = 37;
 
 // Transform (contiguous, matches GLTF node order)
 export const F_TX = 0, F_TY = 1, F_TZ = 2;           // translation
@@ -41,6 +41,11 @@ export const F_U = 27, F_V = 28, F_UW = 29, F_UH = 30;
 export const F_OPACITY = 31;
 export const F_DAMPING = 32;
 
+// How fast it turns about x, y and z, in radians a second
+export const F_WX = 33, F_WY = 34, F_WZ = 35;
+// The group of touching bodies it fell asleep with, which wake together
+export const F_ISLAND = 36;
+
 export const FLAG_VISIBLE = 1;
 export const FLAG_PHYSICS = 2;
 export const FLAG_FIXED = 4;
@@ -49,6 +54,7 @@ export const FLAG_SLEEPING = 16;
 export const FLAG_TRIGGER = 32;
 export const FLAG_CCD = 64;
 export const FLAG_PINNED = 128;
+export const FLAG_FIXED_ROTATION = 256;
 
 // ─── Per-entity dirty bitmask ───────────────────────────────────────────────
 
@@ -247,6 +253,9 @@ export class EntityStore {
    * (the worker writes `data`; the renderer only reads it). Grows with the store.
    */
   renderPos: Float64Array;
+  /** Previous rotations of the bodies, and what they are blended into for drawing (4 floats per entity: a quaternion). Both stay on the main thread. */
+  prevRotations: Float64Array;
+  renderRot: Float64Array;
   /** Interpolation alpha [0..1] for rendering between prev and current positions. */
   interpolationAlpha = 1;
   /** Per-entity low-pass filtered motion value for sleep detection. */
@@ -311,6 +320,8 @@ export class EntityStore {
       this.data = new Float64Array(sb.data);
       this.prevPositions = new Float64Array(sb.prev);
       this.renderPos = new Float64Array(capacity * 3); // main-thread scratch, not shared
+      this.prevRotations = new Float64Array(capacity * 4);
+      this.renderRot = new Float64Array(capacity * 4);
       this.motion = new Float64Array(sb.motion);
       this.sleepFrames = new Uint16Array(sb.sleep);
       this.groupId = new Int32Array(sb.group);
@@ -328,11 +339,15 @@ export class EntityStore {
         sb.shape.grow(cap);
         sb.mesh.grow(cap * 4);
         this.renderPos = regrow(this.renderPos, cap * 3, Float64Array); // non-shared scratch
+        this.prevRotations = regrow(this.prevRotations, cap * 4, Float64Array);
+        this.renderRot = regrow(this.renderRot, cap * 4, Float64Array);
       };
     } else {
       this.data = new Float64Array(capacity * STRIDE);
       this.prevPositions = new Float64Array(capacity * 3);
       this.renderPos = new Float64Array(capacity * 3);
+      this.prevRotations = new Float64Array(capacity * 4);
+      this.renderRot = new Float64Array(capacity * 4);
       this.motion = new Float64Array(capacity);
       this.sleepFrames = new Uint16Array(capacity);
       this.groupId = new Int32Array(capacity);
@@ -344,6 +359,8 @@ export class EntityStore {
         this.data = regrow(this.data, cap * STRIDE, Float64Array);
         this.prevPositions = regrow(this.prevPositions, cap * 3, Float64Array);
         this.renderPos = regrow(this.renderPos, cap * 3, Float64Array);
+        this.prevRotations = regrow(this.prevRotations, cap * 4, Float64Array);
+        this.renderRot = regrow(this.renderRot, cap * 4, Float64Array);
         this.motion = regrow(this.motion, cap, Float64Array);
         this.sleepFrames = regrow(this.sleepFrames, cap, Uint16Array);
         this.groupId = regrow(this.groupId, cap, Int32Array);
@@ -454,8 +471,10 @@ export class EntityStore {
       ax?: number; ay?: number; az?: number;
       mass?: number; restitution?: number; friction?: number; damping?: number;
       moveX?: number | null; moveY?: number | null;
+      /** How fast it turns, in degrees a second. */
+      spinX?: number; spinY?: number; spinZ?: number;
       visible?: boolean; physics?: boolean; fixed?: boolean; pinned?: boolean;
-      trigger?: boolean; ccd?: boolean;
+      trigger?: boolean; ccd?: boolean; fixedRotation?: boolean;
       uv?: [number, number, number, number];
     },
     pooled = false,
@@ -489,6 +508,9 @@ export class EntityStore {
     d[base + F_AX] = numerics.ax ?? 0;
     d[base + F_AY] = numerics.ay ?? 0;
     d[base + F_AZ] = numerics.az ?? 0;
+    d[base + F_WX] = (numerics.spinX ?? 0) * Math.PI / 180;
+    d[base + F_WY] = (numerics.spinY ?? 0) * Math.PI / 180;
+    d[base + F_WZ] = (numerics.spinZ ?? 0) * Math.PI / 180;
 
     d[base + F_MASS] = numerics.mass ?? 1;
     d[base + F_RESTITUTION] = numerics.restitution ?? 0.3;
@@ -505,6 +527,7 @@ export class EntityStore {
     if (numerics.trigger === true) flags |= FLAG_TRIGGER;
     if (numerics.ccd === true) flags |= FLAG_CCD;
     if (numerics.pinned === true) flags |= FLAG_PINNED;
+    if (numerics.fixedRotation === true) flags |= FLAG_FIXED_ROTATION;
     d[base + F_FLAGS] = flags;
     this.repackMass(slot);
 
@@ -519,6 +542,7 @@ export class EntityStore {
     this.prevPositions[pb]     = t[0];
     this.prevPositions[pb + 1] = t[1];
     this.prevPositions[pb + 2] = t[2];
+    for (let k = 0; k < 4; k++) this.prevRotations[slot * 4 + k] = d[base + F_QX + k];
     this.motion[slot] = 0;
     this.sleepFrames[slot] = 0;
 
@@ -614,6 +638,7 @@ export class EntityStore {
       this.prevPositions[dstPrev]     = this.prevPositions[srcPrev];
       this.prevPositions[dstPrev + 1] = this.prevPositions[srcPrev + 1];
       this.prevPositions[dstPrev + 2] = this.prevPositions[srcPrev + 2];
+      this.prevRotations.copyWithin(slot * 4, last * 4, last * 4 + 4);
       this.motion[slot] = this.motion[last];
       this.sleepFrames[slot] = this.sleepFrames[last];
       // Packed collision arrays move with the entity.
@@ -761,14 +786,14 @@ export class EntityStore {
     if (!interpolated && meta.worldTransform) return meta.worldTransform;
 
     const b = slot * STRIDE, pb = slot * 3;
-    // Local translation: from renderPos (interpolated) or data (raw physics).
+    // Local translation and rotation: interpolated, or from data (raw physics).
     const r = interpolated ? this.renderPos : null;
     const lx = r ? r[pb]     : this.data[b + F_TX];
     const ly = r ? r[pb + 1] : this.data[b + F_TY];
     const lz = r ? r[pb + 2] : this.data[b + F_TZ];
     const lsx = this.data[b + F_SX], lsy = this.data[b + F_SY], lsz = this.data[b + F_SZ];
-    const lqx = this.data[b + F_QX], lqy = this.data[b + F_QY];
-    const lqz = this.data[b + F_QZ], lqw = this.data[b + F_QW];
+    const q = interpolated ? this.renderRot : this.data, qb = interpolated ? slot * 4 : b + F_QX;
+    const lqx = q[qb], lqy = q[qb + 1], lqz = q[qb + 2], lqw = q[qb + 3];
 
     if (!meta.parent) {
       const wt = new Float64Array(10);
@@ -895,8 +920,9 @@ export class EntityStore {
   }
 
   /**
-   * Compute interpolated RENDER positions into `renderPos` (read-only over the
-   * physics state). Call once per frame before drawing; the renderer then reads
+   * Compute interpolated RENDER positions into `renderPos`, and rotations into
+   * `renderRot` (read-only over the physics state). Only what turns by its own
+   * spin is blended: a rotation that is set, as to aim, is drawn as it is. Call once per frame before drawing; the renderer then reads
    * visible transforms from `renderPos` while `data` stays the authoritative
    * physics state. NON-MUTATING — never writes `data`/`prevPositions`, so it is
    * safe while a physics worker concurrently writes `data` (the industry-standard
@@ -907,18 +933,31 @@ export class EntityStore {
    */
   computeRenderPositions(skipSlot = -1): void {
     const d = this.data, p = this.prevPositions, r = this.renderPos;
+    const from = this.prevRotations, turned = this.renderRot;
     const alpha = this.interpolationAlpha;
     const oneMinusAlpha = 1 - alpha;
     for (let i = 0; i < this.count; i++) {
       const b = i * STRIDE, pb = i * 3;
       const cx = d[b + F_TX], cy = d[b + F_TY], cz = d[b + F_TZ];
+      const q = b + F_QX, t = i * 4;
+      let toOld = 0, toNew = 1;
       if (i === skipSlot || alpha >= 1) {
         r[pb] = cx; r[pb + 1] = cy; r[pb + 2] = cz;
       } else {
+        if (d[b + F_WX] !== 0 || d[b + F_WY] !== 0 || d[b + F_WZ] !== 0) {
+          // The short way round: a quaternion and its opposite are the same rotation
+          const along = from[t] * d[q] + from[t + 1] * d[q + 1] + from[t + 2] * d[q + 2] + from[t + 3] * d[q + 3];
+          toOld = along < 0 ? -oneMinusAlpha : oneMinusAlpha;
+          toNew = alpha;
+        }
         r[pb]     = p[pb]     * oneMinusAlpha + cx * alpha;
         r[pb + 1] = p[pb + 1] * oneMinusAlpha + cy * alpha;
         r[pb + 2] = p[pb + 2] * oneMinusAlpha + cz * alpha;
       }
+      const x = from[t] * toOld + d[q] * toNew, y = from[t + 1] * toOld + d[q + 1] * toNew;
+      const z = from[t + 2] * toOld + d[q + 2] * toNew, w = from[t + 3] * toOld + d[q + 3] * toNew;
+      const size = toOld === 0 ? 1 : Math.sqrt(x * x + y * y + z * z + w * w) || 1;
+      turned[t] = x / size; turned[t + 1] = y / size; turned[t + 2] = z / size; turned[t + 3] = w / size;
     }
   }
 

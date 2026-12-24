@@ -11,10 +11,10 @@ import {
   EntityStore,
   STRIDE,
   F_TX, F_TY, F_TZ,
-  F_VX, F_VY, F_VZ, F_AX, F_AY, F_AZ,
-  F_INV_MASS, F_RESTITUTION, F_DAMPING,
+  F_QX, F_VX, F_VY, F_VZ, F_AX, F_AY, F_AZ, F_WX,
+  F_INV_MASS, F_DAMPING,
   F_MOVE_X, F_MOVE_Y, F_FLAGS,
-  FLAG_PHYSICS, FLAG_SLEEPING, FLAG_CCD,
+  FLAG_PHYSICS, FLAG_SLEEPING, FLAG_CCD, FLAG_FIXED_ROTATION,
   SHAPE_MESH,
   type EntityMeta,
 } from "../EntityStore.js";
@@ -23,15 +23,19 @@ import { SPACE_DIMS, toVec } from "@jexs/core";
 import { EntityNode, STORE_SIBLING } from "./EntityNode.js";
 import { offloadWorld, readContacts, type WorldOffload } from "../sharedPhysics.js";
 import type { WorkerLike } from "@jexs/core";
-import { detectCollision, resolveCollision, wakeBody, usesMeshCollision, maskAllows } from "../collision.js";
+import { detectCollision, usesMeshCollision, maskAllows } from "../collision.js";
+import { pairKey, spinOn, strike } from "../bodies.js";
+import type { ContactPoint } from "../manifold.js";
+import { solveStep } from "../solver.js";
+import { wakeBody } from "../sleep.js";
 import { makeSolid, readBounds, readSolid } from "../shapes.js";
-import { findBody, findParent, isFamily, push, toOwn, toWorld } from "../family.js";
-import { readGap, solveConstraints, type Constraint, type ConstraintType } from "../constraints.js";
+import { findBody, findParent, isFamily, toOwn, toWorld } from "../family.js";
+import { openJoints, readGap, turnAxis, type Constraint, type ConstraintType } from "../constraints.js";
 import { SpatialGrid } from "../SpatialGrid.js";
 import type { JexsNodeSchema, JexsPropertySchema } from "@jexs/core";
 
 // Re-export types and functions that the barrel (index.ts) needs from submodules
-export { wakeBody } from "../collision.js";
+export { wakeBody } from "../sleep.js";
 export { type Constraint, type ConstraintType } from "../constraints.js";
 
 // ─── Contact ─────────────────────────────────────────────────────────────────
@@ -45,6 +49,8 @@ export interface Contact {
   depth: number;
   /** True if either entity is a trigger volume (overlap only, no impulse). */
   trigger: boolean;
+  /** Where they touch. None for a trigger. */
+  points: ContactPoint[];
 }
 
 // ─── World config ────────────────────────────────────────────────────────────
@@ -77,14 +83,6 @@ interface CollisionHandler {
 export const FIXED_DT = 1 / 60;
 /** Maximum accumulated time before we start dropping frames (prevents spiral of death). */
 const MAX_ACCUMULATOR = 0.1;
-
-// ─── Sleep thresholds ────────────────────────────────────────────────────────
-/** Motion below this is considered "at rest". ~0.5 px/s squared velocity. */
-const SLEEP_MOTION_THRESHOLD = 0.25;
-/** Frames of low motion required before putting a body to sleep. */
-const SLEEP_FRAMES_REQUIRED = 90; // ~1.5s at 60Hz
-/** Low-pass filter bias for motion smoothing (0..1). Higher = more responsive. */
-const MOTION_BIAS = 0.2;
 
 // ─── CCD thresholds ─────────────────────────────────────────────────────────
 /** CCD activates when displacement exceeds this fraction of the entity's smallest dimension. */
@@ -337,8 +335,6 @@ let _dynamicSlots: number[] = [];
 let _staticSlots: number[] = [];
 let _contacts: Contact[] = [];
 
-const _box = new Float64Array(6);
-
 /** Hard cap on sub-step subdivisions per pair per frame. Protects against pathological cases. */
 const MESH_SUBSTEP_LIMIT = 8;
 
@@ -414,28 +410,47 @@ let _bounds = new Float64Array(0);
 /** Which of them are flat. */
 let _flat = new Uint8Array(0);
 
-/** Whether two bodies are close enough to touch, by their bounds. */
-function boundsMeet(sa: number, sb: number): boolean {
+/** How far apart, of the smaller one's size, two bodies are still held apart: ones that lie on each other touch by nothing. */
+const NEAR = 0.01;
+
+/** Pairs that are only near each other, which the solver keeps from closing in. */
+let _nearby: Contact[] = [];
+
+/** The longest side of what a body takes up. */
+function longestSide(slot: number): number {
+  const b = slot * 6;
+  return Math.max(_bounds[b + 3] - _bounds[b], _bounds[b + 4] - _bounds[b + 1], _bounds[b + 5] - _bounds[b + 2]);
+}
+
+/** Whether two bodies are less than `near` apart, by their bounds. */
+function boundsMeet(sa: number, sb: number, near: number): boolean {
   const a = sa * 6, b = sb * 6;
   // Two flat entities collide in 2D whatever their z
   const dims = _flat[sa] && _flat[sb] ? 2 : 3;
   for (let k = 0; k < dims; k++) {
-    if (_bounds[a + k] >= _bounds[b + k + 3] || _bounds[b + k] >= _bounds[a + k + 3]) return false;
+    if (_bounds[a + k] >= _bounds[b + k + 3] + near || _bounds[b + k] >= _bounds[a + k + 3] + near) return false;
   }
   return true;
 }
 
+/** The bodies a joint holds that don't collide with each other, both ways round. */
+const _joined = new Set<number>();
+
 /** Add the contact between two bodies, if they have one, to `_contacts`. */
 function testPair(store: EntityStore, sa: number, sb: number, dt: number): void {
   if (!maskAllows(store, sa, sb) || isFamily(store, sa, sb)) return;
+  if (_joined.size > 0 && _joined.has(pairKey(findBody(store, sa), findBody(store, sb)))) return;
   let c: Contact | null;
   if (store.shapeType[sb] === SHAPE_MESH && !_moves[sb]) {
     c = meshNarrowphase(store, sa, sb, store.meta[sa]!, dt);
     if (c) readBounds(store, sa, _bounds, sa * 6); // it may have been put back along its way
   } else {
-    c = boundsMeet(sa, sb) ? detectCollision(store, sa, sb, dt) : null;
+    const near = NEAR * Math.min(longestSide(sa), longestSide(sb));
+    c = boundsMeet(sa, sb, near) ? detectCollision(store, sa, sb, dt, near) : null;
   }
-  if (c) _contacts.push(c);
+  if (!c) return;
+  if (c.depth > 0) _contacts.push(c);
+  else if (!c.trigger) _nearby.push(c);
 }
 
 export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: number, constraints?: Constraint[]): Contact[] {
@@ -451,6 +466,16 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
     _stepStart = new Float64Array(store.count * 6);
     _moves = new Uint8Array(store.count * 2);
   }
+
+  const held = constraints && constraints.length > 0 ? openJoints(store, constraints) : [];
+  _joined.clear();
+  for (const { joint, slotA, slotB } of held) {
+    if (joint.collide) continue;
+    const a = findBody(store, slotA), b = findBody(store, slotB);
+    _joined.add(pairKey(a, b)).add(pairKey(b, a));
+  }
+  // Under a gravity of x and y alone, the world is flat: nothing turns out of its plane
+  const plane = config.gravity.length < 3;
 
   // 1. Integrate + collect physics slots in a single pass
   for (let i = 0; i < store.count; i++) {
@@ -486,6 +511,7 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
     const dampFactor = Math.pow(1 - damp, dt * REFERENCE_FPS);
     vx *= dampFactor;
     vy *= dampFactor;
+    vz *= dampFactor;
 
     const mx = d[b + F_MOVE_X], my = d[b + F_MOVE_Y];
     if (mx === mx) vx = mx;
@@ -504,18 +530,11 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
       store.invalidateWorldTransform(i);
     }
 
-    // Update motion for sleep detection (low-pass filtered velocity magnitude)
-    const speed2 = vx * vx + vy * vy + vz * vz;
-    store.motion[i] = MOTION_BIAS * speed2 + (1 - MOTION_BIAS) * store.motion[i];
-    if (store.motion[i] < SLEEP_MOTION_THRESHOLD) {
-      if (store.sleepFrames[i] < SLEEP_FRAMES_REQUIRED) store.sleepFrames[i]++;
-      if (store.sleepFrames[i] >= SLEEP_FRAMES_REQUIRED) {
-        // Put to sleep: zero velocity, set flag
-        d[b + F_VX] = 0; d[b + F_VY] = 0; d[b + F_VZ] = 0;
-        d[b + F_FLAGS] = flags | FLAG_SLEEPING;
-      }
+    if (flags & FLAG_FIXED_ROTATION) {
+      d.fill(0, b + F_WX, b + F_WX + 3);
     } else {
-      store.sleepFrames[i] = 0;
+      for (let k = 0; k < 3; k++) d[b + F_WX + k] *= plane && k < 2 ? 0 : dampFactor;
+      spinOn(store, i, dt, plane);
     }
   }
 
@@ -526,6 +545,7 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
 
   // 3. Collision detection — skip static-vs-static entirely
   _contacts.length = 0;
+  _nearby.length = 0;
 
   if (_flat.length < store.count) {
     _bounds = new Float64Array(store.count * 12);
@@ -579,15 +599,8 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
 
   const _t2 = performance.now();
 
-  // 4. Resolve — skip triggers, apply impulses for solid contacts
-  for (let i = 0; i < _contacts.length; i++) {
-    if (!_contacts[i].trigger) resolveCollision(store, _contacts[i], config);
-  }
-
-  // 4b. Solve constraints (distance, spring, hinge)
-  if (constraints && constraints.length > 0) {
-    solveConstraints(store, constraints, dt);
-  }
+  // 4. What the contacts, the world's bounds and the joints do to the bodies
+  solveStep(store, _contacts, _nearby, held, config, dt, _dynamicSlots, plane);
 
   const _t3 = performance.now();
 
@@ -595,34 +608,6 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
   _perfAccum.integrate += _t1 - _t0;
   _perfAccum.collide += _t2 - _t1;
   _perfAccum.resolve += _t3 - _t2;
-
-  // 5. Bounds
-  if (config.bounds) {
-    let bw: number, bh: number;
-    let bz = 0, bd = 0;
-    if (config.bounds === "canvas") {
-      bw = store.width; bh = store.height;
-    } else {
-      bw = config.bounds.w; bh = config.bounds.h;
-      bz = config.bounds.z ?? 0; bd = config.bounds.d ?? 0;
-    }
-    for (let i = 0; i < _dynamicSlots.length; i++) {
-      const slot = _dynamicSlots[i];
-      const b = slot * STRIDE;
-      if (d[b + F_INV_MASS] === 0) continue; // the body that carries it stays inside
-      readBounds(store, slot, _box);
-      const rest = d[b + F_RESTITUTION];
-      const low = [0, 0, bz], size = [bw, bh, bd];
-      for (let k = 0; k < (bd > 0 ? 3 : 2); k++) {
-        // How far it is out past the near edge, or else the far one
-        const near = low[k] - _box[k], far = low[k] + size[k] - _box[k + 3];
-        const back = near > 0 ? near : far < 0 ? far : 0;
-        if (back === 0) continue;
-        push(store, slot, F_TX, k === 0 ? back : 0, k === 1 ? back : 0, k === 2 ? back : 0);
-        d[b + F_VX + k] = Math.sign(back) * Math.abs(d[b + F_VX + k]) * rest;
-      }
-    }
-  }
 
   // Invalidate cached world transforms for entities with children
   // (physics moved parent positions, children need recomputed world transforms)
@@ -646,12 +631,16 @@ function needsMeta(store: EntityStore): boolean {
   return false;
 }
 
-/** Apply an impulse to an entity by slot. Wakes sleeping bodies. */
-export function applyImpulse(store: EntityStore, slot: number, ix: number, iy: number, iz?: number): void {
+/** Apply an impulse to an entity by slot, at a point of the world to turn it too. Wakes sleeping bodies. */
+export function applyImpulse(store: EntityStore, slot: number, ix: number, iy: number, iz?: number, at?: ArrayLike<number>, plane = false): void {
   const b = slot * STRIDE;
   const d = store.data;
   if (!(d[b + F_FLAGS] & FLAG_PHYSICS) || d[b + F_INV_MASS] === 0) return;
   wakeBody(store, slot);
+  if (at) {
+    strike(store, slot, ix, iy, iz ?? 0, at, plane);
+    return;
+  }
   d[b + F_VX] += ix;
   d[b + F_VY] += iy;
   if (iz) d[b + F_VZ] += iz;
@@ -718,11 +707,11 @@ export class PhysicsNode extends Node {
           items: {
             type: "number",
           },
-          description: "Gravity vector `[gx, gy]` or `[gx, gy, gz]` (default `[0, 980]`).",
+          description: "Gravity vector `[gx, gy]` or `[gx, gy, gz]` (default `[0, 980]`). With `[gx, gy]` the world is 2D: a body turns only in the xy plane.",
         },
         damping: {
           type: "number",
-          description: "Linear velocity damping factor 0–1 (default `0.01`).",
+          description: "How much of its velocity and spin a body loses, from 0 to 1 (default `0.01`).",
         },
         bounds: {
           type: ["object", "string", "null"],
@@ -777,7 +766,7 @@ export class PhysicsNode extends Node {
     physicsApply: {
       type: "string",
       output: "null",
-      markdownDescription: "Applies an impulse to one entity by id, changing its velocity immediately. A no-op when the entity is not in the world.",
+      markdownDescription: "Applies an impulse to one entity by id, changing its velocity immediately, and its spin when it is hit off its center. A no-op when the entity is not in the world.",
       examples: [
         "{ \"$physicsApply\": \"player\", \"impulse\": [0, -400, 0] }",
       ],
@@ -785,6 +774,10 @@ export class PhysicsNode extends Node {
         impulse: {
           $ref: "#/$defs/_point",
           description: "Impulse vector `[x, y, z]`. Omit `z` for 2D worlds.",
+        },
+        at: {
+          $ref: "#/$defs/_point",
+          description: "Where in the world to apply it, which turns the entity too unless that is in line with its center (default: its center).",
         },
       },
     },
@@ -878,13 +871,14 @@ export class PhysicsNode extends Node {
     return null;
   }
 
-  physicsApply(id: string, { impulse, store: name }: Readonly<Record<string, unknown>>, context: Context): unknown {
+  physicsApply(id: string, { impulse, at, store: name }: Readonly<Record<string, unknown>>, context: Context): unknown {
     const store = EntityNode.getStore(context, name);
     const slot = store.slot(id);
     if (slot === -1) return null;
     if (impulse) {
       const imp = impulse as number[];
-      applyImpulse(store, slot, imp[0], imp[1], imp[2]);
+      const plane = (this.worlds.get(store)?.config.gravity.length ?? imp.length) < 3;
+      applyImpulse(store, slot, imp[0], imp[1], imp[2], at != null ? toVec(at, SPACE_DIMS) : undefined, plane);
     }
     return null;
   }
@@ -1007,6 +1001,7 @@ export class JointNode extends Node {
           enum: [
             "distance",
             "spring",
+            "ball",
             "hinge",
           ],
           default: "distance",
@@ -1030,16 +1025,23 @@ export class JointNode extends Node {
                 },
               },
             },
+            ball: {
+              description: "Pins the two anchors together, leaving the entities to turn any way.",
+            },
             hinge: {
-              description: "Pins the two anchors together, optionally limiting the relative angle.",
+              description: "Pins the two anchors together and lets the entities turn from each other only about `axis`, as a door does, optionally within limits.",
               siblings: {
+                axis: {
+                  $ref: "#/$defs/_point",
+                  description: "What it turns about, as a direction in the world when it is added (default `[0, 0, 1]`: in the xy plane). It turns with the entities.",
+                },
                 minAngle: {
                   type: "number",
-                  description: "Lower limit of B's angle relative to A, in degrees. Enforced only when `maxAngle` is set too.",
+                  description: "Lower limit of B's angle relative to A about `axis`, in degrees. Enforced only when `maxAngle` is set too.",
                 },
                 maxAngle: {
                   type: "number",
-                  description: "Upper limit of B's angle relative to A, in degrees. Enforced only when `minAngle` is set too.",
+                  description: "Upper limit of B's angle relative to A about `axis`, in degrees. Enforced only when `minAngle` is set too.",
                 },
               },
             },
@@ -1052,6 +1054,10 @@ export class JointNode extends Node {
         b: {
           type: "string",
           description: "ID of second entity.",
+        },
+        collide: {
+          type: "boolean",
+          description: "Whether the two entities still collide with each other (default `false`).",
         },
         anchorA: {
           $ref: "#/$defs/_point",
@@ -1083,16 +1089,23 @@ export class JointNode extends Node {
 
     const anchorA = o.anchorA != null ? toVec(o.anchorA, SPACE_DIMS) : undefined;
     const anchorB = o.anchorB != null ? toVec(o.anchorB, SPACE_DIMS) : undefined;
+    const { store } = w;
+    const axis = o.axis != null ? toVec(o.axis, SPACE_DIMS) : [0, 0, 1], length = Math.hypot(...axis);
+    if (length === 0) throw new Error("A hinge needs an `axis` that points somewhere, got [0, 0, 0]");
+    const unit = axis.map(v => v / length);
     const constraint: Constraint = {
       id,
       type: o.type as ConstraintType,
       entityA,
       entityB,
-      restLength: o.restLength != null ? Number(o.restLength) : Math.hypot(...readGap(w.store, slotA, slotB, { anchorA, anchorB })),
+      restLength: o.restLength != null ? Number(o.restLength) : Math.hypot(...readGap(store, slotA, slotB, { anchorA, anchorB })),
       stiffness: o.stiffness != null ? Number(o.stiffness) : 0.5,
       damping: o.damping != null ? Number(o.damping) : 0.1,
       anchorA,
       anchorB,
+      axisA: turnAxis(store, slotA, unit, true),
+      axisB: turnAxis(store, slotB, unit, true),
+      collide: o.collide === true,
       minAngle: o.minAngle != null ? Number(o.minAngle) : NaN,
       maxAngle: o.maxAngle != null ? Number(o.maxAngle) : NaN,
     };
@@ -1107,7 +1120,13 @@ export class JointNode extends Node {
   jointRemove(id: unknown, { store }: Readonly<Record<string, unknown>>, context: Context): unknown {
     const w = PhysicsNode.world(context, store);
     if (!w) return null;
-    w.constraints = w.constraints.filter(c => c.id !== String(id));
+    const gone = w.constraints.find(c => c.id === String(id));
+    if (!gone) return null;
+    w.constraints = w.constraints.filter(c => c !== gone);
+    for (const entity of [gone.entityA, gone.entityB]) {
+      const slot = w.store.slot(entity);
+      if (slot !== -1) wakeBody(w.store, findBody(w.store, slot));
+    }
     return null;
   }
 }
@@ -1162,14 +1181,15 @@ let _perfFrameCount = 0;
 let _perfAccum = { integrate: 0, collide: 0, resolve: 0, handlers: 0, onStep: 0, total: 0 };
 let _perfLastLog = 0;
 
-/** Snapshot current positions into prevPositions for interpolation. */
-function snapshotPositions(store: EntityStore): void {
-  const d = store.data, p = store.prevPositions;
+/** Snapshot where every entity is and how it is turned, for interpolation. */
+function snapshotPlaces(store: EntityStore): void {
+  const d = store.data, p = store.prevPositions, r = store.prevRotations;
   for (let i = 0; i < store.count; i++) {
     const b = i * STRIDE, pb = i * 3;
     p[pb]     = d[b + F_TX];
     p[pb + 1] = d[b + F_TY];
     p[pb + 2] = d[b + F_TZ];
+    for (let k = 0; k < 4; k++) r[i * 4 + k] = d[b + F_QX + k];
   }
 }
 
@@ -1206,7 +1226,7 @@ function startLoop(world: PhysicsWorld): void {
       const want = Math.floor(world.accumulator / FIXED_DT);
       if (want > 0) {
         const off = world.offload;
-        snapshotPositions(world.store); // pre-batch snapshot for render interpolation
+        snapshotPlaces(world.store); // pre-batch snapshot for render interpolation
         world.store.deferringRemovals = true;
         Atomics.store(off.countView, 0, world.store.count); // sync live entity count
         const { committed } = off.worker.step(want);
@@ -1224,7 +1244,7 @@ function startLoop(world: PhysicsWorld): void {
       // Skip the microtask hop when collision handlers ran sync — await on undefined
       // still queues a microtask, which adds up across many fixed steps per frame.
       while (world.accumulator >= FIXED_DT) {
-        snapshotPositions(world.store);
+        snapshotPlaces(world.store);
         contacts = physicsStep(world.store, world.config, FIXED_DT, world.constraints);
         world.store.deferringRemovals = true;
         const fired = fireCollisionHandlers(world, contacts);

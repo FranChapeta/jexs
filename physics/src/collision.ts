@@ -1,9 +1,9 @@
 /**
- * Collision detection and resolution.
+ * Collision detection.
  *
  * Pure functions operating on EntityStore Float64Array data. Any two shapes collide
  * as the solids they are drawn as (see shapes.ts), turned as they are; a mesh
- * collides by its triangles.
+ * collides by its triangles. What a contact does to them is the solver's (solver.ts).
  */
 
 import {
@@ -12,18 +12,16 @@ import {
   F_TX, F_TY, F_TZ,
   F_SX, F_SY, F_SZ,
   F_QX, F_QY, F_QZ,
-  F_VX,
-  F_INV_MASS, F_RESTITUTION, F_FRICTION,
-  F_FLAGS,
-  FLAG_TRIGGER, FLAG_SLEEPING,
+  F_INV_MASS, F_FLAGS, FLAG_TRIGGER,
   SHAPE_RECT, SHAPE_CIRCLE, SHAPE_MESH,
   type EntityMeta,
 } from "./EntityStore.js";
-import type { Contact, PhysicsConfig } from "./nodes/Physics.js";
+import type { Contact } from "./nodes/Physics.js";
 import { buildBvh, queryAabb, readTriangle } from "./Bvh.js";
 import type { MeshEntry } from "./Mesh.js";
 import { rotateVecByQuat } from "./quat.js";
-import { findBody, findParent, push, readVelocity } from "./family.js";
+import { findBody, findParent, readVelocity } from "./family.js";
+import { addPoints, thin, type ContactPoint } from "./manifold.js";
 import { makeSolid, readSolid, readBounds, reachAlong, touchSolids, type Solid, type Touch } from "./shapes.js";
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
@@ -69,14 +67,14 @@ function zOverlap(d: Float64Array, ba: number, bb: number): number {
 }
 
 /** Two boxes that aren't turned. `plane` parts them within the xy plane. */
-function rectVsRect(d: Float64Array, slotA: number, slotB: number, plane: boolean): Contact | null {
+function rectVsRect(d: Float64Array, slotA: number, slotB: number, plane: boolean, near: number): Contact | null {
   const ba = slotA * STRIDE, bb = slotB * STRIDE;
   const ax = d[ba+F_TX], ay = d[ba+F_TY], aw = d[ba+F_SX], ah = d[ba+F_SY];
   const bx = d[bb+F_TX], by = d[bb+F_TY], bw = d[bb+F_SX], bh = d[bb+F_SY];
 
   const overlapX = Math.min(ax+aw, bx+bw) - Math.max(ax, bx);
   const overlapY = Math.min(ay+ah, by+bh) - Math.max(ay, by);
-  if (overlapX <= 0 || overlapY <= 0) return null;
+  if (Math.min(overlapX, overlapY) <= -near || Math.max(overlapX, overlapY) <= 0) return null;
 
   const oz = zOverlap(d, ba, bb);
   if (oz < 0) return null;
@@ -87,12 +85,12 @@ function rectVsRect(d: Float64Array, slotA: number, slotB: number, plane: boolea
   if (!plane && oz > 0 && oz < overlapX && oz < overlapY) {
     const acz = d[ba+F_TZ] + (d[ba+F_SZ] || 0.01) / 2;
     const bcz = d[bb+F_TZ] + (d[bb+F_SZ] || 0.01) / 2;
-    return { slotA, slotB, nx: 0, ny: 0, nz: acz < bcz ? 1 : -1, depth: oz, trigger: false };
+    return { slotA, slotB, nx: 0, ny: 0, nz: acz < bcz ? 1 : -1, depth: oz, trigger: false, points: [] };
   }
   if (overlapX < overlapY) {
-    return { slotA, slotB, nx: acx < bcx ? 1 : -1, ny: 0, nz: 0, depth: overlapX, trigger: false };
+    return { slotA, slotB, nx: acx < bcx ? 1 : -1, ny: 0, nz: 0, depth: overlapX, trigger: false, points: [] };
   }
-  return { slotA, slotB, nx: 0, ny: acy < bcy ? 1 : -1, nz: 0, depth: overlapY, trigger: false };
+  return { slotA, slotB, nx: 0, ny: acy < bcy ? 1 : -1, nz: 0, depth: overlapY, trigger: false, points: [] };
 }
 
 /**
@@ -163,6 +161,10 @@ export function worldToMeshLocal(
   return [ux / sx, uy / sy, uz / sz];
 }
 
+/** A triangle a solid touches, and how. */
+interface Leaf extends Touch { corners: Float64Array; center: Float64Array; front: boolean }
+const _leaves: Leaf[] = [];
+
 const _face = makeSolid("face");
 const _bounds = new Float64Array(6);
 const _local = new Float64Array(6);
@@ -171,9 +173,10 @@ const _local = new Float64Array(6);
  * How a solid touches a mesh, on the way out of the triangle it is deepest in. The
  * mesh's surface has a front, and the solid is only ever pushed out through that:
  * a triangle it is behind is passed over, unless its center went through it within
- * this step's `dt`.
+ * this step's `dt`. Every triangle it touches is left in `_leaves`.
  */
 function touchMesh(store: EntityStore, slotM: number, slotO: number, solid: Solid, entry: MeshEntry, dt: number): Touch | null {
+  _leaves.length = 0;
   ensureBvh(entry);
   if (!entry.bvh || !entry.positions) return null;
 
@@ -245,9 +248,42 @@ function touchMesh(store: EntityStore, slotM: number, slotO: number, solid: Soli
         found = { nx, ny, nz, depth: under };
       }
     }
-    if (!best || found.depth > best.depth) best = { ...found };
+    const { depth } = found, front = found.nx * nx + found.ny * ny + found.nz * nz > 0.999;
+    _leaves.push({ nx: found.nx, ny: found.ny, nz: found.nz, depth, corners: v.slice(), center: c.slice(), front });
+    if (!best || depth > best.depth) best = _leaves[_leaves.length - 1];
   }
   return best ?? aside;
+}
+
+/**
+ * Where a solid touches the mesh `touchMesh` found it to, deepest in as `best` says.
+ * It lies on every triangle that faces the way it is pushed out, and is held by the
+ * front of any other; the sides of those, which lie within the surface, are nothing to it.
+ */
+function readMeshPoints(solid: Solid, best: Touch, sign: number): ContactPoint[] {
+  const points: ContactPoint[] = [], ways: Touch[] = [best];
+  for (const { nx, ny, nz, front } of _leaves) {
+    if (front && !ways.some(w => w.nx * nx + w.ny * ny + w.nz * nz > 0.98)) ways.push({ nx, ny, nz, depth: 0 });
+  }
+  for (const way of ways) {
+    const from = points.length;
+    for (const leaf of _leaves) {
+      const alike = leaf.nx * way.nx + leaf.ny * way.ny + leaf.nz * way.nz > 0.98;
+      if (!alike || !(leaf === best || leaf.front)) continue;
+      _face.corners.set(leaf.corners);
+      _face.center.set(leaf.center);
+      addPoints(_face, solid, leaf, false, points);
+    }
+    if (points.length === from) {
+      const back = best.depth / 2, reach = reachAlong(solid, -best.nx, -best.ny, -best.nz) - back;
+      const [x, y, z] = solid.center;
+      const { nx, ny, nz, depth } = best;
+      points.push({ nx, ny, nz, depth, x: x - nx * reach, y: y - ny * reach, z: z - nz * reach });
+    }
+    thin(points, from);
+  }
+  if (sign < 0) for (const p of points) { p.nx = -p.nx; p.ny = -p.ny; p.nz = -p.nz; }
+  return points;
 }
 
 /** Whether a point that moved by (mx, my, mz) to (x, y, z) went through `_face`, whose plane it was in the fraction `t` before the end. */
@@ -269,9 +305,12 @@ function crosses(x: number, y: number, z: number, mx: number, my: number, mz: nu
 
 const _solidA = makeSolid(), _solidB = makeSolid();
 
-/** How two entities touch, or null. Two meshes touch as the boxes around them. */
+/**
+ * How two entities touch, or null. Two meshes touch as the boxes around them. Ones less
+ * than `near` apart count too, with a depth less than nothing, unless either is a mesh.
+ */
 export function detectCollision(
-  store: EntityStore, slotA: number, slotB: number, dt: number,
+  store: EntityStore, slotA: number, slotB: number, dt: number, near = 0,
 ): Contact | null {
   const d = store.data;
   const trigger = !!((d[slotA * STRIDE + F_FLAGS] | d[slotB * STRIDE + F_FLAGS]) & FLAG_TRIGGER);
@@ -282,16 +321,18 @@ export function detectCollision(
     const meshId = store.meta[mesh]?.meshId;
     const entry = meshId ? store.meshes.get(meshId) : undefined;
     if (entry) {
-      const t = touchMesh(store, mesh, other, readSolid(store, other, _solidB), entry, dt);
-      return t && { slotA, slotB, nx: t.nx * sign, ny: t.ny * sign, nz: t.nz * sign, depth: t.depth, trigger };
+      const solid = readSolid(store, other, _solidB), t = touchMesh(store, mesh, other, solid, entry, dt);
+      const points = t && !trigger ? readMeshPoints(solid, t, sign) : [];
+      return t && { slotA, slotB, nx: t.nx * sign, ny: t.ny * sign, nz: t.nz * sign, depth: t.depth, trigger, points };
     }
   }
 
   if (shapeA === SHAPE_RECT && shapeB === SHAPE_RECT && isUpright(store, slotA) && isUpright(store, slotB)) {
     const flatA = d[slotA * STRIDE + F_SZ] === 0, flatB = d[slotB * STRIDE + F_SZ] === 0;
     const plane = flatA !== flatB && (flatA ? slidesInto(store, slotA, slotB) : slidesInto(store, slotB, slotA));
-    const c = rectVsRect(d, slotA, slotB, plane);
+    const c = rectVsRect(d, slotA, slotB, plane, near);
     if (c) c.trigger = trigger;
+    if (c && !trigger) addPoints(readSolid(store, slotA, _solidA), readSolid(store, slotB, _solidB), c, plane || (flatA && flatB), c.points);
     return c;
   }
 
@@ -302,68 +343,7 @@ export function detectCollision(
     if (Math.abs(a.center[2] - b.center[2]) >= a.half[2] + b.half[2]) return null;
     plane = true;
   }
-  const t = touchSolids(a, b, plane);
-  return t && { slotA, slotB, nx: t.nx, ny: t.ny, nz: t.nz, depth: t.depth, trigger };
-}
-
-/** Part two entities along their contact, and turn what speed they meet at into a bounce and friction. */
-export function resolveCollision(store: EntityStore, { slotA, slotB, nx, ny, nz, depth }: Contact, config?: PhysicsConfig): void {
-  const d = store.data;
-  const bodyA = findBody(store, slotA), bodyB = findBody(store, slotB);
-  const ba = slotA * STRIDE, bb = slotB * STRIDE;
-  const invA = d[bodyA * STRIDE + F_INV_MASS], invB = d[bodyB * STRIDE + F_INV_MASS];
-  const totalInv = invA + invB;
-  if (totalInv === 0) return;
-
-  if (invA > 0) wakeBody(store, bodyA);
-  if (invB > 0) wakeBody(store, bodyB);
-
-  /** Push both by `size` along (x, y, z), each its share, A against it and B with it. */
-  const part = (field: typeof F_TX | typeof F_VX, size: number, x: number, y: number, z: number) => {
-    if (invA > 0) push(store, bodyA, field, -size * x * invA, -size * y * invA, -size * z * invA);
-    if (invB > 0) push(store, bodyB, field, size * x * invB, size * y * invB, size * z * invB);
-  };
-  part(F_TX, depth / totalInv, nx, ny, nz);
-
-  const [vax, vay, vaz] = readVelocity(store, slotA, _velA), [vbx, vby, vbz] = readVelocity(store, slotB, _velB);
-  if ((invA === 0 || invB === 0) && config) {
-    // On a floor, a body that lands slowly comes to rest
-    const [gx, gy, gz = 0] = config.gravity;
-    const gLen = Math.sqrt(gx*gx + gy*gy + gz*gz);
-    if (gLen > 0 && Math.abs(gx * nx + gy * ny + gz * nz) / gLen > 0.5) {
-      const vn = invA > 0 ? vax*nx + vay*ny + vaz*nz : vbx*nx + vby*ny + vbz*nz;
-      if (Math.abs(vn) < 2.0) {
-        push(store, invA > 0 ? bodyA : bodyB, F_VX, -vn * nx, -vn * ny, -vn * nz);
-        return;
-      }
-    }
-  }
-
-  const dvx = vbx-vax, dvy = vby-vay, dvz = vbz-vaz;
-  const relN = dvx*nx + dvy*ny + dvz*nz;
-  if (relN > 0) return;
-
-  const e = Math.min(d[ba+F_RESTITUTION], d[bb+F_RESTITUTION]);
-  const j = -(1+e) * relN / totalInv;
-  part(F_VX, j, nx, ny, nz);
-
-  const tvx = dvx - relN*nx, tvy = dvy - relN*ny, tvz = dvz - relN*nz;
-  const tLen = Math.sqrt(tvx*tvx + tvy*tvy + tvz*tvz);
-  if (tLen > 0.001) {
-    const mu = Math.sqrt(d[ba+F_FRICTION] * d[bb+F_FRICTION]);
-    part(F_VX, Math.max(-j*mu, -tLen / totalInv), tvx/tLen, tvy/tLen, tvz/tLen);
-  }
-}
-
-/** Sleep motion threshold — bodies with motion below this are considered at rest. */
-const SLEEP_MOTION_THRESHOLD = 0.25;
-
-/** Wake a sleeping body (clear sleep flag + counters). */
-export function wakeBody(store: EntityStore, slot: number): void {
-  const b = slot * STRIDE;
-  if (store.data[b + F_FLAGS] & FLAG_SLEEPING) {
-    store.data[b + F_FLAGS] &= ~FLAG_SLEEPING;
-    store.motion[slot] = SLEEP_MOTION_THRESHOLD * 2; // above threshold so it doesn't immediately re-sleep
-    store.sleepFrames[slot] = 0;
-  }
+  const t = touchSolids(a, b, plane, near), points: ContactPoint[] = [];
+  if (t && !trigger) addPoints(a, b, t, plane, points);
+  return t && { slotA, slotB, nx: t.nx, ny: t.ny, nz: t.nz, depth: t.depth, trigger, points };
 }
