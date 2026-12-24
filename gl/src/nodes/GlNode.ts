@@ -34,7 +34,7 @@ import {
   VERTEX_ATTRIBS,
   VERT_SRC, FRAG_SRC,
   STRIDE_3D, STRIDE_3D_BYTES,
-  INST_STRIDE_BYTES, GEO_STRIDE_BYTES, MESH_STRIDE_BYTES,
+  INST_STRIDE_BYTES, MESH_STRIDE, MESH_STRIDE_BYTES,
   GPU_PARTICLE_INST_STRIDE,
 } from "../gl/shaders.js";
 import {
@@ -2357,18 +2357,16 @@ export class GlNode extends Node {
       if (instCount === 0) return;
       const il = inst.progInstLocs!;
       const mesh = b3dShape instanceof Float32Array ? undefined : b3dShape;
-      const stride = mesh ? MESH_STRIDE_BYTES : GEO_STRIDE_BYTES;
       gl.useProgram(inst.progInst);
 
       gl.bindBuffer(gl.ARRAY_BUFFER, b3dShape instanceof Float32Array ? shapeBuffer(inst, b3dShape) : b3dShape.vbo);
       gl.enableVertexAttribArray(il.aPosition);
-      gl.vertexAttribPointer(il.aPosition, 3, gl.FLOAT, false, stride, 0);
+      gl.vertexAttribPointer(il.aPosition, 3, gl.FLOAT, false, MESH_STRIDE_BYTES, 0);
       gl.enableVertexAttribArray(il.aNormal);
-      gl.vertexAttribPointer(il.aNormal, 3, gl.FLOAT, false, stride, 12);
+      gl.vertexAttribPointer(il.aNormal, 3, gl.FLOAT, false, MESH_STRIDE_BYTES, 12);
       if (!mesh || mesh.hasUvs) {
-        // A built-in shape has its picture laid over its x and y
         gl.enableVertexAttribArray(il.aUv);
-        gl.vertexAttribPointer(il.aUv, 2, gl.FLOAT, false, stride, mesh ? 24 : 0);
+        gl.vertexAttribPointer(il.aUv, 2, gl.FLOAT, false, MESH_STRIDE_BYTES, 24);
       } else {
         gl.disableVertexAttribArray(il.aUv);
         gl.vertexAttrib2f(il.aUv, 0, 0);
@@ -2482,16 +2480,16 @@ export class GlNode extends Node {
     const drawShape = (slot: number, meta: EntityMeta) => {
       const b = slot * STRIDE;
       const verts = entityGeometry(meta, d[b + F_SZ]);
-      const vertCount = verts.length / 6;
+      const vertCount = verts.length / MESH_STRIDE;
       if (vertCount * STRIDE_3D > _singleBuf.length) _singleBuf = new Float32Array(vertCount * STRIDE_3D * 2);
       const tex = meta.textureName ? inst.textures.get(meta.textureName)?.tex : undefined;
       const color = entityColor(slot, meta);
       for (let i = 0; i < vertCount; i++) {
-        const from = i * 6, to = i * STRIDE_3D;
+        const from = i * MESH_STRIDE, to = i * STRIDE_3D;
         for (let j = 0; j < 6; j++) _singleBuf[to + j] = verts[from + j]; // position and normal
         _singleBuf.set(color, to + 6);
-        _singleBuf[to + 10] = d[b + F_U] + verts[from] * d[b + F_UW];
-        _singleBuf[to + 11] = d[b + F_V] + (1 - verts[from + 1]) * d[b + F_UH]; // y goes up, and v down the picture
+        _singleBuf[to + 10] = d[b + F_U] + verts[from + 6] * d[b + F_UW];
+        _singleBuf[to + 11] = d[b + F_V] + verts[from + 7] * d[b + F_UH];
         _singleBuf[to + 12] = tex ? 1.0 : 0.0;
       }
       useEntityProgram(slot, meta);
@@ -2581,9 +2579,9 @@ export class GlNode extends Node {
       // color (4 floats)
       instData.set(entityColor(slot, meta), instOffset);
       instOffset += 4;
-      // uvRect (4 floats): the part of its picture a shape shows, from its bottom up, as y goes. A mesh has its own laid out
-      instData[instOffset++] = mesh ? 0 : d[b + F_U]; instData[instOffset++] = mesh ? 0 : d[b + F_V] + d[b + F_UH];
-      instData[instOffset++] = mesh ? 1 : d[b + F_UW]; instData[instOffset++] = mesh ? 1 : -d[b + F_UH];
+      // uvRect (4 floats): the part of its picture a shape shows. A mesh has its own laid out
+      instData[instOffset++] = mesh ? 0 : d[b + F_U]; instData[instOffset++] = mesh ? 0 : d[b + F_V];
+      instData[instOffset++] = mesh ? 1 : d[b + F_UW]; instData[instOffset++] = mesh ? 1 : d[b + F_UH];
       // extra (4 floats): invScale² for normal matrix + packed(useTex + emissive*2)
       instData[instOffset++] = invSq(0); instData[instOffset++] = invSq(4);
       instData[instOffset++] = invSq(8); instData[instOffset++] = (tex ? 1 : 0) + (meta.emissive ? 2 : 0);

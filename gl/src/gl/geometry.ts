@@ -23,14 +23,42 @@ export const FLAT_SHAPES: Record<"quad" | "triangle" | "circle", FlatShape> = {
   circle: { corners: CIRCLE_VERTS, indexes: Uint8Array.from({ length: CIRCLE_VERTS.length / 2 * 3 - 6 }, (_, i) => i % 3 === 0 ? 0 : Math.floor(i / 3) + i % 3) },
 };
 
-// ─── 3D flat geometry (pos3+normal3 interleaved, matching CUBE_VERTS format) ─
+// ─── Pictures on 3D geometry ────────────────────────────────────────────────
+
+/** Give vertices of a position and a normal each a place in a picture, `[u, v]`, `v` going down it. `layOut` places the triangle that starts at `start`. */
+function addUvs(verts: number[], layOut: (start: number) => (x: number, y: number, z: number) => [number, number]): Float32Array {
+  const out = new Float32Array(verts.length / 6 * 8);
+  for (let start = 0; start < verts.length; start += 18) {
+    const place = layOut(start);
+    for (let from = start, to = start / 6 * 8; from < start + 18; from += 6, to += 8) {
+      const vertex = verts.slice(from, from + 6);
+      out.set([...vertex, ...place(vertex[0], vertex[1], vertex[2])], to);
+    }
+  }
+  return out;
+}
+
+/** The picture laid over x and y, as seen from the front. */
+const picturedFlat = (verts: number[]) => addUvs(verts, () => (x, y) => [x, 1 - y]);
+
+/** The whole picture on every side of the unit box, upright on those around it, and with its bottom at the front on top. */
+const picturedBox = (verts: number[]) => addUvs(verts, start => {
+  // The side a triangle is on is the one it faces most
+  const [nx, ny, nz] = [3, 4, 5].map(axis => verts[start + axis] + verts[start + 6 + axis] + verts[start + 12 + axis]);
+  const ax = Math.abs(nx), ay = Math.abs(ny), az = Math.abs(nz);
+  if (az >= ax && az >= ay) return (x, y) => [nz > 0 ? x : 1 - x, 1 - y];
+  if (ax >= ay) return (_, y, z) => [nx > 0 ? 1 - z : z, 1 - y];
+  return (x, _, z) => [x, ny > 0 ? z : 1 - z];
+});
+
+// ─── 3D flat geometry (pos3+normal3+uv2 interleaved, matching CUBE_VERTS format) ─
 // Flat quad: 6 verts, normal = (0,0,1)
-export const FLAT_QUAD_VERTS = new Float32Array([
+export const FLAT_QUAD_VERTS = picturedFlat([
   0,0,0, 0,0,1,  1,0,0, 0,0,1,  0,1,0, 0,0,1,
   1,0,0, 0,0,1,  1,1,0, 0,0,1,  0,1,0, 0,0,1,
 ]);
 // Flat triangle: 3 verts, normal = (0,0,1)
-export const FLAT_TRI_VERTS = new Float32Array([
+export const FLAT_TRI_VERTS = picturedFlat([
   0.5,0,0, 0,0,1,  1,1,0, 0,0,1,  0,1,0, 0,0,1,
 ]);
 // Flat circle: triangulated disc, normal = (0,0,1)
@@ -43,7 +71,7 @@ export const FLAT_CIRCLE_VERTS = (() => {
     pts.push(0.5 + 0.5 * Math.cos(a0), 0.5 + 0.5 * Math.sin(a0), 0,  0, 0, 1);
     pts.push(0.5 + 0.5 * Math.cos(a1), 0.5 + 0.5 * Math.sin(a1), 0,  0, 0, 1);
   }
-  return new Float32Array(pts);
+  return picturedFlat(pts);
 })();
 
 // ─── 3D Cube geometry (36 vertices, 6 faces with normals) ───────────────────
@@ -71,7 +99,7 @@ export const CUBE_VERTS = (() => {
       data.push(n[0], n[1], n[2]);                  // normal
     }
   }
-  return new Float32Array(data);
+  return picturedBox(data);
 })();
 
 // ─── 3D Cylinder geometry (unit cylinder [0,1]^2 x [0,1] height along Z) ────
@@ -91,7 +119,7 @@ export const CYLINDER_VERTS = (() => {
     // Bottom cap
     data.push(0.5,0.5,0, 0,0,-1,  x1,y1,0, 0,0,-1,  x0,y0,0, 0,0,-1);
   }
-  return new Float32Array(data);
+  return picturedFlat(data);
 })();
 
 // Flat circle is reused for flat cylinder (d=0)
@@ -127,7 +155,7 @@ export const SPHERE_VERTS = (() => {
       data.push(x11,y11,z11, nx11,ny11,nz11);
     }
   }
-  return new Float32Array(data);
+  return picturedFlat(data);
 })();
 
 // ─── 3D Cone geometry (unit cone, base at z=0, apex at z=1) ─────────────────
@@ -150,7 +178,7 @@ export const CONE_VERTS = (() => {
     // Bottom cap
     data.push(0.5,0.5,0, 0,0,-1,  x1,y1,0, 0,0,-1,  x0,y0,0, 0,0,-1);
   }
-  return new Float32Array(data);
+  return picturedFlat(data);
 })();
 
 // ─── Flat variants for 2D rendering of new shapes ───────────────────────────
@@ -176,7 +204,7 @@ export const RAMP_VERTS = (() => {
   // Slope face, normal (0, S, S)
   data.push(0,0,1, 0,S,S,  1,0,1, 0,S,S,  1,1,0, 0,S,S);
   data.push(0,0,1, 0,S,S,  1,1,0, 0,S,S,  0,1,0, 0,S,S);
-  return new Float32Array(data);
+  return picturedBox(data);
 })();
 
 // ─── Rounded cube generator ─────────────────────────────────────────────────
@@ -283,7 +311,7 @@ export function generateRoundedCube(r: number, segs: number): Float32Array {
     }
   }
 
-  return new Float32Array(verts);
+  return picturedBox(verts);
 }
 
 // Cache rounded cube geometry by quantized radius (0.01 precision)

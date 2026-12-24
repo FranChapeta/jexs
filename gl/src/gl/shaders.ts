@@ -516,8 +516,8 @@ void main() {
 
 export const INST_STRIDE = 28; // floats per instance: model(16) + color(4) + uvRect(4) + extra(4)
 export const INST_STRIDE_BYTES = INST_STRIDE * 4;
-export const GEO_STRIDE_BYTES = 24; // 6 floats per vertex (pos3+normal3) in geometry VBOs
-export const MESH_STRIDE_BYTES = 32; // and 8 (pos3+normal3+uv2) in those of imported meshes
+export const MESH_STRIDE = 8; // floats per vertex of a shape or mesh: position(3) + normal(3) + uv(2)
+export const MESH_STRIDE_BYTES = MESH_STRIDE * 4;
 
 // ─── GPU Particle shaders (stateless: position computed from initial conditions + time) ──
 

@@ -7,7 +7,7 @@ import type { GlInstance, GpuMesh } from "./types.js";
 import { mat4Billboard, mat4ModelQuat, mat4Multiply, turnInPlace, _projM, _viewM } from "./math.js";
 import { setCameraMatrices } from "./camera.js";
 import { CUBE_VERTS, FLAT_QUAD_VERTS, SHAPE_3D, SHAPE_FLAT, getRoundedCubeVerts } from "./geometry.js";
-import { GEO_STRIDE_BYTES, INST_STRIDE, MESH_STRIDE_BYTES } from "./shaders.js";
+import { INST_STRIDE, MESH_STRIDE, MESH_STRIDE_BYTES } from "./shaders.js";
 
 /** Whether an entity is given as points to join or dot, not as a surface. */
 export function isOutline(meta: EntityMeta): boolean {
@@ -111,14 +111,15 @@ export function placeModel(inst: GlInstance, slot: number): void {
 /** Custom vertices as geometry, kept by the array they were given in, which is replaced and never changed. */
 const _customGeometry = new WeakMap<number[], Float32Array>();
 
-/** The vertices of an entity that has no mesh, each a position and a normal. */
+/** The vertices of an entity that has no mesh, each a position, a normal and a place in the entity's picture. */
 export function entityGeometry(meta: EntityMeta, depth: number): Float32Array {
   if (meta.vertices) {
     let geometry = _customGeometry.get(meta.vertices);
     if (!geometry) {
-      geometry = new Float32Array(meta.vertices.length / 2 * 6);
-      for (let i = 0; i < geometry.length / 6; i++) {
-        geometry.set([meta.vertices[i * 2], meta.vertices[i * 2 + 1], 0, 0, 0, 1], i * 6);
+      geometry = new Float32Array(meta.vertices.length / 2 * MESH_STRIDE);
+      for (let i = 0; i < geometry.length / MESH_STRIDE; i++) {
+        const x = meta.vertices[i * 2], y = meta.vertices[i * 2 + 1];
+        geometry.set([x, y, 0, 0, 0, 1, x, 1 - y], i * MESH_STRIDE);
       }
       _customGeometry.set(meta.vertices, geometry);
     }
@@ -181,7 +182,7 @@ export function instanceRoom(inst: GlInstance): Float32Array {
 /** Draw `copies` of a shape whose attributes are set. */
 export function drawCopies(gl: WebGL2RenderingContext, shape: Float32Array | GpuMesh, mode: number, copies: number): void {
   if (shape instanceof Float32Array) {
-    gl.drawArraysInstanced(mode, 0, shape.length / 6, copies);
+    gl.drawArraysInstanced(mode, 0, shape.length / MESH_STRIDE, copies);
   } else if (shape.ibo) {
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, shape.ibo);
     gl.drawElementsInstanced(mode, shape.indexCount, shape.indexType, 0, copies);
@@ -266,13 +267,12 @@ export function drawSolids(inst: GlInstance, solids: Solids[], view: number, aPo
 
     if (!(shape instanceof Float32Array)) {
       gl.bindBuffer(gl.ARRAY_BUFFER, shape.vbo);
-      gl.vertexAttribPointer(aPosition, 3, gl.FLOAT, false, MESH_STRIDE_BYTES, 0);
     } else {
       // An entity's own vertices may be new every frame, so no buffer is kept for them
       gl.bindBuffer(gl.ARRAY_BUFFER, own ? inst.prog3dBuf : shapeBuffer(inst, shape));
       if (own) gl.bufferData(gl.ARRAY_BUFFER, shape, gl.DYNAMIC_DRAW);
-      gl.vertexAttribPointer(aPosition, 3, gl.FLOAT, false, GEO_STRIDE_BYTES, 0);
     }
+    gl.vertexAttribPointer(aPosition, 3, gl.FLOAT, false, MESH_STRIDE_BYTES, 0);
     drawCopies(gl, shape, mode, copies);
   }
   for (const column of aModel) {
