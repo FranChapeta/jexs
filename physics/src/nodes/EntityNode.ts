@@ -170,6 +170,12 @@ function resolveRotation(r: Record<string, unknown>): [number, number, number, n
   return undefined;
 }
 
+/** The fields that can set a body at rest moving. */
+const MOTION_FIELDS = new Set([
+  "translation", "scale", "rotation", "angle", "rx", "ry", "parent", "mesh", "group", "mask",
+  "vx", "vy", "vz", "ax", "ay", "az", "moveX", "moveY", "mass", "physics", "fixed", "trigger",
+]);
+
 /** Build a plain object from entity slot (shared by entityList, entityNearest, entityGet). */
 function entityToObject(store: EntityStore, slot: number): Record<string, unknown> {
   const d = store.data;
@@ -559,6 +565,7 @@ export class EntityNode extends Node {
 
     meta.dirty |= DIRTY_TRANSFORM;
     store.invalidateWorldTransform(slot);
+    wakeBody(store, slot);
     store.onChange?.();
     return null;
   }
@@ -640,7 +647,6 @@ export class EntityNode extends Node {
         case "mass": {
           d[b + F_MASS] = Number(v);
           store.repackMass(slot);
-          wakeBody(store, slot);
           break;
         }
         case "moveX": d[b + F_MOVE_X] = v == null ? NaN : Number(v); break;
@@ -662,7 +668,6 @@ export class EntityNode extends Node {
           if (toBooleanValue(v)) d[b + F_FLAGS] |= FLAG_FIXED;
           else                   d[b + F_FLAGS] &= ~FLAG_FIXED;
           store.repackMass(slot);
-          wakeBody(store, slot);
           break;
         }
         case "trigger": {
@@ -723,6 +728,7 @@ export class EntityNode extends Node {
     }
 
     if (meta.dirty & DIRTY_TRANSFORM) store.invalidateWorldTransform(slot);
+    if (Object.keys(def).some(key => MOTION_FIELDS.has(key))) wakeBody(store, slot);
     store.onChange?.();
     return null;
   }

@@ -831,6 +831,26 @@ test("a body that fell asleep before it was fixed falls once it is set loose", a
   }
 });
 
+test("a body that fell asleep moves again when it is told to", async () => {
+  const r = physicsResolver();
+  try {
+    const context: Context = {};
+    await r({ "$entityInit": "#game" }, context);
+    await r({ "$physicsInit": true, gravity: [0, 0], damping: 0, start: false }, context);
+    const changes: [Record<string, unknown>, string][] = [[{ vx: 60 }, "tx"], [{ ay: 600 }, "ty"], [{ moveX: 60 }, "tx"]];
+    for (const i of changes.keys()) await r({ "$entityAdd": `body${i}`, translation: [0, i * 100], scale: [20, 20], physics: true }, context);
+    for (let i = 0; i < 200; i++) await r({ "$physicsStep": true }, context);
+    const where = () => Promise.all(changes.map(([, axis], i) => r({ "$entityGet": `body${i}`, prop: axis }, context)));
+    const before = await where();
+    for (const [i, [change]] of changes.entries()) await r({ "$entityUpdate": `body${i}`, ...change }, context);
+    for (let i = 0; i < 10; i++) await r({ "$physicsStep": true }, context);
+    const after = await where();
+    for (const i of changes.keys()) assert.ok(Number(after[i]) - Number(before[i]) > 5, JSON.stringify(changes[i]));
+  } finally {
+    r.destroy();
+  }
+});
+
 test("an entity is pinned with the one it is attached to", async () => {
   const r = physicsResolver();
   try {
