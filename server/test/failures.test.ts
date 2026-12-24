@@ -25,6 +25,22 @@ test("$listen without do is an error", async () => {
   await assert.rejects(async () => resolve({ $listen: 0 }, {}), /\$listen needs "do"/);
 });
 
+// The file is still being read when the unknown op fails the request.
+test("a missing file beside an unknown op is a 500, and the server goes on", async () => {
+  const own = createResolver([...coreNodes(), ...serverNodes({ root: "." })], { logger: { info() {}, warn() {}, error() {} } });
+  try {
+    const port = await own({ $listen: 0, do: [{ $tag: "div", content: [{ $file: "missing.json" }, { $nope: 1 }] }] }, {});
+    for (let i = 0; i < 2; i++) {
+      const res = await fetch(`http://127.0.0.1:${port}/`);
+      assert.equal(res.status, 500);
+      await res.text();
+      await new Promise(done => setTimeout(done, 30));
+    }
+  } finally {
+    own.destroy();
+  }
+});
+
 test("in production, the default cache must be connected", async () => {
   const before = process.env.NODE_ENV;
   process.env.NODE_ENV = "production";

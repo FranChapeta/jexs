@@ -1,5 +1,5 @@
 import { Node, ELEMENT_MARKUP, type Context, type Translation } from "./Node.js";
-import { andThen, getLogger, isOwnedKey, isStep, place, settle } from "../Resolver.js";
+import { andThen, getLogger, held, isOwnedKey, isStep, place, settle } from "../Resolver.js";
 import { Html, escapeHtml, escapeScriptJson, isObject, isUrlAttribute, toMarkup, safeAttr, toBooleanValue } from "../helpers.js";
 import type { JexsNodeSchema, JexsPropertySchema, Methods, Run, Step, StepCompiler } from "../schema.js";
 import { displayText, elementTranslation, isTextAttr, sentenceKey, translateSentence, translateString } from "../translate.js";
@@ -327,7 +327,7 @@ class CompiledElement implements Run, Render {
    */
   render(context: Context): string | Promise<string> {
     const { known, attrs, events } = this;
-    const eventsAttr = typeof events === "string" ? events : events(context);
+    const eventsAttr = typeof events === "string" ? events : held(events(context));
     if (attrs instanceof Dynamic) {
       const tagName = this.tagName === null ? known : this.tagName.run(context);
       if (tagName instanceof Promise || eventsAttr instanceof Promise) {
@@ -830,8 +830,8 @@ class Items implements Render {
     for (let i = 0; i < renders.length; i++) {
       const r = renders[i].render(context, translation);
       if (typeof r !== "string") {
-        const rest: (string | Promise<string>)[] = [r];
-        for (let j = i + 1; j < renders.length; j++) rest.push(renders[j].render(context, translation));
+        const rest: (string | Promise<string>)[] = [held(r)];
+        for (let j = i + 1; j < renders.length; j++) rest.push(held(renders[j].render(context, translation)));
         return Promise.all(rest).then(parts => out + parts.join(""));
       }
       out += r;

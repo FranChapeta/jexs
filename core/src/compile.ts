@@ -20,7 +20,7 @@ import {
 import type { Run, StepCompiler } from "./schema.js";
 import {
   type MethodEntry, type ResolverImpl,
-  GLOBAL_STEP_KEYS, KEY_PREFIX, andThen, forget, handleError, isOwnedKey, load, place, resolveAll, runSteps, settle, withCatch,
+  GLOBAL_STEP_KEYS, KEY_PREFIX, andThen, forget, handleError, held, isOwnedKey, load, place, resolveAll, runSteps, settle, withCatch,
 } from "./Resolver.js";
 
 const NO_OPTIONS: Readonly<Record<string, unknown>> = Object.freeze({});
@@ -140,7 +140,7 @@ class BuiltRecord extends Built {
       const get = gets[i];
       const value = get === null ? values[i] : get.run(context);
       if (value instanceof Promise) {
-        (pending ??= []).push(value.then(v => { setOwn(out, keys[i], v); }));
+        (pending ??= []).push(held(value.then(v => { setOwn(out, keys[i], v); })));
       } else {
         setOwn(out, keys[i], value);
       }
@@ -382,7 +382,7 @@ class Call2 implements Run {
     this.get1 = a1.get; this.value1 = a1.value; this.check1 = a1.check;
   }
   run(context: Context): unknown {
-    const v0 = this.get0 === null ? this.value0 : this.get0.run(context);
+    const v0 = this.get0 === null ? this.value0 : held(this.get0.run(context));
     const v1 = this.get1 === null ? this.value1 : this.get1.run(context);
     if (v0 instanceof Promise || v1 instanceof Promise) return Promise.all([v0, v1]).then(([x0, x1]) => this.call(x0, x1, context));
     return this.call(v0, v1, context);
@@ -413,8 +413,8 @@ class Call3 implements Run {
     this.get2 = a2.get; this.value2 = a2.value; this.check2 = a2.check;
   }
   run(context: Context): unknown {
-    const v0 = this.get0 === null ? this.value0 : this.get0.run(context);
-    const v1 = this.get1 === null ? this.value1 : this.get1.run(context);
+    const v0 = this.get0 === null ? this.value0 : held(this.get0.run(context));
+    const v1 = this.get1 === null ? this.value1 : held(this.get1.run(context));
     const v2 = this.get2 === null ? this.value2 : this.get2.run(context);
     if (v0 instanceof Promise || v1 instanceof Promise || v2 instanceof Promise) {
       return Promise.all([v0, v1, v2]).then(([x0, x1, x2]) => this.call(x0, x1, x2, context));
@@ -451,13 +451,13 @@ class Call implements Run {
     let waits = false;
     const vs = new Array<unknown>(valueArgs.length);
     for (let i = 0; i < valueArgs.length; i++) {
-      const v = read(valueArgs[i], context);
+      const v = held(read(valueArgs[i], context));
       if (v instanceof Promise) waits = true;
       vs[i] = v;
     }
     const ms = made.length === 0 ? NONE : new Array<unknown>(made.length);
     for (let m = 0; m < made.length; m++) {
-      const v = made[m].get!.run(context);
+      const v = held(made[m].get!.run(context));
       if (v instanceof Promise) waits = true;
       ms[m] = v;
     }

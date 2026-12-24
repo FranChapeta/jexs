@@ -436,6 +436,16 @@ export function resolveAll<T>(values: unknown[], context: Context, then: (args: 
 }
 
 /**
+ * `value`, marked as handled if it is a promise, so its rejection can't end a
+ * Node process when a value read after it throws before anything awaits it. The
+ * promise returned is the same one: whatever awaits it still gets the rejection.
+ */
+export function held<T>(value: T): T {
+  if (value instanceof Promise) value.catch(() => undefined);
+  return value;
+}
+
+/**
  * Put `value` at `out[at]`, or, when it is a promise, add to `pending` the
  * wait that puts it there once it settles. Returns `pending`, made when needed.
  */
@@ -443,7 +453,7 @@ export function place<K extends string | number>(
   out: { [key in K]: unknown }, at: K, value: unknown, pending: Promise<unknown>[] | null,
 ): Promise<unknown>[] | null {
   if (!(value instanceof Promise)) { out[at] = value; return pending; }
-  (pending ??= []).push(value.then(v => { out[at] = v; }));
+  (pending ??= []).push(held(value.then(v => { out[at] = v; })));
   return pending;
 }
 
