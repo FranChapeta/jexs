@@ -513,8 +513,8 @@ export class EntityStore {
     d[base + F_WZ] = (numerics.spinZ ?? 0) * Math.PI / 180;
 
     d[base + F_MASS] = numerics.mass ?? 1;
-    d[base + F_RESTITUTION] = numerics.restitution ?? 0.3;
-    d[base + F_FRICTION] = numerics.friction ?? 0.1;
+    d[base + F_RESTITUTION] = numerics.restitution ?? 0;
+    d[base + F_FRICTION] = numerics.friction ?? 0.6;
     d[base + F_DAMPING] = numerics.damping ?? -1;
 
     d[base + F_MOVE_X] = numerics.moveX != null ? numerics.moveX : NaN;

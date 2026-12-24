@@ -418,7 +418,7 @@ export function solveStep(
     if (bodies[b * BODY + B_INV] > 0) wakeBody(store, slotAt(b));
     groupBodies(a, b);
     const i = slotA * STRIDE, j = slotB * STRIDE;
-    const friction = Math.sqrt(d[i + F_FRICTION] * d[j + F_FRICTION]), bounce = Math.min(d[i + F_RESTITUTION], d[j + F_RESTITUTION]);
+    const friction = Math.sqrt(d[i + F_FRICTION] * d[j + F_FRICTION]), bounce = Math.max(d[i + F_RESTITUTION], d[j + F_RESTITUTION]);
     const own = (s: number) => s < 0 ? 0 : Math.hypot(d[s * STRIDE + F_AX], d[s * STRIDE + F_AX + 1], d[s * STRIDE + F_AX + 2]);
     const fall = LAND_STEPS * dt * (gravity + Math.max(own(slotAt(a)), own(slotAt(b))));
     const from = _count;

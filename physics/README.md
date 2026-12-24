@@ -57,7 +57,8 @@ A body moves and turns as a real one of its shape and `mass` would: it tips off 
 - `spinX`, `spinY` and `spinZ` are how fast it turns, in degrees a second.
 - `fixedRotation` keeps it from turning, as a character that shouldn't fall over. One driven by `moveX` or `moveY` never turns by itself.
 - `fixed` keeps it from being moved at all, as a floor.
-- `friction` and `restitution` are how much it holds on to what it touches, and how much it bounces.
+- `friction` is how much it holds on to what it touches: `0.6` unless you set it, `0` for ice. `restitution` is how much it bounces: `0` unless you set it, `1` to lose nothing. Where two bodies meet, the bouncier one counts.
+- `damping` slows a body as air would. There is none unless you set it, on the body or for all of them on `$physicsInit`.
 - With a `gravity` of x and y the world is flat, and bodies turn only in its plane. With one of x, y and z they turn any way.
 
 `$physicsApply` pushes a body, and turns it too when the push is `at` a point off its center:

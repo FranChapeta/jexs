@@ -81,8 +81,8 @@ const ENTITY_FIELDS: Record<string, P> = {
   az: { type: "number", description: "Constant acceleration along Z, added to gravity each step." },
 
   mass:        { type: "number", description: "Body mass (default `1`). `0` makes it infinitely heavy, so collisions never move it." },
-  restitution: { type: "number", description: "Bounciness from 0 (dead stop) to 1 (no energy lost)." },
-  friction:    { type: "number", description: "Surface friction applied on contact." },
+  restitution: { type: "number", description: "Bounciness from 0 (dead stop, the default) to 1 (no energy lost). Of two bodies that meet, the bouncier one counts." },
+  friction:    { type: "number", description: "How much a body holds on to what it touches, from 0 (ice) up (default `0.6`). Two bodies hold by the square root of theirs multiplied." },
   damping:     { type: "number", description: "How much of its velocity and spin it loses, from 0 to 1, overriding the world's `damping`." },
   moveX:       { type: "number", description: "Pin the X velocity each step, after gravity and damping, for driven (character-style) movement. A driven body stays upright: what it hits doesn't turn it. Pass `null` to hand the axis back to the simulation." },
   moveY:       { type: "number", description: "Pin the Y velocity each step, after gravity and damping, for driven (character-style) movement. Pass `null` to hand the axis back to the simulation." },

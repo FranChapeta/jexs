@@ -487,7 +487,7 @@ test("a ccd body is stopped by a solid's shape, not by the box around it", async
 });
 
 test("a ccd body in 3D falls onto a thin floor, and passes under what is above it", async () => {
-  const { r, context, add, step, get } = await ccdWorld({ translation: [0, 0, 250], scale: [10, 10, 10], vz: -6000 });
+  const { r, context, add, step, get } = await ccdWorld({ translation: [0, 0, 250], scale: [10, 10, 10], vz: -6000, restitution: 0 });
   try {
     await add("floor", { translation: [-500, -500, 0], scale: [1000, 1000, 2], mass: 0, restitution: 0 });
     await step(4);
@@ -1490,6 +1490,37 @@ test("joints that can't all be right never throw their bodies away", () => {
     step(300);
     // Falling freely for all that time gives 3000
     for (const body of bodies) assert.ok(Math.hypot(at(body).vx, at(body).vy, at(body).vz) < 9000, `round ${round}`);
+  }
+});
+
+test("bodies left as they are hold on a slope, don't bounce, and aren't slowed", async () => {
+  const r = physicsResolver();
+  try {
+    const context: Context = {};
+    const get = async (id: string, prop: string) => Number(await r({ "$entityGet": id, prop }, context));
+    await r({ "$entityInit": "#game" }, context);
+    await r({ "$physicsInit": true, gravity: [0, 980], start: false }, context);
+    const add = (id: string, more: object) => r({ "$entityAdd": id, physics: true, scale: [40, 40], ...more }, context);
+    await add("floor", { fixed: true, translation: [-500, 200], scale: [1000, 40] });
+    await add("box", { translation: [0, 0] });
+    await add("ball", { type: "circle", translation: [200, 0], restitution: 0.8 });
+    await add("slope", { fixed: true, translation: [-2000, -2020], scale: [4000, 40], angle: 25 });
+    const x = Math.sin(25 * RADIANS) * 40 - 20, y = -2000 - Math.cos(25 * RADIANS) * 40 - 20;
+    await add("held", { translation: [x, y], angle: 25 });
+    await add("flying", { translation: [0, -9000], vx: 100, group: "none" });
+    let box = 0, ball = 0;
+    for (let i = 0; i < 120; i++) {
+      await r({ "$physicsStep": true }, context);
+      box = Math.min(box, await get("box", "vy"));
+      ball = Math.min(ball, await get("ball", "vy"));
+    }
+    about(box, 0, 1, "how fast a box gets up from the floor");
+    // It falls 160, and the bouncier of the two counts
+    about(ball, -0.8 * Math.sqrt(2 * 980 * 160), 10, "how fast a bouncy ball does");
+    about(Math.hypot(await get("held", "tx") - x, await get("held", "ty") - y), 0, 0.05, "how far a box slid down the slope");
+    about(await get("flying", "vx"), 100, 1e-9, "the speed of what touches nothing");
+  } finally {
+    r.destroy();
   }
 });
 

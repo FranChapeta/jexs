@@ -711,7 +711,7 @@ export class PhysicsNode extends Node {
         },
         damping: {
           type: "number",
-          description: "How much of its velocity and spin a body loses, from 0 to 1 (default `0.01`).",
+          description: "How much of its velocity and spin a body loses, from 0 to 1 (default `0`: none).",
         },
         bounds: {
           type: ["object", "string", "null"],
@@ -822,7 +822,7 @@ export class PhysicsNode extends Node {
 
     const config: PhysicsConfig = {
       gravity: o.gravity ? o.gravity as [number, number] : [0, 980],
-      damping: o.damping != null ? Number(o.damping) : 0.01,
+      damping: o.damping != null ? Number(o.damping) : 0,
       bounds: o.bounds ? o.bounds as PhysicsConfig["bounds"] : null,
     };
 
