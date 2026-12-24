@@ -6,7 +6,6 @@
 import { EntityStore } from "@jexs/physics";
 import { Context } from "@jexs/core";
 import type { MsdfFont } from "./msdfText.js";
-import type { MsdfProgram } from "./msdfRender.js";
 import type { EquirectSkyProgram } from "./skybox.js";
 import type { FlatBatch } from "./flatBatch.js";
 
@@ -125,8 +124,6 @@ export interface GlInstance {
   envSky: { texture: string; intensity: number; rotation: number } | null;
   /** Lazily-built equirect skybox program (view-direction sampled). */
   envSkyProg: EquirectSkyProgram | null;
-  /** Lazily-built MSDF shader program (median-of-3); null until first MSDF text. */
-  msdf: MsdfProgram | null;
   // Performance metrics
   metrics: boolean;
   metricsEl: HTMLDivElement | null;

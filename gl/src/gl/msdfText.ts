@@ -4,8 +4,8 @@
  * Consumes the BMFont-JSON descriptor produced by the standard MSDF tooling
  * (e.g. msdf-bmfont-xml): a `chars` table of glyph atlas rects + metrics, plus
  * `common`/`info` for line metrics and the atlas dimensions. `layoutText`
- * turns a string into positioned textured quads with atlas UVs, which the GL
- * path (separate module) uploads and draws with the median-of-3 MSDF shader.
+ * turns a string into positioned textured quads with atlas UVs, which
+ * flatBatch.ts draws along with the flat entities around them.
  *
  * This is the resolution-independent counterpart to the canvas text path
  * (textRendering.ts): one shared atlas, crisp at any scale, recolorable.
@@ -163,4 +163,13 @@ export function layoutText(text: string, font: MsdfFont, fontSize: number): Text
 
   if (penX > maxWidth) maxWidth = penX;
   return { quads, width: maxWidth, height: lineY + lineAdvance };
+}
+
+const _layouts = new WeakMap<object, { font: MsdfFont; layout: TextLayout }>();
+
+/** The layout of an entity's text, kept by its `text`, which is replaced and never changed. */
+export function entityTextLayout(text: { content: string }, font: MsdfFont, fontSize: number): TextLayout {
+  let kept = _layouts.get(text);
+  if (kept?.font !== font) _layouts.set(text, kept = { font, layout: layoutText(text.content, font, fontSize) });
+  return kept.layout;
 }

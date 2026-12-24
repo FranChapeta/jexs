@@ -1,10 +1,12 @@
 /**
  * Flat entities drawn in one go, in the order they are added. Their corners are put in
  * place here, and each says which of the pictures at hand it shows, so neither another
- * shape nor another picture takes another draw.
+ * shape nor another picture takes another draw. Nor does MSDF text, whose picture is an
+ * atlas of its font's letters that holds how far each pixel is from their edges.
  */
 
 import type { FlatShape } from "./geometry.js";
+import type { MsdfFont, TextLayout } from "./msdfText.js";
 import type { CreateProgram } from "./types.js";
 
 /** How many pictures one draw can show: what every WebGL2 device has room for. */
@@ -28,22 +30,32 @@ void main() {
 }`;
 
 // A picture can only be named by a constant, and how small it is drawn has to be read
-// before branching, where the pixels next to this one take the same way
+// before branching, where the pixels next to this one take the same way. The edges of
+// letters fade over one pixel of the screen, whatever size they end up at
 const FRAG = `
 precision highp float;
 uniform sampler2D u_pictures[${PICTURES}];
+uniform vec2 u_ranges[${PICTURES}];
 varying vec2 v_uv;
 varying vec4 v_color;
 varying float v_picture;
 void main() {
-  int picture = int(v_picture + 0.5);
+  int picture = int(abs(v_picture) + 0.5);
   vec2 dx = dFdx(v_uv), dy = dFdy(v_uv);
   vec4 color = vec4(1.0);
 ${Array.from({ length: PICTURES }, (_, i) => `  ${i > 0 ? "else " : ""}if (picture == ${i + 1}) color = textureGrad(u_pictures[${i}], v_uv, dx, dy);`).join("\n")}
+  if (v_picture < 0.0) {
+    float inside = max(min(color.r, color.g), min(max(color.r, color.g), color.b)) - 0.5;
+    float range = dot(u_ranges[picture - 1], inversesqrt(dx * dx + dy * dy)) / 2.0;
+    color = vec4(1.0, 1.0, 1.0, clamp(inside * max(range, 1.0) + 0.5, 0.0, 1.0));
+  }
   gl_FragColor = color * v_color;
 }`;
 
-/** The numbers of a corner: its place, its color, its place in the picture, and which picture that is, from 1, or 0 for none. */
+/**
+ * The numbers of a corner: its place, its color, its place in the picture, and which picture that is,
+ * from 1, or 0 for none. Below 0, the picture is an atlas of letters.
+ */
 export const CORNER = 9;
 const CORNER_BYTES = CORNER * 4;
 
@@ -58,6 +70,9 @@ export class FlatBatch {
   private readonly blank: WebGLTexture;
   private readonly attribs: { at: number; size: number }[];
   private readonly uProjection: WebGLUniformLocation | null;
+  private readonly uRanges: WebGLUniformLocation | null;
+  /** How far the distances in each picture reach, in parts of it across and down, where it is an atlas of letters. */
+  private readonly ranges = new Float32Array(PICTURES * 2);
 
   private data = new Float32Array(LEAST_CORNERS * CORNER);
   private order = new Uint32Array(LEAST_CORNERS * 3);
@@ -81,6 +96,7 @@ export class FlatBatch {
       { at: gl.getAttribLocation(program, String(name)), size: Number(size) }
     ));
     this.uProjection = gl.getUniformLocation(program, "u_projection");
+    this.uRanges = gl.getUniformLocation(program, "u_ranges");
     gl.useProgram(program);
     gl.uniform1iv(gl.getUniformLocation(program, "u_pictures"), Array.from({ length: PICTURES }, (_, i) => i));
   }
@@ -116,14 +132,40 @@ export class FlatBatch {
     return this.pictures.length < PICTURES || this.pictures.includes(picture);
   }
 
+  /** Which picture this is for the next draw, from 1. */
+  private pick(picture: WebGLTexture): number {
+    return this.pictures.lastIndexOf(picture) + 1 || this.pictures.push(picture);
+  }
+
+  /** Add the letters of a text, put in place by the mat3 `m`. */
+  addText({ quads }: TextLayout, m: Float32Array, color: ArrayLike<number>, font: MsdfFont, atlas: WebGLTexture): void {
+    const which = this.pick(atlas), range = font.distanceRange || 2;
+    this.ranges[which * 2 - 2] = range / font.scaleW;
+    this.ranges[which * 2 - 1] = range / font.scaleH;
+    this.makeRoom(quads.length * 4, quads.length * 6);
+    const { data, order } = this, r = color[0], g = color[1], b = color[2], a = color[3];
+    let at = this.cornerCount * CORNER;
+    for (const { x, y, w, h, u0, v0, u1, v1 } of quads) {
+      const first = this.cornerCount;
+      for (let i = 0; i < 4; i++, at += CORNER) {
+        const right = i & 1, low = i >> 1, cx = x + w * right, cy = y + h * low;
+        data[at] = m[0] * cx + m[3] * cy + m[6];
+        data[at + 1] = m[1] * cx + m[4] * cy + m[7];
+        data[at + 2] = r; data[at + 3] = g; data[at + 4] = b; data[at + 5] = a;
+        data[at + 6] = right ? u1 : u0;
+        data[at + 7] = low ? v1 : v0;
+        data[at + 8] = -which;
+      }
+      order[this.indexCount++] = first; order[this.indexCount++] = first + 1; order[this.indexCount++] = first + 2;
+      order[this.indexCount++] = first + 2; order[this.indexCount++] = first + 1; order[this.indexCount++] = first + 3;
+      this.cornerCount += 4;
+    }
+  }
+
   /** Add a shape, put in place by the mat3 `m`, that shows the part `uv` of a picture. */
   add(shape: FlatShape, m: Float32Array, color: ArrayLike<number>, uv: ArrayLike<number>, picture: WebGLTexture | null): void {
     const { corners, indexes } = shape, count = corners.length / 2;
-    let which = 0;
-    if (picture) {
-      which = this.pictures.lastIndexOf(picture) + 1;
-      if (which === 0) which = this.pictures.push(picture);
-    }
+    const which = picture ? this.pick(picture) : 0;
     this.makeRoom(count, indexes.length);
     const { data, order, cornerCount } = this, r = color[0], g = color[1], b = color[2], a = color[3];
     for (let i = 0, at = cornerCount * CORNER; i < count; i++, at += CORNER) {
@@ -198,6 +240,7 @@ export class FlatBatch {
     if (this.indexCount === 0) return 0;
     const { gl } = this;
     this.use(this.corners, projection, this.pictures);
+    gl.uniform2fv(this.uRanges, this.ranges);
     gl.bufferData(gl.ARRAY_BUFFER, this.data.subarray(0, this.cornerCount * CORNER), gl.DYNAMIC_DRAW);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.indexes);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, this.order.subarray(0, this.indexCount), gl.DYNAMIC_DRAW);

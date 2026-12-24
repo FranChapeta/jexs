@@ -26,8 +26,7 @@ import { initShadow, renderShadowPass } from "../gl/shadows.js";
 import { initSsao, renderSsaoPass } from "../gl/ssao.js";
 import { renderTextTexture } from "../gl/textRendering.js";
 import { smoothFrames, uploadPicture } from "../gl/textures.js";
-import { parseMsdfFont, layoutText } from "../gl/msdfText.js";
-import { initMsdfProgram, drawMsdfText } from "../gl/msdfRender.js";
+import { parseMsdfFont, entityTextLayout } from "../gl/msdfText.js";
 import { decodeHdr } from "../gl/hdr.js";
 import { init3dProgram } from "../gl/setup3d.js";
 import {
@@ -771,7 +770,6 @@ export class GlNode extends Node {
       tilemaps: new Map(),
       shaders: new Map(),
       msdfFonts: new Map(),
-      msdf: null,
       envSky: null,
       envSkyProg: null,
       metrics: !!r.metrics,
@@ -1509,8 +1507,8 @@ export class GlNode extends Node {
     const d = inst.store.data;
     const b = slot * STRIDE;
 
-    // MSDF path: explicit `msdf: "<glFont name>"` → render per frame (crisp at
-    // any scale), no canvas texture. Else the canvas Tier-1 path (`font` is a
+    // MSDF path: explicit `msdf: "<glFont name>"` → letters from the font's atlas
+    // (crisp at any scale), no canvas texture. Else the canvas Tier-1 path (`font` is a
     // CSS font string). The two selectors are separate so there's no ambiguity.
     const msdfName = r["msdf"] !== undefined ? String(r["msdf"]) : null;
     const msdfFont = msdfName ? inst.msdfFonts.get(msdfName) : undefined;
@@ -1518,7 +1516,7 @@ export class GlNode extends Node {
       const size = r["size"] !== undefined ? Number(r["size"]) : 32;
       meta.text = { content: text, font, fill, msdf: { font: msdfName, size } };
       meta.textureName = undefined;
-      const layout = layoutText(text, msdfFont.font, size);
+      const layout = entityTextLayout(meta.text, msdfFont.font, size);
       d[b + F_SX] = r["w"] !== undefined ? Number(r["w"]) : layout.width;
       d[b + F_SY] = r["h"] !== undefined ? Number(r["h"]) : layout.height;
     } else {
@@ -2596,6 +2594,25 @@ export class GlNode extends Node {
     const solids: number[] = [];
     // What can be seen through is drawn after the rest, the farthest first
     const seeThrough: { slot: number; solid: boolean }[] = [];
+    // MSDF text is over the whole scene
+    const texts: number[] = [];
+
+    /** Get the batch ready for an entity, by drawing what is in it first if the two can't be drawn together. */
+    const joinBatch = (pinned: boolean, mode: string | undefined, picture: WebGLTexture | null) => {
+      const blend = mode === "normal" ? undefined : mode;
+      if (pinned === batchPinned && blend === batchBlend && (!picture || batch.hasRoom(picture))) return;
+      flushBatch();
+      batchPinned = pinned;
+      batchBlend = blend;
+    };
+
+    const addText = (slot: number, meta: EntityMeta) => {
+      const msdf = meta.text?.msdf, font = msdf && inst.msdfFonts.get(msdf.font);
+      if (!meta.text || !font) return;
+      joinBatch(store.isPinned(slot), meta.blend, font.tex);
+      placeEntity(slot, meta, 1, 1);
+      batch.addText(entityTextLayout(meta.text, font.font, msdf.size), _xform9, entityColor(slot, meta), font.font, font.tex);
+    };
 
     // ── Collect point/spot lights from cached light slot list ──────────────
     if (is3d) {
@@ -2624,8 +2641,7 @@ export class GlNode extends Node {
       if (is3d ? distances[slot] === Infinity : !(d[b + F_FLAGS] & FLAG_VISIBLE)) continue;
       const meta = store.meta[slot];
       if (!meta || meta.type === "pivot") continue;
-      // Only what is drawn in 2D can be pinned, as MSDF text is in 3D too
-      const isPinned = (!is3d || !!meta.text?.msdf) && store.isPinned(slot);
+      const isPinned = !is3d && store.isPinned(slot);
 
       // Skip what is out of view in 2D. Vertices of its own can put an entity anywhere, so it is drawn
       if (!is3d && !meta.vertices) {
@@ -2677,26 +2693,9 @@ export class GlNode extends Node {
       }
       meta.dirty = 0;
 
-      // MSDF text: draw via the median-of-3 path (crisp at any scale) and skip the
-      // normal quad draw for this slot.
       if (meta.text?.msdf) {
-        const mt = meta.text.msdf;
-        const mf = inst.msdfFonts.get(mt.font);
-        if (!inst.msdf) inst.msdf = initMsdfProgram(gl, GlNode.createProgram);
-        if (mf && inst.msdf) {
-          const proj = isPinned ? projBase : projCam;
-          flushBatch(); // what comes before the text is under it
-          placeEntity(slot, meta, 1, 1);
-          gl.enable(gl.BLEND);
-          gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-          drawMsdfText(
-            gl, inst.msdf, mf.font, mf.tex, meta.text.content, mt.size, proj, _xform9,
-            [d[b + F_CR], d[b + F_CG], d[b + F_CB], d[b + F_CA] * d[b + F_OPACITY]],
-          );
-          single = false;
-          currentTexture = mf.tex;
-          drawCalls++;
-        }
+        if (is3d) texts.push(slot);
+        else addText(slot, meta);
         continue;
       }
 
@@ -2733,11 +2732,7 @@ export class GlNode extends Node {
       }
 
       const picture = (meta.textureName && inst.textures.get(meta.textureName)?.tex) || null;
-      if (isPinned !== batchPinned || meta.blend !== batchBlend || (picture && !batch.hasRoom(picture))) {
-        flushBatch();
-        batchPinned = isPinned;
-        batchBlend = meta.blend;
-      }
+      joinBatch(isPinned, meta.blend, picture);
       placeEntity(slot, meta, d[b + F_SX], d[b + F_SY]);
       for (let i = 0; i < 4; i++) {
         _color4[i] = d[b + F_CR + i];
@@ -2791,6 +2786,10 @@ export class GlNode extends Node {
         inst.dirty = true;
         GlNode.scheduleRender(inst);
       }
+      gl.disable(gl.DEPTH_TEST);
+      for (const slot of texts) addText(slot, store.meta[slot]!);
+      flushBatch();
+      gl.enable(gl.DEPTH_TEST);
     }
 
     // ── Post-processing ─────────────────────────────────────────────────────

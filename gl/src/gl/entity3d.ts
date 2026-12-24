@@ -85,8 +85,8 @@ function placeSphere({ store, models, spheres }: GlInstance, slot: number): void
   spheres[s] = m0 * cx + m4 * cy + m8 * cz + models[m + 12];
   spheres[s + 1] = m1 * cx + m5 * cy + m9 * cz + models[m + 13];
   spheres[s + 2] = m2 * cx + m6 * cy + m10 * cz + models[m + 14];
-  // Vertices of its own can put an entity anywhere
-  spheres[s + 3] = meta?.vertices ? Infinity : Math.sqrt(
+  // Vertices of its own can put an entity anywhere, and MSDF text is over the scene, not in it
+  spheres[s + 3] = meta?.vertices || meta?.text?.msdf ? Infinity : Math.sqrt(
     hx * hx * (m0 * m0 + m1 * m1 + m2 * m2)
     + hy * hy * (m4 * m4 + m5 * m5 + m6 * m6)
     + hz * hz * (m8 * m8 + m9 * m9 + m10 * m10),
@@ -219,7 +219,7 @@ export function gatherSolids(inst: GlInstance, emissive: boolean, findViews: (sl
     const views = findViews(i);
     if (views === 0) continue;
     const meta = store.meta[i];
-    if (!meta || (meta.emissive && !emissive)) continue;
+    if (!meta || (meta.emissive && !emissive) || meta.text?.msdf) continue;
     const mesh = meta.meshId ? store.meshes.get(meta.meshId)?.gpu as GpuMesh | undefined : undefined;
     if (!mesh && (meta.meshId || !SHAPE_3D[meta.type])) continue;
 
