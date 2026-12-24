@@ -47,7 +47,7 @@ import { entityModel, entityGeometry, entityDrawMode, isOutline } from "../gl/en
 import {
   normalMat3, mat4ModelQuat, turnInPlace,
   mat4Multiply, mat4Invert, unprojectRay,
-  MAT4_IDENTITY, bindTex,
+  MAT4_IDENTITY, bindTex, toScreen,
   _projM, _viewM,
   _frustum,
 } from "../gl/math.js";
@@ -117,7 +117,7 @@ function vec3(v: unknown): [number, number, number] {
 const SCENE_SIBLINGS: Record<string, P> = {
   lightDir:     vec("Directional light direction `[x, y, z]` (default `[-0.5, -0.7, -1]`)."),
   lightColor:   rgb("Directional light color `[r, g, b]`, each 0 to 1."),
-  ambient:      { type: "number", description: "Ambient light strength." },
+  ambient:      { type: "number", description: "How bright a white surface looks where no other light reaches, from 0 to 1 (default 0.3)." },
   ambientColor: rgb("Ambient light color `[r, g, b]`, each 0 to 1."),
   shininess:    { type: "number", description: "Specular exponent for lit surfaces." },
   skyTop:       rgb("Top color `[r, g, b]` of the procedural sky gradient, drawn when both `skyTop` and `skyBottom` are set."),
@@ -1229,10 +1229,9 @@ export class GlNode extends Node {
       indexType = entry.indices instanceof Uint32Array ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT;
     }
 
-    // The shader mixes colors as the screen shows them, and a material has its own in linear light
+    // An entity's color is as the screen shows it, and a material's in linear light
     const [cr, cg, cb, ca] = entry.material?.baseColorFactor ?? WHITE;
-    const shown = (c: number) => (c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055);
-    const gpu: GpuMesh = { vbo, ibo, vertCount: vertexCount, indexCount, indexType, hasUvs, color: [shown(cr), shown(cg), shown(cb), ca] };
+    const gpu: GpuMesh = { vbo, ibo, vertCount: vertexCount, indexCount, indexType, hasUvs, color: [toScreen(cr), toScreen(cg), toScreen(cb), ca] };
     entry.gpu = gpu;
 
     // Kick off a texture load for the baseColor if the mesh advertises a URI.
@@ -2151,7 +2150,7 @@ export class GlNode extends Node {
         if (!inst.envSkyProg) inst.envSkyProg = initEquirectSky(gl, GlNode.createProgram);
         const invVP = mat4Invert(mat4Multiply(_projM, _viewM));
         if (inst.envSkyProg && invVP) {
-          drawEquirectSky(gl, inst.envSkyProg, envTex.tex, invVP, envSky.intensity, envSky.rotation);
+          drawEquirectSky(gl, inst.envSkyProg, envTex.tex, invVP, envSky.intensity, envSky.rotation, !!envTex.float);
           drawCalls++;
           gl.useProgram(inst.prog3d); // restore
         }

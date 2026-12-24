@@ -268,11 +268,18 @@ void main() {
   gl_Position = u_projection * u_view * worldPos;
 }`;
 
+/** GLSL: a color in linear light, as the screen shows it. */
+export const TO_SCREEN = `
+vec3 toScreen(vec3 c) {
+  return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+}`;
+
+// The colors of the lights and the fog come in linear light. An entity's color and
+// its texture are as the screen shows them.
 export const FRAG_3D_SRC = `
 precision mediump float;
 uniform sampler2D u_texture;
 uniform vec3 u_lightDir;
-uniform float u_ambient;
 uniform vec3 u_eyePos;
 uniform float u_shininess;
 uniform vec3 u_lightColor;
@@ -311,6 +318,11 @@ varying vec3 v_normal;
 varying vec3 v_worldPos;
 varying float v_emissive;
 varying float v_viewZ;
+
+${TO_SCREEN}
+vec3 toLinear(vec3 c) {
+  return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
+}
 
 // Unpack depth from RGBA (matches SHADOW_FRAG_SRC encoding)
 float unpackDepth(vec4 c) {
@@ -363,6 +375,12 @@ float calcShadow(vec3 worldPos, float viewZ) {
   return s * 0.125;
 }
 
+vec3 fogged(vec3 color) {
+  if (u_fogFar <= 0.0) return color;
+  float dist = length(u_eyePos - v_worldPos);
+  return mix(u_fogColor, color, clamp((u_fogFar - dist) / (u_fogFar - u_fogNear), 0.0, 1.0));
+}
+
 void main() {
   vec4 base = v_color;
   if (v_useTexture > 0.5) {
@@ -370,15 +388,9 @@ void main() {
     // What is clear hides nothing behind it
     if (base.a < 0.01) discard;
   }
-  // Emissive: skip lighting, output color directly
+  // Emissive: its color is what it shows, whatever the light
   if (v_emissive > 0.5) {
-    vec3 finalColor = base.rgb;
-    if (u_fogFar > 0.0) {
-      float dist = length(u_eyePos - v_worldPos);
-      float fogFactor = clamp((u_fogFar - dist) / (u_fogFar - u_fogNear), 0.0, 1.0);
-      finalColor = mix(u_fogColor, finalColor, fogFactor);
-    }
-    gl_FragColor = vec4(finalColor, base.a);
+    gl_FragColor = vec4(toScreen(fogged(toLinear(base.rgb))), base.a);
     return;
   }
   vec3 n = normalize(v_normal);
@@ -417,8 +429,8 @@ void main() {
   if (u_ssaoEnabled > 0.5) {
     ao = texture2D(u_ssaoMap, (gl_FragCoord.xy - u_ssaoRect.xy) * u_ssaoRect.zw).r;
   }
-  vec3 lit = u_ambientColor * u_ambient * ao + u_lightColor * diff * shadow;
-  spec *= shadow;
+  vec3 lit = u_ambientColor * ao + u_lightColor * diff * shadow;
+  vec3 shine = u_lightColor * spec * shadow;
   // Point/spot lights
   for (int i = 0; i < 8; i++) {
     if (i >= u_numPL) break;
@@ -440,17 +452,11 @@ void main() {
     lit += u_plColor[i] * plDiff * atten;
     if (plDiff > 0.0 && u_shininess > 0.0) {
       vec3 plH = normalize(plD + viewDir);
-      spec += pow(max(dot(n, plH), 0.0), u_shininess) * atten * 0.3;
+      shine += u_plColor[i] * pow(max(dot(n, plH), 0.0), u_shininess) * atten;
     }
   }
-  vec3 finalColor = base.rgb * lit + u_lightColor * spec * 0.3;
-  // Fog
-  if (u_fogFar > 0.0) {
-    float dist = length(u_eyePos - v_worldPos);
-    float fogFactor = clamp((u_fogFar - dist) / (u_fogFar - u_fogNear), 0.0, 1.0);
-    finalColor = mix(u_fogColor, finalColor, fogFactor);
-  }
-  gl_FragColor = vec4(finalColor, base.a);
+  // A highlight is 0.3 of its light as the screen shows it, which is 0.073 in linear light
+  gl_FragColor = vec4(toScreen(fogged(toLinear(base.rgb) * lit + shine * 0.073)), base.a);
 }`;
 
 // ─── Instanced 3D vertex shader (model matrix as per-instance attribute) ────

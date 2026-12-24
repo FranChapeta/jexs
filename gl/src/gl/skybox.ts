@@ -10,6 +10,7 @@
  */
 
 import type { CreateProgram } from "./types.js";
+import { TO_SCREEN } from "./shaders.js";
 
 export interface EquirectSkyProgram {
   program: WebGLProgram;
@@ -18,6 +19,7 @@ export interface EquirectSkyProgram {
   uEnv: WebGLUniformLocation | null;
   uIntensity: WebGLUniformLocation | null;
   uRotation: WebGLUniformLocation | null;
+  uLinear: WebGLUniformLocation | null;
   buffer: WebGLBuffer;
   sampler: WebGLSampler;
 }
@@ -36,8 +38,10 @@ uniform mat4 u_invViewProj;
 uniform sampler2D u_env;
 uniform float u_intensity;
 uniform float u_rotation;
+uniform bool u_linear;
 varying vec2 v_ndc;
 const float PI = 3.14159265359;
+${TO_SCREEN}
 void main() {
   // Reconstruct world-space view ray from this NDC point.
   vec4 near = u_invViewProj * vec4(v_ndc, -1.0, 1.0);
@@ -48,7 +52,7 @@ void main() {
   float lat = asin(clamp(dir.y, -1.0, 1.0));
   vec2 uv = vec2(lon / (2.0 * PI) + 0.5, 0.5 - lat / PI);
   vec3 c = texture2D(u_env, uv).rgb * u_intensity;
-  gl_FragColor = vec4(c, 1.0);
+  gl_FragColor = vec4(u_linear ? toScreen(c) : c, 1.0);
 }`;
 
 /** Build the equirect skybox program (lazily, once per instance). */
@@ -75,14 +79,15 @@ export function initEquirectSky(
     uEnv: gl.getUniformLocation(program, "u_env"),
     uIntensity: gl.getUniformLocation(program, "u_intensity"),
     uRotation: gl.getUniformLocation(program, "u_rotation"),
+    uLinear: gl.getUniformLocation(program, "u_linear"),
     buffer,
   };
 }
 
-/** Draw the equirect skybox. `invViewProj` is inverse(projection*view). */
+/** Draw the equirect skybox. `invViewProj` is inverse(projection*view); `linear` says its colors are in linear light, as an HDR one's are. */
 export function drawEquirectSky(
   gl: WebGL2RenderingContext, sky: EquirectSkyProgram, env: WebGLTexture,
-  invViewProj: Float32Array, intensity: number, rotation: number,
+  invViewProj: Float32Array, intensity: number, rotation: number, linear: boolean,
 ): void {
   gl.useProgram(sky.program);
   gl.depthMask(false);          // don't write depth — it's the backdrop
@@ -97,6 +102,7 @@ export function drawEquirectSky(
   gl.uniformMatrix4fv(sky.uInvViewProj, false, invViewProj);
   gl.uniform1f(sky.uIntensity, intensity);
   gl.uniform1f(sky.uRotation, rotation);
+  gl.uniform1i(sky.uLinear, linear ? 1 : 0);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
   gl.bindSampler(0, null);
   gl.depthMask(true);

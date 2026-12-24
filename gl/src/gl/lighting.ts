@@ -4,11 +4,11 @@
  */
 
 import {
-  STRIDE, F_CR, F_CG, F_CB, F_FLAGS, FLAG_VISIBLE,
+  STRIDE, F_CR, F_FLAGS, FLAG_VISIBLE,
 } from "@jexs/physics";
 import type { EntityStore } from "@jexs/physics";
 import type { GlInstance } from "./types.js";
-import { mat4ModelQuat, _plPos, _plCol, _plRad, _plCone, _plDir } from "./math.js";
+import { mat4ModelQuat, toLinear, _plPos, _plCol, _plRad, _plCone, _plDir } from "./math.js";
 
 export interface PointLightLocs {
   uNumPL: WebGLUniformLocation;
@@ -52,7 +52,7 @@ export function collectPointLights(inst: GlInstance, store: EntityStore): void {
     pl[oi]     = x + w / 2;
     pl[oi + 1] = y + h / 2;
     pl[oi + 2] = z + depth / 2;
-    pl[oi + 3] = d[lb + F_CR]; pl[oi + 4] = d[lb + F_CG]; pl[oi + 5] = d[lb + F_CB];
+    for (let c = 0; c < 3; c++) pl[oi + 3 + c] = toLinear(d[lb + F_CR + c]);
     pl[oi + 6] = meta.radius ?? 30;
     pl[oi + 7] = meta.coneAngle ?? 0;
     pl[oi + 8] = m[0] * dx + m[4] * dy + m[8] * dz;
@@ -67,7 +67,7 @@ export function collectPointLights(inst: GlInstance, store: EntityStore): void {
  * Upload point light uniforms to a shader program using preallocated buffers.
  */
 export interface SceneUniformLocs {
-  uLightDir: WebGLUniformLocation; uAmbient: WebGLUniformLocation;
+  uLightDir: WebGLUniformLocation;
   uEyePos: WebGLUniformLocation; uShininess: WebGLUniformLocation;
   uLightColor: WebGLUniformLocation; uAmbientColor: WebGLUniformLocation;
   uTexture: WebGLUniformLocation;
@@ -88,13 +88,14 @@ export function setSceneUniforms(
   eyeX: number, eyeY: number, eyeZ: number,
 ): void {
   gl.uniform3fv(locs.uLightDir, inst.lightDir);
-  gl.uniform1f(locs.uAmbient, inst.ambient);
   gl.uniform3f(locs.uEyePos, eyeX, eyeY, eyeZ);
   gl.uniform1f(locs.uShininess, inst.shininess);
-  gl.uniform3fv(locs.uLightColor, inst.lightColor);
-  gl.uniform3fv(locs.uAmbientColor, inst.ambientColor);
+  const setLight = (at: WebGLUniformLocation, [r, g, b]: [number, number, number], strength = 1) =>
+    gl.uniform3f(at, toLinear(r * strength), toLinear(g * strength), toLinear(b * strength));
+  setLight(locs.uLightColor, inst.lightColor);
+  setLight(locs.uAmbientColor, inst.ambientColor, inst.ambient);
   gl.uniform1i(locs.uTexture, 0);
-  gl.uniform3fv(locs.uFogColor, inst.fogColor);
+  setLight(locs.uFogColor, inst.fogColor);
   gl.uniform1f(locs.uFogNear, inst.fogNear);
   gl.uniform1f(locs.uFogFar, inst.fogFar);
   // Shadow uniforms (cascaded)

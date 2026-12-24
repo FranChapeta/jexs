@@ -1,3 +1,9 @@
+// ─── Color helpers ──────────────────────────────────────────────────────────
+// Colors are given as the screen shows them (sRGB). Light adds up in linear light.
+
+export const toLinear = (c: number): number => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+export const toScreen = (c: number): number => (c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055);
+
 // ─── Mat4 helpers ───────────────────────────────────────────────────────────
 
 export const _projM = new Float32Array(16);

@@ -169,7 +169,6 @@ export interface GlInstance {
     uModel: WebGLUniformLocation;
     uTexture: WebGLUniformLocation;
     uLightDir: WebGLUniformLocation;
-    uAmbient: WebGLUniformLocation;
     uEyePos: WebGLUniformLocation;
     uShininess: WebGLUniformLocation;
     uLightColor: WebGLUniformLocation;
@@ -221,7 +220,6 @@ export interface GlInstance {
     uView: WebGLUniformLocation;
     uTexture: WebGLUniformLocation;
     uLightDir: WebGLUniformLocation;
-    uAmbient: WebGLUniformLocation;
     uEyePos: WebGLUniformLocation;
     uShininess: WebGLUniformLocation;
     uLightColor: WebGLUniformLocation;
