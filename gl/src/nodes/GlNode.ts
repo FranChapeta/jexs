@@ -8,7 +8,7 @@ import {
   F_CR, F_CG, F_CB, F_CA,
   F_FLAGS,
   F_U, F_V, F_UW, F_UH, F_OPACITY,
-  FLAG_VISIBLE, FLAG_FIXED,
+  FLAG_VISIBLE,
   DIRTY_TEXT, DIRTY_VISUAL,
   type EntityMeta,
 } from "@jexs/physics";
@@ -538,6 +538,10 @@ export class GlNode extends Node {
           type: "string",
           description: "CSS color string for the text fill.",
         },
+        pinned: {
+          type: "boolean",
+          description: "Keep the text in place on the screen, whatever the camera does (default `true`). Pass `false` for text that is part of the world. Read when the entity is created.",
+        },
       },
       variants: {
         msdf: {
@@ -941,8 +945,8 @@ export class GlNode extends Node {
     // From CSS pixels on the canvas to the space entities are placed in.
     const perX = canvas.width / (canvas.clientWidth || canvas.width);
     const perY = canvas.height / (canvas.clientHeight || canvas.height);
-    let px = (Number(r["x"]) * perX - inst.vpOffsetX) / inst.vpWidth * store.width;
-    let py = (Number(r["y"]) * perY - inst.vpOffsetY) / inst.vpHeight * store.height;
+    const px = (Number(r["x"]) * perX - inst.vpOffsetX) / inst.vpWidth * store.width;
+    const py = (Number(r["y"]) * perY - inst.vpOffsetY) / inst.vpHeight * store.height;
     // Nothing is drawn in the bars `fit` leaves.
     if (px < 0 || py < 0 || px > store.width || py > store.height) return null;
 
@@ -979,13 +983,15 @@ export class GlNode extends Node {
     const turn = (cam.rotation + cam.shakeAngle) * Math.PI / 180, zoom = cam.zoom || 1;
     const cos = Math.cos(turn) / zoom, sin = Math.sin(turn) / zoom;
     const mx = px - store.width / 2, my = py - store.height / 2;
-    px = mx * cos - my * sin + cam.x - cam.shakeX + store.width / 2;
-    py = mx * sin + my * cos + cam.y - cam.shakeY + store.height / 2;
+    const wx = mx * cos - my * sin + cam.x - cam.shakeX + store.width / 2;
+    const wy = mx * sin + my * cos + cam.y - cam.shakeY + store.height / 2;
 
     for (let i = store.order.length - 1; i >= 0; i--) {
       const slot = store.order[i], meta = store.meta[slot]!;
+      if (!canHit(slot, meta)) continue;
       // Straight down on it, from above anything there is
-      if (canHit(slot, meta) && rayEntity(store, slot, px, py, 1e6, 0, 0, -1) >= 0) return meta.id;
+      const pinned = store.isPinned(slot);
+      if (rayEntity(store, slot, pinned ? px : wx, pinned ? py : wy, 1e6, 0, 0, -1) >= 0) return meta.id;
     }
     return null;
   }
@@ -1458,9 +1464,9 @@ export class GlNode extends Node {
       const x = r["x"] !== undefined ? Number(r["x"]) : 0;
       const y = r["y"] !== undefined ? Number(r["y"]) : 0;
       const z = r["z"] !== undefined ? Number(r["z"]) : 0;
-      const fixed = r["fixed"] !== undefined ? toBooleanValue(r["fixed"]) : true;
+      const pinned = r["pinned"] !== undefined ? toBooleanValue(r["pinned"]) : true;
       slot = inst.store.add(id, "quad", "default", ["default"], undefined, {
-        translation: [x, y, z], scale: [1, 1, 1], color: [1, 1, 1, 1], visible: true, fixed,
+        translation: [x, y, z], scale: [1, 1, 1], color: [1, 1, 1, 1], visible: true, pinned,
       });
       if (z !== 0) { inst.store.zDirty = true; inst.store.zDirtyCount++; }
     }
@@ -2052,7 +2058,7 @@ export class GlNode extends Node {
     projCam[3] = -2 * z * sinR / vw; projCam[4] = -2 * z * cosR / vh; projCam[5] = 0;
     projCam[6] = 2 * fx / vw - 1; projCam[7] = -2 * fy / vh + 1; projCam[8] = 1;
 
-    // Base projection (no camera) for fixed/UI entities
+    // Base projection (no camera) for pinned entities
     const projBase = _projBase9;
     projBase[0] = 2 / vw; projBase[1] = 0; projBase[2] = 0;
     projBase[3] = 0; projBase[4] = -2 / vh; projBase[5] = 0;
@@ -2177,8 +2183,8 @@ export class GlNode extends Node {
     const camCX = cam.x + vw / 2, camCY = cam.y + vh / 2;
     const cullL = camCX - halfW, cullR = camCX + halfW;
     const cullT = camCY - halfH, cullB = camCY + halfH;
-    // Fixed entities use virtual viewport bounds
-    const fixedL = 0, fixedR = vw, fixedT = 0, fixedB = vh;
+    // Pinned entities use virtual viewport bounds
+    const pinnedL = 0, pinnedR = vw, pinnedT = 0, pinnedB = vh;
 
     // ── Batch state ──────────────────────────────────────────────────────────
     const batchLocs = inst.batchLocs;
@@ -2196,7 +2202,7 @@ export class GlNode extends Node {
     let batchTex: WebGLTexture | null = null;
     let batchProj: Float32Array = projCam;
     let batchTexName: string | null = null;
-    let batchFixed = false;
+    let batchPinned = false;
     let batchBlend: string | undefined;
     let inBatch = false;
     let usingBatchProg = false;
@@ -2284,8 +2290,8 @@ export class GlNode extends Node {
       const b = slot * STRIDE;
       const meta = store.meta[slot];
       if (!meta) return;
-      const isFixed = !!(d[b + F_FLAGS] & FLAG_FIXED);
-      const activeProj = isFixed ? projBase : projCam;
+      const isPinned = store.isPinned(slot);
+      const activeProj = isPinned ? projBase : projCam;
 
       // One shader lookup for the whole entity (reused for every uniform below).
       const shaderInfo = meta.shader ? inst.shaders.get(meta.shader) : undefined;
@@ -2687,7 +2693,7 @@ export class GlNode extends Node {
       const ex = rp[b3], ey = rp[b3 + 1], ew = d[b + F_SX], eh = d[b + F_SY];
       const ez = rp[b3 + 2], ed = d[b + F_SZ] || 0.01;
       const eqx = d[b + F_QX], eqy = d[b + F_QY], eqz = d[b + F_QZ], eqw = d[b + F_QW];
-      const isFixed = !!(d[b + F_FLAGS] & FLAG_FIXED);
+      const isPinned = store.isPinned(slot);
       let cullX = ex, cullY = ey, cullZ = ez;
       let cullSX = ew, cullSY = eh, cullSZ = ed;
       let cullQX = eqx, cullQY = eqy, cullQZ = eqz, cullQW = eqw;
@@ -2740,7 +2746,7 @@ export class GlNode extends Node {
         // Turned, it reaches out of its box by up to half its diagonal
         const turned = cullQZ !== 0 ? Math.hypot(ew, eh) : 0;
         const outX = turned && (turned - Math.abs(ew)) / 2, outY = turned && (turned - Math.abs(eh)) / 2;
-        const [left, right, top, bottom] = isFixed ? [fixedL, fixedR, fixedT, fixedB] : [cullL, cullR, cullT, cullB];
+        const [left, right, top, bottom] = isPinned ? [pinnedL, pinnedR, pinnedT, pinnedB] : [cullL, cullR, cullT, cullB];
         if (cullX + ew + outX < left || cullX - outX > right || cullY + eh + outY < top || cullY - outY > bottom) continue;
       }
 
@@ -2791,8 +2797,7 @@ export class GlNode extends Node {
         const mf = inst.msdfFonts.get(mt.font);
         if (!inst.msdf) inst.msdf = initMsdfProgram(gl, GlNode.createProgram);
         if (mf && inst.msdf) {
-          const isFixed = !!(d[b + F_FLAGS] & FLAG_FIXED);
-          const proj = isFixed ? projBase : projCam;
+          const proj = isPinned ? projBase : projCam;
           gl.enable(gl.BLEND);
           gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
           drawMsdfText(
@@ -2916,16 +2921,16 @@ export class GlNode extends Node {
 
       // Break batch if key changed
       const texChanged = entityTex && entityTexName !== batchTexName;
-      if (inBatch && (isFixed !== batchFixed || texChanged || meta.blend !== batchBlend)) {
+      if (inBatch && (isPinned !== batchPinned || texChanged || meta.blend !== batchBlend)) {
         flushBatch();
       }
 
       if (!inBatch) {
         inBatch = true;
-        batchProj = isFixed ? projBase : projCam;
+        batchProj = isPinned ? projBase : projCam;
         batchTex = entityTex;
         batchTexName = entityTexName;
-        batchFixed = isFixed;
+        batchPinned = isPinned;
         batchBlend = meta.blend;
         batchStart = batchOffset / BATCH_STRIDE_FLOATS;
       }

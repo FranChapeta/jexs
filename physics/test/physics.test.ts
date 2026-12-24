@@ -288,14 +288,14 @@ test("an entity in a pooled slot has the flags it is added with, not the last on
     const get = (prop: string) => r({ "$entityGet": "b", prop }, context);
     await r({ "$entityInit": "#game" }, context);
     await r({ "$physicsInit": true, gravity: [0, 0], damping: 0, start: false }, context);
-    await r({ "$entityAdd": "a", physics: true, trigger: true, ccd: true, fixed: true }, context);
-    for (const flag of ["trigger", "ccd", "fixed"]) assert.equal(await r({ "$entityGet": "a", prop: flag }, context), true);
+    await r({ "$entityAdd": "a", physics: true, trigger: true, ccd: true, fixed: true, pinned: true }, context);
+    for (const flag of ["trigger", "ccd", "fixed", "pinned"]) assert.equal(await r({ "$entityGet": "a", prop: flag }, context), true);
     // At rest long enough to be put to sleep.
     for (let i = 0; i < 100; i++) await r({ "$physicsStep": true }, context);
     await r({ "$entityRemove": "a", pooled: true }, context);
 
     await r({ "$entityAdd": "b", pooled: true, physics: true, vx: 60 }, context);
-    for (const flag of ["trigger", "ccd", "fixed"]) assert.equal(await get(flag), false);
+    for (const flag of ["trigger", "ccd", "fixed", "pinned"]) assert.equal(await get(flag), false);
     await r({ "$physicsStep": true }, context);
     assert.equal(await get("tx"), 1);
   } finally {
@@ -309,7 +309,7 @@ test("an entity in a pooled slot is the same as one in a new slot", async () => 
     const context: Context = {};
     const props = [
       "group", "mask", "vertices", "texture", "normalMap", "normalScale", "shader", "blend", "visible", "physics",
-      "fixed", "trigger", "ccd", "color", "uv", "translation", "scale", "rotation",
+      "fixed", "pinned", "trigger", "ccd", "color", "uv", "translation", "scale", "rotation",
       "vx", "vy", "vz", "ax", "ay", "az", "mass", "invMass", "restitution", "friction", "damping", "moveX", "moveY", "opacity",
       "worldX", "worldY", "team",
     ];
@@ -320,7 +320,7 @@ test("an entity in a pooled slot is the same as one in a new slot", async () => 
     };
     const fields = {
       group: "shots", mask: ["walls"], vertices: [0, 0, 1, 1], texture: "t", normalMap: "n", normalScale: 2,
-      shader: "s", blend: "additive", visible: false, physics: true, fixed: true,
+      shader: "s", blend: "additive", visible: false, physics: true, fixed: true, pinned: true,
       trigger: true, ccd: true, color: [1, 0, 0, 0.5], uv: [0.1, 0.2, 0.3, 0.4], translation: [1, 2, 3],
       scale: [4, 5, 6], angle: 90, vx: 1, vy: 2, vz: 3, ax: 4, ay: 5, az: 6, mass: 7, restitution: 0.8, friction: 0.9,
       damping: 0.5, moveX: 1, moveY: 0, opacity: 0.5, parent: "ship", team: "red",
@@ -775,6 +775,76 @@ test("a ray hits every shape on the outside it is drawn with", async () => {
     near(await down("cone", 5, 0), 0, "a cone");
     near(await down("ramp", 0, 5), -5, "a ramp");
     for (const type of ["sphere", "cylinder", "cone"]) assert.equal(await down(type, 9, 9), undefined, `the corner of a ${type}'s box`);
+  } finally {
+    r.destroy();
+  }
+});
+
+test("a fixed body is moved by nothing, and has its mass back when it is no longer fixed", async () => {
+  const r = physicsResolver();
+  try {
+    const context: Context = {};
+    const get = (id: string, prop: string) => r({ "$entityGet": id, prop }, context);
+    const step = async (n: number) => { for (let i = 0; i < n; i++) await r({ "$physicsStep": true }, context); };
+    await r({ "$entityInit": "#game" }, context);
+    await r({ "$physicsInit": true, gravity: [0, 600], damping: 0, start: false }, context);
+    await r({ "$entityAdd": "floor", translation: [0, 100], scale: [400, 20], physics: true, fixed: true, mass: 2 }, context);
+    await r({ "$entityAdd": "box", translation: [100, 0], scale: [20, 20], physics: true, mass: 50, vy: 200 }, context);
+    await step(120);
+    assert.equal(await get("floor", "ty"), 100);
+    assert.ok(Math.abs(Number(await get("box", "ty")) - 80) < 1);
+
+    // A new mass doesn't set it loose, and is the one it has from then on.
+    await r({ "$entityUpdate": "floor", mass: 4 }, context);
+    await step(10);
+    assert.equal(await get("floor", "ty"), 100);
+    assert.equal(await get("floor", "mass"), 4);
+    await r({ "$entityUpdate": "floor", fixed: false }, context);
+    await step(10);
+    assert.equal(await get("floor", "invMass"), 0.25);
+    assert.ok(Number(await get("floor", "ty")) > 105);
+    const at = await get("floor", "ty");
+    await r({ "$entityUpdate": "floor", fixed: true }, context);
+    await step(10);
+    assert.equal(await get("floor", "ty"), at);
+  } finally {
+    r.destroy();
+  }
+});
+
+test("a body that fell asleep before it was fixed falls once it is set loose", async () => {
+  const r = physicsResolver();
+  try {
+    const context: Context = {};
+    await r({ "$entityInit": "#game" }, context);
+    await r({ "$physicsInit": true, gravity: [0, 0], damping: 0, start: false }, context);
+    await r({ "$entityAdd": "box", scale: [20, 20], physics: true, ay: 0 }, context);
+    for (let i = 0; i < 100; i++) await r({ "$physicsStep": true }, context);
+    await r({ "$entityUpdate": "box", fixed: true, ay: 600 }, context);
+    await r({ "$physicsStep": true }, context);
+    assert.equal(await r({ "$entityGet": "box", prop: "ty" }, context), 0);
+    await r({ "$entityUpdate": "box", fixed: false }, context);
+    for (let i = 0; i < 10; i++) await r({ "$physicsStep": true }, context);
+    assert.ok(Number(await r({ "$entityGet": "box", prop: "ty" }, context)) > 5);
+  } finally {
+    r.destroy();
+  }
+});
+
+test("an entity is pinned with the one it is attached to", async () => {
+  const r = physicsResolver();
+  try {
+    const context: Context = {};
+    await r({ "$entityInit": "#game" }, context);
+    await r({ "$entityAdd": "panel", pinned: true }, context);
+    await r({ "$entityAdd": "row", parent: "panel" }, context);
+    await r({ "$entityAdd": "label", parent: "row" }, context);
+    await r({ "$entityAdd": "tree", fixed: true }, context);
+    const store = EntityNode.getStore(context, undefined);
+    const pinned = () => ["panel", "row", "label", "tree"].map(id => store.isPinned(store.slot(id)));
+    assert.deepEqual(pinned(), [true, true, true, false]);
+    await r({ "$entityUpdate": "panel", pinned: false }, context);
+    assert.deepEqual(pinned(), [false, false, false, false]);
   } finally {
     r.destroy();
   }

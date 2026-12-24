@@ -28,11 +28,12 @@ import {
   F_QX, F_QY, F_QZ, F_QW,
   F_CR, F_CG, F_CB, F_CA,
   F_VX, F_VY, F_VZ, F_AX, F_AY, F_AZ,
-  F_MASS, F_INV_MASS, F_RESTITUTION, F_FRICTION, F_DAMPING,
+  F_MASS, F_RESTITUTION, F_FRICTION, F_DAMPING,
   F_MOVE_X, F_MOVE_Y, F_FLAGS, F_U, F_V, F_UW, F_UH, F_OPACITY,
-  FLAG_VISIBLE, FLAG_PHYSICS, FLAG_FIXED, FLAG_POOLED, FLAG_TRIGGER, FLAG_CCD,
+  FLAG_VISIBLE, FLAG_PHYSICS, FLAG_FIXED, FLAG_POOLED, FLAG_TRIGGER, FLAG_CCD, FLAG_PINNED,
   DIRTY_TRANSFORM, DIRTY_VISUAL, DIRTY_TEXT, DIRTY_Z,
 } from "../EntityStore.js";
+import { wakeBody } from "../collision.js";
 import type { JexsNodeSchema, JexsPropertySchema, Step } from "@jexs/core";
 
 type P = JexsPropertySchema;
@@ -59,7 +60,7 @@ const ENTITY_FIELDS: Record<string, P> = {
   mask:     { type: "array", items: { type: "string" }, description: "Collision groups this entity is tested against (default `[\"default\"]`)." },
   mesh:     { type: "string", description: "Id of a mesh registered in the store. An entity of `type: \"mesh\"` also collides as it; any other type draws it and collides as its own shape, as big as the mesh." },
   vertices: { type: "array", items: { type: "number" }, description: "Flat vertex list, for the `line`, `line-strip` and `points` types." },
-  parent:   { type: "string", description: "Id of a parent entity: this entity's transform becomes relative to it. It never collides with its parent, and with `mass: 0` it is part of a parent that moves: what it hits stops the parent. Pass an empty value to detach." },
+  parent:   { type: "string", description: "Id of a parent entity: this entity's transform becomes relative to it. It never collides with its parent, and with `fixed: true` or `mass: 0` it is part of a parent that moves: what it hits stops the parent. Pass an empty value to detach." },
 
   translation: point("Position `[x, y, z]` (default `[0, 0, 0]`), or `[x, y]` to leave z as it is (0 on a new entity). This is the position field; there is no `x`/`y`."),
   scale:       point("Size `[sx, sy, sz]` (default `[1, 1, 1]`), or `[sx, sy]` to leave the depth as it is (0, flat, on a new entity). This is the size field; there is no `w`/`h`. A mesh already has a size, which this multiplies: `[1, 1, 1]` is the size it was modeled at, and `[sx, sy]` keeps its depth."),
@@ -84,7 +85,8 @@ const ENTITY_FIELDS: Record<string, P> = {
   moveY:       { type: "number", description: "Pin the Y velocity each step, after gravity and damping, for driven (character-style) movement. Pass `null` to hand the axis back to the simulation." },
 
   physics: { type: "boolean", description: "Simulate this entity. Without it the entity is drawn but never stepped." },
-  fixed:   { type: "boolean", description: "Immovable body: it collides but is never moved by a collision." },
+  fixed:   { type: "boolean", description: "Immovable body, as a wall or a floor is: things collide with it, but neither they nor gravity move it, whatever its `mass`." },
+  pinned:  { type: "boolean", description: "Keep this entity in place on the screen in 2D, whatever the camera does, as a score or a menu is. Its children stay with it." },
   visible: { type: "boolean", description: "Draw this entity (default `true`). Hiding one hides its children too." },
   trigger: { type: "boolean", description: "Report collisions without resolving them, so the entity is a sensor rather than a solid." },
   ccd:     { type: "boolean", description: "Continuous collision detection, for a body fast enough to tunnel through a wall in one step." },
@@ -478,6 +480,7 @@ export class EntityNode extends Node {
         fixed:   r["fixed"]   !== undefined ? toBooleanValue(r["fixed"])   : undefined,
         trigger: r["trigger"] !== undefined ? toBooleanValue(r["trigger"]) : undefined,
         ccd:     r["ccd"]     !== undefined ? toBooleanValue(r["ccd"])     : undefined,
+        pinned:  r["pinned"]  !== undefined ? toBooleanValue(r["pinned"])  : undefined,
         uv:      r["uv"] ? r["uv"] as [number, number, number, number] : undefined,
       },
       pooled,
@@ -635,9 +638,9 @@ export class EntityNode extends Node {
           break;
         }
         case "mass": {
-          const mass = Number(v);
-          d[b + F_MASS]     = mass;
-          d[b + F_INV_MASS] = mass === 0 ? 0 : 1 / mass;
+          d[b + F_MASS] = Number(v);
+          store.repackMass(slot);
+          wakeBody(store, slot);
           break;
         }
         case "moveX": d[b + F_MOVE_X] = v == null ? NaN : Number(v); break;
@@ -658,6 +661,8 @@ export class EntityNode extends Node {
         case "fixed": {
           if (toBooleanValue(v)) d[b + F_FLAGS] |= FLAG_FIXED;
           else                   d[b + F_FLAGS] &= ~FLAG_FIXED;
+          store.repackMass(slot);
+          wakeBody(store, slot);
           break;
         }
         case "trigger": {
@@ -668,6 +673,12 @@ export class EntityNode extends Node {
         case "ccd": {
           if (toBooleanValue(v)) d[b + F_FLAGS] |= FLAG_CCD;
           else                   d[b + F_FLAGS] &= ~FLAG_CCD;
+          break;
+        }
+        case "pinned": {
+          if (toBooleanValue(v)) d[b + F_FLAGS] |= FLAG_PINNED;
+          else                   d[b + F_FLAGS] &= ~FLAG_PINNED;
+          meta.dirty |= DIRTY_VISUAL;
           break;
         }
         case "vertices":    meta.vertices    = v as number[]; meta.dirty |= DIRTY_VISUAL; break;
@@ -810,6 +821,7 @@ export class EntityNode extends Node {
     if (prop === "fixed")   return !!(d[b + F_FLAGS] & FLAG_FIXED);
     if (prop === "trigger") return !!(d[b + F_FLAGS] & FLAG_TRIGGER);
     if (prop === "ccd")     return !!(d[b + F_FLAGS] & FLAG_CCD);
+    if (prop === "pinned")  return !!(d[b + F_FLAGS] & FLAG_PINNED);
     if (prop === "color")   return [d[b + F_CR], d[b + F_CG], d[b + F_CB], d[b + F_CA]] as unknown as unknown;
     if (prop === "uv")      return [d[b + F_U], d[b + F_V], d[b + F_UW], d[b + F_UH]] as unknown as unknown;
     if (prop === "translation") return [d[b + F_TX], d[b + F_TY], d[b + F_TZ]] as unknown as unknown;

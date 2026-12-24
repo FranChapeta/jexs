@@ -48,6 +48,7 @@ export const FLAG_POOLED = 8;
 export const FLAG_SLEEPING = 16;
 export const FLAG_TRIGGER = 32;
 export const FLAG_CCD = 64;
+export const FLAG_PINNED = 128;
 
 // ─── Per-entity dirty bitmask ───────────────────────────────────────────────
 
@@ -453,7 +454,7 @@ export class EntityStore {
       ax?: number; ay?: number; az?: number;
       mass?: number; restitution?: number; friction?: number; damping?: number;
       moveX?: number | null; moveY?: number | null;
-      visible?: boolean; physics?: boolean; fixed?: boolean;
+      visible?: boolean; physics?: boolean; fixed?: boolean; pinned?: boolean;
       trigger?: boolean; ccd?: boolean;
       uv?: [number, number, number, number];
     },
@@ -489,9 +490,7 @@ export class EntityStore {
     d[base + F_AY] = numerics.ay ?? 0;
     d[base + F_AZ] = numerics.az ?? 0;
 
-    const mass = numerics.mass ?? 1;
-    d[base + F_MASS] = mass;
-    d[base + F_INV_MASS] = mass === 0 ? 0 : 1 / mass;
+    d[base + F_MASS] = numerics.mass ?? 1;
     d[base + F_RESTITUTION] = numerics.restitution ?? 0.3;
     d[base + F_FRICTION] = numerics.friction ?? 0.1;
     d[base + F_DAMPING] = numerics.damping ?? -1;
@@ -505,7 +504,9 @@ export class EntityStore {
     if (numerics.fixed === true) flags |= FLAG_FIXED;
     if (numerics.trigger === true) flags |= FLAG_TRIGGER;
     if (numerics.ccd === true) flags |= FLAG_CCD;
+    if (numerics.pinned === true) flags |= FLAG_PINNED;
     d[base + F_FLAGS] = flags;
+    this.repackMass(slot);
 
     const uv = numerics.uv ?? [0, 0, 1, 1];
     d[base + F_U] = uv[0]; d[base + F_V] = uv[1];
@@ -860,6 +861,22 @@ export class EntityStore {
     _box[1] += cy - _box[4] / 2;
     _box[2] += cz - _box[5] / 2;
     return _box;
+  }
+
+  /** Set how easily a body is moved from its mass and whether it is fixed. Call it after either changes. */
+  repackMass(slot: number): void {
+    const d = this.data, b = slot * STRIDE, mass = d[b + F_MASS];
+    d[b + F_INV_MASS] = mass === 0 || d[b + F_FLAGS] & FLAG_FIXED ? 0 : 1 / mass;
+  }
+
+  /** Whether an entity stays in place on the screen in 2D: it or one it is attached to is pinned. */
+  isPinned(slot: number): boolean {
+    for (let i = slot; i !== -1;) {
+      if (this.data[i * STRIDE + F_FLAGS] & FLAG_PINNED) return true;
+      const parent = this.meta[i]?.parent;
+      i = parent ? this.slot(parent) : -1;
+    }
+    return false;
   }
 
   /** Recursively set visibility on all children of the given slot. */
