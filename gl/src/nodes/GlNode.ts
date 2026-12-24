@@ -2205,7 +2205,8 @@ export class GlNode extends Node {
     let batchPinned = false;
     let batchBlend: string | undefined;
     let inBatch = false;
-    let usingBatchProg = false;
+    /** Which 2D program is in use, null when it is neither: a frame starts with whatever was last. */
+    let program2d: "batch" | "single" | null = null;
 
     const applyBlendMode = (mode: string | undefined) => {
       switch (mode) {
@@ -2240,17 +2241,17 @@ export class GlNode extends Node {
       gl.useProgram(inst.batchProg);
       setupBatchAttribs();
       gl.uniform1i(batchLocs.uTexture, 0);
-      usingBatchProg = true;
+      program2d = "batch";
     };
 
-    const switchToLegacyProg = () => {
+    const switchToSingleProg = () => {
       disableBatchAttribs();
       gl.useProgram(program);
       gl.bindBuffer(gl.ARRAY_BUFFER, positionBuf);
       gl.enableVertexAttribArray(inst.aPosition);
       gl.vertexAttribPointer(inst.aPosition, 2, gl.FLOAT, false, 0, 0);
       gl.uniform1i(inst.uTexture, 0);
-      usingBatchProg = false;
+      program2d = "single";
     };
 
     const flushBatch = () => {
@@ -2258,7 +2259,7 @@ export class GlNode extends Node {
       const vertCount = (batchOffset / BATCH_STRIDE_FLOATS) - batchStart;
       if (vertCount === 0) { inBatch = false; return; }
 
-      if (!usingBatchProg) switchToBatchProg();
+      if (program2d !== "batch") switchToBatchProg();
 
       // Upload used portion
       gl.bindBuffer(gl.ARRAY_BUFFER, inst.batchBuf);
@@ -2285,7 +2286,7 @@ export class GlNode extends Node {
     };
 
     const drawSingleEntity = (slot: number) => {
-      if (usingBatchProg) switchToLegacyProg();
+      if (program2d !== "single") switchToSingleProg();
 
       const b = slot * STRIDE;
       const meta = store.meta[slot];
@@ -2308,7 +2309,7 @@ export class GlNode extends Node {
         gl.bindBuffer(gl.ARRAY_BUFFER, positionBuf);
         gl.enableVertexAttribArray(shaderInfo.aPosition);
         gl.vertexAttribPointer(shaderInfo.aPosition, 2, gl.FLOAT, false, 0, 0);
-      } else if (!meta.shader) {
+      } else {
         gl.uniformMatrix3fv(inst.uProjection, false, activeProj);
       }
 
@@ -2319,25 +2320,19 @@ export class GlNode extends Node {
       gl.bufferData(gl.ARRAY_BUFFER, verts, gl.DYNAMIC_DRAW);
 
       // Color
-      const colorLoc = shaderInfo
-        ? (shaderInfo.uniforms.u_color ?? inst.uColor)
-        : inst.uColor;
+      const colorLoc = shaderInfo ? shaderInfo.uniforms.u_color : inst.uColor;
       const opacity = d[b + F_OPACITY];
       _color4[0] = d[b + F_CR]; _color4[1] = d[b + F_CG]; _color4[2] = d[b + F_CB]; _color4[3] = d[b + F_CA] * opacity;
       gl.uniform4fv(colorLoc, _color4);
 
       // UV rect
-      const uvLoc = shaderInfo
-        ? (shaderInfo.uniforms.u_uvRect ?? inst.uUvRect)
-        : inst.uUvRect;
+      const uvLoc = shaderInfo ? shaderInfo.uniforms.u_uvRect : inst.uUvRect;
       _uv4[0] = d[b + F_U]; _uv4[1] = d[b + F_V]; _uv4[2] = d[b + F_UW]; _uv4[3] = d[b + F_UH];
       gl.uniform4fv(uvLoc, _uv4);
 
       // Texture
       const texInfo = meta.textureName ? inst.textures.get(meta.textureName) : null;
-      const useTexLoc = shaderInfo
-        ? (shaderInfo.uniforms.u_useTexture ?? inst.uUseTexture)
-        : inst.uUseTexture;
+      const useTexLoc = shaderInfo ? shaderInfo.uniforms.u_useTexture : inst.uUseTexture;
       if (texInfo) {
         if (currentTexture !== texInfo.tex) {
           currentTexture = bindTex(gl, texInfo.tex, currentTexture);
@@ -2348,9 +2343,7 @@ export class GlNode extends Node {
       }
 
       // Transform (with parent chain if parented)
-      const transformLoc = shaderInfo
-        ? (shaderInfo.uniforms.u_transform ?? inst.uTransform)
-        : inst.uTransform;
+      const transformLoc = shaderInfo ? shaderInfo.uniforms.u_transform : inst.uTransform;
       const wt = meta.parent ? store.getWorldTransform(slot, true) : null;
       const qz = wt ? wt[8] : d[b + F_QZ], qw = wt ? wt[9] : d[b + F_QW];
       const cos = qw * qw - qz * qz, sin = 2 * qz * qw;
@@ -2379,8 +2372,8 @@ export class GlNode extends Node {
       drawCalls++;
       if (meta.blend) applyBlendMode(undefined); // restore normal
 
-      // Restore legacy program state if we used a custom shader
-      if (meta.shader) {
+      // Restore the plain program's state after a custom shader
+      if (shaderInfo) {
         gl.useProgram(program);
         gl.bindBuffer(gl.ARRAY_BUFFER, positionBuf);
         gl.enableVertexAttribArray(inst.aPosition);
@@ -2658,7 +2651,7 @@ export class GlNode extends Node {
 
     // ── Tilemap rendering (before entities, typically z < 0) ─────────────────
     if (!is3d && inst.tilemaps.size > 0) {
-      if (!usingBatchProg) switchToBatchProg();
+      if (program2d !== "batch") switchToBatchProg();
       for (const tm of inst.tilemaps.values()) {
         if (tm.vertCount === 0) continue;
         const texInfo = inst.textures.get(tm.textureName);
@@ -2677,7 +2670,7 @@ export class GlNode extends Node {
     // ── Trail rendering ─────────────────────────────────────────────────────
     if (!is3d && inst.trails.size > 0) {
       drawCalls += renderTrails(inst, projCam);
-      usingBatchProg = true;
+      program2d = "batch";
     }
 
     // ── Main pass over store.order ───────────────────────────────────────────

@@ -37,7 +37,7 @@ export function updateTrails(inst: GlInstance): boolean {
 /**
  * Render 2D trail ribbons using the batch buffer.
  * Switches to batch program, renders all trails, returns draw call count.
- * Caller should set usingBatchProg = true if result > 0.
+ * It leaves the batch program in use.
  */
 export function renderTrails(inst: GlInstance, projCam: Float32Array): number {
   if (inst.trails.size === 0) return 0;
