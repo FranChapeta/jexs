@@ -72,3 +72,21 @@ test("what casts its shadow out of sight is left out of the cascades it would fa
   assert.deepEqual(find(0, 8, 5), [], "behind the camera");
   assert.deepEqual(find(40, 8, -10), [], "beside the view");
 });
+
+test("shadow maps move by whole texels and stay centered on what they cover, wherever the camera goes", () => {
+  for (let i = 0; i < 200; i++) {
+    // It turns as it goes
+    const x = i * 0.0371, eye: Vec = [x, 4 + x * 0.3, x * 0.7], ahead = [Math.sin(x), 0, -Math.cos(x)];
+    const inst = createInstance(eye, eye.map((v, k) => v + ahead[k]) as Vec, [-0.4, -1, -0.3]);
+    computeShadowCascades(inst);
+    [0, 1, 2].forEach(cascade => {
+      const [across, up] = project(inst.shadowLightVP, cascade, [0, 0, 0]);
+      for (const texels of [across * 512, up * 512]) {
+        assert.ok(Math.abs(texels - Math.round(texels)) < 0.02, `cascade ${cascade} is at ${texels} texels`);
+      }
+      const from = cascade === 0 ? 0.1 : inst.shadowCascadeSplits[cascade - 1], middle = (from + inst.shadowCascadeSplits[cascade]) / 2;
+      const center = project(inst.shadowLightVP, cascade, eye.map((v, k) => v + ahead[k] * middle) as Vec);
+      assert.ok(Math.abs(center[0]) < 0.0011 && Math.abs(center[1]) < 0.0011, `cascade ${cascade} is centered at ${center}`);
+    });
+  }
+});

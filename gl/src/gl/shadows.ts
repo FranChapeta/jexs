@@ -157,15 +157,16 @@ export function computeShadowCascades(inst: GlInstance): Float32Array[] {
     const lo = mat4Ortho(-radius, radius, -radius, radius, 0.1, radius * 4);
     const lvp = mat4Multiply(lo, lv);
 
-    const worldPerTexel = (radius * 2) / resolution;
-    lvp[12] = Math.round(lvp[12] / worldPerTexel) * worldPerTexel;
-    lvp[13] = Math.round(lvp[13] / worldPerTexel) * worldPerTexel;
+    // Moved by whole texels only, or the edges of shadows would shimmer as the camera moves. The map is 2 across
+    const texel = 2 / resolution;
+    lvp[12] = Math.round(lvp[12] / texel) * texel;
+    lvp[13] = Math.round(lvp[13] / texel) * texel;
 
     inst.shadowLightVP.set(lvp, c * 16);
     // The last one is read as far as its map goes, which is within four times its radius
     const seen = c === 2 ? findCorners(cNear, middle + radius * 4) : corners;
     // The shader reads around a point, 1.25 times its softness away at most
-    return casterPlanes(lvp, seen, worldPerTexel * (softness * (1 + c * 0.5) * 1.25 + 1));
+    return casterPlanes(lvp, seen, radius * texel * (softness * (1 + c * 0.5) * 1.25 + 1));
   });
 }
 
