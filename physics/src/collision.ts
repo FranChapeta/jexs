@@ -98,6 +98,23 @@ export function enclosingBox(store: EntityStore, slot: number): Float64Array {
   return box;
 }
 
+/**
+ * Read into `out` the axes of the box `slot` collides as against `other`, three
+ * numbers each: turned with its entity where `detectCollision` turns it, upright
+ * for a pair it compares unturned.
+ */
+export function readBoxAxes(store: EntityStore, slot: number, other: number, out: Float32Array): void {
+  const shape = store.shapeType[slot], against = store.shapeType[other], b = slot * STRIDE;
+  if (shape === SHAPE_MESH) {
+    const wt = store.getWorldTransform(slot);
+    rotMatrixQuat(wt[6], wt[7], wt[8], wt[9], out);
+  } else if (shape === against && shape !== SHAPE_CIRCLE) {
+    rotMatrixQuat(store.data[b + F_QX], store.data[b + F_QY], store.data[b + F_QZ], store.data[b + F_QW], out);
+  } else {
+    out.set(_rotIdentity);
+  }
+}
+
 // ─── Detection primitives ───────────────────────────────────────────────────
 
 /** Check Z-axis overlap. Returns overlap amount, or 0 if both have zero depth (2D mode). */

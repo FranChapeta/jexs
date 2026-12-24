@@ -536,6 +536,28 @@ test("the grid finds a body's contact with a static mesh once", async () => {
   }
 });
 
+test("a ccd body hits a turned wall all along it", async () => {
+  for (const y of [-180, 0, 100, 180]) {
+    const { r, add, step, get } = await ccdWorld({ vx: 6000, translation: [0, y] });
+    try {
+      await add("wall", { ...TURNED_WALL, translation: [150, -2], angle: 90 });
+      assert.equal((await step(5)).filter(Boolean).length, 1, `at ${y}`);
+      assert.ok(Math.abs(await get("bullet", "vx") + 6000) < 1e-3);
+    } finally {
+      r.destroy();
+    }
+  }
+  // Standing on its edge in 3D, where its unturned box lies flat well below the body.
+  const { r, add, step, get } = await ccdWorld({ vx: 6000, translation: [0, 0, 150], scale: [10, 10, 10] });
+  try {
+    await add("wall", { translation: [150, -200, -2], scale: [400, 400, 4], ry: 90, mass: 0, restitution: 1 });
+    assert.equal((await step(5)).filter(Boolean).length, 1);
+    assert.ok(Math.abs(await get("bullet", "vx") + 6000) < 1e-3);
+  } finally {
+    r.destroy();
+  }
+});
+
 /** A world on `#game` with one falling body, its context, and a reader for the body's height. */
 async function world(resolver: ReturnType<typeof physicsResolver>, start: boolean) {
   const context: Context = {};

@@ -24,7 +24,7 @@ import { SPACE_DIMS, toVec } from "@jexs/core";
 import { EntityNode, STORE_SIBLING } from "./EntityNode.js";
 import { offloadWorld, readContacts, type WorldOffload } from "../sharedPhysics.js";
 import type { WorkerLike } from "@jexs/core";
-import { detectCollision, resolveCollision, wakeBody, isRotated, enclosingBox, usesMeshCollision, maskAllows } from "../collision.js";
+import { detectCollision, resolveCollision, wakeBody, isRotated, enclosingBox, readBoxAxes, usesMeshCollision, maskAllows } from "../collision.js";
 import { solveConstraints, type Constraint, type ConstraintType } from "../constraints.js";
 import { SpatialGrid } from "../SpatialGrid.js";
 import type { JexsNodeSchema, JexsPropertySchema } from "@jexs/core";
@@ -172,6 +172,9 @@ const _crossed: Contact[] = [];
 
 const _boxA = new Float64Array(6);
 const _moveA = new Float64Array(3), _moveB = new Float64Array(3);
+// What firstImpact works with: the axes of the two boxes, and one box seen from the other
+const _axesA = new Float32Array(9), _axesB = new Float32Array(9);
+const _from = new Float64Array(3), _move = new Float64Array(3);
 
 /** Read how far a body moved this step into `out`. */
 function readStepMove(store: EntityStore, slot: number, out: Float64Array): void {
@@ -202,24 +205,49 @@ function firstImpact(store: EntityStore, slot: number, other: number, size: numb
   const box = store.getBox(other);
   readStepMove(store, other, _moveB);
   // Two flat entities collide in 2D whatever their z, as zOverlap has it
-  const axes = _boxA[5] === 0 && box[5] === 0 ? 2 : 3;
+  const dims = _boxA[5] === 0 && box[5] === 0 ? 2 : 3;
 
-  // The fractions of the step between which their boxes overlap
-  let tIn = 0, tOut = Infinity, dist2 = 0;
-  for (let k = 0; k < axes; k++) {
-    const move = _moveA[k] - _moveB[k];
-    const from = _boxA[k] - _moveA[k], to = box[k] - _moveB[k];
-    const toEnter = to - from - (_boxA[k + 3] || 0.01), toLeave = to + (box[k + 3] || 0.01) - from;
-    if (move === 0) {
-      if (toEnter >= 0 || toLeave <= 0) return null;
-      continue;
-    }
-    tIn = Math.max(tIn, (move > 0 ? toEnter : toLeave) / move);
-    tOut = Math.min(tOut, (move > 0 ? toLeave : toEnter) / move);
-    if (tIn >= tOut || tIn >= 1) return null;
-    dist2 += move * move;
+  // Where `other` is from `slot` as the step begins, and how much nearer it gets
+  const round = (_boxA[3] + _boxA[4] + _boxA[5] + box[3] + box[4] + box[5]) / 2 + 0.01;
+  let dist2 = 0;
+  for (let k = 0; k < dims; k++) {
+    _move[k] = _moveA[k] - _moveB[k];
+    _from[k] = box[k] + (box[k + 3] || 0.01) / 2 - _boxA[k] - (_boxA[k + 3] || 0.01) / 2 + _move[k];
+    dist2 += _move[k] * _move[k];
+    // Most pairs are nowhere near each other, however they are turned
+    if (Math.min(_from[k], _from[k] - _move[k]) > round || Math.max(_from[k], _from[k] - _move[k]) < -round) return null;
   }
   if (dist2 === 0) return null;
+
+  // The fractions of the step between which their boxes overlap, along the axes of both
+  readBoxAxes(store, slot, other, _axesA);
+  readBoxAxes(store, other, slot, _axesB);
+  let tIn = 0, tOut = Infinity;
+  for (const axes of [_axesA, _axesB]) {
+    for (let i = 0; i < 9; i += 3) {
+      let from = 0, move = 0, reach = 0;
+      for (let k = 0; k < dims; k++) {
+        from += _from[k] * axes[i + k];
+        move += _move[k] * axes[i + k];
+      }
+      for (let j = 0; j < 9; j += 3) {
+        let alongA = 0, alongB = 0;
+        for (let k = 0; k < dims; k++) {
+          alongA += _axesA[j + k] * axes[i + k];
+          alongB += _axesB[j + k] * axes[i + k];
+        }
+        reach += (Math.abs(alongA) * (_boxA[j / 3 + 3] || 0.01) + Math.abs(alongB) * (box[j / 3 + 3] || 0.01)) / 2;
+      }
+      if (reach === 0) continue; // the z axis of flat entities
+      if (move === 0) {
+        if (Math.abs(from) >= reach) return null;
+        continue;
+      }
+      tIn = Math.max(tIn, (from - Math.sign(move) * reach) / move);
+      tOut = Math.min(tOut, (from + Math.sign(move) * reach) / move);
+      if (tIn >= tOut || tIn >= 1) return null;
+    }
+  }
 
   const dist = Math.sqrt(dist2), threshold = CCD_MOTION_THRESHOLD * size;
   const start = Math.min(tIn + CCD_PENETRATION * size / dist, (tIn + tOut) / 2);
