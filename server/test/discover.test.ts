@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { Node } from "@jexs/core";
 import { loadNodePackages } from "../src/discover.js";
 
 const dirs: string[] = [];
@@ -33,4 +34,17 @@ test("a node package that fails to load stops the load, naming it", async () => 
 
   const loads = await projectWith("export default () => [];");
   assert.deepEqual(await loadNodePackages(loads, { root: ".", env: "node" }), []);
+});
+
+test("a linked package is the one the server uses, however its link writes the drive", { skip: process.platform !== "win32" }, async () => {
+  const core = await fs.realpath(path.join(import.meta.dirname, "../../core"));
+  for (const drive of [core[0].toUpperCase(), core[0].toLowerCase()]) {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "jexs-discover-"));
+    dirs.push(dir);
+    await fs.mkdir(path.join(dir, "node_modules/@jexs"), { recursive: true });
+    await fs.writeFile(path.join(dir, "package.json"), JSON.stringify({ name: "app", dependencies: { "@jexs/core": "*" } }));
+    await fs.symlink(drive + core.slice(1), path.join(dir, "node_modules/@jexs/core"), "junction");
+    const nodes = await loadNodePackages(dir, { root: ".", env: "node" });
+    assert.ok(nodes.length > 0 && nodes.every(node => node instanceof Node), `linked at ${drive}:`);
+  }
 });

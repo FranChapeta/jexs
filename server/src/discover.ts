@@ -6,7 +6,7 @@
 // browser code never runs this; the browser's node set is decided at bundle time.
 
 import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import path from "node:path";
 import type { Node } from "@jexs/core";
 import { parseManifest, contributesNodes, type JexsEnv, type JexsManifest } from "./manifest.js";
@@ -113,6 +113,19 @@ function rank(name: string): number {
 }
 
 /**
+ * A module of a package as a URL, with its drive written as the server's own imports write it. Links on
+ * Windows may say `C:` or `c:`, and Node loads a module again for each, where a second `@jexs/core` knows
+ * nothing of the first one's resolvers.
+ */
+function moduleUrl(pkg: DiscoveredPackage, file: string): string {
+  const real = realpathSync(path.join(pkg.dir, file));
+  let own: string;
+  try { own = import.meta.resolve(pkg.name); } catch { own = import.meta.resolve("@jexs/core"); }
+  const drive = fileURLToPath(own)[0];
+  return pathToFileURL(real[0].toLowerCase() === drive.toLowerCase() ? drive + real.slice(1) : real).href;
+}
+
+/**
  * Discover and instantiate every node package that applies to the given runtime
  * `env` (`"node"` or `"browser"`). Imports each package's `nodes` entry, taking
  * its default export (a `Node[]` or a `(opts) => Node[]` factory invoked with
@@ -129,8 +142,7 @@ export async function loadNodePackages(
   for (const pkg of pkgs) {
     if (!contributesNodes(pkg.manifest, env)) continue;
     try {
-      const modPath = path.join(pkg.dir, pkg.manifest.nodes!);
-      const mod = (await import(pathToFileURL(modPath).href)) as Record<string, unknown>;
+      const mod = (await import(moduleUrl(pkg, pkg.manifest.nodes!))) as Record<string, unknown>;
       const contribution = mod.default;
       if (contribution === undefined) {
         throw new Error(`${pkg.manifest.nodes} has no default export: export the node factory, or the array of nodes, as default`);
