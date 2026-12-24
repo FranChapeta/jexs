@@ -206,11 +206,12 @@ const schemaDefs = {
       type: "object",
       description: "A point a param (or `volume`) reaches on the graph's clock. Given a list of them, a param jumps to the first and goes from each to the next by its `curve`. Setting points again drops what was scheduled from their first point's time on, holding the value reached there, so a timeline sets them again from a moment just ahead; setting a number drops them from now on, so a control moved live overrides them.",
       properties: {
-        time: { type: "number", description: "When it is reached, on the graph's clock, as `time` on a clip; in a render, from its start." },
-        value: { type: "number", description: "The value reached. The first point may leave it out, to start from where the param is at its `time`, by what was scheduled for then: a release fades from wherever a note's envelope got to, whichever point it was between." },
+        time: { $ref: "#/$defs/numOrExpr", description: "When it is reached, on the graph's clock, as `time` on a clip; in a render, from its start." },
+        value: { $ref: "#/$defs/numOrExpr", description: "The value reached. The first point may leave it out, to start from where the param is at its `time`, by what was scheduled for then: a release fades from wherever a note's envelope got to, whichever point it was between." },
         curve: {
-          type: "string",
-          enum: ["linear", "exponential", "step"],
+          if: { type: "string" },
+          then: { enum: ["linear", "exponential", "step"] },
+          else: { $ref: "#/$defs/strOrExpr" },
           description: "How it is reached from the point before: `\"linear\"` (the default), `\"exponential\"` (even-sounding for volume and frequency, between values of one sign, neither 0), or `\"step\"` (a jump at `time`). The first point is jumped to.",
         },
       },

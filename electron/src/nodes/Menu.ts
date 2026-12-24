@@ -101,19 +101,37 @@ const schemaDefs = {
     _menuItem: {
       type: "object",
       properties: {
-        label: { type: "string", markdownDescription: "Text shown in the menu." },
-        accelerator: { type: "string", markdownDescription: "Keyboard shortcut, e.g. `CmdOrCtrl+O`." },
+        label: { $ref: "#/$defs/strOrExpr", markdownDescription: "Text shown in the menu." },
+        accelerator: { $ref: "#/$defs/strOrExpr", markdownDescription: "Keyboard shortcut, e.g. `CmdOrCtrl+O`." },
         role: {
-          type: "string",
-          enum: [...ROLES],
+          if: { type: "string" },
+          then: { enum: [...ROLES] },
+          else: { $ref: "#/$defs/strOrExpr" },
           markdownDescription: "Native behavior handled by the OS. A role item needs no `do` — `copy` and `paste` reach the focused field on their own.",
         },
-        type: { type: "string", enum: [...ITEM_TYPES], markdownDescription: "Item kind. Use `separator` for a divider." },
-        checked: { type: "boolean", markdownDescription: "Tick state for a `checkbox` or `radio` item." },
-        enabled: { type: "boolean", markdownDescription: "Set `false` to grey the item out." },
-        visible: { type: "boolean", markdownDescription: "Set `false` to hide the item." },
-        id: { type: "string", markdownDescription: "Identifier, readable in the handler as `menuId`." },
-        submenu: { type: "array", items: { $ref: "#/$defs/_menuItem" }, markdownDescription: "Nested items." },
+        type: {
+          if: { type: "string" },
+          then: { enum: [...ITEM_TYPES] },
+          else: { $ref: "#/$defs/strOrExpr" },
+          markdownDescription: "Item kind. Use `separator` for a divider.",
+        },
+        checked: { $ref: "#/$defs/boolOrExpr", markdownDescription: "Tick state for a `checkbox` or `radio` item." },
+        enabled: { $ref: "#/$defs/boolOrExpr", markdownDescription: "Set `false` to grey the item out." },
+        visible: { $ref: "#/$defs/boolOrExpr", markdownDescription: "Set `false` to hide the item." },
+        id: { $ref: "#/$defs/strOrExpr", markdownDescription: "Identifier, readable in the handler as `menuId`." },
+        submenu: {
+          if: { type: "array" },
+          then: {
+            items: {
+              // An item's own `$catch` names no op
+              if: { propertyNames: { not: { pattern: "^\\$(?!catch$)" } } },
+              then: { $ref: "#/$defs/_menuItem" },
+              else: { $ref: "#/$defs/exprFlat__menuItem" },
+            },
+          },
+          else: { $ref: "#/$defs/arrayOrExpr" },
+          markdownDescription: "Nested items.",
+        },
         do: { $ref: "#/$defs/steps", markdownDescription: "Steps run in the main process when the item is clicked." },
         $catch: { $ref: "#/$defs/steps", markdownDescription: "Steps run with `error` bound if `do` fails. Without this a failure is only logged." },
       },
