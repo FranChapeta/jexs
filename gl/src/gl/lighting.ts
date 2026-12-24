@@ -4,12 +4,11 @@
  */
 
 import {
-  STRIDE, F_TX, F_TY, F_SX, F_SY, F_TZ, F_SZ,
-  F_CR, F_CG, F_CB, F_FLAGS, FLAG_VISIBLE,
+  STRIDE, F_CR, F_CG, F_CB, F_FLAGS, FLAG_VISIBLE,
 } from "@jexs/physics";
 import type { EntityStore } from "@jexs/physics";
 import type { GlInstance } from "./types.js";
-import { _plPos, _plCol, _plRad, _plCone, _plDir } from "./math.js";
+import { mat4ModelQuat, _plPos, _plCol, _plRad, _plCone, _plDir } from "./math.js";
 
 export interface PointLightLocs {
   uNumPL: WebGLUniformLocation;
@@ -46,15 +45,19 @@ export function collectPointLights(inst: GlInstance, store: EntityStore): void {
     if (!(d[lb + F_FLAGS] & FLAG_VISIBLE)) continue;
     const meta = store.meta[si]!;
     const oi = inst.pointLightCount * 12;
-    pl[oi]     = d[lb + F_TX] + d[lb + F_SX] * 0.5;
-    pl[oi + 1] = d[lb + F_TY] + d[lb + F_SY] * 0.5;
-    pl[oi + 2] = d[lb + F_TZ] + (d[lb + F_SZ] || 0);
+    // At its center, where its parent puts it, and pointing the way it is turned
+    const [x, y, z, w, h, depth, qx, qy, qz, qw] = store.getWorldTransform(si, true);
+    const m = mat4ModelQuat(0, 0, 0, 1, 1, 1, qx, qy, qz, qw);
+    const dx = meta.dirX ?? 0, dy = meta.dirY ?? 0, dz = meta.dirZ ?? -1;
+    pl[oi]     = x + w / 2;
+    pl[oi + 1] = y + h / 2;
+    pl[oi + 2] = z + depth / 2;
     pl[oi + 3] = d[lb + F_CR]; pl[oi + 4] = d[lb + F_CG]; pl[oi + 5] = d[lb + F_CB];
     pl[oi + 6] = meta.radius ?? 30;
     pl[oi + 7] = meta.coneAngle ?? 0;
-    pl[oi + 8] = meta.dirX ?? 0;
-    pl[oi + 9] = meta.dirY ?? 0;
-    pl[oi + 10] = meta.dirZ ?? -1;
+    pl[oi + 8] = m[0] * dx + m[4] * dy + m[8] * dz;
+    pl[oi + 9] = m[1] * dx + m[5] * dy + m[9] * dz;
+    pl[oi + 10] = m[2] * dx + m[6] * dy + m[10] * dz;
     pl[oi + 11] = 0;
     inst.pointLightCount++;
   }

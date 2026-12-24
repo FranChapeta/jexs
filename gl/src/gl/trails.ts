@@ -6,7 +6,6 @@
  * to the batch buffer state machine.
  */
 
-import { STRIDE, F_TX, F_TY, F_SX, F_SY } from "@jexs/physics";
 import type { GlInstance } from "./types.js";
 import { BATCH_STRIDE_FLOATS, BATCH_STRIDE_BYTES } from "./shaders.js";
 
@@ -22,12 +21,10 @@ export function updateTrails(inst: GlInstance): boolean {
   for (const [tid, trail] of inst.trails) {
     const slot = store.slot(trail.entityId);
     if (slot === -1) { inst.trails.delete(tid); continue; }
-    const b = slot * STRIDE;
-    const px = store.data[b + F_TX] + store.data[b + F_SX] * 0.5;
-    const py = store.data[b + F_TY] + store.data[b + F_SY] * 0.5;
+    const [x, y, , w, h] = store.getBox(slot);
     const idx = trail.head * 2;
-    trail.points[idx] = px;
-    trail.points[idx + 1] = py;
+    trail.points[idx] = x + w / 2;
+    trail.points[idx + 1] = y + h / 2;
     trail.head = (trail.head + 1) % trail.length;
     if (trail.count < trail.length) trail.count++;
   }
@@ -39,7 +36,7 @@ export function updateTrails(inst: GlInstance): boolean {
  * Switches to batch program, renders all trails, returns draw call count.
  * It leaves the batch program in use.
  */
-export function renderTrails(inst: GlInstance, projCam: Float32Array): number {
+export function renderTrails(inst: GlInstance, projCam: Float32Array, projBase: Float32Array): number {
   if (inst.trails.size === 0) return 0;
 
   const gl = inst.gl;
@@ -59,10 +56,10 @@ export function renderTrails(inst: GlInstance, projCam: Float32Array): number {
   gl.enableVertexAttribArray(batchLocs.aUseTex);
   gl.vertexAttribPointer(batchLocs.aUseTex, 1, gl.FLOAT, false, BATCH_STRIDE_BYTES, 32);
   gl.uniform1i(batchLocs.uTexture, 0);
-  gl.uniformMatrix3fv(batchLocs.uProjection, false, projCam);
 
   for (const trail of inst.trails.values()) {
     if (trail.count < 2) continue;
+    gl.uniformMatrix3fv(batchLocs.uProjection, false, inst.store.isPinned(inst.store.slot(trail.entityId)) ? projBase : projCam);
     const segs = trail.count - 1;
     const needed = segs * 6 * BATCH_STRIDE_FLOATS;
     if (needed > bd.length) continue;

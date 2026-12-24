@@ -700,7 +700,7 @@ export class MeshNode extends Node {
   static schema: JexsNodeSchema = {
     parseGLB: {
       output: { $ref: "#/$defs/_scene" },
-      markdownDescription: "Parses a binary GLB buffer. Returns the scene: its meshes, each once,\r\nand a flat node list. Pass `name` for stable, human-readable mesh ids.",
+      markdownDescription: "Parses a binary GLB buffer. Returns the scene: its meshes, each once,\nand a flat node list. Pass `name` for stable, human-readable mesh ids.",
       examples: [
         "{ \"$parseGLB\": { \"$var\": \"buf\" }, \"name\": \"duck\", \"$as\": \"scene\" }",
       ],
@@ -714,7 +714,7 @@ export class MeshNode extends Node {
     parseGLTF: {
       type: "object",
       output: { $ref: "#/$defs/_scene" },
-      markdownDescription: "Parses pre-loaded glTF JSON + sibling buffers. Pass `buffers` as an array\r\n(matching `gltf.buffers[i]` order) or an object keyed by URI.",
+      markdownDescription: "Parses pre-loaded glTF JSON + sibling buffers. Pass `buffers` as an array\n(matching `gltf.buffers[i]` order) or an object keyed by URI.",
       examples: [
         "{ \"$parseGLTF\": { \"json\": { \"$var\": \"json\" }, \"buffers\": [{ \"$var\": \"bin\" }] }, \"name\": \"duck\", \"$as\": \"scene\" }",
       ],

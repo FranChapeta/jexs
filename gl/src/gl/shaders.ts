@@ -434,7 +434,8 @@ void main() {
       float cosA = dot(-plD, normalize(u_plDir[i]));
       float cosC = cos(u_plCone[i]);
       if (cosA < cosC) continue;
-      atten *= smoothstep(cosC, cosC + 0.15, cosA);
+      // The soft rim takes up at most half of a narrow cone, so its middle is fully lit
+      atten *= smoothstep(cosC, min(cosC + 0.15, (cosC + 1.0) * 0.5), cosA);
     }
     lit += u_plColor[i] * plDiff * atten;
     if (plDiff > 0.0 && u_shininess > 0.0) {

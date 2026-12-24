@@ -924,7 +924,7 @@ export class CollisionNode extends Node {
     collisionOn: {
       type: "boolean",
       output: "string",
-      markdownDescription: "Registers a collision handler that runs `do` steps when entities from two groups collide.\r\n`collisionA`, `collisionB`, `collisionNx/Ny/Nz` are set in context during the steps.",
+      markdownDescription: "Registers a collision handler that runs `do` steps when entities from two groups collide.\n`collisionA`, `collisionB`, `collisionNx/Ny/Nz` are set in context during the steps.",
       examples: [
         "{ \"$collisionOn\": true, \"groups\": [\"player\", \"enemy\"], \"do\": [{ \"$var\": \"collisionA\" }] }",
       ],

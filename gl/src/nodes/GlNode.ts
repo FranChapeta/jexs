@@ -1122,7 +1122,8 @@ export class GlNode extends Node {
     if (typeof createImageBitmap === "function" && typeof fetch === "function") {
       return fetch(src, { mode: "cors" })
         .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(`HTTP ${r.status}`))))
-        .then((blob) => createImageBitmap(blob))
+        // Colors as they are in the file: blending is what applies alpha to them
+        .then((blob) => createImageBitmap(blob, { premultiplyAlpha: "none" }))
         .catch(() => GlNode.loadImageElement(src));
     }
     return GlNode.loadImageElement(src);
@@ -2653,7 +2654,7 @@ export class GlNode extends Node {
 
     /** Draw a 3D entity after those before it: on its own, or along with the ones that share its look. */
     const draw3d = (slot: number, meta: EntityMeta) => {
-      const b = slot * STRIDE, ew = d[b + F_SX], eh = d[b + F_SY], ed = d[b + F_SZ] || 0.01;
+      const b = slot * STRIDE;
       const ca = d[b + F_CA] * d[b + F_OPACITY];
       const model = entityModel(inst, slot);
       if (drawnAlone(meta)) {
@@ -2693,8 +2694,8 @@ export class GlNode extends Node {
           b3dNormalScale = entityNormalScale;
           instGeo = srcVerts;
         }
-        // Inverse squared scale for normal matrix in shader: 1/w², 1/h², 1/d²
-        const invSqW = ew ? 1 / (ew * ew) : 1, invSqH = eh ? 1 / (eh * eh) : 1, invSqD = ed ? 1 / (ed * ed) : 1;
+        // Inverse squared scale for normal matrix in shader: 1/w², 1/h², 1/d², a parent's scale included
+        const invSq = (col: number) => 1 / (model[col] ** 2 + model[col + 1] ** 2 + model[col + 2] ** 2 || 1);
         // model matrix (column-major, 16 floats)
         instData[instOffset++] = model[0]; instData[instOffset++] = model[1];
         instData[instOffset++] = model[2]; instData[instOffset++] = model[3];
@@ -2711,8 +2712,8 @@ export class GlNode extends Node {
         instData[instOffset++] = u; instData[instOffset++] = v;
         instData[instOffset++] = uW; instData[instOffset++] = uH;
         // extra (4 floats): invScale² for normal matrix + packed(useTex + emissive*2)
-        instData[instOffset++] = invSqW; instData[instOffset++] = invSqH;
-        instData[instOffset++] = invSqD; instData[instOffset++] = useTex + emissiveF * 2.0;
+        instData[instOffset++] = invSq(0); instData[instOffset++] = invSq(4);
+        instData[instOffset++] = invSq(8); instData[instOffset++] = useTex + emissiveF * 2.0;
         instCount++;
       } else {
         // ── Fallback: pre-transform vertices on CPU ───────────────────────
@@ -2770,7 +2771,7 @@ export class GlNode extends Node {
 
     // ── Trail rendering ─────────────────────────────────────────────────────
     if (!is3d && inst.trails.size > 0) {
-      drawCalls += renderTrails(inst, projCam);
+      drawCalls += renderTrails(inst, projCam, projBase);
       program2d = "batch";
     }
 

@@ -106,10 +106,10 @@ const ENTITY_FIELDS: Record<string, P> = {
 
   // A `light` entity's own inputs, which `collectPointLights` reads per frame.
   radius:    { type: "number", description: "How far a `light` reaches, in world units (default `30`)." },
-  coneAngle: { type: "number", description: "Half-angle of a `light`'s cone. `0`, the default, leaves it a point light shining every way." },
-  dirX:      { type: "number", description: "X of the direction a `light`'s cone points (default `0`). Read only when `coneAngle` is set." },
-  dirY:      { type: "number", description: "Y of the direction a `light`'s cone points (default `0`). Read only when `coneAngle` is set." },
-  dirZ:      { type: "number", description: "Z of the direction a `light`'s cone points (default `-1`). Read only when `coneAngle` is set." },
+  coneAngle: { type: "number", description: "Half-angle of a `light`'s cone, in radians. `0`, the default, leaves it a point light shining every way." },
+  dirX:      { type: "number", description: "X of the direction a `light`'s cone points (default `0`), turned with the light and its parent. Read only when `coneAngle` is set." },
+  dirY:      { type: "number", description: "Y of the direction a `light`'s cone points (default `0`), turned with the light and its parent. Read only when `coneAngle` is set." },
+  dirZ:      { type: "number", description: "Z of the direction a `light`'s cone points (default `-1`), turned with the light and its parent. Read only when `coneAngle` is set." },
 };
 
 /** The fields only one shape reads, which `entityAdd` scopes to that `type`; the
@@ -219,7 +219,7 @@ export class EntityNode extends Node {
     entityInit: {
       type: "string",
       output: "null",
-      markdownDescription: "Creates an entity store under the name in `entityInit`, replacing one already there. Entity, physics and gl ops act on it: by that name in their `store` sibling, or on their own when it is the only store.\r\nPass `width` and `height` to define the world bounds.",
+      markdownDescription: "Creates an entity store under the name in `entityInit`, replacing one already there. Entity, physics and gl ops act on it: by that name in their `store` sibling, or on their own when it is the only store.\nPass `width` and `height` to define the world bounds.",
       examples: [
         "{ \"$entityInit\": \"world\", \"width\": 800, \"height\": 600 }",
       ],
@@ -241,7 +241,7 @@ export class EntityNode extends Node {
     entityAdd: {
       type: "string",
       output: "null",
-      markdownDescription: "Adds an entity to the store, under the id in `entityAdd`.\r\nThe transform is `translation` / `scale` / `rotation` (there is no `x`/`y`/`w`/`h`); `angle`, `rx`, `ry` and `rotation-velocity` are shorthands that build the quaternion for you.\r\nSet `physics: true` to simulate it and `fixed: true` for an immovable body, and `pooled: true` to reuse a pooled slot.\r\nAny sibling not listed here is kept verbatim on the entity's `custom` metadata.",
+      markdownDescription: "Adds an entity to the store, under the id in `entityAdd`.\nThe transform is `translation` / `scale` / `rotation` (there is no `x`/`y`/`w`/`h`); `angle`, `rx`, `ry` and `rotation-velocity` are shorthands that build the quaternion for you.\nSet `physics: true` to simulate it and `fixed: true` for an immovable body, and `pooled: true` to reuse a pooled slot.\nAny sibling not listed here is kept verbatim on the entity's `custom` metadata.",
       examples: [
         "{ \"$entityAdd\": \"player\", \"type\": \"quad\", \"translation\": [100, 100, 0], \"scale\": [32, 32, 1], \"color\": [1,0,0,1] }",
       ],
@@ -250,7 +250,7 @@ export class EntityNode extends Node {
           type: "string",
           enum: [...ENTITY_TYPES],
           default: "quad",
-          markdownDescription: "Entity shape (default `\"quad\"`). A shape with depth (`scale[2]` above 0) is drawn solid and flat otherwise, so a `circle` is a disc or a cylinder and a `triangle` a triangle or a cone. It collides as the shape it is drawn as, turned as it is.\r\n`line`, `line-strip` and `points` take their geometry from `vertices`; `mesh` draws the mesh named by `mesh`, its geometry multiplied by `scale`, and collides against its triangles, or as its bounding box against another mesh; `light` and `pivot` are never drawn.",
+          markdownDescription: "Entity shape (default `\"quad\"`). A shape with depth (`scale[2]` above 0) is drawn solid and flat otherwise, so a `circle` is a disc or a cylinder and a `triangle` a triangle or a cone. It collides as the shape it is drawn as, turned as it is.\n`line`, `line-strip` and `points` take their geometry from `vertices`; `mesh` draws the mesh named by `mesh`, its geometry multiplied by `scale`, and collides against its triangles, or as its bounding box against another mesh; `light` and `pivot` are never drawn.",
           variants: {
             light: {
               siblings: { radius },
@@ -306,7 +306,7 @@ export class EntityNode extends Node {
     entityUpdate: {
       type: "string",
       output: "null",
-      markdownDescription: "Updates writable fields on an existing entity, by the id in `entityUpdate`. Every field `entityAdd` takes (except `type` and `pooled`, both fixed once a slot is allocated), plus `text`.\r\nA no-op when no entity has that id.",
+      markdownDescription: "Updates writable fields on an existing entity, by the id in `entityUpdate`. Every field `entityAdd` takes (except `type` and `pooled`, both fixed once a slot is allocated), plus `text`.\nA no-op when no entity has that id.",
       examples: [
         "{ \"$entityUpdate\": \"player\", \"translation\": [{ \"$var\": \"x\" }, 0, 0], \"color\": [1, 0, 0, 1] }",
       ],
@@ -327,7 +327,7 @@ export class EntityNode extends Node {
       type: ["string", "boolean"],
       enum: [true],
       output: { type: "array", items: { $ref: "#/$defs/_entity" } },
-      markdownDescription: "Returns all entities in the store as an array of plain objects.\r\nPass a group name to filter, or `true` to return all groups.",
+      markdownDescription: "Returns all entities in the store as an array of plain objects.\nPass a group name to filter, or `true` to return all groups.",
       examples: [
         "{ \"$entityList\": \"enemies\" }",
       ],
@@ -355,7 +355,7 @@ export class EntityNode extends Node {
     },
     entityGet: {
       type: "string",
-      markdownDescription: "Gets a single property or the full object for an entity. Pass `id` as the value and `prop` for a single field.\r\nOmit `prop` to get the full entity object. Supports all data fields plus `worldX`, `worldY`, `worldZ`.",
+      markdownDescription: "Gets a single property or the full object for an entity. Pass `id` as the value and `prop` for a single field.\nOmit `prop` to get the full entity object. Supports all data fields plus `worldX`, `worldY`, `worldZ`.",
       output: { $ref: "#/$defs/_entity" },
       outputDescription: "The entity, or `null` for an id the store doesn't have.",
       examples: [
