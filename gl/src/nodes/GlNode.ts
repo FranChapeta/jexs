@@ -80,6 +80,19 @@ function customVerts(v: number[]): Float32Array {
   return f;
 }
 
+/** Whether an image can be seen through anywhere, looked at 64 by 64 pixels in size. */
+function hasClearPart(image: ImageBitmap | HTMLImageElement): boolean {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 64;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return false;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(image, 0, 0, 64, 64);
+  const { data } = ctx.getImageData(0, 0, 64, 64);
+  for (let i = 3; i < data.length; i += 4) if (data[i] < 250) return true;
+  return false;
+}
+
 // Render performance tracing
 let _glPerfAccum = { render: 0, onFrame: 0, frames: 0 };
 let _glPerfLastLog = 0;
@@ -1091,7 +1104,7 @@ export class GlNode extends Node {
     return GlNode.loadTextureSource(src).then((source) => {
       if (!source) { console.error("[GL] Failed to load texture:", src); return null; }
       const tex = GlNode.createTexture(inst.gl, source, linear === true);
-      if (tex) inst.textures.set(name, { tex, w: source.width, h: source.height });
+      if (tex) inst.textures.set(name, { tex, w: source.width, h: source.height, clear: !!inst.mode3d && hasClearPart(source) });
       if ("close" in source) source.close(); // free the ImageBitmap after upload
       inst.dirty = true;
       GlNode.scheduleRender(inst);
@@ -1246,7 +1259,7 @@ export class GlNode extends Node {
     return new Promise<unknown>((res) => {
       img.onload = () => {
         const tex = GlNode.createTexture(inst.gl, img);
-        if (tex) inst.textures.set(name, { tex, w: img.width, h: img.height });
+        if (tex) inst.textures.set(name, { tex, w: img.width, h: img.height, clear: !!inst.mode3d && hasClearPart(img) });
         const frames: [number, number, number, number][] = [];
         const uW = 1 / cols, vH = 1 / rows;
         for (let ri = 0; ri < rows; ri++) {
@@ -1466,7 +1479,7 @@ export class GlNode extends Node {
       const z = r["z"] !== undefined ? Number(r["z"]) : 0;
       const pinned = r["pinned"] !== undefined ? toBooleanValue(r["pinned"]) : true;
       slot = inst.store.add(id, "quad", "default", ["default"], undefined, {
-        translation: [x, y, z], scale: [1, 1, 1], color: [1, 1, 1, 1], visible: true, pinned,
+        translation: [x, y, z], scale: [1, 1, 0], color: [1, 1, 1, 1], visible: true, pinned,
       });
       if (z !== 0) { inst.store.zDirty = true; inst.store.zDirtyCount++; }
     }
@@ -2638,8 +2651,91 @@ export class GlNode extends Node {
       if (meta.blend) applyBlendMode(undefined);
     };
 
-    // ── Transparent 3D entity queue (rendered in second pass with depth write off) ──
-    let transparent3d: number[] | null = null;
+    /** Draw a 3D entity after those before it: on its own, or along with the ones that share its look. */
+    const draw3d = (slot: number, meta: EntityMeta) => {
+      const b = slot * STRIDE, ew = d[b + F_SX], eh = d[b + F_SY], ed = d[b + F_SZ] || 0.01;
+      const ca = d[b + F_CA] * d[b + F_OPACITY];
+      const model = entityModel(inst, slot);
+      if (drawnAlone(meta)) {
+        flush3dBatch();
+        (meta.meshId ? drawMesh : drawShape)(slot, meta, model);
+        return;
+      }
+
+      const texInfo = meta.textureName ? inst.textures.get(meta.textureName) : null;
+      const entityTex = texInfo?.tex ?? null;
+      const entityTexName = texInfo ? meta.textureName! : null;
+      // Normal map
+      const nmInfo = meta.normalMap ? inst.textures.get(meta.normalMap) : null;
+      const entityNormalTex = nmInfo?.tex ?? null;
+      const entityNormalName = nmInfo ? meta.normalMap! : null;
+      const entityNormalScale = meta.normalScale ?? 1.0;
+      const cr = d[b + F_CR], cg = d[b + F_CG], cb = d[b + F_CB];
+      const u = d[b + F_U], v = d[b + F_V], uW = d[b + F_UW], uH = d[b + F_UH];
+      const useTex = texInfo ? 1.0 : 0.0;
+      const emissiveF = meta.emissive ? 1.0 : 0.0;
+      const srcVerts = entityGeometry(meta, d[b + F_SZ]);
+
+      if (useInstancing) {
+        // ── Instanced path: 28 floats per entity ──────────────────────────
+        const texChanged = entityTex && entityTexName !== b3dTexName;
+        const nmChanged = entityNormalName !== b3dNormalName;
+        if (in3dBatch && (texChanged || nmChanged || meta.blend !== b3dBlend || srcVerts !== instGeo)) {
+          flushInstanced();
+        }
+        if (!in3dBatch) {
+          in3dBatch = true;
+          b3dTex = entityTex;
+          b3dTexName = entityTexName;
+          b3dBlend = meta.blend;
+          b3dNormalTex = entityNormalTex;
+          b3dNormalName = entityNormalName;
+          b3dNormalScale = entityNormalScale;
+          instGeo = srcVerts;
+        }
+        // Inverse squared scale for normal matrix in shader: 1/w², 1/h², 1/d²
+        const invSqW = ew ? 1 / (ew * ew) : 1, invSqH = eh ? 1 / (eh * eh) : 1, invSqD = ed ? 1 / (ed * ed) : 1;
+        // model matrix (column-major, 16 floats)
+        instData[instOffset++] = model[0]; instData[instOffset++] = model[1];
+        instData[instOffset++] = model[2]; instData[instOffset++] = model[3];
+        instData[instOffset++] = model[4]; instData[instOffset++] = model[5];
+        instData[instOffset++] = model[6]; instData[instOffset++] = model[7];
+        instData[instOffset++] = model[8]; instData[instOffset++] = model[9];
+        instData[instOffset++] = model[10]; instData[instOffset++] = model[11];
+        instData[instOffset++] = model[12]; instData[instOffset++] = model[13];
+        instData[instOffset++] = model[14]; instData[instOffset++] = model[15];
+        // color (4 floats)
+        instData[instOffset++] = cr; instData[instOffset++] = cg;
+        instData[instOffset++] = cb; instData[instOffset++] = ca;
+        // uvRect (4 floats)
+        instData[instOffset++] = u; instData[instOffset++] = v;
+        instData[instOffset++] = uW; instData[instOffset++] = uH;
+        // extra (4 floats): invScale² for normal matrix + packed(useTex + emissive*2)
+        instData[instOffset++] = invSqW; instData[instOffset++] = invSqH;
+        instData[instOffset++] = invSqD; instData[instOffset++] = useTex + emissiveF * 2.0;
+        instCount++;
+      } else {
+        // ── Fallback: pre-transform vertices on CPU ───────────────────────
+        const texChanged = entityTex && entityTexName !== b3dTexName;
+        const nmChanged = entityNormalName !== b3dNormalName;
+        if (in3dBatch && (texChanged || nmChanged || meta.blend !== b3dBlend)) {
+          flush3dBatch();
+        }
+        if (!in3dBatch) {
+          in3dBatch = true;
+          b3dTex = entityTex;
+          b3dTexName = entityTexName;
+          b3dBlend = meta.blend;
+          b3dNormalTex = entityNormalTex;
+          b3dNormalName = entityNormalName;
+          b3dNormalScale = entityNormalScale;
+        }
+        batchShape(slot, srcVerts, model, useTex);
+      }
+    };
+
+    // What can be seen through is drawn after the rest, the farthest first
+    const seeThrough: { slot: number; depth: number; solid: boolean }[] = [];
     let b3dPeakOffset = 0; // track peak 3D buffer usage for shrink logic
 
     // ── Collect point/spot lights from cached light slot list ──────────────
@@ -2704,7 +2800,8 @@ export class GlNode extends Node {
 
       // Frustum cull. Vertices of its own can put an entity anywhere, so it is drawn
       const bounded = !meta_?.vertices;
-      if (bounded && is3d) {
+      let depth = 0; // along the view, less the farther it is
+      if (is3d) {
         let minX = 0, minY = 0, minZ = 0;
         let maxX = 1, maxY = 1, maxZ = 1;
         if (meta_?.meshId) {
@@ -2730,13 +2827,14 @@ export class GlNode extends Node {
         const cx3 = model[0] * cxLocal + model[4] * cyLocal + model[8] * czLocal + model[12];
         const cy3 = model[1] * cxLocal + model[5] * cyLocal + model[9] * czLocal + model[13];
         const cz3 = model[2] * cxLocal + model[6] * cyLocal + model[10] * czLocal + model[14];
+        depth = _viewM[2] * cx3 + _viewM[6] * cy3 + _viewM[10] * cz3;
         const radius = Math.sqrt(
           (hxLocal * Math.max(Math.abs(cullSX), 0.001)) ** 2 +
           (hyLocal * Math.max(Math.abs(cullSY), 0.001)) ** 2 +
           (hzLocal * Math.max(Math.abs(cullSZ), 0.001)) ** 2
         );
         let culled = false;
-        for (let pi = 0; pi < 6; pi++) {
+        for (let pi = 0; pi < 6 && bounded; pi++) {
           const dist = _frustum[pi * 4] * cx3 + _frustum[pi * 4 + 1] * cy3 + _frustum[pi * 4 + 2] * cz3 + _frustum[pi * 4 + 3];
           if (dist < -radius) { culled = true; break; }
         }
@@ -2814,92 +2912,14 @@ export class GlNode extends Node {
 
       // ── 3D path ─────────────────────────────────────────────────────────────
       if (is3d) {
-        // Defer transparent entities to second pass (depth write off)
-        const opacity = d[b + F_OPACITY];
-        const ca = d[b + F_CA] * opacity;
-        if (ca < 1.0) {
-          if (!transparent3d) transparent3d = [];
-          transparent3d.push(slot);
+        // One that is see-through all over hides nothing, and a picture only where it is solid
+        const solid = d[b + F_CA] * d[b + F_OPACITY] >= 1 && (meta.blend ?? "normal") === "normal";
+        const picture = d[b + F_SZ] === 0 && !meta.meshId && meta.textureName && inst.textures.get(meta.textureName)?.clear;
+        if (!solid || picture) {
+          seeThrough.push({ slot, depth, solid });
           continue;
         }
-
-        const model = entityModel(inst, slot);
-        if (drawnAlone(meta)) {
-          flush3dBatch();
-          (meta.meshId ? drawMesh : drawShape)(slot, meta, model);
-          continue;
-        }
-
-        const texInfo = meta.textureName ? inst.textures.get(meta.textureName) : null;
-        const entityTex = texInfo?.tex ?? null;
-        const entityTexName = texInfo ? meta.textureName! : null;
-        // Normal map
-        const nmInfo = meta.normalMap ? inst.textures.get(meta.normalMap) : null;
-        const entityNormalTex = nmInfo?.tex ?? null;
-        const entityNormalName = nmInfo ? meta.normalMap! : null;
-        const entityNormalScale = meta.normalScale ?? 1.0;
-        const cr = d[b + F_CR], cg = d[b + F_CG], cb = d[b + F_CB];
-        const u = d[b + F_U], v = d[b + F_V], uW = d[b + F_UW], uH = d[b + F_UH];
-        const useTex = texInfo ? 1.0 : 0.0;
-        const emissiveF = meta.emissive ? 1.0 : 0.0;
-        const srcVerts = entityGeometry(meta, d[b + F_SZ]);
-
-        if (useInstancing) {
-          // ── Instanced path: 28 floats per entity ──────────────────────────
-          const texChanged = entityTex && entityTexName !== b3dTexName;
-          const nmChanged = entityNormalName !== b3dNormalName;
-          if (in3dBatch && (texChanged || nmChanged || meta.blend !== b3dBlend || srcVerts !== instGeo)) {
-            flushInstanced();
-          }
-          if (!in3dBatch) {
-            in3dBatch = true;
-            b3dTex = entityTex;
-            b3dTexName = entityTexName;
-            b3dBlend = meta.blend;
-            b3dNormalTex = entityNormalTex;
-            b3dNormalName = entityNormalName;
-            b3dNormalScale = entityNormalScale;
-            instGeo = srcVerts;
-          }
-          // Inverse squared scale for normal matrix in shader: 1/w², 1/h², 1/d²
-          const invSqW = ew ? 1 / (ew * ew) : 1, invSqH = eh ? 1 / (eh * eh) : 1, invSqD = ed ? 1 / (ed * ed) : 1;
-          // model matrix (column-major, 16 floats)
-          instData[instOffset++] = model[0]; instData[instOffset++] = model[1];
-          instData[instOffset++] = model[2]; instData[instOffset++] = model[3];
-          instData[instOffset++] = model[4]; instData[instOffset++] = model[5];
-          instData[instOffset++] = model[6]; instData[instOffset++] = model[7];
-          instData[instOffset++] = model[8]; instData[instOffset++] = model[9];
-          instData[instOffset++] = model[10]; instData[instOffset++] = model[11];
-          instData[instOffset++] = model[12]; instData[instOffset++] = model[13];
-          instData[instOffset++] = model[14]; instData[instOffset++] = model[15];
-          // color (4 floats)
-          instData[instOffset++] = cr; instData[instOffset++] = cg;
-          instData[instOffset++] = cb; instData[instOffset++] = ca;
-          // uvRect (4 floats)
-          instData[instOffset++] = u; instData[instOffset++] = v;
-          instData[instOffset++] = uW; instData[instOffset++] = uH;
-          // extra (4 floats): invScale² for normal matrix + packed(useTex + emissive*2)
-          instData[instOffset++] = invSqW; instData[instOffset++] = invSqH;
-          instData[instOffset++] = invSqD; instData[instOffset++] = useTex + emissiveF * 2.0;
-          instCount++;
-        } else {
-          // ── Fallback: pre-transform vertices on CPU ───────────────────────
-          const texChanged = entityTex && entityTexName !== b3dTexName;
-          const nmChanged = entityNormalName !== b3dNormalName;
-          if (in3dBatch && (texChanged || nmChanged || meta.blend !== b3dBlend)) {
-            flush3dBatch();
-          }
-          if (!in3dBatch) {
-            in3dBatch = true;
-            b3dTex = entityTex;
-            b3dTexName = entityTexName;
-            b3dBlend = meta.blend;
-            b3dNormalTex = entityNormalTex;
-            b3dNormalName = entityNormalName;
-            b3dNormalScale = entityNormalScale;
-          }
-          batchShape(slot, srcVerts, model, useTex);
-        }
+        draw3d(slot, meta);
         continue;
       }
 
@@ -2974,47 +2994,19 @@ export class GlNode extends Node {
     flushBatch();
     flush3dBatch();
 
-    // ── Transparent 3D pass (depth write off, depth test on, back-to-front) ──
-    // Always uses pre-transform path (not instanced) to preserve z-order
-    if (transparent3d && is3d) {
-      gl.depthMask(false);  // don't write to depth buffer
-
-      for (const slot of transparent3d) {
-        const meta = store.meta[slot]!;
-        const model = entityModel(inst, slot);
-        if (drawnAlone(meta)) {
-          flushPreTransformed();
-          (meta.meshId ? drawMesh : drawShape)(slot, meta, model);
-          continue;
+    // ── See-through 3D pass (depth test on, back to front) ──────────────────
+    if (seeThrough.length > 0) {
+      let writes = true;
+      for (const { slot, solid } of seeThrough.sort((a, b) => a.depth - b.depth)) {
+        if (solid !== writes) {
+          flush3dBatch();
+          gl.depthMask(solid);
+          writes = solid;
         }
-
-        const texInfo = meta.textureName ? inst.textures.get(meta.textureName) : null;
-        const entityTex = texInfo?.tex ?? null;
-        const entityTexName = texInfo ? meta.textureName! : null;
-        const nmInfo = meta.normalMap ? inst.textures.get(meta.normalMap) : null;
-        const entityNormalTex = nmInfo?.tex ?? null;
-        const entityNormalName = nmInfo ? meta.normalMap! : null;
-        const entityNormalScale = meta.normalScale ?? 1.0;
-
-        const texChanged = entityTex && entityTexName !== b3dTexName;
-        const nmChanged = entityNormalName !== b3dNormalName;
-        if (in3dBatch && (texChanged || nmChanged || meta.blend !== b3dBlend)) {
-          flushPreTransformed();
-        }
-        if (!in3dBatch) {
-          in3dBatch = true;
-          b3dTex = entityTex;
-          b3dTexName = entityTexName;
-          b3dBlend = meta.blend;
-          b3dNormalTex = entityNormalTex;
-          b3dNormalName = entityNormalName;
-          b3dNormalScale = entityNormalScale;
-        }
-
-        batchShape(slot, entityGeometry(meta, d[slot * STRIDE + F_SZ]), model, texInfo ? 1.0 : 0.0);
+        draw3d(slot, store.meta[slot]!);
       }
-      flushPreTransformed();
-      gl.depthMask(true);  // restore depth write
+      flush3dBatch();
+      gl.depthMask(true);
     }
 
     // ── GPU Particles (instanced, stateless) ────────────────────────────────

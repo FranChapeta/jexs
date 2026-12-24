@@ -38,7 +38,7 @@ export function renderTextTexture(inst: GlInstance, id: string, meta: EntityMeta
 
   const tex = createTexture(inst.gl, c, true);
   if (tex) {
-    inst.textures.set(texName, { tex, w, h });
+    inst.textures.set(texName, { tex, w, h, clear: true });
     meta.textureName = texName;
   }
 }

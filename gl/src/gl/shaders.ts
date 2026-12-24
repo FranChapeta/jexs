@@ -367,6 +367,8 @@ void main() {
   vec4 base = v_color;
   if (v_useTexture > 0.5) {
     base *= texture2D(u_texture, v_uv);
+    // What is clear hides nothing behind it
+    if (base.a < 0.01) discard;
   }
   // Emissive: skip lighting, output color directly
   if (v_emissive > 0.5) {
