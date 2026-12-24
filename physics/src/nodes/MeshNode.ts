@@ -45,7 +45,7 @@ export const MESH_SIBLINGS: Record<string, JexsPropertySchema> = {
       metallicRoughnessUri: { type: "string", description: "The metallic-roughness texture." },
       occlusionUri: { type: "string", description: "The occlusion texture." },
       emissiveUri: { type: "string", description: "The emissive texture." },
-      baseColorFactor: { type: "array", items: { type: "number" }, tuple: 4, description: "The base color, `[r, g, b, a]` from 0 to 1." },
+      baseColorFactor: { type: "array", items: { type: "number" }, tuple: 4, description: "The color its base color texture is multiplied by, or its whole color without one: `[r, g, b, a]` from 0 to 1, in linear light as glTF has it." },
       wrap: { type: "array", items: { type: "string", enum: ["repeat", "clamp", "mirror"] }, tuple: 2, description: "How the textures go on past their edges, across and down: `repeat` (the default), `clamp` to the last pixel, or `mirror`." },
       linear: { type: "boolean", description: "`false` keeps the textures' hard pixels, as pixel art needs. They are smoothed by default." },
     },
@@ -482,21 +482,25 @@ function extractMaterialUris(gltf: Record<string, unknown>, materialIdx: number 
     return undefined;
   };
 
-  const pbr = m.pbrMetallicRoughness as Record<string, unknown> | undefined;
-  if (pbr) {
-    const baseColorTex = pbr.baseColorTexture as Record<string, unknown> | undefined;
-    const mrTex        = pbr.metallicRoughnessTexture as Record<string, unknown> | undefined;
-    out.baseColorUri          = textureUri(baseColorTex?.index as number | undefined);
-    const samplers = (gltf.samplers as Array<Record<string, number>> | undefined) ?? [];
-    const sampler = samplers[textures[baseColorTex?.index as number]?.sampler as number];
-    const wrap: MeshMaterial["wrap"] = [WRAPS[sampler?.wrapS] ?? "repeat", WRAPS[sampler?.wrapT] ?? "repeat"];
-    if (wrap.some(w => w !== "repeat")) out.wrap = wrap;
-    if (sampler?.magFilter === FILTER_NEAREST) out.linear = false;
-    out.metallicRoughnessUri  = textureUri(mrTex?.index as number | undefined);
-    if (Array.isArray(pbr.baseColorFactor) && pbr.baseColorFactor.length === 4) {
-      out.baseColorFactor = pbr.baseColorFactor as [number, number, number, number];
-    }
+  const pbr = (m.pbrMetallicRoughness ?? {}) as Record<string, unknown>;
+  // Older files have their colors in this extension, and at most a stand-in without a picture in `pbr`
+  const older = (m.extensions as Record<string, Record<string, unknown>> | undefined)?.KHR_materials_pbrSpecularGlossiness;
+  const [baseColorTex, factor] = (older && !pbr.baseColorTexture
+    ? [older.diffuseTexture, older.diffuseFactor]
+    : [pbr.baseColorTexture, pbr.baseColorFactor]) as [Record<string, unknown> | undefined, unknown];
+  out.baseColorUri = textureUri(baseColorTex?.index as number | undefined);
+  const samplers = (gltf.samplers as Array<Record<string, number>> | undefined) ?? [];
+  const sampler = samplers[textures[baseColorTex?.index as number]?.sampler as number];
+  const wrap: MeshMaterial["wrap"] = [WRAPS[sampler?.wrapS] ?? "repeat", WRAPS[sampler?.wrapT] ?? "repeat"];
+  if (wrap.some(w => w !== "repeat")) out.wrap = wrap;
+  if (sampler?.magFilter === FILTER_NEAREST) out.linear = false;
+  if (Array.isArray(factor) && factor.length === 4) {
+    // An opaque material, as one is by default, is solid whatever its alpha
+    const opaque = (m.alphaMode ?? "OPAQUE") === "OPAQUE";
+    out.baseColorFactor = [factor[0], factor[1], factor[2], opaque ? 1 : factor[3]];
   }
+  const mrTex        = pbr.metallicRoughnessTexture as Record<string, unknown> | undefined;
+  out.metallicRoughnessUri = textureUri(mrTex?.index as number | undefined);
   const normalTex    = m.normalTexture    as Record<string, unknown> | undefined;
   const occTex       = m.occlusionTexture as Record<string, unknown> | undefined;
   const emissiveTex  = m.emissiveTexture  as Record<string, unknown> | undefined;
@@ -675,7 +679,7 @@ export class MeshNode extends Node {
       properties: {
         meshes: {
           type: "object",
-          description: "The meshes by id, each drawn once however many nodes use it.",
+          description: "The meshes by id, each drawn once however many nodes use it. `$values` gives them as an array.",
           additionalProperties: {
             type: "object",
             properties: {
@@ -747,7 +751,7 @@ export class MeshNode extends Node {
       outputDescription: "The mesh's id, or `null` when the id is not registered yet and `positions` or `bounds` is missing.",
       markdownDescription: "Registers a parsed mesh in the entity store's `meshes` map. Idempotent:\nre-registering the same id is a no-op. GL extends this via `glRegisterMesh`,\nwhich additionally uploads the geometry to the GPU.",
       examples: [
-        "{ \"$foreach\": { \"$var\": \"scene.meshes\" }, \"item\": \"m\", \"do\": {\n    \"$meshRegister\": { \"$var\": \"m.id\" },\n    \"bounds\":    { \"$var\": \"m.bounds\" },\n    \"positions\": { \"$var\": \"m.positions\" },\n    \"normals\":   { \"$var\": \"m.normals\" },\n    \"uvs\":       { \"$var\": \"m.uvs\" },\n    \"indices\":   { \"$var\": \"m.indices\" },\n    \"material\":  { \"$var\": \"m.material\" }\n} }",
+        "{ \"$foreach\": { \"$values\": { \"$var\": \"scene.meshes\" } }, \"item\": \"m\", \"do\": {\n    \"$meshRegister\": { \"$var\": \"m.id\" },\n    \"bounds\":    { \"$var\": \"m.bounds\" },\n    \"positions\": { \"$var\": \"m.positions\" },\n    \"normals\":   { \"$var\": \"m.normals\" },\n    \"uvs\":       { \"$var\": \"m.uvs\" },\n    \"indices\":   { \"$var\": \"m.indices\" },\n    \"material\":  { \"$var\": \"m.material\" }\n} }",
       ],
       siblings: MESH_SIBLINGS,
     },

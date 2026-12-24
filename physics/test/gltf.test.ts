@@ -39,3 +39,30 @@ test("a glTF texture keeps its hard pixels when its sampler says so", async () =
   assert.equal(material?.linear, false);
   assert.equal(material?.wrap, undefined);
 });
+
+const OLDER = "KHR_materials_pbrSpecularGlossiness";
+const images = { textures: [{ source: 0 }] };
+
+test("a glTF material of the older kind gives its texture and color", async () => {
+  const diffuse = { diffuseTexture: { index: 0 }, diffuseFactor: [0.5, 0.25, 1, 1] };
+  for (const pbrMetallicRoughness of [undefined, {}, { baseColorFactor: [1, 1, 1, 1] }]) {
+    const material = await readMaterial({ ...images, materials: [{ pbrMetallicRoughness, extensions: { [OLDER]: diffuse } }] });
+    assert.equal(material?.baseColorUri, "https://example.com/a.png");
+    assert.deepEqual(material?.baseColorFactor, [0.5, 0.25, 1, 1]);
+  }
+});
+
+test("a glTF material of both kinds gives the standard one", async () => {
+  const material = await readMaterial({ ...images, materials: [{
+    pbrMetallicRoughness: { baseColorTexture: { index: 0 }, baseColorFactor: [1, 0, 0, 1] },
+    extensions: { [OLDER]: { diffuseFactor: [0, 1, 0, 1] } },
+  }] });
+  assert.equal(material?.baseColorUri, "https://example.com/a.png");
+  assert.deepEqual(material?.baseColorFactor, [1, 0, 0, 1]);
+});
+
+test("a glTF material is see-through only when it says it blends", async () => {
+  const pbrMetallicRoughness = { baseColorFactor: [1, 1, 1, 0.5] };
+  assert.equal((await readMaterial({ materials: [{ pbrMetallicRoughness }] }))?.baseColorFactor?.[3], 1);
+  assert.equal((await readMaterial({ materials: [{ pbrMetallicRoughness, alphaMode: "BLEND" }] }))?.baseColorFactor?.[3], 0.5);
+});

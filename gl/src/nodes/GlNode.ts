@@ -60,6 +60,7 @@ import { SPACE_DIMS, toVec, type JexsNodeSchema, type JexsPropertySchema } from 
 
 const _color4 = new Float32Array(4);
 const _uv4 = new Float32Array(4);
+const WHITE: [number, number, number, number] = [1, 1, 1, 1];
 const _xform9 = new Float32Array(9);
 /** The geometry of each flat shape in 2D, drawn alone and in a batch. */
 const FLAT_VERTS = { circle: CIRCLE_VERTS, triangle: TRI_VERTS, quad: QUAD_VERTS };
@@ -339,7 +340,7 @@ export class GlNode extends Node {
       outputDescription: "The mesh's id, or `null` when the id is not registered yet and `positions` or `bounds` is missing.",
       markdownDescription: "Uploads an imported mesh's geometry to the GPU and stores the handle on\n`MeshEntry.gpu` (interleaved layout: pos3 + normal3 + uv2 = 32 bytes/vert).\nIdempotent — re-uploading the same id is a no-op.\n\nAuto-registers in the physics EntityStore if not yet present (so callers\ncan skip the separate `meshRegister` step). If a baseColor texture URI is\npresent on the material, a texture load is also kicked off.",
       examples: [
-        "{ \"$foreach\": { \"$var\": \"scene.meshes\" }, \"item\": \"m\", \"do\": {\n    \"$glRegisterMesh\": { \"$var\": \"m.id\" },\n    \"bounds\":    { \"$var\": \"m.bounds\" },\n    \"positions\": { \"$var\": \"m.positions\" },\n    \"normals\":   { \"$var\": \"m.normals\" },\n    \"uvs\":       { \"$var\": \"m.uvs\" },\n    \"indices\":   { \"$var\": \"m.indices\" },\n    \"material\":  { \"$var\": \"m.material\" }\n} }",
+        "{ \"$foreach\": { \"$values\": { \"$var\": \"scene.meshes\" } }, \"item\": \"m\", \"do\": {\n    \"$glRegisterMesh\": { \"$var\": \"m.id\" },\n    \"bounds\":    { \"$var\": \"m.bounds\" },\n    \"positions\": { \"$var\": \"m.positions\" },\n    \"normals\":   { \"$var\": \"m.normals\" },\n    \"uvs\":       { \"$var\": \"m.uvs\" },\n    \"indices\":   { \"$var\": \"m.indices\" },\n    \"material\":  { \"$var\": \"m.material\" }\n} }",
       ],
       siblings: MESH_SIBLINGS,
     },
@@ -1228,7 +1229,10 @@ export class GlNode extends Node {
       indexType = entry.indices instanceof Uint32Array ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT;
     }
 
-    const gpu: GpuMesh = { vbo, ibo, vertCount: vertexCount, indexCount, indexType, hasUvs };
+    // The shader mixes colors as the screen shows them, and a material has its own in linear light
+    const [cr, cg, cb, ca] = entry.material?.baseColorFactor ?? WHITE;
+    const shown = (c: number) => (c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055);
+    const gpu: GpuMesh = { vbo, ibo, vertCount: vertexCount, indexCount, indexType, hasUvs, color: [shown(cr), shown(cg), shown(cb), ca] };
     entry.gpu = gpu;
 
     // Kick off a texture load for the baseColor if the mesh advertises a URI.
@@ -2571,19 +2575,28 @@ export class GlNode extends Node {
     /** Whether a 3D entity is drawn on its own, once whatever is batched is flushed. */
     const drawnAlone = (meta: EntityMeta) => !!(meta.meshId || meta.shader || meta.vertices || isOutline(meta));
 
+    /** An entity's color, over its mesh's own. The next call writes over it. */
+    const entityColor = (slot: number, meta: EntityMeta): Float32Array => {
+      const b = slot * STRIDE;
+      const own = (meta.meshId && (store.meshes.get(meta.meshId)?.gpu as GpuMesh | undefined)?.color) || WHITE;
+      for (let i = 0; i < 4; i++) _color4[i] = d[b + F_CR + i] * own[i];
+      _color4[3] *= d[b + F_OPACITY];
+      return _color4;
+    };
+
     /** Use the shader a 3D entity names, or the default one. */
     const useEntityProgram = (slot: number, meta: EntityMeta, model: Float32Array) => {
       const shader = meta.shader ? inst.shaders.get(meta.shader) : undefined;
       if (shader) {
         // A uniform the shader doesn't have is null, which these calls ignore.
-        const u = shader.uniforms, b = slot * STRIDE;
+        const u = shader.uniforms;
         gl.useProgram(shader.program);
         gl.uniformMatrix4fv(u.u_projection, false, _projM);
         gl.uniformMatrix4fv(u.u_view, false, _viewM);
         gl.uniformMatrix4fv(u.u_model, false, model);
         gl.uniform3fv(u.u_lightDir, inst.lightDir);
         gl.uniform1f(u.u_ambient, inst.ambient);
-        gl.uniform4f(u.u_color, d[b + F_CR], d[b + F_CG], d[b + F_CB], d[b + F_CA] * d[b + F_OPACITY]);
+        gl.uniform4fv(u.u_color, entityColor(slot, meta));
         gl.uniform1f(u.u_time, inst.lastTime / 1000);
         gl.uniform2f(u.u_resolution, vw, vh);
         gl.uniform1i(u.u_texture, 0);
@@ -2635,7 +2648,6 @@ export class GlNode extends Node {
       const meshEntry = store.meshes.get(meta.meshId!);
       const gpu = meshEntry?.gpu as GpuMesh | undefined;
       if (!gpu) return;
-      const b = slot * STRIDE;
       const locs3d = inst.prog3dLocs!;
       useEntityProgram(slot, meta, model);
 
@@ -2654,7 +2666,7 @@ export class GlNode extends Node {
       }
       // Per-entity color + useTex via constant vertex attribs (no extra VBO).
       gl.disableVertexAttribArray(locs3d.aColor);
-      gl.vertexAttrib4f(locs3d.aColor, d[b + F_CR], d[b + F_CG], d[b + F_CB], d[b + F_CA] * d[b + F_OPACITY]);
+      gl.vertexAttrib4fv(locs3d.aColor, entityColor(slot, meta));
       gl.disableVertexAttribArray(locs3d.aUseTex);
       const texName = meta.textureName ?? gpu.texture;
       const texInfo = texName ? inst.textures.get(texName) : null;
@@ -2932,7 +2944,7 @@ export class GlNode extends Node {
       // ── 3D path ─────────────────────────────────────────────────────────────
       if (is3d) {
         // One that is see-through all over hides nothing, and a picture only where it is solid
-        const solid = d[b + F_CA] * d[b + F_OPACITY] >= 1 && (meta.blend ?? "normal") === "normal";
+        const solid = entityColor(slot, meta)[3] >= 1 && (meta.blend ?? "normal") === "normal";
         const picture = d[b + F_SZ] === 0 && !meta.meshId && meta.textureName && inst.textures.get(meta.textureName)?.clear;
         if (!solid || picture) {
           seeThrough.push({ slot, depth, solid });

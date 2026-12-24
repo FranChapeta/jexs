@@ -23,6 +23,7 @@ export interface MeshMaterial {
   metallicRoughnessUri?: string;
   occlusionUri?: string;
   emissiveUri?: string;
+  /** In linear light, as glTF has it. */
   baseColorFactor?: [number, number, number, number];
   /** Along u and v. Both repeat when absent. */
   wrap?: [TextureWrap, TextureWrap];
