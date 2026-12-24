@@ -26,7 +26,7 @@ import type { WorkerLike } from "@jexs/core";
 import { detectCollision, resolveCollision, wakeBody, usesMeshCollision, maskAllows } from "../collision.js";
 import { makeSolid, readBounds, readSolid } from "../shapes.js";
 import { findBody, findParent, isFamily, push, toOwn, toWorld } from "../family.js";
-import { solveConstraints, type Constraint, type ConstraintType } from "../constraints.js";
+import { readGap, solveConstraints, type Constraint, type ConstraintType } from "../constraints.js";
 import { SpatialGrid } from "../SpatialGrid.js";
 import type { JexsNodeSchema, JexsPropertySchema } from "@jexs/core";
 
@@ -989,7 +989,7 @@ export class CollisionNode extends Node {
 /** The separation a distance or spring joint holds; a hinge pins it to zero. */
 const REST_LENGTH: JexsPropertySchema = {
   type: "number",
-  description: "Rest length (default: current distance between entities).",
+  description: "How far apart it holds the anchors (default: as far as they are when it is added).",
 };
 
 export class JointNode extends Node {
@@ -997,7 +997,7 @@ export class JointNode extends Node {
     jointAdd: {
       type: "string",
       output: "string",
-      markdownDescription: "Create a constraint between two entities.",
+      markdownDescription: "Joins two entities. A joint moves the ones with `physics: true` that aren't `fixed`, and one that is part of a parent moves its parent. With a flat entity it holds them in the plane, otherwise in depth too.",
       examples: [
         "{ \"$jointAdd\": \"rope\", \"type\": \"spring\", \"a\": \"anchor\", \"b\": \"ball\", \"restLength\": 100 }",
       ],
@@ -1055,11 +1055,11 @@ export class JointNode extends Node {
         },
         anchorA: {
           $ref: "#/$defs/_point",
-          description: "Attachment point on A as an `[x, y]` offset from its position (default `[0, 0]`). Joints are 2D, so a `z` is ignored.",
+          description: "Attachment point on A, as an offset from its position before it is turned (default: its center). It turns with A.",
         },
         anchorB: {
           $ref: "#/$defs/_point",
-          description: "Attachment point on B as an `[x, y]` offset from its position (default `[0, 0]`). Joints are 2D, so a `z` is ignored.",
+          description: "Attachment point on B, as an offset from its position before it is turned (default: its center). It turns with B.",
         },
       },
     },
@@ -1081,27 +1081,18 @@ export class JointNode extends Node {
     const slotB = w.store.slot(entityB);
     if (slotA === -1 || slotB === -1) return null;
 
-    let restLength: number;
-    if (o.restLength != null) {
-      restLength = Number(o.restLength);
-    } else {
-      const d = w.store.data;
-      const ba = slotA * STRIDE, bb = slotB * STRIDE;
-      const dx = d[bb + F_TX] - d[ba + F_TX];
-      const dy = d[bb + F_TY] - d[ba + F_TY];
-      restLength = Math.sqrt(dx * dx + dy * dy);
-    }
-
+    const anchorA = o.anchorA != null ? toVec(o.anchorA, SPACE_DIMS) : undefined;
+    const anchorB = o.anchorB != null ? toVec(o.anchorB, SPACE_DIMS) : undefined;
     const constraint: Constraint = {
       id,
       type: o.type as ConstraintType,
       entityA,
       entityB,
-      restLength,
+      restLength: o.restLength != null ? Number(o.restLength) : Math.hypot(...readGap(w.store, slotA, slotB, { anchorA, anchorB })),
       stiffness: o.stiffness != null ? Number(o.stiffness) : 0.5,
       damping: o.damping != null ? Number(o.damping) : 0.1,
-      anchorA: (o.anchorA ?? [0, 0]) as [number, number],
-      anchorB: (o.anchorB ?? [0, 0]) as [number, number],
+      anchorA,
+      anchorB,
       minAngle: o.minAngle != null ? Number(o.minAngle) : NaN,
       maxAngle: o.maxAngle != null ? Number(o.maxAngle) : NaN,
     };

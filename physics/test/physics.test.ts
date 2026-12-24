@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createResolver, coreNodes, childContext, type Context } from "@jexs/core";
 import { detectCollision } from "../src/collision.js";
-import { EntityNode, PhysicsNode, CollisionNode, JointNode, MeshNode, EntityStore, STRIDE, offloadWorld, buildMeshEntry, type PhysicsConfig } from "../src/index.js";
+import { EntityNode, PhysicsNode, CollisionNode, JointNode, MeshNode, EntityStore, STRIDE, F_TY, F_FLAGS, FLAG_SLEEPING, physicsStep, offloadWorld, buildMeshEntry, type PhysicsConfig, type Constraint } from "../src/index.js";
 
 const physicsResolver = () =>
   createResolver([...coreNodes(), new EntityNode(), new PhysicsNode(), new CollisionNode(), new JointNode()]);
@@ -1008,6 +1008,147 @@ test("a threaded world started again reuses the physics worker", async (t) => {
 
   r.destroy();
   assert.equal(made[0].terminated, true);
+});
+
+/** A world stepped by hand, with a fixed pin at the origin. Entities are moved by the physics, and don't collide, unless told otherwise. */
+async function jointWorld(gravity: number[], entities: Record<string, unknown>[], joints: Record<string, unknown>[]) {
+  const r = physicsResolver();
+  const context: Context = {};
+  await r({ "$entityInit": "#game" }, context);
+  await r({ "$physicsInit": true, gravity, damping: 0, start: false }, context);
+  for (const e of [{ "$entityAdd": "pin", fixed: true }, ...entities]) {
+    await r({ type: "quad", physics: true, mask: [], translation: [0, 0], scale: [10, 10], ...e }, context);
+  }
+  for (const j of joints) await r({ a: "pin", b: "ball", type: "distance", ...j }, context);
+  const run = (step: Record<string, unknown>) => r(step, context);
+  return {
+    run,
+    get: async (id: string, prop: string) => Number(await run({ "$entityGet": id, prop })),
+    step: async (times: number) => { for (let i = 0; i < times; i++) await run({ "$physicsStep": true }); },
+    destroy: () => r.destroy(),
+  };
+}
+
+const about = (value: number, want: number, off: number, what: string) =>
+  assert.ok(Math.abs(value - want) <= off, `${what}: ${value}, not ${want}`);
+
+test("a pendulum swings to the other side and back up, at its length", async () => {
+  const w = await jointWorld([0, 600], [{ "$entityAdd": "ball", translation: [100, 0] }], [{ "$jointAdd": "rope", restLength: 100 }]);
+  try {
+    let left = 0, fast = 0, highest = Infinity;
+    for (let i = 0; i < 600; i++) {
+      await w.step(1);
+      const x = await w.get("ball", "tx"), y = await w.get("ball", "ty");
+      about(Math.hypot(x, y), 100, 0.01, "its length");
+      left = Math.min(left, x);
+      fast = Math.max(fast, Math.hypot(await w.get("ball", "vx"), await w.get("ball", "vy")));
+      if (i > 400) highest = Math.min(highest, y);
+    }
+    about(left, -100, 1, "how far it swings");
+    about(highest, 0, 3, "how high it gets after a while");
+    about(fast, Math.sqrt(2 * 600 * 100), 5, "its top speed");
+  } finally {
+    w.destroy();
+  }
+});
+
+test("a body that hangs still has no speed, and falls from there when it is cut", async () => {
+  const w = await jointWorld([0, 600], [{ "$entityAdd": "ball", translation: [0, 100] }], [{ "$jointAdd": "rope", restLength: 100 }]);
+  try {
+    await w.step(60);
+    about(await w.get("ball", "ty"), 100, 0.01, "where it hangs");
+    about(await w.get("ball", "vy"), 0, 0.01, "its speed");
+    await w.run({ "$jointRemove": "rope" });
+    await w.step(1);
+    about(await w.get("ball", "ty"), 100.17, 0.1, "where it is a step later");
+  } finally {
+    w.destroy();
+  }
+});
+
+test("a long chain with a heavy end comes to rest at its length", async () => {
+  const links = Array.from({ length: 20 }, (_, i) => i);
+  const w = await jointWorld([0, 600],
+    links.map(i => ({ "$entityAdd": "c" + i, translation: [0, (i + 1) * 20], mass: i === 19 ? 100 : 1 })),
+    links.map(i => ({ "$jointAdd": "j" + i, a: i ? "c" + (i - 1) : "pin", b: "c" + i, restLength: 20 })));
+  try {
+    await w.run({ "$entityUpdate": "c19", vx: 100 });
+    for (const i of links) await w.run({ "$entityUpdate": "c" + i, damping: 0.05 });
+    await w.step(900);
+    about(await w.get("c19", "ty"), 400, 0.5, "its end");
+    about(await w.get("c19", "vy"), 0, 0.5, "the speed of its end");
+  } finally {
+    w.destroy();
+  }
+});
+
+test("a joint holds its anchors where the entities are: turned, on a parent, and in depth", async () => {
+  const hinge = { "$jointAdd": "j", type: "hinge" };
+  const at = async (entities: Record<string, unknown>[], joint: Record<string, unknown>, gravity = [0, 0]) => {
+    const w = await jointWorld(gravity, entities, [joint]);
+    try {
+      await w.step(5);
+      return Promise.all(["tx", "ty", "tz"].map(async p => Math.round(await w.get("ball", p) * 10) / 10));
+    } finally {
+      w.destroy();
+    }
+  };
+  // The right end of a bar that is turned down is below its middle
+  const bar = { "$entityAdd": "bar", fixed: true, scale: [100, 10], angle: 90 };
+  assert.deepEqual(await at([bar, { "$entityAdd": "ball", translation: [200, 200] }], { ...hinge, a: "bar", anchorA: [100, 5] }), [45, 50, 0]);
+
+  const arm = { "$entityAdd": "arm", type: "pivot", translation: [300, 300], physics: false };
+  const hand = { "$entityAdd": "hand", parent: "arm", physics: false };
+  assert.deepEqual(await at([arm, hand, { "$entityAdd": "ball", translation: [200, 200] }], { ...hinge, a: "hand" }), [300, 300, 0]);
+
+  const box = { "$entityAdd": "box", fixed: true, scale: [10, 10, 10] };
+  const far = { "$entityAdd": "ball", translation: [0, 0, 200], scale: [10, 10, 10] };
+  assert.deepEqual(await at([box, far], { "$jointAdd": "j", a: "box", restLength: 100 }, [0, 0, 0]), [0, 0, 100]);
+
+  // Flat entities are held in the plane, and stay on the layer they are drawn on
+  assert.deepEqual(await at([{ "$entityAdd": "ball", translation: [0, 200, 7] }], { "$jointAdd": "j", restLength: 100 }), [0, 100, 7]);
+});
+
+test("a joint without a length keeps its anchors as far apart as they are", async () => {
+  const w = await jointWorld([0, 0], [{ "$entityAdd": "ball", translation: [0, 100] }], [{ "$jointAdd": "j", anchorA: [0, 40] }]);
+  try {
+    await w.step(5);
+    about(await w.get("ball", "ty"), 100, 0.01, "where it was put");
+  } finally {
+    w.destroy();
+  }
+});
+
+test("a hinge turns its body back to its limit", async () => {
+  const w = await jointWorld([0, 0], [{ "$entityAdd": "ball", angle: 120 }], [{ "$jointAdd": "j", type: "hinge", minAngle: -30, maxAngle: 30 }]);
+  try {
+    await w.step(5);
+    about(await w.get("ball", "angle"), 30, 0.01, "its angle");
+    const rotation = await w.run({ "$entityGet": "ball", prop: "rotation" });
+    assert.ok(Array.isArray(rotation));
+    about(Math.hypot(...rotation), 1, 1e-4, "the size of its rotation");
+  } finally {
+    w.destroy();
+  }
+});
+
+test("a joint wakes a sleeping body it has to move, and lets it sleep otherwise", () => {
+  const store = new EntityStore(4);
+  const add = (id: string, y: number, fixed: boolean) =>
+    store.add(id, "quad", "all", [], undefined, { translation: [0, y, 0], scale: [10, 10, 0], physics: true, fixed });
+  const pin = add("pin", 0, true), ball = add("ball", 100, false);
+  const joint: Constraint = { id: "j", type: "distance", entityA: "pin", entityB: "ball", restLength: 100, stiffness: 0, damping: 0, minAngle: NaN, maxAngle: NaN };
+  const step = (times: number) => {
+    for (let i = 0; i < times; i++) physicsStep(store, { gravity: [0, 0], damping: 0, bounds: null }, 1 / 60, [joint]);
+  };
+  const asleep = () => (store.data[ball * STRIDE + F_FLAGS] & FLAG_SLEEPING) !== 0;
+  step(200);
+  assert.ok(asleep(), "it rests");
+  store.data[pin * STRIDE + F_TY] = -50;
+  store.invalidateWorldTransform(pin);
+  step(1);
+  assert.ok(!asleep(), "it is pulled along");
+  about(store.data[ball * STRIDE + F_TY], 50, 0.01, "where it is pulled to");
 });
 
 test("destroying the resolver stops its worlds' loops", async () => {
