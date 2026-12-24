@@ -30,8 +30,8 @@ import { parseMsdfFont, entityTextLayout } from "../gl/msdfText.js";
 import { decodeHdr } from "../gl/hdr.js";
 import { init3dProgram } from "../gl/setup3d.js";
 import {
-  upgradeVert, upgradeFrag,
-  VERTEX_ATTRIBS,
+  upgradeVert, upgradeFrag, readPerCopy,
+  VERTEX_ATTRIBS, COPY_ATTRIBS,
   VERT_SRC, FRAG_SRC,
   STRIDE_3D, STRIDE_3D_BYTES,
   INST_STRIDE_BYTES, MESH_STRIDE, MESH_STRIDE_BYTES,
@@ -52,7 +52,7 @@ import {
 } from "../gl/math.js";
 import { initEquirectSky, drawEquirectSky } from "../gl/skybox.js";
 import { rayEntity, raycastStore, EntityNode, STORE_SIBLING, MESH_SIBLINGS, buildMeshEntry, type MeshMaterial } from "@jexs/physics";
-import type { GpuMesh } from "../gl/types.js";
+import type { CustomShader, GpuMesh } from "../gl/types.js";
 import { SPACE_DIMS, toVec, type JexsNodeSchema, type JexsPropertySchema } from "@jexs/core";
 
 // ─── Module-level scratch buffers ────────────────────────────────────────────
@@ -579,7 +579,7 @@ export class GlNode extends Node {
     glShader: {
       type: "string",
       output: "null",
-      markdownDescription: "Compiles and registers a custom GLSL shader program. Pass `name`, `vert` (vertex source), and `frag` (fragment source).\nAssign to entities with `shader: \"name\"`. Standard uniforms (`u_transform`, `u_texture`, `u_time`, etc.) are auto-bound.\nIn 2D a vertex has `a_position` (vec2), placed by `u_projection` and `u_transform` (mat3). In 3D it has `a_position` (vec3), `a_normal` (vec3), `a_color` (vec4), `a_uv` (vec2) and `a_useTexture` (float), placed by `u_projection`, `u_view` and `u_model` (mat4); declare the ones the shader reads, in any order.",
+      markdownDescription: "Compiles and registers a custom GLSL shader program. Pass `name`, `vert` (vertex source), and `frag` (fragment source).\nAssign to entities with `shader: \"name\"`. Standard uniforms (`u_transform`, `u_texture`, `u_time`, etc.) are auto-bound.\nIn 2D a vertex has `a_position` (vec2), placed by `u_projection` and `u_transform` (mat3). In 3D it has `a_position` (vec3), `a_normal` (vec3), `a_color` (vec4), `a_uv` (vec2) and `a_useTexture` (float), placed by `u_projection`, `u_view` and `u_model` (mat4); declare the ones the shader reads, in any order. Its entity's color is `u_color` (vec4). In 3D, solid entities that share a mesh or shape, a texture and a shader are drawn together.",
       examples: [
         "{ \"$glShader\": \"glow\", \"vert\": \"...\", \"frag\": \"...\" }",
       ],
@@ -1540,8 +1540,9 @@ export class GlNode extends Node {
 
   glShader(name: string, r: Readonly<Record<string, unknown>>, context: Context): unknown {
     const inst = GlNode.getInstance(context, r.store);
-    const vert = r["vert"] ? String(r["vert"]) : VERT_SRC;
-    const frag = r["frag"] ? String(r["frag"]) : FRAG_SRC;
+    let vert = r["vert"] ? String(r["vert"]) : VERT_SRC;
+    let frag = r["frag"] ? String(r["frag"]) : FRAG_SRC;
+    if (inst.mode3d) ({ vert, frag } = readPerCopy(vert, frag));
     const program = GlNode.createProgram(inst.gl, vert, frag);
     if (!program) { console.error("[GL] Failed to compile shader:", name); return null; }
     const gl = inst.gl;
@@ -1555,7 +1556,6 @@ export class GlNode extends Node {
       u_time: gl.getUniformLocation(program, "u_time"),
       u_resolution: gl.getUniformLocation(program, "u_resolution"),
       u_view: gl.getUniformLocation(program, "u_view"),
-      u_model: gl.getUniformLocation(program, "u_model"),
       u_lightDir: gl.getUniformLocation(program, "u_lightDir"),
       u_ambient: gl.getUniformLocation(program, "u_ambient"),
     };
@@ -2331,6 +2331,7 @@ export class GlNode extends Node {
 
     // ── 3D batch state: entities of one shape and look, drawn together ───────
     let b3dShape: Float32Array | GpuMesh = CUBE_VERTS;
+    let b3dShader: CustomShader | undefined;
     let b3dTex: WebGLTexture | null = null;
     let b3dBlend: string | undefined;
     let b3dNormalTex: WebGLTexture | null = null;
@@ -2353,40 +2354,24 @@ export class GlNode extends Node {
       gl.vertexAttribPointer(locs3d.aUseTex, 1, gl.FLOAT, false, STRIDE_3D_BYTES, 48);
     };
 
-    const flush3dBatch = () => {
-      if (instCount === 0) return;
+    /** The shader a 3D entity names, if there is one of that name. */
+    const findShader = (meta: EntityMeta) => meta.shader ? inst.shaders.get(meta.shader) : undefined;
+
+    /** Use a custom shader in 3D. A uniform it doesn't have is null, which these calls ignore. */
+    const useShader = ({ program, uniforms: u }: CustomShader) => {
+      gl.useProgram(program);
+      gl.uniformMatrix4fv(u.u_projection, false, _projM);
+      gl.uniformMatrix4fv(u.u_view, false, _viewM);
+      gl.uniform3fv(u.u_lightDir, inst.lightDir);
+      gl.uniform1f(u.u_ambient, inst.ambient);
+      gl.uniform1f(u.u_time, inst.lastTime / 1000);
+      gl.uniform2f(u.u_resolution, vw, vh);
+      gl.uniform1i(u.u_texture, 0);
+    };
+
+    /** Set the maps of the default look for what is batched. */
+    const useMaps = (mesh: GpuMesh | undefined) => {
       const il = inst.progInstLocs!;
-      const mesh = b3dShape instanceof Float32Array ? undefined : b3dShape;
-      gl.useProgram(inst.progInst);
-
-      gl.bindBuffer(gl.ARRAY_BUFFER, b3dShape instanceof Float32Array ? shapeBuffer(inst, b3dShape) : b3dShape.vbo);
-      gl.enableVertexAttribArray(il.aPosition);
-      gl.vertexAttribPointer(il.aPosition, 3, gl.FLOAT, false, MESH_STRIDE_BYTES, 0);
-      gl.enableVertexAttribArray(il.aNormal);
-      gl.vertexAttribPointer(il.aNormal, 3, gl.FLOAT, false, MESH_STRIDE_BYTES, 12);
-      if (!mesh || mesh.hasUvs) {
-        gl.enableVertexAttribArray(il.aUv);
-        gl.vertexAttribPointer(il.aUv, 2, gl.FLOAT, false, MESH_STRIDE_BYTES, 24);
-      } else {
-        gl.disableVertexAttribArray(il.aUv);
-        gl.vertexAttrib2f(il.aUv, 0, 0);
-      }
-
-      // Upload instance data
-      gl.bindBuffer(gl.ARRAY_BUFFER, inst.instanceBuf);
-      gl.bufferData(gl.ARRAY_BUFFER, instData.subarray(0, instOffset), gl.DYNAMIC_DRAW);
-
-      // Set up per-instance attributes (divisor = 1)
-      const attrs = [il.aModel0, il.aModel1, il.aModel2, il.aModel3, il.aColor, il.aUvRect, il.aExtra];
-      for (let i = 0; i < 7; i++) {
-        gl.enableVertexAttribArray(attrs[i]);
-        gl.vertexAttribPointer(attrs[i], 4, gl.FLOAT, false, INST_STRIDE_BYTES, i * 16);
-        gl.vertexAttribDivisor(attrs[i], 1);
-      }
-
-      // Texture
-      if (b3dTex) currentTexture = bindTex(gl, b3dTex, currentTexture);
-      // Normal map
       if (b3dNormalTex) {
         gl.activeTexture(gl.TEXTURE2);
         gl.bindTexture(gl.TEXTURE_2D, b3dNormalTex);
@@ -2415,21 +2400,73 @@ export class GlNode extends Node {
         gl.bindTexture(gl.TEXTURE_2D, surfaceTex);
         gl.activeTexture(gl.TEXTURE0);
       }
+    };
+
+    const flush3dBatch = () => {
+      if (instCount === 0) return;
+      // Every program has what a vertex carries at the same places
+      const il = inst.progInstLocs!;
+      const mesh = b3dShape instanceof Float32Array ? undefined : b3dShape;
+      if (b3dShader) {
+        useShader(b3dShader);
+        gl.disableVertexAttribArray(inst.prog3dLocs!.aUseTex);
+        gl.vertexAttrib1f(inst.prog3dLocs!.aUseTex, b3dTex ? 1.0 : 0.0);
+      } else {
+        gl.useProgram(inst.progInst);
+        useMaps(mesh);
+      }
+
+      gl.bindBuffer(gl.ARRAY_BUFFER, b3dShape instanceof Float32Array ? shapeBuffer(inst, b3dShape) : b3dShape.vbo);
+      gl.enableVertexAttribArray(il.aPosition);
+      gl.vertexAttribPointer(il.aPosition, 3, gl.FLOAT, false, MESH_STRIDE_BYTES, 0);
+      gl.enableVertexAttribArray(il.aNormal);
+      gl.vertexAttribPointer(il.aNormal, 3, gl.FLOAT, false, MESH_STRIDE_BYTES, 12);
+      if (!mesh || mesh.hasUvs) {
+        gl.enableVertexAttribArray(il.aUv);
+        gl.vertexAttribPointer(il.aUv, 2, gl.FLOAT, false, MESH_STRIDE_BYTES, 24);
+      } else {
+        gl.disableVertexAttribArray(il.aUv);
+        gl.vertexAttrib2f(il.aUv, 0, 0);
+      }
+
+      // Upload instance data
+      gl.bindBuffer(gl.ARRAY_BUFFER, inst.instanceBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, instData.subarray(0, instOffset), gl.DYNAMIC_DRAW);
+
+      // Set up per-instance attributes (divisor = 1), each by where its 4 floats start in an instance
+      const { u_model: aModel, u_color: aColor } = COPY_ATTRIBS;
+      const attrs = b3dShader
+        ? [[aModel, 0], [aModel + 1, 4], [aModel + 2, 8], [aModel + 3, 12], [aColor, 16], [il.aColor, 16]]
+        : [[il.aModel0, 0], [il.aModel1, 4], [il.aModel2, 8], [il.aModel3, 12], [il.aColor, 16], [il.aUvRect, 20], [il.aExtra, 24]];
+      for (const [at, from] of attrs) {
+        gl.enableVertexAttribArray(at);
+        gl.vertexAttribPointer(at, 4, gl.FLOAT, false, INST_STRIDE_BYTES, from * 4);
+        gl.vertexAttribDivisor(at, 1);
+      }
+
+      if (b3dTex) currentTexture = bindTex(gl, b3dTex, currentTexture);
       applyBlendMode(b3dBlend);
       drawCopies(gl, b3dShape, gl.TRIANGLES, instCount);
       drawCalls++;
       if (b3dBlend) applyBlendMode(undefined);
 
       // Reset divisors
-      for (const a of attrs) gl.vertexAttribDivisor(a, 0);
+      for (const [at] of attrs) gl.vertexAttribDivisor(at, 0);
 
       instOffset = 0;
       instCount = 0;
     };
 
-    /** Whether a 3D entity is drawn on its own, once whatever is batched is flushed. */
-    const drawnAlone = (meta: EntityMeta) => !!((meta.shader && inst.shaders.has(meta.shader))
-      || (!meta.meshId && (meta.vertices || isOutline(meta))));
+    /**
+     * Whether a 3D entity is drawn on its own, once whatever is batched is flushed. A shape with a custom
+     * shader is when it shows part of its picture, since the shader is given where in the picture a corner is.
+     */
+    const drawnAlone = (slot: number, meta: EntityMeta) => {
+      if (meta.meshId) return false;
+      const b = slot * STRIDE;
+      return !!meta.vertices || isOutline(meta)
+        || (!!findShader(meta) && !(d[b + F_U] === 0 && d[b + F_V] === 0 && d[b + F_UW] === 1 && d[b + F_UH] === 1));
+    };
 
     const meshOf = (meta: EntityMeta) => meta.meshId ? store.meshes.get(meta.meshId)?.gpu as GpuMesh | undefined : undefined;
 
@@ -2442,22 +2479,18 @@ export class GlNode extends Node {
       return _color4;
     };
 
-    /** Use the shader a 3D entity names, or the default one. */
+    /** Use the shader a 3D entity drawn on its own names, or the default one. */
     const useEntityProgram = (slot: number, meta: EntityMeta) => {
-      const shader = meta.shader ? inst.shaders.get(meta.shader) : undefined;
+      const shader = findShader(meta);
       if (shader) {
-        // A uniform the shader doesn't have is null, which these calls ignore.
-        const u = shader.uniforms;
-        gl.useProgram(shader.program);
-        gl.uniformMatrix4fv(u.u_projection, false, _projM);
-        gl.uniformMatrix4fv(u.u_view, false, _viewM);
-        gl.uniformMatrix4fv(u.u_model, false, models, slot * 16, 16);
-        gl.uniform3fv(u.u_lightDir, inst.lightDir);
-        gl.uniform1f(u.u_ambient, inst.ambient);
-        gl.uniform4fv(u.u_color, entityColor(slot, meta));
-        gl.uniform1f(u.u_time, inst.lastTime / 1000);
-        gl.uniform2f(u.u_resolution, vw, vh);
-        gl.uniform1i(u.u_texture, 0);
+        useShader(shader);
+        const { u_model: aModel, u_color: aColor } = COPY_ATTRIBS;
+        for (let i = 0; i < 4; i++) {
+          gl.disableVertexAttribArray(aModel + i);
+          gl.vertexAttrib4fv(aModel + i, models.subarray((slot * 4 + i) * 4, (slot * 4 + i + 1) * 4));
+        }
+        gl.disableVertexAttribArray(aColor);
+        gl.vertexAttrib4fv(aColor, entityColor(slot, meta));
         return;
       }
       const normalTex = meta.normalMap ? inst.textures.get(meta.normalMap)?.tex : null;
@@ -2504,68 +2537,33 @@ export class GlNode extends Node {
       if (meta.blend) applyBlendMode(undefined);
     };
 
-    /** Draw an imported mesh (GLB/GLTF) with the shader its entity names. */
-    const drawMesh = (slot: number, meta: EntityMeta, gpu: GpuMesh) => {
-      const locs3d = inst.prog3dLocs!;
-      useEntityProgram(slot, meta);
-
-      // Bind mesh geometry: pos3 + normal3 + uv2 (stride 32 bytes).
-      gl.bindBuffer(gl.ARRAY_BUFFER, gpu.vbo);
-      gl.enableVertexAttribArray(locs3d.aPosition);
-      gl.vertexAttribPointer(locs3d.aPosition, 3, gl.FLOAT, false, MESH_STRIDE_BYTES, 0);
-      gl.enableVertexAttribArray(locs3d.aNormal);
-      gl.vertexAttribPointer(locs3d.aNormal, 3, gl.FLOAT, false, MESH_STRIDE_BYTES, 12);
-      if (gpu.hasUvs) {
-        gl.enableVertexAttribArray(locs3d.aUv);
-        gl.vertexAttribPointer(locs3d.aUv, 2, gl.FLOAT, false, MESH_STRIDE_BYTES, 24);
-      } else {
-        gl.disableVertexAttribArray(locs3d.aUv);
-        gl.vertexAttrib2f(locs3d.aUv, 0, 0);
-      }
-      // Per-entity color + useTex via constant vertex attribs (no extra VBO).
-      gl.disableVertexAttribArray(locs3d.aColor);
-      gl.vertexAttrib4fv(locs3d.aColor, entityColor(slot, meta));
-      gl.disableVertexAttribArray(locs3d.aUseTex);
-      const texName = meta.textureName ?? gpu.texture;
-      const texInfo = texName ? inst.textures.get(texName) : null;
-      gl.vertexAttrib1f(locs3d.aUseTex, texInfo ? 1.0 : 0.0);
-      if (texInfo) currentTexture = bindTex(gl, texInfo.tex, currentTexture);
-
-      applyBlendMode(meta.blend);
-      if (gpu.ibo) {
-        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gpu.ibo);
-        gl.drawElements(gl.TRIANGLES, gpu.indexCount, gpu.indexType, 0);
-      } else {
-        gl.drawArrays(gl.TRIANGLES, 0, gpu.vertCount);
-      }
-      drawCalls++;
-      if (meta.blend) applyBlendMode(undefined);
-    };
-
     /** Draw a 3D entity after those before it: on its own, or along with the ones that share its shape and look. */
     const draw3d = (slot: number, meta: EntityMeta) => {
       const b = slot * STRIDE;
       const mesh = meshOf(meta);
       if (meta.meshId && !mesh) return;
-      if (drawnAlone(meta)) {
+      if (drawnAlone(slot, meta)) {
         flush3dBatch();
-        if (mesh) drawMesh(slot, meta, mesh);
-        else drawShape(slot, meta);
+        drawShape(slot, meta);
         return;
       }
 
       const shape = mesh ?? entityGeometry(meta, d[b + F_SZ]);
+      const shader = findShader(meta);
       const texName = meta.textureName ?? mesh?.texture;
       const tex = (texName && inst.textures.get(texName)?.tex) || null;
-      const normalName = meta.normalMap ?? mesh?.normalMap;
+      // A custom shader isn't given a normal map
+      const normalName = shader ? undefined : meta.normalMap ?? mesh?.normalMap;
       const normalTex = (normalName && inst.textures.get(normalName)?.tex) || null;
       const normalScale = normalTex ? meta.normalScale ?? mesh?.normalScale ?? 1.0 : 1.0;
-      if (shape !== b3dShape || (tex && tex !== b3dTex) || meta.blend !== b3dBlend
+      // The default shader is told per copy whether to show the picture, a custom one per draw
+      if (shape !== b3dShape || shader !== b3dShader || ((tex || shader) && tex !== b3dTex) || meta.blend !== b3dBlend
         || normalTex !== b3dNormalTex || normalScale !== b3dNormalScale) {
         flush3dBatch();
       }
       if (instCount === 0) {
         b3dShape = shape;
+        b3dShader = shader;
         b3dTex = tex;
         b3dBlend = meta.blend;
         b3dNormalTex = normalTex;
@@ -2590,6 +2588,10 @@ export class GlNode extends Node {
 
     // Solid shapes and meshes
     const solids: number[] = [];
+    // What keeps its place in the order: flat shapes, outlines, and all that has a custom shader, which
+    // may let what is behind it show. Solid copies with one shader and picture are drawn along with the first of them
+    const inOrder: number[][] = [];
+    const shaded = new Map<Float32Array | GpuMesh, { shader: CustomShader; picture?: string; slots: number[] }[]>();
     // What can be seen through is drawn after the rest, the farthest first
     const seeThrough: { slot: number; solid: boolean }[] = [];
     // MSDF text is over the whole scene
@@ -2716,12 +2718,28 @@ export class GlNode extends Node {
           seeThrough.push({ slot, solid });
           continue;
         }
-        // Flat shapes keep their order, for the first of those in one plane to be the one that is seen
-        if ((meta.meshId || d[b + F_SZ] > 0) && !drawnAlone(meta)) {
+        // The first of the flat shapes in one plane is the one that is seen
+        if ((!meta.meshId && !(d[b + F_SZ] > 0)) || drawnAlone(slot, meta)) {
+          inOrder.push([slot]);
+          continue;
+        }
+        const shader = findShader(meta);
+        if (!shader) {
           solids.push(slot);
           continue;
         }
-        draw3d(slot, meta);
+        const shape = meta.meshId ? meshOf(meta) : entityGeometry(meta, d[b + F_SZ]);
+        if (!shape) continue;
+        let looks = shaded.get(shape);
+        if (!looks) shaded.set(shape, looks = []);
+        const same = looks.find(look => look.shader === shader && look.picture === meta.textureName);
+        if (same) {
+          same.slots.push(slot);
+          continue;
+        }
+        const slots = [slot];
+        looks.push({ shader, picture: meta.textureName, slots });
+        inOrder.push(slots);
         continue;
       }
 
@@ -2751,6 +2769,8 @@ export class GlNode extends Node {
 
     // Flush remaining batches
     flushBatch();
+
+    for (const slots of inOrder) for (const slot of slots) draw3d(slot, store.meta[slot]!);
 
     // ── Solid 3D pass ───────────────────────────────────────────────────────
     // The nearest first, for the pixels it covers not to be worked out for what is behind it,
@@ -2826,6 +2846,7 @@ export class GlNode extends Node {
     gl.attachShader(prog, vert);
     gl.attachShader(prog, frag);
     VERTEX_ATTRIBS.forEach((name, location) => gl.bindAttribLocation(prog, location, name));
+    for (const [name, location] of Object.entries(COPY_ATTRIBS)) gl.bindAttribLocation(prog, location, name);
     gl.linkProgram(prog);
 
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {

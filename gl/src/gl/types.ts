@@ -36,6 +36,13 @@ export interface GpuMesh {
   color: [number, number, number, number]; // the material's own, as the screen shows it
 }
 
+/** A program made by `glShader`, and where the uniforms it is given are. */
+export interface CustomShader {
+  program: WebGLProgram;
+  uniforms: Record<string, WebGLUniformLocation | null>;
+  aPosition: number;
+}
+
 export interface GlCamera {
   x: number;
   y: number;
@@ -111,7 +118,7 @@ export interface GlInstance {
   textCache: Map<string, { tex: WebGLTexture; w: number; h: number }>;
   atlases: Map<string, { texture: string; frames: [number, number, number, number][] }>;
   tilemaps: Map<string, { vbo: WebGLBuffer; vertCount: number; textureName: string; z: number; dirty: boolean; data: number[][]; atlas: string; tileW: number; tileH: number }>;
-  shaders: Map<string, { program: WebGLProgram; uniforms: Record<string, WebGLUniformLocation | null>; aPosition: number }>;
+  shaders: Map<string, CustomShader>;
   /** Registered MSDF fonts (atlas texture + parsed metrics), keyed by glFont name.
    *  glText with `font` matching a key renders via the MSDF path (crisp at any
    *  scale); any other font string falls back to the canvas texture (Tier 1). */

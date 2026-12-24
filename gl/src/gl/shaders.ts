@@ -30,6 +30,47 @@ export function upgradeFrag(src: string): string {
  */
 export const VERTEX_ATTRIBS = ["a_position", "a_normal", "a_color", "a_uv", "a_useTexture"];
 
+/** The uniforms a custom 3D shader reads about its entity, by where `readPerCopy` has them come in as attributes. */
+export const COPY_ATTRIBS = { u_model: 5, u_color: 9 };
+
+/** Take what is about the entity out of the uniforms of a GLSL source without comments, with `declare` writing what each becomes. */
+function takeCopyUniforms(src: string, declare: (type: string, name: string) => string): string {
+  return src.replace(/\buniform\s+((?:(?:lowp|mediump|highp)\s+)?(?:mat4|vec4))\s+([^;]+);/g, (whole, type: string, list: string) => {
+    const names = list.split(",").map(name => name.trim());
+    const taken = names.filter(name => name in COPY_ATTRIBS);
+    if (taken.length === 0) return whole;
+    const rest = names.filter(name => !(name in COPY_ATTRIBS));
+    return [...taken.map(name => declare(type, name)), ...rest.map(name => `uniform ${type} ${name};`)].join(" ");
+  });
+}
+
+/**
+ * Have a custom 3D shader read its entity's `u_model` and `u_color` per copy, for one draw to show many
+ * entities. An attribute can be read wherever a uniform can in a vertex shader, which hands on
+ * what the fragment shader reads.
+ */
+export function readPerCopy(vert: string, frag: string): { vert: string; frag: string } {
+  const [vs, fs] = [vert, frag].map(src => src.replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, comment => comment.replace(/.+/g, " ")));
+  const handed = new Map<string, string>();
+  const fragment = takeCopyUniforms(fs, (type, name) => {
+    handed.set(name, type);
+    return `flat in ${type} copy_${name};`;
+  }).replace(/\bu_(model|color)\b/g, "copy_$&");
+
+  const read = new Set<string>();
+  const vertex = takeCopyUniforms(vs, (type, name) => {
+    read.add(name);
+    return `in ${type} ${name};`;
+  });
+  let outputs = "", assigns = "";
+  for (const [name, type] of handed) {
+    if (!read.has(name)) outputs += `in ${type} ${name}; `;
+    outputs += `flat out ${type} copy_${name}; `;
+    assigns += ` copy_${name} = ${name};`;
+  }
+  return { vert: vertex.replace(/\bvoid\s+main\s*\(\s*(?:void\s*)?\)\s*\{/g, main => outputs + main + assigns), frag: fragment };
+}
+
 export const VERT_SRC = `
 attribute vec2 a_position;
 uniform mat3 u_transform;

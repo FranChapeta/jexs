@@ -1,0 +1,29 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readPerCopy } from "../src/gl/shaders.js";
+
+test("a custom shader reads its entity's matrix and color per copy", () => {
+  const { vert, frag } = readPerCopy(
+    "uniform mat4 u_view, u_model;\nuniform highp vec4 u_color;\nuniform float u_time;\nvoid main(void) { gl_Position = u_view * u_model * u_color; }",
+    "uniform vec4 u_tint;\nvoid main() { gl_FragColor = u_tint; }",
+  );
+  assert.equal(vert, "in mat4 u_model; uniform mat4 u_view;\nin highp vec4 u_color;\nuniform float u_time;\nvoid main(void) { gl_Position = u_view * u_model * u_color; }");
+  assert.equal(frag, "uniform vec4 u_tint;\nvoid main() { gl_FragColor = u_tint; }");
+});
+
+test("a fragment shader is handed what it reads of its entity, whether or not the vertex shader reads it", () => {
+  const frag = "uniform vec4 u_color;\nvoid main() { gl_FragColor = u_color; }";
+  const handed = "flat in vec4 copy_u_color;\nvoid main() { gl_FragColor = copy_u_color; }";
+  const alone = readPerCopy("void main() { gl_Position = vec4(0.0); }", frag);
+  assert.equal(alone.frag, handed);
+  assert.equal(alone.vert, "in vec4 u_color; flat out vec4 copy_u_color; void main() { copy_u_color = u_color; gl_Position = vec4(0.0); }");
+  const both = readPerCopy("uniform vec4 u_color;\nvoid main() { gl_Position = u_color; }", frag);
+  assert.equal(both.frag, handed);
+  assert.equal(both.vert, "in vec4 u_color;\nflat out vec4 copy_u_color; void main() { copy_u_color = u_color; gl_Position = u_color; }");
+});
+
+test("a uniform in a comment is left out", () => {
+  const { vert } = readPerCopy("// uniform mat4 u_model\n/* uniform\n vec4 u_color; */\nvoid main() {}", "void main() {}");
+  assert.doesNotMatch(vert, /u_model|u_color/);
+  assert.equal(vert.split("\n").length, 4);
+});
