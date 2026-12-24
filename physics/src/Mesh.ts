@@ -21,6 +21,8 @@ export type TextureWrap = "repeat" | "clamp" | "mirror";
 export interface MeshMaterial {
   baseColorUri?: string | Blob;
   normalUri?: string | Blob;
+  /** How strongly the normal map perturbs the surface: 1 when absent. */
+  normalScale?: number;
   metallicRoughnessUri?: string | Blob;
   occlusionUri?: string | Blob;
   emissiveUri?: string | Blob;

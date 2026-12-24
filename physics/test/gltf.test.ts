@@ -92,3 +92,12 @@ test("an image inside the file is given as itself, once for all that use it", as
   assert.equal(a?.metallicRoughnessUri, picture);
   assert.equal(b?.baseColorUri, picture);
 });
+
+test("a glTF normal map comes with its strength, and says how to read it when it is the only texture", async () => {
+  const material = await readMaterial({
+    materials: [{ normalTexture: { index: 0, scale: 0.3 } }], textures: [{ source: 0, sampler: 0 }], samplers: [{ wrapS: 33071 }],
+  });
+  assert.equal(material?.normalUri, "https://example.com/a.png");
+  assert.equal(material?.normalScale, 0.3);
+  assert.deepEqual(material?.wrap, ["clamp", "repeat"]);
+});

@@ -42,6 +42,7 @@ export const MESH_SIBLINGS: Record<string, JexsPropertySchema> = {
     properties: {
       baseColorUri: { type: ["string", "object"], description: "The base color texture." },
       normalUri: { type: ["string", "object"], description: "The normal map." },
+      normalScale: { type: "number", description: "How strongly the normal map perturbs the surface (default 1)." },
       metallicRoughnessUri: { type: ["string", "object"], description: "The metallic-roughness texture." },
       occlusionUri: { type: ["string", "object"], description: "The occlusion texture." },
       emissiveUri: { type: ["string", "object"], description: "The emissive texture." },
@@ -476,7 +477,8 @@ function extractMaterialUris(gltf: Record<string, unknown>, materialIdx: number 
     : [pbr.baseColorTexture, pbr.baseColorFactor]) as [Record<string, unknown> | undefined, unknown];
   out.baseColorUri = textureUri(baseColorTex?.index as number | undefined);
   const samplers = (gltf.samplers as Array<Record<string, number>> | undefined) ?? [];
-  const sampler = samplers[textures[baseColorTex?.index as number]?.sampler as number];
+  const normalTex = m.normalTexture as Record<string, unknown> | undefined;
+  const sampler = samplers[textures[(baseColorTex ?? normalTex)?.index as number]?.sampler as number];
   const wrap: MeshMaterial["wrap"] = [WRAPS[sampler?.wrapS] ?? "repeat", WRAPS[sampler?.wrapT] ?? "repeat"];
   if (wrap.some(w => w !== "repeat")) out.wrap = wrap;
   if (sampler?.magFilter === FILTER_NEAREST) out.linear = false;
@@ -487,10 +489,10 @@ function extractMaterialUris(gltf: Record<string, unknown>, materialIdx: number 
   }
   const mrTex        = pbr.metallicRoughnessTexture as Record<string, unknown> | undefined;
   out.metallicRoughnessUri = textureUri(mrTex?.index as number | undefined);
-  const normalTex    = m.normalTexture    as Record<string, unknown> | undefined;
   const occTex       = m.occlusionTexture as Record<string, unknown> | undefined;
   const emissiveTex  = m.emissiveTexture  as Record<string, unknown> | undefined;
   out.normalUri    = textureUri(normalTex?.index    as number | undefined);
+  if (typeof normalTex?.scale === "number") out.normalScale = normalTex.scale;
   out.occlusionUri = textureUri(occTex?.index       as number | undefined);
   out.emissiveUri  = textureUri(emissiveTex?.index  as number | undefined);
 

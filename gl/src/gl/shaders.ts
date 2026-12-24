@@ -277,7 +277,7 @@ vec3 toScreen(vec3 c) {
 // The colors of the lights and the fog come in linear light. An entity's color and
 // its texture are as the screen shows them.
 export const FRAG_3D_SRC = `
-precision mediump float;
+precision highp float;
 uniform sampler2D u_texture;
 uniform vec3 u_lightDir;
 uniform vec3 u_eyePos;
@@ -404,11 +404,14 @@ void main() {
     vec3 dp1perp = cross(n, dp1);
     vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
     vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
-    float invmax = inversesqrt(max(dot(T, T), dot(B, B)));
-    mat3 TBN = mat3(T * invmax, B * invmax, n);
-    vec3 mapN = texture2D(u_normalMap, v_uv).xyz * 2.0 - 1.0;
-    mapN.xy *= u_normalScale;
-    n = normalize(TBN * mapN);
+    float most = max(dot(T, T), dot(B, B));
+    // Where the picture isn't laid out there is no telling which way it goes
+    if (most > 0.0) {
+      vec3 mapN = texture2D(u_normalMap, v_uv).xyz * 2.0 - 1.0;
+      // Its green points up the picture, and v goes down it
+      mapN.xy *= vec2(u_normalScale, -u_normalScale);
+      n = normalize(mat3(T * inversesqrt(most), B * inversesqrt(most), n) * mapN);
+    }
   }
   vec3 viewDir = normalize(u_eyePos - v_worldPos);
   // Directional light

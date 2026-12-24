@@ -26,6 +26,8 @@ export interface GpuMesh {
   indexType: number;       // gl.UNSIGNED_SHORT or gl.UNSIGNED_INT
   hasUvs: boolean;
   texture?: string;        // name of the material's own texture
+  normalMap?: string;      // and of its normal map
+  normalScale?: number;
   color: [number, number, number, number]; // the material's own, as the screen shows it
 }
 

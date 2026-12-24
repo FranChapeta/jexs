@@ -52,7 +52,7 @@ import {
   _frustum,
 } from "../gl/math.js";
 import { initEquirectSky, drawEquirectSky } from "../gl/skybox.js";
-import { rayEntity, raycastStore, EntityNode, STORE_SIBLING, MESH_SIBLINGS, buildMeshEntry, type Bounds } from "@jexs/physics";
+import { rayEntity, raycastStore, EntityNode, STORE_SIBLING, MESH_SIBLINGS, buildMeshEntry, type Bounds, type MeshMaterial } from "@jexs/physics";
 import type { GpuMesh } from "../gl/types.js";
 import { SPACE_DIMS, toVec, type JexsNodeSchema, type JexsPropertySchema } from "@jexs/core";
 
@@ -1135,13 +1135,13 @@ export class GlNode extends Node {
    * only the `texImage2D` upload is main-thread (GL is thread-affine). Falls back
    * to `new Image()` where `createImageBitmap` is unavailable.
    */
-  private static loadTextureSource(src: string | Blob): Promise<ImageBitmap | HTMLImageElement | null> {
+  private static loadTextureSource(src: string | Blob, options?: ImageBitmapOptions): Promise<ImageBitmap | HTMLImageElement | null> {
     if (typeof createImageBitmap === "function" && typeof fetch === "function") {
       const blob = src instanceof Blob ? Promise.resolve(src) : fetch(src, { mode: "cors" })
         .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(`HTTP ${r.status}`))));
       return blob
         // Colors as they are in the file: blending is what applies alpha to them
-        .then((blob) => createImageBitmap(blob, { premultiplyAlpha: "none" }))
+        .then((blob) => createImageBitmap(blob, { premultiplyAlpha: "none", ...options }))
         .catch(() => GlNode.loadImageElement(src));
     }
     return GlNode.loadImageElement(src);
@@ -1248,36 +1248,42 @@ export class GlNode extends Node {
     const gpu: GpuMesh = { vbo, ibo, vertCount: vertexCount, indexCount, indexType, hasUvs, color: [toScreen(cr), toScreen(cg), toScreen(cb), ca] };
     entry.gpu = gpu;
 
-    // Load its texture, once however many meshes share it
-    const { baseColorUri, wrap, linear } = entry.material ?? {};
-    if (baseColorUri) {
-      // Meshes may read one picture in different ways
-      const texture = gpu.texture = [pictureName(baseColorUri), ...wrap ?? [], ...linear === false ? ["hard"] : []].join(" ");
-      if (!inst.textures.has(texture) && !inst.loading.has(texture)) {
-        inst.loading.add(texture);
-        GlNode.loadTextureSource(baseColorUri).then((source) => {
-          inst.loading.delete(texture);
-          if (!source) { console.error("[GL] Failed to load the texture of mesh:", id); return; }
-          const tex = GlNode.createTexture(gl, source, linear !== false);
-          if (tex) {
-            const [across, down] = wrap ?? ["repeat", "repeat"];
-            const wraps = { repeat: gl.REPEAT, clamp: gl.CLAMP_TO_EDGE, mirror: gl.MIRRORED_REPEAT };
-            gl.bindTexture(gl.TEXTURE_2D, tex);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wraps[across]);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wraps[down]);
-            gl.bindTexture(gl.TEXTURE_2D, null);
-            inst.textures.set(texture, { tex, w: source.width, h: source.height });
-          }
-          if ("close" in source) source.close(); // free the ImageBitmap after upload
-          inst.dirty = true;
-          GlNode.scheduleRender(inst);
-        });
-      }
-    }
+    const { baseColorUri, normalUri, normalScale } = entry.material ?? {};
+    if (baseColorUri) gpu.texture = GlNode.loadMeshTexture(inst, baseColorUri, entry.material);
+    if (normalUri && hasUvs) gpu.normalMap = GlNode.loadMeshTexture(inst, normalUri, entry.material);
+    gpu.normalScale = normalScale;
 
     inst.dirty = true;
     GlNode.scheduleRender(inst);
     return id;
+  }
+
+  /** Load a texture of a mesh's material, once however many meshes share it. Gives the name it will have. */
+  private static loadMeshTexture(inst: GlInstance, picture: string | Blob, { wrap, linear }: MeshMaterial = {}): string {
+    const { gl } = inst;
+    // Meshes may read one picture in different ways
+    const name = [pictureName(picture), ...wrap ?? [], ...linear === false ? ["hard"] : []].join(" ");
+    if (inst.textures.has(name) || inst.loading.has(name)) return name;
+    inst.loading.add(name);
+    // A glTF image is its numbers, whatever color profile it carries
+    GlNode.loadTextureSource(picture, { colorSpaceConversion: "none" }).then((source) => {
+      inst.loading.delete(name);
+      if (!source) { console.error("[GL] Failed to load mesh texture:", name); return; }
+      const tex = GlNode.createTexture(gl, source, linear !== false);
+      if (tex) {
+        const [across, down] = wrap ?? ["repeat", "repeat"];
+        const wraps = { repeat: gl.REPEAT, clamp: gl.CLAMP_TO_EDGE, mirror: gl.MIRRORED_REPEAT };
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wraps[across]);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wraps[down]);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        inst.textures.set(name, { tex, w: source.width, h: source.height });
+      }
+      if ("close" in source) source.close(); // free the ImageBitmap after upload
+      inst.dirty = true;
+      GlNode.scheduleRender(inst);
+    });
+    return name;
   }
 
   // ── glAtlas ───────────────────────────────────────────────────────────
@@ -2616,7 +2622,9 @@ export class GlNode extends Node {
         gl.uniform1i(u.u_texture, 0);
         return;
       }
-      const normalTex = meta.normalMap ? inst.textures.get(meta.normalMap)?.tex : null;
+      const mesh = meta.meshId ? store.meshes.get(meta.meshId)?.gpu as GpuMesh | undefined : undefined;
+      const normalMap = meta.normalMap ?? mesh?.normalMap;
+      const normalTex = normalMap ? inst.textures.get(normalMap)?.tex : null;
       const locs3d = inst.prog3dLocs!;
       gl.useProgram(inst.prog3d);
       gl.uniformMatrix4fv(locs3d.uModel, false, model);
@@ -2625,7 +2633,7 @@ export class GlNode extends Node {
         gl.activeTexture(gl.TEXTURE2);
         gl.bindTexture(gl.TEXTURE_2D, normalTex);
         gl.uniform1f(locs3d.uNormalMapEnabled, 1.0);
-        gl.uniform1f(locs3d.uNormalScale, meta.normalScale ?? 1.0);
+        gl.uniform1f(locs3d.uNormalScale, meta.normalScale ?? mesh?.normalScale ?? 1.0);
         gl.activeTexture(gl.TEXTURE0);
       } else {
         gl.uniform1f(locs3d.uNormalMapEnabled, 0.0);
