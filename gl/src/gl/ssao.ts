@@ -125,7 +125,7 @@ function resizeSsao(inst: GlInstance, w: number, h: number): void {
   inst.ssaoHeight = h;
 
   // Full-res depth FBO
-  const depthResult = createFBO(gl, w, h, gl.DEPTH_COMPONENT16);
+  const depthResult = createFBO(gl, w, h, gl.DEPTH_COMPONENT24);
   inst.ssaoDepthFbo = depthResult?.fbo ?? null;
   inst.ssaoDepthTex = depthResult?.tex ?? null;
   inst.ssaoDepthRb = depthResult?.depth ?? null;

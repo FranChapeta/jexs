@@ -160,7 +160,9 @@ export function computeShadowCascades(inst: GlInstance): void {
     }
     const radius = Math.ceil(Math.sqrt(maxR2) * 16) / 16;
 
-    const lp = [scx - ld[0] * radius * 2, scy - ld[1] * radius * 2, scz - ld[2] * radius * 2];
+    // Far enough back that what the cascade shows ends where its depth does, leaving the rest for what stands before it
+    const back = radius * 3 / (Math.hypot(ld[0], ld[1], ld[2]) || 1);
+    const lp = [scx - ld[0] * back, scy - ld[1] * back, scz - ld[2] * back];
     // A light along y needs another axis to be up.
     const lv = mat4LookAt(lp, [scx, scy, scz], ld[0] || ld[2] ? [0, 1, 0] : [0, 0, 1]);
     const lo = mat4Ortho(-radius, radius, -radius, radius, 0.1, radius * 4);
