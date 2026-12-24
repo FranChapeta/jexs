@@ -98,7 +98,7 @@ const ENTITY_FIELDS: Record<string, P> = {
   color:        { $ref: "#/$defs/_color", description: "RGBA `[r, g, b, a]`, each 0 to 1, alpha 1 if left out (default `[1, 1, 1, 1]`)." },
   uv:           vec("Texture sub-rect `[u, v, w, h]`, for drawing one frame out of an atlas."),
   opacity:      { type: "number", description: "Opacity from 0 to 1." },
-  texture:      { type: "string", description: "Name of a texture loaded with `glTexture`. A box shows the whole of it on every side." },
+  texture:      { type: "string", description: "Name of a texture loaded with `glTexture`. A box shows the whole of it on every side. A sphere, a cylinder or a cone has it wrapped around, its middle at the front and its top at the top: that of a cylinder or a cone, which run along z, once turned up with `rx: -90`." },
   normalMap:    { type: "string", description: "Name of a texture to light the surface with as a normal map, its green pointing up (the OpenGL kind). An imported mesh has its own by default." },
   normalScale:  { type: "number", description: "How strongly the normal map perturbs the surface (default 1, or what the mesh's material says)." },
   lineWidth:    { type: "number", description: "Line width in pixels, read for the `line` and `line-strip` shapes." },

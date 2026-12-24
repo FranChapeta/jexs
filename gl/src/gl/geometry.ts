@@ -41,14 +41,41 @@ function addUvs(verts: number[], layOut: (start: number) => (x: number, y: numbe
 /** The picture laid over x and y, as seen from the front. */
 const picturedFlat = (verts: number[]) => addUvs(verts, () => (x, y) => [x, 1 - y]);
 
+/** What the three vertices of a triangle add up to in one of their numbers. */
+const sumUp = (verts: number[], at: number) => verts[at] + verts[at + 6] + verts[at + 12];
+
 /** The whole picture on every side of the unit box, upright on those around it, and with its bottom at the front on top. */
 const picturedBox = (verts: number[]) => addUvs(verts, start => {
   // The side a triangle is on is the one it faces most
-  const [nx, ny, nz] = [3, 4, 5].map(axis => verts[start + axis] + verts[start + 6 + axis] + verts[start + 12 + axis]);
+  const nx = sumUp(verts, start + 3), ny = sumUp(verts, start + 4), nz = sumUp(verts, start + 5);
   const ax = Math.abs(nx), ay = Math.abs(ny), az = Math.abs(nz);
   if (az >= ax && az >= ay) return (x, y) => [nz > 0 ? x : 1 - x, 1 - y];
   if (ax >= ay) return (_, y, z) => [nx > 0 ? 1 - z : z, 1 - y];
   return (x, _, z) => [x, ny > 0 ? z : 1 - z];
+});
+
+/**
+ * How far around a picture a point is, `right` and `front` of the axis it is wrapped around: the middle of
+ * the picture is at the front, and its ends meet at the back. A point is next to the middle of its triangle,
+ * `midRight` and `midFront`, for those at the back to be at the same end, and there itself if on the axis.
+ */
+function turnAround(right: number, front: number, midRight: number, midFront: number): number {
+  const from = right || front ? Math.atan2(right * midFront - front * midRight, front * midFront + right * midRight) : 0;
+  return 0.5 + (Math.atan2(midRight, midFront) + from) / (2 * Math.PI);
+}
+
+/** The picture wrapped around the y axis, from the top pole of the unit sphere to the bottom one. */
+const picturedSphere = (verts: number[]) => addUvs(verts, start => {
+  const midX = sumUp(verts, start) - 1.5, midZ = sumUp(verts, start + 2) - 1.5;
+  return (x, y, z) => [turnAround(x - 0.5, z - 0.5, midX, midZ), Math.acos(Math.max(-1, Math.min(1, 2 * y - 1))) / Math.PI];
+});
+
+/** The picture wrapped around the z axis, its top at 1 and its middle at the front once that is up, and laid over the flat ends. */
+const picturedRound = (verts: number[]) => addUvs(verts, start => {
+  const nz = sumUp(verts, start + 5);
+  if (Math.abs(nz) === 3) return (x, y) => [nz > 0 ? x : 1 - x, 1 - y];
+  const midX = sumUp(verts, start) - 1.5, midY = 1.5 - sumUp(verts, start + 1);
+  return (x, y, z) => [turnAround(x - 0.5, 0.5 - y, midX, midY), 1 - z];
 });
 
 // ─── 3D flat geometry (pos3+normal3+uv2 interleaved, matching CUBE_VERTS format) ─
@@ -119,12 +146,12 @@ export const CYLINDER_VERTS = (() => {
     // Bottom cap
     data.push(0.5,0.5,0, 0,0,-1,  x1,y1,0, 0,0,-1,  x0,y0,0, 0,0,-1);
   }
-  return picturedFlat(data);
+  return picturedRound(data);
 })();
 
 // Flat circle is reused for flat cylinder (d=0)
 
-// ─── 3D Sphere geometry (unit sphere mapped to [0,1]^3) ─────────────────────
+// ─── 3D Sphere geometry (unit sphere mapped to [0,1]^3, its poles along Y) ──
 export const SPHERE_VERTS = (() => {
   const latN = 12, lonN = 18, data: number[] = [];
   for (let lat = 0; lat < latN; lat++) {
@@ -136,10 +163,10 @@ export const SPHERE_VERTS = (() => {
       const sp0 = Math.sin(p0), cp0 = Math.cos(p0);
       const sp1 = Math.sin(p1), cp1 = Math.cos(p1);
       // 4 corners on the unit sphere (normals = positions on unit sphere)
-      const nx00 = st0*cp0, ny00 = st0*sp0, nz00 = ct0;
-      const nx10 = st1*cp0, ny10 = st1*sp0, nz10 = ct1;
-      const nx01 = st0*cp1, ny01 = st0*sp1, nz01 = ct0;
-      const nx11 = st1*cp1, ny11 = st1*sp1, nz11 = ct1;
+      const nx00 = st0*sp0, ny00 = ct0, nz00 = st0*cp0;
+      const nx10 = st1*sp0, ny10 = ct1, nz10 = st1*cp0;
+      const nx01 = st0*sp1, ny01 = ct0, nz01 = st0*cp1;
+      const nx11 = st1*sp1, ny11 = ct1, nz11 = st1*cp1;
       // Map to [0,1]^3
       const x00 = nx00*0.5+0.5, y00 = ny00*0.5+0.5, z00 = nz00*0.5+0.5;
       const x10 = nx10*0.5+0.5, y10 = ny10*0.5+0.5, z10 = nz10*0.5+0.5;
@@ -155,13 +182,15 @@ export const SPHERE_VERTS = (() => {
       data.push(x11,y11,z11, nx11,ny11,nz11);
     }
   }
-  return picturedFlat(data);
+  return picturedSphere(data);
 })();
 
 // ─── 3D Cone geometry (unit cone, base at z=0, apex at z=1) ─────────────────
 export const CONE_VERTS = (() => {
   const N = 24, data: number[] = [];
   const slope = 1 / Math.sqrt(2); // normal Z component for 45° cone
+  // How wide it is where the side is cut across: a picture narrows evenly over a short piece, and tears over the whole
+  const rings = [1, 0.6, 0.25];
   for (let i = 0; i < N; i++) {
     const a0 = (2 * Math.PI * i) / N, a1 = (2 * Math.PI * (i + 1)) / N;
     const c0 = Math.cos(a0), s0 = Math.sin(a0);
@@ -171,14 +200,19 @@ export const CONE_VERTS = (() => {
     // Side normal: average of the two edge normals
     const mx = (c0+c1)*0.5, my = (s0+s1)*0.5;
     const ml = Math.sqrt(mx*mx + my*my) || 1;
-    const snx0 = c0*slope, sny0 = s0*slope;
-    const snx1 = c1*slope, sny1 = s1*slope;
-    // Side triangle (base edge to apex)
-    data.push(x0,y0,0, snx0,sny0,slope,  x1,y1,0, snx1,sny1,slope,  0.5,0.5,1, mx/ml*slope,my/ml*slope,slope);
+    const at = (c: number, s: number, r: number) => [0.5 + 0.5*c*r, 0.5 + 0.5*s*r, 1 - r, c*slope, s*slope, slope];
+    // Side, from the base to the apex
+    for (let ring = 1; ring < rings.length; ring++) {
+      const wide = rings[ring - 1], narrow = rings[ring];
+      data.push(...at(c0,s0,wide), ...at(c1,s1,wide), ...at(c0,s0,narrow));
+      data.push(...at(c1,s1,wide), ...at(c1,s1,narrow), ...at(c0,s0,narrow));
+    }
+    const last = rings[rings.length - 1];
+    data.push(...at(c0,s0,last), ...at(c1,s1,last), 0.5,0.5,1, mx/ml*slope,my/ml*slope,slope);
     // Bottom cap
     data.push(0.5,0.5,0, 0,0,-1,  x1,y1,0, 0,0,-1,  x0,y0,0, 0,0,-1);
   }
-  return picturedFlat(data);
+  return picturedRound(data);
 })();
 
 // ─── Flat variants for 2D rendering of new shapes ───────────────────────────
