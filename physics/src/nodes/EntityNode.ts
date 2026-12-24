@@ -106,6 +106,7 @@ const ENTITY_FIELDS: Record<string, P> = {
   shader:       { type: "string", description: "Name of a custom shader registered with `glShader`." },
   blend:        { type: "string", enum: [...BLEND_MODES], description: "Blend mode (default `\"normal\"`)." },
   emissive:     { type: "boolean", description: "Draw at full color, unlit by the scene's lights." },
+  castShadow:   { type: ["boolean", "string"], enum: [true, false, "only"], description: "Cast a shadow in 3D, where the scene has `shadow` on (default `true`, or `false` for an `emissive` entity). `\"only\"` casts one without drawing the entity, such as a simple shape that stands in for a detailed one with this `false`." },
   billboard:    { type: "boolean", description: "Keep the entity turned to face the camera." },
 
   // A `light` entity's own inputs, which `collectPointLights` reads per frame.
@@ -519,6 +520,7 @@ export class EntityNode extends Node {
     if (r["opacity"]      !== undefined) store.data[slot * STRIDE + F_OPACITY] = Number(r["opacity"]);
     if (r["borderRadius"] !== undefined) meta.borderRadius = Number(r["borderRadius"]);
     if (r["emissive"]     !== undefined) meta.emissive    = !!r["emissive"];
+    if (r["castShadow"]   !== undefined) meta.castShadow  = r["castShadow"] === "only" ? "only" : toBooleanValue(r["castShadow"]);
     if (r["billboard"]    !== undefined) meta.billboard   = !!r["billboard"];
     if (r["radius"]       !== undefined) meta.radius      = Number(r["radius"]);
     if (r["coneAngle"]    !== undefined) meta.coneAngle   = Number(r["coneAngle"]);
@@ -726,6 +728,7 @@ export class EntityNode extends Node {
         case "opacity":     d[b + F_OPACITY] = Number(v); meta.dirty |= DIRTY_VISUAL; break;
         case "borderRadius": meta.borderRadius = Number(v); meta.dirty |= DIRTY_VISUAL; break;
         case "emissive":    meta.emissive  = !!v; meta.dirty |= DIRTY_VISUAL; break;
+        case "castShadow":  meta.castShadow = v === "only" ? "only" : toBooleanValue(v); meta.dirty |= DIRTY_VISUAL; break;
         case "billboard":   meta.billboard = !!v; meta.dirty |= DIRTY_VISUAL; break;
         // Read fresh from the store each frame, so no dirty flag.
         case "radius":      meta.radius    = Number(v); break;

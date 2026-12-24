@@ -34,7 +34,7 @@ export function placeModels(inst: GlInstance): void {
     }
     placeModel(inst, slot);
     placeSphere(inst, slot);
-    if (!inSight(spheres, slot, planes)) continue;
+    if (store.meta[slot]?.castShadow === "only" || !inSight(spheres, slot, planes)) continue;
     distances[slot] = -(_viewM[2] * spheres[s] + _viewM[6] * spheres[s + 1] + _viewM[10] * spheres[s + 2] + _viewM[14]);
   }
 }
@@ -213,14 +213,14 @@ const RUNS = [-1, 0, 1, 1, 4, 2, 3, 2];
  * Every solid entity in any of up to three views by its shape, with their model matrices uploaded, for
  * `drawSolids`: what the shadow and SSAO passes read depth from. `findViews` tells which views a slot is in, a bit each.
  */
-export function gatherSolids(inst: GlInstance, emissive: boolean, findViews: (slot: number) => number): Solids[] {
+export function gatherSolids(inst: GlInstance, findViews: (slot: number) => number): Solids[] {
   const { gl, store, models } = inst;
   const groups = new Map<object, Solids>();
   for (let i = 0; i < store.count; i++) {
     const views = findViews(i);
     if (views === 0) continue;
     const meta = store.meta[i];
-    if (!meta || (meta.emissive && !emissive) || meta.text?.msdf) continue;
+    if (!meta || meta.text?.msdf) continue;
     const mesh = meta.meshId ? store.meshes.get(meta.meshId)?.gpu as GpuMesh | undefined : undefined;
     if (!mesh && (meta.meshId || !SHAPE_3D[meta.type])) continue;
 

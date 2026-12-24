@@ -110,6 +110,8 @@ export interface EntityMeta {
   dirty: number;
   borderRadius?: number;
   emissive?: boolean;
+  /** Whether it casts a shadow in 3D, `"only"` for one that isn't drawn itself. When absent, it does unless `emissive`. */
+  castShadow?: boolean | "only";
   billboard?: boolean;
   /** Point/spot light inputs, read by the renderer for `type: "light"`. */
   radius?: number;

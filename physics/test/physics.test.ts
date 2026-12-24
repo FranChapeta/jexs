@@ -138,6 +138,28 @@ test("an entity color given without alpha is opaque", async () => {
   }
 });
 
+test("castShadow is on, off or \"only\", and left for the renderer to choose when not given", async () => {
+  const r = physicsResolver();
+  try {
+    const context: Context = {};
+    await r({ "$entityInit": "#game" }, context);
+    const store = EntityNode.getStore(context);
+    const cast = () => store.meta[store.slot("a")]?.castShadow;
+    await r({ "$entityAdd": "a" }, context);
+    assert.equal(cast(), undefined);
+    await r({ "$entityUpdate": "a", castShadow: false }, context);
+    assert.equal(cast(), false);
+    await r({ "$entityUpdate": "a", castShadow: "only" }, context);
+    assert.equal(cast(), "only");
+    await r({ "$entityAdd": "a", castShadow: "only" }, context);
+    assert.equal(cast(), "only");
+    await r({ "$entityAdd": "a", castShadow: true }, context);
+    assert.equal(cast(), true);
+  } finally {
+    r.destroy();
+  }
+});
+
 test("a mesh written as arrays of numbers is held as the typed arrays GL uploads", () => {
   const bounds = { min: [0, 0, 0], max: [1, 1, 0] };
   const entry = buildMeshEntry({ bounds, positions: [0, 0, 0, 1, 0, 0, 0, 1, 0], uvs: [0, 0, 1, 0, 0, 1], indices: [0, 1, 2] });

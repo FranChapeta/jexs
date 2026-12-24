@@ -70,11 +70,13 @@ export function renderShadowPass(
   gl.enable(gl.DEPTH_TEST);
   gl.disable(gl.BLEND); // depth is packed into all four channels, alpha included
 
-  const { shadowLightVP: m, spheres } = inst;
+  const { shadowLightVP: m, spheres, store } = inst;
   // How large a unit across the light and one along it are in each cascade
   const scales = [0, 1, 2].map(c => [0, 2].map(axis => Math.hypot(m[c * 16 + axis], m[c * 16 + axis + 4], m[c * 16 + axis + 8])));
-  /** Which cascades hold any of a slot's sphere, a bit each. What the others leave out they would have cut off. */
+  /** Which cascades hold any of the sphere of a slot that casts a shadow, a bit each. What the others leave out they would have cut off. */
   const findCascades = (slot: number) => {
+    const meta = store.meta[slot];
+    if (!(meta?.castShadow ?? !meta?.emissive)) return 0;
     const s = slot * 4, x = spheres[s], y = spheres[s + 1], z = spheres[s + 2], radius = spheres[s + 3];
     let found = 0;
     for (let c = 0; c < 3; c++) {
@@ -87,7 +89,7 @@ export function renderShadowPass(
     return found;
   };
 
-  const solids = gatherSolids(inst, false, findCascades);
+  const solids = gatherSolids(inst, findCascades);
   gl.useProgram(inst.shadowProg);
 
   for (let cascade = 0; cascade < 3; cascade++) {

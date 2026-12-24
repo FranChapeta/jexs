@@ -48,7 +48,7 @@ export function renderSsaoPass(
   gl.uniformMatrix4fv(sdl.uView, false, _viewM);
   gl.uniform1f(sdl.uFar, camFar);
 
-  const solids = gatherSolids(inst, true, slot => inst.distances[slot] === Infinity ? 0 : 1);
+  const solids = gatherSolids(inst, slot => inst.distances[slot] === Infinity ? 0 : 1);
   drawSolids(inst, solids, 0, sdl.aPosition, sdl.aModel);
 
   // 2. SSAO sampling pass (half-res)
