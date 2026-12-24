@@ -8,8 +8,8 @@
  * we lay out the string into atlas-UV quads and draw them in one call.
  *
  * Coordinate space matches the default 2D path: quads are emitted in the entity's
- * local pixel space and positioned by the same `u_projection` mat3 the renderer
- * already computes (camera/fixed), so MSDF text lives in the same world as canvas
+ * local pixel space and placed by the same `u_transform` and `u_projection` mat3s the
+ * renderer computes for one (camera/pinned), so MSDF text lives in the same world as canvas
  * text and sprites.
  */
 import { layoutText, type MsdfFont } from "./msdfText.js";
@@ -21,7 +21,7 @@ export interface MsdfProgram {
   aPos: number;        // vec2 glyph position (pixels, entity-local)
   aUv: number;         // vec2 atlas UV
   uProjection: WebGLUniformLocation | null;
-  uOffset: WebGLUniformLocation | null;    // entity translation (pixels)
+  uTransform: WebGLUniformLocation | null; // where the entity is and how it is turned
   uColor: WebGLUniformLocation | null;
   uAtlas: WebGLUniformLocation | null;
   uPxRange: WebGLUniformLocation | null;   // distanceRange scaled to screen px
@@ -32,11 +32,11 @@ const VERT = `
 attribute vec2 a_pos;
 attribute vec2 a_uv;
 uniform mat3 u_projection;
-uniform vec2 u_offset;
+uniform mat3 u_transform;
 varying vec2 v_uv;
 void main() {
   v_uv = a_uv;
-  vec3 p = u_projection * vec3(a_pos + u_offset, 1.0);
+  vec3 p = u_projection * u_transform * vec3(a_pos, 1.0);
   gl_Position = vec4(p.xy, 0.0, 1.0);
 }`;
 
@@ -72,7 +72,7 @@ export function initMsdfProgram(
     aPos: gl.getAttribLocation(program, "a_pos"),
     aUv: gl.getAttribLocation(program, "a_uv"),
     uProjection: gl.getUniformLocation(program, "u_projection"),
-    uOffset: gl.getUniformLocation(program, "u_offset"),
+    uTransform: gl.getUniformLocation(program, "u_transform"),
     uColor: gl.getUniformLocation(program, "u_color"),
     uAtlas: gl.getUniformLocation(program, "u_atlas"),
     uPxRange: gl.getUniformLocation(program, "u_pxRange"),
@@ -84,8 +84,9 @@ export function initMsdfProgram(
 let _quadData = new Float32Array(0);
 
 /**
- * Draw `text` in `font` at the entity's pixel position. `projection` is the same
- * mat3 the renderer uses for this entity (camera or base). `color` is RGBA 0..1.
+ * Draw `text` in `font`, its top left corner where `transform` puts `[0, 0]`.
+ * `projection` is the same mat3 the renderer uses for this entity (camera or base).
+ * `color` is RGBA 0..1. It leaves its own program and the atlas in use.
  * Returns the laid-out width/height so the caller can size the entity.
  */
 export function drawMsdfText(
@@ -96,8 +97,7 @@ export function drawMsdfText(
   text: string,
   fontSize: number,
   projection: Float32Array,
-  offsetX: number,
-  offsetY: number,
+  transform: Float32Array,
   color: [number, number, number, number],
 ): { width: number; height: number } {
   const layout = layoutText(text, font, fontSize);
@@ -133,7 +133,7 @@ export function drawMsdfText(
   gl.bindTexture(gl.TEXTURE_2D, tex);
   gl.uniform1i(mp.uAtlas, 0);
   gl.uniformMatrix3fv(mp.uProjection, false, projection);
-  gl.uniform2f(mp.uOffset, offsetX, offsetY);
+  gl.uniformMatrix3fv(mp.uTransform, false, transform);
   gl.uniform4f(mp.uColor, color[0], color[1], color[2], color[3]);
   // Screen px range: distanceRange (atlas px) scaled by the glyph render scale.
   const scale = fontSize / font.size;

@@ -1497,6 +1497,7 @@ export class GlNode extends Node {
         d[b + F_SY] = r["h"] !== undefined ? Number(r["h"]) : texInfo.h;
       }
     }
+    inst.store.invalidateWorldTransform(slot);
     inst.dirty = true;
     GlNode.scheduleRender(inst);
     return null;
@@ -2285,6 +2286,19 @@ export class GlNode extends Node {
       inBatch = false;
     };
 
+    /** Set `_xform9` to put an entity's geometry, made at `w` by `h` to the unit, where the entity is in 2D. */
+    const placeEntity = (slot: number, meta: EntityMeta, w: number, h: number) => {
+      const b = slot * STRIDE, wt = meta.parent ? store.getWorldTransform(slot, true) : null;
+      const qz = wt ? wt[8] : d[b + F_QZ], qw = wt ? wt[9] : d[b + F_QW];
+      const cos = qw * qw - qz * qz, sin = 2 * qz * qw;
+      const ew = d[b + F_SX], eh = d[b + F_SY], inPlace = store.turnsInPlace(slot) ? 0.5 : 0;
+      _xform9[0] = w * cos; _xform9[1] = w * sin; _xform9[2] = 0;
+      _xform9[3] = -h * sin; _xform9[4] = h * cos; _xform9[5] = 0;
+      _xform9[6] = (wt ? wt[0] : rp[slot * 3]) + (ew - ew * cos + eh * sin) * inPlace;
+      _xform9[7] = (wt ? wt[1] : rp[slot * 3 + 1]) + (eh - ew * sin - eh * cos) * inPlace;
+      _xform9[8] = 1;
+    };
+
     const drawSingleEntity = (slot: number) => {
       if (program2d !== "single") switchToSingleProg();
 
@@ -2344,17 +2358,7 @@ export class GlNode extends Node {
 
       // Transform (with parent chain if parented)
       const transformLoc = shaderInfo ? shaderInfo.uniforms.u_transform : inst.uTransform;
-      const wt = meta.parent ? store.getWorldTransform(slot, true) : null;
-      const qz = wt ? wt[8] : d[b + F_QZ], qw = wt ? wt[9] : d[b + F_QW];
-      const cos = qw * qw - qz * qz, sin = 2 * qz * qw;
-      const ew = d[b + F_SX], eh = d[b + F_SY];
-      const inPlace = store.turnsInPlace(slot) ? 0.5 : 0;
-      const ex = wt ? wt[0] : rp[slot * 3], ey = wt ? wt[1] : rp[slot * 3 + 1];
-      _xform9[0] = ew * cos; _xform9[1] = ew * sin; _xform9[2] = 0;
-      _xform9[3] = -eh * sin; _xform9[4] = eh * cos; _xform9[5] = 0;
-      _xform9[6] = ex + (ew - ew * cos + eh * sin) * inPlace;
-      _xform9[7] = ey + (eh - ew * sin - eh * cos) * inPlace;
-      _xform9[8] = 1;
+      placeEntity(slot, meta, d[b + F_SX], d[b + F_SY]);
       gl.uniformMatrix3fv(transformLoc, false, _xform9);
 
       // Line width
@@ -2791,13 +2795,16 @@ export class GlNode extends Node {
         if (!inst.msdf) inst.msdf = initMsdfProgram(gl, GlNode.createProgram);
         if (mf && inst.msdf) {
           const proj = isPinned ? projBase : projCam;
+          flushBatch(); // what comes before the text is under it
+          placeEntity(slot, meta, 1, 1);
           gl.enable(gl.BLEND);
           gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
           drawMsdfText(
-            gl, inst.msdf, mf.font, mf.tex, meta.text.content, mt.size, proj,
-            rp[b3], rp[b3 + 1],
+            gl, inst.msdf, mf.font, mf.tex, meta.text.content, mt.size, proj, _xform9,
             [d[b + F_CR], d[b + F_CG], d[b + F_CB], d[b + F_CA] * d[b + F_OPACITY]],
           );
+          program2d = null;
+          currentTexture = mf.tex;
           drawCalls++;
         }
         continue;
@@ -2941,13 +2948,7 @@ export class GlNode extends Node {
         bd = inst.batchData = newBd;
       }
 
-      const wt = meta.parent ? store.getWorldTransform(slot, true) : null;
-      const w = d[b + F_SX], h = d[b + F_SY];
-      const qz2 = wt ? wt[8] : d[b + F_QZ], qw2 = wt ? wt[9] : d[b + F_QW];
-      const cos = qw2 * qw2 - qz2 * qz2, sin = 2 * qz2 * qw2;
-      const inPlace = store.turnsInPlace(slot) ? 0.5 : 0;
-      const x = (wt ? wt[0] : rp[b3]) + (w - w * cos + h * sin) * inPlace;
-      const y = (wt ? wt[1] : rp[b3 + 1]) + (h - w * sin - h * cos) * inPlace;
+      placeEntity(slot, meta, d[b + F_SX], d[b + F_SY]);
       const opacity = d[b + F_OPACITY];
       const cr = d[b + F_CR], cg = d[b + F_CG], cb = d[b + F_CB], ca = d[b + F_CA] * opacity;
       const u = d[b + F_U], v = d[b + F_V], uW = d[b + F_UW], uH = d[b + F_UH];
@@ -2955,8 +2956,8 @@ export class GlNode extends Node {
 
       for (let i = 0; i < vertCount; i++) {
         const bx = baseVerts[i * 2], by = baseVerts[i * 2 + 1];
-        bd[batchOffset++] = x + bx * w * cos - by * h * sin;  // world x
-        bd[batchOffset++] = y + bx * w * sin + by * h * cos;  // world y
+        bd[batchOffset++] = _xform9[0] * bx + _xform9[3] * by + _xform9[6];  // world x
+        bd[batchOffset++] = _xform9[1] * bx + _xform9[4] * by + _xform9[7];  // world y
         bd[batchOffset++] = cr;
         bd[batchOffset++] = cg;
         bd[batchOffset++] = cb;
