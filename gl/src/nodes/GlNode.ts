@@ -2244,8 +2244,8 @@ export class GlNode extends Node {
 
     // ── Helpers ──────────────────────────────────────────────────────────────
 
-    const setupBatchAttribs = () => {
-      gl.bindBuffer(gl.ARRAY_BUFFER, inst.batchBuf);
+    const setupBatchAttribs = (vertices = inst.batchBuf) => {
+      gl.bindBuffer(gl.ARRAY_BUFFER, vertices);
       gl.enableVertexAttribArray(batchLocs.aPosition);
       gl.vertexAttribPointer(batchLocs.aPosition, 2, gl.FLOAT, false, BATCH_STRIDE_BYTES, 0);
       gl.enableVertexAttribArray(batchLocs.aColor);
@@ -2768,13 +2768,11 @@ export class GlNode extends Node {
         const texInfo = inst.textures.get(tm.textureName);
         if (texInfo) currentTexture = bindTex(gl, texInfo.tex, currentTexture);
         gl.uniformMatrix3fv(batchLocs.uProjection, false, projCam);
-        gl.bindBuffer(gl.ARRAY_BUFFER, tm.vbo);
-        setupBatchAttribs();
+        setupBatchAttribs(tm.vbo);
         gl.drawArrays(gl.TRIANGLES, 0, tm.vertCount);
         drawCalls++;
       }
       // Restore batch buffer binding for entity batching
-      gl.bindBuffer(gl.ARRAY_BUFFER, inst.batchBuf);
       setupBatchAttribs();
     }
 
