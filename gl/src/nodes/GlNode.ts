@@ -43,18 +43,16 @@ import {
 } from "../gl/geometry.js";
 import { FlatBatch, CORNER } from "../gl/flatBatch.js";
 import {
-  entityModel, entityGeometry, entityDrawMode, isOutline,
+  placeModel, placeModels, entityGeometry, entityDrawMode, isOutline,
   instanceRoom, shapeBuffer, drawCopies, sortNearest,
 } from "../gl/entity3d.js";
 import {
-  mat4ModelQuat, turnInPlace,
   mat4Multiply, mat4Invert, unprojectRay,
   bindTex, toScreen,
   _projM, _viewM,
-  _frustum,
 } from "../gl/math.js";
 import { initEquirectSky, drawEquirectSky } from "../gl/skybox.js";
-import { rayEntity, raycastStore, EntityNode, STORE_SIBLING, MESH_SIBLINGS, buildMeshEntry, type Bounds, type MeshMaterial } from "@jexs/physics";
+import { rayEntity, raycastStore, EntityNode, STORE_SIBLING, MESH_SIBLINGS, buildMeshEntry, type MeshMaterial } from "@jexs/physics";
 import type { GpuMesh } from "../gl/types.js";
 import { SPACE_DIMS, toVec, type JexsNodeSchema, type JexsPropertySchema } from "@jexs/core";
 
@@ -793,6 +791,7 @@ export class GlNode extends Node {
       progInst: null, progInstLocs: null,
       geoVBOs: new Map(), instanceBuf: null,
       instanceData: new Float32Array(0),
+      models: new Float32Array(0), distances: new Float32Array(0),
       lightDir: [-0.5, -0.7, -1.0],
       lightColor: [1, 1, 1],
       ambientColor: [1, 1, 1],
@@ -2095,6 +2094,9 @@ export class GlNode extends Node {
     let drawCalls = 0;
     let currentTexture: WebGLTexture | null = null;
 
+    if (inst.mode3d) placeModels(inst);
+    const { models, distances } = inst;
+
     // ── Cascaded shadow depth pass (before main 3D render) ─────────────────
     if (inst.mode3d && inst.shadow) {
       renderShadowPass(inst, needsPost, clearColor);
@@ -2178,25 +2180,6 @@ export class GlNode extends Node {
         gl.enable(gl.DEPTH_TEST);
         gl.depthMask(true);
         gl.useProgram(inst.prog3d); // restore
-      }
-    }
-
-    // ── 3D frustum culling ──────────────────────────────────────────────────
-    // Extract 6 frustum planes from VP matrix (Gribb-Hartmann method)
-    if (is3d) {
-      const vp = mat4Multiply(_projM, _viewM);
-      for (let i = 0; i < 6; i++) {
-        const row = i >> 1; // 0,0,1,1,2,2
-        const sign = (i & 1) ? -1 : 1;
-        const a = vp[3] + sign * vp[row];
-        const b = vp[7] + sign * vp[4 + row];
-        const c = vp[11] + sign * vp[8 + row];
-        const dd = vp[15] + sign * vp[12 + row];
-        const len = Math.sqrt(a * a + b * b + c * c) || 1;
-        _frustum[i * 4] = a / len;
-        _frustum[i * 4 + 1] = b / len;
-        _frustum[i * 4 + 2] = c / len;
-        _frustum[i * 4 + 3] = dd / len;
       }
     }
 
@@ -2464,7 +2447,7 @@ export class GlNode extends Node {
     };
 
     /** Use the shader a 3D entity names, or the default one. */
-    const useEntityProgram = (slot: number, meta: EntityMeta, model: Float32Array) => {
+    const useEntityProgram = (slot: number, meta: EntityMeta) => {
       const shader = meta.shader ? inst.shaders.get(meta.shader) : undefined;
       if (shader) {
         // A uniform the shader doesn't have is null, which these calls ignore.
@@ -2472,7 +2455,7 @@ export class GlNode extends Node {
         gl.useProgram(shader.program);
         gl.uniformMatrix4fv(u.u_projection, false, _projM);
         gl.uniformMatrix4fv(u.u_view, false, _viewM);
-        gl.uniformMatrix4fv(u.u_model, false, model);
+        gl.uniformMatrix4fv(u.u_model, false, models, slot * 16, 16);
         gl.uniform3fv(u.u_lightDir, inst.lightDir);
         gl.uniform1f(u.u_ambient, inst.ambient);
         gl.uniform4fv(u.u_color, entityColor(slot, meta));
@@ -2484,7 +2467,7 @@ export class GlNode extends Node {
       const normalTex = meta.normalMap ? inst.textures.get(meta.normalMap)?.tex : null;
       const locs3d = inst.prog3dLocs!;
       gl.useProgram(inst.prog3d);
-      gl.uniformMatrix4fv(locs3d.uModel, false, model);
+      gl.uniformMatrix4fv(locs3d.uModel, false, models, slot * 16, 16);
       gl.uniform1f(locs3d.uEmissive, meta.emissive ? 1.0 : 0.0);
       if (normalTex) {
         gl.activeTexture(gl.TEXTURE2);
@@ -2498,7 +2481,7 @@ export class GlNode extends Node {
     };
 
     /** Draw a 3D entity that has no mesh on its own. */
-    const drawShape = (slot: number, meta: EntityMeta, model: Float32Array) => {
+    const drawShape = (slot: number, meta: EntityMeta) => {
       const b = slot * STRIDE;
       const verts = entityGeometry(meta, d[b + F_SZ]);
       const vertCount = verts.length / 6;
@@ -2513,7 +2496,7 @@ export class GlNode extends Node {
         _singleBuf[to + 11] = d[b + F_V] + verts[from + 1] * d[b + F_UH];
         _singleBuf[to + 12] = tex ? 1.0 : 0.0;
       }
-      useEntityProgram(slot, meta, model);
+      useEntityProgram(slot, meta);
       gl.bindBuffer(gl.ARRAY_BUFFER, inst.prog3dBuf);
       gl.bufferData(gl.ARRAY_BUFFER, _singleBuf.subarray(0, vertCount * STRIDE_3D), gl.DYNAMIC_DRAW);
       setup3dAttribs();
@@ -2526,9 +2509,9 @@ export class GlNode extends Node {
     };
 
     /** Draw an imported mesh (GLB/GLTF) with the shader its entity names. */
-    const drawMesh = (slot: number, meta: EntityMeta, gpu: GpuMesh, model: Float32Array) => {
+    const drawMesh = (slot: number, meta: EntityMeta, gpu: GpuMesh) => {
       const locs3d = inst.prog3dLocs!;
-      useEntityProgram(slot, meta, model);
+      useEntityProgram(slot, meta);
 
       // Bind mesh geometry: pos3 + normal3 + uv2 (stride 32 bytes).
       gl.bindBuffer(gl.ARRAY_BUFFER, gpu.vbo);
@@ -2568,11 +2551,10 @@ export class GlNode extends Node {
       const b = slot * STRIDE;
       const mesh = meshOf(meta);
       if (meta.meshId && !mesh) return;
-      const model = entityModel(inst, slot);
       if (drawnAlone(meta)) {
         flush3dBatch();
-        if (mesh) drawMesh(slot, meta, mesh, model);
-        else drawShape(slot, meta, model);
+        if (mesh) drawMesh(slot, meta, mesh);
+        else drawShape(slot, meta);
         return;
       }
 
@@ -2594,10 +2576,10 @@ export class GlNode extends Node {
         b3dNormalScale = normalScale;
       }
       // Inverse squared scale for normal matrix in shader: 1/w², 1/h², 1/d², a parent's scale included
-      const invSq = (col: number) => 1 / (model[col] ** 2 + model[col + 1] ** 2 + model[col + 2] ** 2 || 1);
+      const m = slot * 16;
+      const invSq = (col: number) => 1 / (models[m + col] ** 2 + models[m + col + 1] ** 2 + models[m + col + 2] ** 2 || 1);
       // model matrix (column-major, 16 floats)
-      instData.set(model, instOffset);
-      instOffset += 16;
+      for (let i = 0; i < 16; i++) instData[instOffset++] = models[m + i];
       // color (4 floats)
       instData.set(entityColor(slot, meta), instOffset);
       instOffset += 4;
@@ -2610,10 +2592,10 @@ export class GlNode extends Node {
       instCount++;
     };
 
-    // Solid shapes and meshes, and how far away each is
-    const solids: number[] = [], distances: number[] = [];
+    // Solid shapes and meshes
+    const solids: number[] = [];
     // What can be seen through is drawn after the rest, the farthest first
-    const seeThrough: { slot: number; depth: number; solid: boolean }[] = [];
+    const seeThrough: { slot: number; solid: boolean }[] = [];
 
     // ── Collect point/spot lights from cached light slot list ──────────────
     if (is3d) {
@@ -2639,77 +2621,22 @@ export class GlNode extends Node {
 
     for (const slot of store.order) {
       const b = slot * STRIDE;
-      const b3 = slot * 3, b4 = slot * 4; // renderPos and renderRot index
-      if (!(d[b + F_FLAGS] & FLAG_VISIBLE)) continue;
-      const meta_ = store.meta[slot];
-      if (meta_?.type === "pivot") continue;
-
-      // Render position: interpolated (renderPos), not raw physics (data).
-      const ex = rp[b3], ey = rp[b3 + 1], ew = d[b + F_SX], eh = d[b + F_SY];
-      const ez = rp[b3 + 2], ed = d[b + F_SZ] || 0.01;
-      const eqx = rq[b4], eqy = rq[b4 + 1], eqz = rq[b4 + 2], eqw = rq[b4 + 3];
+      if (is3d ? distances[slot] === Infinity : !(d[b + F_FLAGS] & FLAG_VISIBLE)) continue;
+      const meta = store.meta[slot];
+      if (!meta || meta.type === "pivot") continue;
       const isPinned = store.isPinned(slot);
-      let cullX = ex, cullY = ey, cullZ = ez;
-      let cullSX = ew, cullSY = eh, cullSZ = ed;
-      let cullQX = eqx, cullQY = eqy, cullQZ = eqz, cullQW = eqw;
-      if (meta_?.parent) {
-        const wt = store.getWorldTransform(slot, true);
-        cullX = wt[0]; cullY = wt[1]; cullZ = wt[2];
-        cullSX = wt[3]; cullSY = wt[4]; cullSZ = wt[5] || 0.01;
-        cullQX = wt[6]; cullQY = wt[7]; cullQZ = wt[8]; cullQW = wt[9];
-      }
 
-      // Frustum cull. Vertices of its own can put an entity anywhere, so it is drawn
-      const bounded = !meta_?.vertices;
-      let depth = 0; // along the view, less the farther it is
-      if (is3d) {
-        let minX = 0, minY = 0, minZ = 0;
-        let maxX = 1, maxY = 1, maxZ = 1;
-        if (meta_?.meshId) {
-          const meshEntry = store.meshes.get(meta_.meshId);
-          const meshBounds = meshEntry?.bounds as Bounds | undefined;
-          if (meshBounds?.min && meshBounds?.max) {
-            minX = Number(meshBounds.min[0]) || 0;
-            minY = Number(meshBounds.min[1]) || 0;
-            minZ = Number(meshBounds.min[2]) || 0;
-            maxX = Number(meshBounds.max[0]) || 1;
-            maxY = Number(meshBounds.max[1]) || 1;
-            maxZ = Number(meshBounds.max[2]) || 1;
-          }
-        }
-        const cxLocal = (minX + maxX) * 0.5;
-        const cyLocal = (minY + maxY) * 0.5;
-        const czLocal = (minZ + maxZ) * 0.5;
-        const hxLocal = Math.max((maxX - minX) * 0.5, 0.001);
-        const hyLocal = Math.max((maxY - minY) * 0.5, 0.001);
-        const hzLocal = Math.max((maxZ - minZ) * 0.5, 0.001);
-        const model = mat4ModelQuat(cullX, cullY, cullZ, cullSX, cullSY, cullSZ, cullQX, cullQY, cullQZ, cullQW);
-        if (store.turnsInPlace(slot)) turnInPlace(model, cullSX, cullSY, cullSZ);
-        const cx3 = model[0] * cxLocal + model[4] * cyLocal + model[8] * czLocal + model[12];
-        const cy3 = model[1] * cxLocal + model[5] * cyLocal + model[9] * czLocal + model[13];
-        const cz3 = model[2] * cxLocal + model[6] * cyLocal + model[10] * czLocal + model[14];
-        depth = _viewM[2] * cx3 + _viewM[6] * cy3 + _viewM[10] * cz3;
-        const radius = Math.sqrt(
-          (hxLocal * Math.max(Math.abs(cullSX), 0.001)) ** 2 +
-          (hyLocal * Math.max(Math.abs(cullSY), 0.001)) ** 2 +
-          (hzLocal * Math.max(Math.abs(cullSZ), 0.001)) ** 2
-        );
-        let culled = false;
-        for (let pi = 0; pi < 6 && bounded; pi++) {
-          const dist = _frustum[pi * 4] * cx3 + _frustum[pi * 4 + 1] * cy3 + _frustum[pi * 4 + 2] * cz3 + _frustum[pi * 4 + 3];
-          if (dist < -radius) { culled = true; break; }
-        }
-        if (culled) continue;
-      } else if (bounded) {
+      // Skip what is out of view in 2D. Vertices of its own can put an entity anywhere, so it is drawn
+      if (!is3d && !meta.vertices) {
+        const wt = meta.parent ? store.getWorldTransform(slot, true) : null;
+        const ew = d[b + F_SX], eh = d[b + F_SY];
         // Turned, it reaches half its diagonal from its center
-        const midX = cullX + ew / 2, midY = cullY + eh / 2, turned = cullQZ !== 0 ? Math.hypot(ew, eh) / 2 : 0;
+        const midX = (wt ? wt[0] : rp[slot * 3]) + ew / 2, midY = (wt ? wt[1] : rp[slot * 3 + 1]) + eh / 2;
+        const turned = (wt ? wt[8] : rq[slot * 4 + 2]) !== 0 ? Math.hypot(ew, eh) / 2 : 0;
         const reachX = turned || Math.abs(ew) / 2, reachY = turned || Math.abs(eh) / 2;
         const [left, right, top, bottom] = isPinned ? [pinnedL, pinnedR, pinnedT, pinnedB] : [cullL, cullR, cullT, cullB];
         if (midX + reachX < left || midX - reachX > right || midY + reachY < top || midY - reachY > bottom) continue;
       }
-
-      const meta = store.meta[slot];
-      if (!meta) continue;
 
       // Light entities are data-only, not rendered as geometry
       if (meta.type === "light") continue;
@@ -2744,6 +2671,7 @@ export class GlNode extends Node {
         if (texInfo) {
           d[b + F_SX] = texInfo.w;
           d[b + F_SY] = texInfo.h;
+          if (is3d) placeModel(inst, slot);
         }
       }
       meta.dirty = 0;
@@ -2774,16 +2702,16 @@ export class GlNode extends Node {
       // ── 3D path ─────────────────────────────────────────────────────────────
       if (is3d) {
         // One that is see-through all over hides nothing, and a picture only where it is solid
-        const solid = entityColor(slot, meta)[3] >= 1 && (meta.blend ?? "normal") === "normal";
+        const opacity = d[b + F_CA] * d[b + F_OPACITY] * (meshOf(meta)?.color[3] ?? 1);
+        const solid = opacity >= 1 && (meta.blend ?? "normal") === "normal";
         const picture = !meta.meshId && meta.textureName && inst.textures.get(meta.textureName)?.clear;
         if (!solid || picture) {
-          seeThrough.push({ slot, depth, solid });
+          seeThrough.push({ slot, solid });
           continue;
         }
         // Flat shapes keep their order, for the first of those in one plane to be the one that is seen
         if ((meta.meshId || d[b + F_SZ] > 0) && !drawnAlone(meta)) {
           solids.push(slot);
-          distances.push(-depth);
           continue;
         }
         draw3d(slot, meta);
@@ -2843,7 +2771,7 @@ export class GlNode extends Node {
     // ── See-through 3D pass (depth test on, back to front) ──────────────────
     if (seeThrough.length > 0) {
       let writes = true;
-      for (const { slot, solid } of seeThrough.sort((a, b) => a.depth - b.depth)) {
+      for (const { slot, solid } of seeThrough.sort((a, b) => distances[b.slot] - distances[a.slot])) {
         if (solid !== writes) {
           flush3dBatch();
           gl.depthMask(solid);

@@ -38,7 +38,7 @@ export function collectPointLights(inst: GlInstance, store: EntityStore): void {
 
   // Read light data from cached slots
   inst.pointLightCount = 0;
-  const pl = inst.pointLights;
+  const pl = inst.pointLights, m = new Float32Array(16);
   for (let li = 0; li < inst.lightSlots.length && inst.pointLightCount < 8; li++) {
     const si = inst.lightSlots[li];
     const lb = si * STRIDE;
@@ -47,7 +47,7 @@ export function collectPointLights(inst: GlInstance, store: EntityStore): void {
     const oi = inst.pointLightCount * 12;
     // At its center, where its parent puts it, and pointing the way it is turned
     const [x, y, z, w, h, depth, qx, qy, qz, qw] = store.getWorldTransform(si, true);
-    const m = mat4ModelQuat(0, 0, 0, 1, 1, 1, qx, qy, qz, qw);
+    mat4ModelQuat(m, 0, 0, 0, 0, 1, 1, 1, qx, qy, qz, qw);
     const dx = meta.dirX ?? 0, dy = meta.dirY ?? 0, dz = meta.dirZ ?? -1;
     pl[oi]     = x + w / 2;
     pl[oi + 1] = y + h / 2;

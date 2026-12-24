@@ -4,7 +4,8 @@ import {
   STRIDE, F_SX, F_SY, F_SZ, F_FLAGS, FLAG_VISIBLE, type EntityMeta,
 } from "@jexs/physics";
 import type { GlInstance, GpuMesh } from "./types.js";
-import { mat4Billboard, mat4ModelQuat, turnInPlace } from "./math.js";
+import { mat4Billboard, mat4ModelQuat, mat4Multiply, turnInPlace, _frustum, _projM, _viewM } from "./math.js";
+import { setCameraMatrices } from "./camera.js";
 import { CUBE_VERTS, FLAT_QUAD_VERTS, SHAPE_3D, SHAPE_FLAT, getRoundedCubeVerts } from "./geometry.js";
 import { GEO_STRIDE_BYTES, INST_STRIDE, MESH_STRIDE_BYTES } from "./shaders.js";
 
@@ -13,9 +14,74 @@ export function isOutline(meta: EntityMeta): boolean {
   return meta.type === "line" || meta.type === "line-strip" || meta.type === "points";
 }
 
-/** An entity's model matrix, in a shared array the next call overwrites. */
-export function entityModel(inst: GlInstance, slot: number): Float32Array {
-  const { store, camera: cam } = inst;
+/** Work out where every entity is this frame: its model matrix, whether it is in view and how far away. */
+export function placeModels(inst: GlInstance): void {
+  const { store } = inst;
+  if (store.count > inst.distances.length) {
+    inst.models = new Float32Array(store.count * 32);
+    inst.distances = new Float32Array(store.count * 2);
+  }
+  setCameraMatrices(inst);
+  setFrustum();
+  for (let slot = 0; slot < store.count; slot++) {
+    const visible = store.data[slot * STRIDE + F_FLAGS] & FLAG_VISIBLE;
+    if (visible) placeModel(inst, slot);
+    inst.distances[slot] = visible ? distanceInView(inst, slot) : Infinity;
+  }
+}
+
+/** Work out the six planes around what the camera sees (Gribb-Hartmann method). */
+function setFrustum(): void {
+  const vp = mat4Multiply(_projM, _viewM);
+  for (let i = 0; i < 6; i++) {
+    const row = i >> 1; // 0,0,1,1,2,2
+    const sign = (i & 1) ? -1 : 1;
+    const a = vp[3] + sign * vp[row];
+    const b = vp[7] + sign * vp[4 + row];
+    const c = vp[11] + sign * vp[8 + row];
+    const d = vp[15] + sign * vp[12 + row];
+    const len = Math.sqrt(a * a + b * b + c * c) || 1;
+    _frustum[i * 4] = a / len;
+    _frustum[i * 4 + 1] = b / len;
+    _frustum[i * 4 + 2] = c / len;
+    _frustum[i * 4 + 3] = d / len;
+  }
+}
+
+/** How far along the view the center of a placed entity is, or Infinity when it is out of view. */
+function distanceInView({ store, models }: GlInstance, slot: number): number {
+  const meta = store.meta[slot], m = slot * 16;
+  // Half its size, and its center, before it is placed
+  let hx = 0.5, hy = 0.5, hz = 0.5, cx = 0.5, cy = 0.5, cz = 0.5;
+  const bounds = meta?.meshId ? store.meshes.get(meta.meshId)?.bounds : undefined;
+  if (bounds) {
+    const { min, max } = bounds;
+    hx = (max[0] - min[0]) / 2; hy = (max[1] - min[1]) / 2; hz = (max[2] - min[2]) / 2;
+    cx = min[0] + hx; cy = min[1] + hy; cz = min[2] + hz;
+  }
+  const m0 = models[m], m1 = models[m + 1], m2 = models[m + 2];
+  const m4 = models[m + 4], m5 = models[m + 5], m6 = models[m + 6];
+  const m8 = models[m + 8], m9 = models[m + 9], m10 = models[m + 10];
+  const x = m0 * cx + m4 * cy + m8 * cz + models[m + 12];
+  const y = m1 * cx + m5 * cy + m9 * cz + models[m + 13];
+  const z = m2 * cx + m6 * cy + m10 * cz + models[m + 14];
+  // Vertices of its own can put an entity anywhere
+  if (!meta?.vertices) {
+    const radius = Math.sqrt(
+      hx * hx * (m0 * m0 + m1 * m1 + m2 * m2)
+      + hy * hy * (m4 * m4 + m5 * m5 + m6 * m6)
+      + hz * hz * (m8 * m8 + m9 * m9 + m10 * m10),
+    );
+    for (let i = 0; i < 24; i += 4) {
+      if (_frustum[i] * x + _frustum[i + 1] * y + _frustum[i + 2] * z + _frustum[i + 3] < -radius) return Infinity;
+    }
+  }
+  return -(_viewM[2] * x + _viewM[6] * y + _viewM[10] * z + _viewM[14]);
+}
+
+/** Work out the model matrix of an entity, into its place in `models`. */
+export function placeModel(inst: GlInstance, slot: number): void {
+  const { store, camera: cam, models } = inst, at = slot * 16;
   const meta = store.meta[slot];
   const d = store.data, rp = store.renderPos, rq = store.renderRot;
   const b = slot * STRIDE, p = slot * 3, q = slot * 4;
@@ -23,10 +89,9 @@ export function entityModel(inst: GlInstance, slot: number): Float32Array {
   let w = d[b + F_SX], h = d[b + F_SY], depth = d[b + F_SZ];
   let qx = rq[q], qy = rq[q + 1], qz = rq[q + 2], qw = rq[q + 3];
   if (meta?.parent) [x, y, z, w, h, depth, qx, qy, qz, qw] = store.getWorldTransform(slot, true);
-  const model = meta?.billboard
-    ? mat4Billboard(x, y, z, w, h, depth || 0.01, cam.x + cam.shakeX, cam.y + cam.shakeY, cam.z)
-    : mat4ModelQuat(x, y, z, w, h, depth || 0.01, qx, qy, qz, qw);
-  return store.turnsInPlace(slot) ? turnInPlace(model, w, h, depth) : model;
+  if (meta?.billboard) mat4Billboard(models, at, x, y, z, w, h, depth || 0.01, cam.x + cam.shakeX, cam.y + cam.shakeY, cam.z);
+  else mat4ModelQuat(models, at, x, y, z, w, h, depth || 0.01, qx, qy, qz, qw);
+  if (store.turnsInPlace(slot)) turnInPlace(models, at, w, h, depth);
 }
 
 /** Custom vertices as geometry, kept by the array they were given in, which is replaced and never changed. */
@@ -76,17 +141,17 @@ export function shapeBuffer(inst: GlInstance, verts: Float32Array): WebGLBuffer 
 }
 
 /**
- * Put slots in the order of how far away each is, the nearest first.
+ * Put slots in the order of the distance each has, the nearest first.
  *
  * The bits of numbers that aren't negative are in the same order as the numbers, so each
  * distance is put above its slot in a whole number, which sort without a function to compare them.
  */
-export function sortNearest(slots: number[], distances: number[]): number[] {
+export function sortNearest(slots: number[], distances: Float32Array): number[] {
   const keys = new BigUint64Array(slots.length);
   const words = new Uint32Array(keys.buffer), floats = new Float32Array(keys.buffer);
   for (let i = 0; i < slots.length; i++) {
     words[i * 2] = slots[i];
-    floats[i * 2 + 1] = Math.max(0, distances[i]);
+    floats[i * 2 + 1] = Math.max(0, distances[slots[i]]);
   }
   keys.sort();
   return slots.map((_, i) => words[i * 2]);
@@ -143,12 +208,11 @@ export function gatherSolids(inst: GlInstance, emissive: boolean): Solids[] {
   }
 
   const solids = [...groups.values()];
-  const matrices = instanceRoom(inst);
+  const matrices = instanceRoom(inst), { models } = inst;
   let offset = 0;
   for (const { slots } of solids) {
     for (const slot of slots) {
-      matrices.set(entityModel(inst, slot), offset);
-      offset += 16;
+      for (let i = 0; i < 16; i++) matrices[offset++] = models[slot * 16 + i];
     }
   }
   gl.bindBuffer(gl.ARRAY_BUFFER, inst.instanceBuf);

@@ -48,45 +48,40 @@ export function mat4LookAt(eye: number[], target: number[], up: number[]): Float
   return m;
 }
 
-// Scratch buffer reused by mat4ModelQuat to avoid allocation per entity
-export const _m4 = new Float32Array(16);
-
+/** Write a model matrix into `m`, from its number `o` on. */
 export function mat4ModelQuat(
+  m: Float32Array, o: number,
   tx: number, ty: number, tz: number,
   sx: number, sy: number, sz: number,
   qx: number, qy: number, qz: number, qw: number,
-): Float32Array {
-  const m = _m4;
-  m[3] = 0; m[7] = 0; m[11] = 0; m[15] = 1;
-  m[12] = tx; m[13] = ty; m[14] = tz;
+): void {
+  m[o+3] = 0; m[o+7] = 0; m[o+11] = 0; m[o+15] = 1;
+  m[o+12] = tx; m[o+13] = ty; m[o+14] = tz;
   const x2=qx+qx, y2=qy+qy, z2=qz+qz;
   const xx=qx*x2, xy=qx*y2, xz=qx*z2;
   const yy=qy*y2, yz=qy*z2, zz=qz*z2;
   const wx=qw*x2, wy=qw*y2, wz=qw*z2;
-  m[0]=(1-yy-zz)*sx; m[1]=(xy+wz)*sx;   m[2]=(xz-wy)*sx;
-  m[4]=(xy-wz)*sy;   m[5]=(1-xx-zz)*sy; m[6]=(yz+wx)*sy;
-  m[8]=(xz+wy)*sz;   m[9]=(yz-wx)*sz;   m[10]=(1-xx-yy)*sz;
-  return m;
+  m[o]=(1-yy-zz)*sx;   m[o+1]=(xy+wz)*sx;   m[o+2]=(xz-wy)*sx;
+  m[o+4]=(xy-wz)*sy;   m[o+5]=(1-xx-zz)*sy; m[o+6]=(yz+wx)*sy;
+  m[o+8]=(xz+wy)*sz;   m[o+9]=(yz-wx)*sz;   m[o+10]=(1-xx-yy)*sz;
 }
 
-/** Make a model matrix turn the unit box about its center, where the box's own corner is `w`, `h` and `depth` from. */
-export function turnInPlace(m: Float32Array, w: number, h: number, depth: number): Float32Array {
+/** Make the model matrix at `o` turn the unit box about its center, where the box's own corner is `w`, `h` and `depth` from. */
+export function turnInPlace(m: Float32Array, o: number, w: number, h: number, depth: number): void {
   // Rounded as the matrix is, so that an unturned one isn't moved at all
   const deep = depth ? 1 : 0;
-  m[12] += (Math.fround(w) - m[0] - m[4] - m[8] * deep) / 2;
-  m[13] += (Math.fround(h) - m[1] - m[5] - m[9] * deep) / 2;
-  m[14] += (Math.fround(depth) - m[2] - m[6] - m[10] * deep) / 2;
-  return m;
+  m[o+12] += (Math.fround(w) - m[o] - m[o+4] - m[o+8] * deep) / 2;
+  m[o+13] += (Math.fround(h) - m[o+1] - m[o+5] - m[o+9] * deep) / 2;
+  m[o+14] += (Math.fround(depth) - m[o+2] - m[o+6] - m[o+10] * deep) / 2;
 }
 
-// Billboard: face the camera while preserving position and scale
-export const _bbM = new Float32Array(16);
+/** Write a model matrix that faces the camera into `m`, from its number `o` on. */
 export function mat4Billboard(
+  m: Float32Array, o: number,
   x: number, y: number, z: number,
   w: number, h: number, depth: number,
   camX: number, camY: number, camZ: number,
-): Float32Array {
-  const m = _bbM;
+): void {
   // Compute forward vector (entity → camera)
   let fx = camX - x, fy = camY - y, fz = camZ - z;
   const fLen = Math.sqrt(fx * fx + fy * fy + fz * fz) || 1;
@@ -99,11 +94,10 @@ export function mat4Billboard(
   // Up = cross(forward, right)
   const ux = fy * rz - fz * ry, uy = fz * rx - fx * rz, uz = fx * ry - fy * rx;
   // Scale columns
-  m[0] = rx * w;  m[1] = ry * w;  m[2] = rz * w;  m[3] = 0;
-  m[4] = ux * h;  m[5] = uy * h;  m[6] = uz * h;  m[7] = 0;
-  m[8] = fx * depth; m[9] = fy * depth; m[10] = fz * depth; m[11] = 0;
-  m[12] = x; m[13] = y; m[14] = z; m[15] = 1;
-  return m;
+  m[o] = rx * w;  m[o+1] = ry * w;  m[o+2] = rz * w;  m[o+3] = 0;
+  m[o+4] = ux * h;  m[o+5] = uy * h;  m[o+6] = uz * h;  m[o+7] = 0;
+  m[o+8] = fx * depth; m[o+9] = fy * depth; m[o+10] = fz * depth; m[o+11] = 0;
+  m[o+12] = x; m[o+13] = y; m[o+14] = z; m[o+15] = 1;
 }
 
 // ─── Mat4 inversion (for ray unprojection) ──────────────────────────────────
