@@ -14,6 +14,11 @@ export function isOutline(meta: EntityMeta): boolean {
   return meta.type === "line" || meta.type === "line-strip" || meta.type === "points";
 }
 
+/** Whether an entity casts shadows: all do that aren't emissive, unless told. */
+export function castsShadow(meta: EntityMeta | null | undefined): boolean {
+  return !!(meta?.castShadow ?? !meta?.emissive);
+}
+
 /** Work out where every entity is this frame: its model matrix, whether it is in view and how far away. */
 export function placeModels(inst: GlInstance): void {
   const { store } = inst;

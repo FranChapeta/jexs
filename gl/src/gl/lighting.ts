@@ -20,6 +20,7 @@ export interface SceneUniformLocs {
   uSsaoMap: WebGLUniformLocation; uSsaoEnabled: WebGLUniformLocation;
   uViewRect: WebGLUniformLocation;
   uLights: WebGLUniformLocation; uLightCells: WebGLUniformLocation; uCellSlices: WebGLUniformLocation;
+  uLightShadows: WebGLUniformLocation; uTileViews: WebGLUniformLocation; uTiles: WebGLUniformLocation;
 }
 
 /** How much of the light that meets it head-on a surface that isn't metal reflects, whatever it is made of. */
@@ -85,4 +86,10 @@ export function setSceneUniforms(
   gl.uniform3fv(locs.uCellSlices, inst.lights.slices);
   gl.uniform1i(locs.uLights, 8);
   gl.uniform1i(locs.uLightCells, 9);
+  gl.uniform1i(locs.uLightShadows, 6);
+  const { count, views, tiles } = inst.lights.shadows;
+  if (count > 0) {
+    gl.uniformMatrix4fv(locs.uTileViews, false, views, 0, count * 16);
+    gl.uniform4fv(locs.uTiles, tiles, 0, count * 4);
+  }
 }

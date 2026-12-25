@@ -20,6 +20,7 @@ import { tickTweens, cancelConflictingTweens, settleTweens } from "../gl/tweenin
 import { setCameraMatrices, updateCameraFollow, updateCameraShake } from "../gl/camera.js";
 import { setSceneUniforms, surfaceUniform } from "../gl/lighting.js";
 import { collectLights, createLights, uploadLights } from "../gl/lightCells.js";
+import { renderLightShadows } from "../gl/lightShadows.js";
 import { parseBloom, ensureFBOs, applyPostProcessing } from "../gl/postProcess.js";
 import { emitGpuParticles, initGpuParticleProgram, renderGpuParticles, hasActiveParticles } from "../gl/particleSystem.js";
 import { updateTrails, renderTrails } from "../gl/trails.js";
@@ -1782,6 +1783,9 @@ export class GlNode extends Node {
     // Light cleanup
     gl.deleteTexture(inst.lights.dataTex);
     gl.deleteTexture(inst.lights.cellsTex);
+    gl.deleteTexture(inst.lights.shadows.tex);
+    gl.deleteFramebuffer(inst.lights.shadows.fbo);
+    gl.deleteProgram(inst.lights.shadows.program);
     // Shadow cleanup
     if (inst.shadowFbo) gl.deleteFramebuffer(inst.shadowFbo);
     if (inst.shadowTex) gl.deleteTexture(inst.shadowTex);
@@ -2098,6 +2102,12 @@ export class GlNode extends Node {
       renderShadowPass(inst, needsPost, clearColor);
     }
 
+    // ── What each light that casts shadows sees ────────────────────────────
+    if (inst.mode3d) {
+      collectLights(inst);
+      renderLightShadows(inst, needsPost, GlNode.createProgram);
+    }
+
     // ── SSAO depth + sampling + blur passes (before main 3D render) ──────
     if (inst.mode3d && inst.ssao) {
       renderSsaoPass(inst, needsPost, clearColor);
@@ -2110,7 +2120,6 @@ export class GlNode extends Node {
     const is3d = inst.mode3d && inst.prog3d && inst.prog3dLocs && inst.progInst && inst.progInstLocs;
     if (is3d) {
       gl.enable(gl.DEPTH_TEST);
-      collectLights(inst);
       uploadLights(inst);
       const locs3d = inst.prog3dLocs!;
       gl.useProgram(inst.prog3d);

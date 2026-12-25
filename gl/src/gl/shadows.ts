@@ -6,7 +6,7 @@
 import type { CreateProgram, GlInstance } from "./types.js";
 import { mat4LookAt, mat4Ortho, mat4Multiply } from "./math.js";
 import { SHADOW_VERT_SRC, SHADOW_FRAG_SRC, MODEL_ATTRIBS } from "./shaders.js";
-import { drawSolids, gatherSolids, inSight, viewPlanes } from "./entity3d.js";
+import { castsShadow, drawSolids, gatherSolids, inSight, viewPlanes } from "./entity3d.js";
 
 export function initShadow(inst: GlInstance, createProgram: CreateProgram): void {
   const gl = inst.gl;
@@ -76,8 +76,7 @@ export function renderShadowPass(
   const { spheres, store } = inst;
   /** Which cascades a slot may cast a shadow in that is seen, a bit each. */
   const findCascades = (slot: number) => {
-    const meta = store.meta[slot];
-    if (!(meta?.castShadow ?? !meta?.emissive)) return 0;
+    if (!castsShadow(store.meta[slot])) return 0;
     let found = 0;
     for (let c = 0; c < 3; c++) if (inSight(spheres, slot, casters[c])) found |= 1 << c;
     return found;

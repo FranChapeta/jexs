@@ -79,7 +79,7 @@ export interface GlCamera {
 
 /** The point and spot lights that reach into the view, as the 3D shaders read them, see `lightCells.ts`. */
 export interface SceneLights {
-  /** 12 numbers each: where it is and how far it reaches, its color in linear light and the cosine of its cone (-2 without one), which way it points, and one to spare. */
+  /** 12 numbers each: where it is and how far it reaches, its color in linear light and the cosine of its cone (-2 without one), which way it points, and 1 more than the tile its shadows are in (0 without one). */
   data: Float32Array;
   count: number;
   /** For each cell of the view, where its lights start in the lists times 512, plus how many it has. The lists follow, a byte for each light. */
@@ -92,6 +92,25 @@ export interface SceneLights {
   cellsTex: WebGLTexture | null;
   /** How many rows `cellsTex` has. */
   rows: number;
+  shadows: LightShadows;
+}
+
+/** The shadows of point and spot lights, each light's in a tile of one picture, see `lightShadows.ts`. */
+export interface LightShadows {
+  /** How many tiles are in use. */
+  count: number;
+  /** How many tiles there are across, and as many up. */
+  across: number;
+  /** What each tile shows, as a view and projection matrix. */
+  views: Float32Array;
+  /** 4 numbers each: its corner and its size in the picture, from 0 to 1, and how wide a pixel of it is at a distance of 1 from the light. */
+  tiles: Float32Array;
+  tex: WebGLTexture | null;
+  /** How many pixels wide `tex` is: 1 until a light casts shadows. */
+  size: number;
+  fbo: WebGLFramebuffer | null;
+  program: WebGLProgram | null;
+  locs: { aPosition: number; aModel: number[]; uViewProjection: WebGLUniformLocation | null } | null;
 }
 
 export interface GlInstance {
@@ -196,6 +215,9 @@ export interface GlInstance {
     uLights: WebGLUniformLocation;
     uLightCells: WebGLUniformLocation;
     uCellSlices: WebGLUniformLocation;
+    uLightShadows: WebGLUniformLocation;
+    uTileViews: WebGLUniformLocation;
+    uTiles: WebGLUniformLocation;
     uViewRect: WebGLUniformLocation;
     uFogColor: WebGLUniformLocation;
     uFogNear: WebGLUniformLocation;
@@ -244,6 +266,9 @@ export interface GlInstance {
     uLights: WebGLUniformLocation;
     uLightCells: WebGLUniformLocation;
     uCellSlices: WebGLUniformLocation;
+    uLightShadows: WebGLUniformLocation;
+    uTileViews: WebGLUniformLocation;
+    uTiles: WebGLUniformLocation;
     uViewRect: WebGLUniformLocation;
     uFogColor: WebGLUniformLocation;
     uFogNear: WebGLUniformLocation;

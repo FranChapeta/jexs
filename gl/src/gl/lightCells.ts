@@ -8,19 +8,18 @@ import { STRIDE, F_CR, F_FLAGS, FLAG_VISIBLE } from "@jexs/physics";
 import type { GlInstance, SceneLights } from "./types.js";
 import { setCameraMatrices } from "./camera.js";
 import { inSight, viewPlanes } from "./entity3d.js";
+import { WIDEST_CONE, bindLightShadows, createLightShadows, placeTiles } from "./lightShadows.js";
 import { mat4ModelQuat, mat4Multiply, toLinear, _projM, _viewM } from "./math.js";
-import { CELLS_ACROSS, CELLS_ALONG, CELLS_UP, CELL_COUNT, CELL_ROW } from "./shaders.js";
+import { CELLS_ACROSS, CELLS_ALONG, CELLS_UP, CELL_COUNT, CELL_ROW, LIGHT_STRIDE } from "./shaders.js";
 
 /** The most lights drawn at once: the list of a cell has a byte for each. */
 const MOST_LIGHTS = 256;
-/** How many numbers `data` holds for a light, 4 in each of its texels. */
-export const LIGHT_STRIDE = 12;
 
 export function createLights(): SceneLights {
   return {
     data: new Float32Array(MOST_LIGHTS * LIGHT_STRIDE), count: 0,
     cells: new Uint32Array(CELL_ROW * 4), used: 0, slices: [0, -1, 0],
-    dataTex: null, cellsTex: null, rows: 0,
+    dataTex: null, cellsTex: null, rows: 0, shadows: createLightShadows(),
   };
 }
 
@@ -32,6 +31,7 @@ interface NearLight {
   sphere: [number, number, number, number];
   /** How much it lights of what is seen. */
   gives: number;
+  castsShadows: boolean;
 }
 
 const _sphere = new Float32Array(4);
@@ -68,12 +68,13 @@ function findLights(inst: GlInstance): NearLight[] {
     found.push({
       data: [x, y, z, radius, red, green, blue, spot ? Math.cos(cone) : -2, dx, dy, dz, 0],
       sphere, gives: bright * (radius / away) ** 2,
+      castsShadows: !!meta.castShadow && spot && cone <= WIDEST_CONE,
     });
   }
   return found;
 }
 
-/** Collect the point and spot lights that reach into the view, and list those that reach each cell of it. */
+/** Collect the point and spot lights that reach into the view, list those that reach each cell of it, and place the shadows of those that cast any. */
 export function collectLights(inst: GlInstance): void {
   const { store, lights } = inst;
   if (inst.lightsDirty) {
@@ -81,7 +82,7 @@ export function collectLights(inst: GlInstance): void {
     for (let slot = 0; slot < store.count; slot++) if (store.meta[slot]?.type === "light") inst.lightSlots.push(slot);
     inst.lightsDirty = false;
   }
-  lights.count = 0;
+  lights.count = lights.shadows.count = 0;
   lights.slices = [0, -1, 0]; // where every pixel is in no cell
   if (inst.lightSlots.length === 0) return;
 
@@ -92,6 +93,7 @@ export function collectLights(inst: GlInstance): void {
   found.forEach(({ data }, i) => lights.data.set(data, i * LIGHT_STRIDE));
   lights.count = found.length;
   fillCells(inst, found.map(({ sphere }) => sphere));
+  placeTiles(lights, found.flatMap((light, i) => light.castsShadows ? i : []).sort((a, b) => found[b].gives - found[a].gives));
 }
 
 /** The first and last cell that each light reaches across and up, for every slice along the view. The first is 255 where it reaches none. */
@@ -184,7 +186,9 @@ function makeTable(gl: WebGL2RenderingContext, old: WebGLTexture | null, format:
 }
 
 /** Upload what `collectLights` found, and bind it to the texture units the 3D shaders read it from. */
-export function uploadLights({ gl, lights }: GlInstance): void {
+export function uploadLights(inst: GlInstance): void {
+  const { gl, lights } = inst;
+  bindLightShadows(inst);
   gl.activeTexture(gl.TEXTURE8);
   if (lights.dataTex) gl.bindTexture(gl.TEXTURE_2D, lights.dataTex);
   else lights.dataTex = makeTable(gl, null, gl.RGBA32F, LIGHT_STRIDE / 4, MOST_LIGHTS);

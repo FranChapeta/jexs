@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EntityStore, STRIDE, F_CR, F_FLAGS } from "@jexs/physics";
-import { collectLights, createLights, LIGHT_STRIDE } from "../src/gl/lightCells.js";
-import { CELL_COUNT } from "../src/gl/shaders.js";
+import { collectLights, createLights } from "../src/gl/lightCells.js";
+import { CELL_COUNT, LIGHT_STRIDE, TILES_SIZE } from "../src/gl/shaders.js";
 import type { GlInstance } from "../src/gl/types.js";
 
 type Vec = [number, number, number];
@@ -16,10 +16,10 @@ function createInstance(store: EntityStore, eye: Vec = [0, 0, 0], lookAt: Vec = 
   } as unknown as GlInstance;
 }
 
-function addLight(store: EntityStore, id: string, translation: Vec, radius = 5, more: { color?: number; coneAngle?: number; dir?: Vec } = {}): void {
+function addLight(store: EntityStore, id: string, translation: Vec, radius = 5, more: { color?: number; coneAngle?: number; dir?: Vec; castShadow?: boolean } = {}): void {
   store.add(id, "light", "", [], undefined, { translation, scale: [0, 0, 0] }, true);
   const slot = store.slot(id), [dirX, dirY, dirZ] = more.dir ?? [0, 0, -1];
-  Object.assign(store.meta[slot]!, { radius, coneAngle: more.coneAngle, dirX, dirY, dirZ });
+  Object.assign(store.meta[slot]!, { radius, coneAngle: more.coneAngle, dirX, dirY, dirZ, castShadow: more.castShadow });
   if (more.color !== undefined) store.data.fill(more.color, slot * STRIDE + F_CR, slot * STRIDE + F_CR + 3);
 }
 
@@ -130,6 +130,58 @@ test("a light that is black, hidden or reaches nothing in view is left out", () 
   assert.equal(collect(inst).count, 1);
   assert.deepEqual(readCell(inst.lights, 0.5, 0.5, 0.5), [0]);
   assert.deepEqual(readCell(inst.lights, 0.5, 0.5, 5), []);
+});
+
+test("a spot light that casts shadows has a tile that shows all its cone reaches", () => {
+  const random = createRandom(3);
+  const aims: Vec[] = [[0, -1, 0], [0, 1, 0], [0.05, -1, 0], [1, 0, 0], [0, 0, -1], [-1, -1, 1]];
+  aims.forEach((dir, i) => {
+    for (const coneAngle of [2, 20, 45, 75]) {
+      const store = new EntityStore();
+      addLight(store, "lamp", [i, 2, -10], 20, { coneAngle, dir, castShadow: true });
+      const { data, shadows } = collect(createInstance(store));
+      assert.equal(shadows.count, 1);
+      assert.equal(data[11], 1);
+      const [left, bottom, size, pixel] = shadows.tiles;
+      assert.deepEqual([left, bottom, size], [0, 0, 0.5]);
+
+      const [x, y, z, , , , , cosine, dx, dy, dz] = data;
+      for (let j = 0; j < 100; j++) {
+        // Somewhere on the edge of the cone: turned from its middle to a side at right angles to it
+        const any: Vec = [random(-1, 1), random(-1, 1), random(-1, 1)], along = any[0] * dx + any[1] * dy + any[2] * dz;
+        const side = [any[0] - dx * along, any[1] - dy * along, any[2] - dz * along], length = Math.hypot(...side);
+        const away = random(0.1, 19.9), sine = Math.sqrt(1 - cosine * cosine);
+        const [px, py, pz] = [dx, dy, dz].map((v, k) => [x, y, z][k] + (v * cosine + side[k] / length * sine) * away);
+        const [cx, cy, cz, cw] = [0, 1, 2, 3].map(k => shadows.views[k] * px + shadows.views[k + 4] * py + shadows.views[k + 8] * pz + shadows.views[k + 12]);
+        // On the tile, with 4 of its pixels left around, and in front of its far end
+        const pixels = TILES_SIZE * size, out = Math.hypot(cx / cw, cy / cw) * pixels / 2;
+        assert.ok(Math.abs(out - (pixels / 2 - 4)) < 0.1, `${out} for ${coneAngle} toward ${dir}`);
+        assert.ok(cw > 0 && Math.abs(cz) < cw);
+      }
+      assert.ok(Math.abs(pixel * (TILES_SIZE * size / 2 - 4) - Math.tan(coneAngle * Math.PI / 180)) < 1e-4);
+    }
+  });
+});
+
+test("up to 16 lights cast shadows, those that light the most of the view first", () => {
+  const store = new EntityStore();
+  const cast = { coneAngle: 40, castShadow: true };
+  for (let i = 20; i > 0; i--) addLight(store, `lamp${i}`, [0, 0, -i * 10], 5, cast);
+  addLight(store, "wide", [0, 0, -3], 5, { ...cast, coneAngle: 76 });
+  addLight(store, "bulb", [0, 0, -3], 5, { castShadow: true });
+  addLight(store, "plain", [0, 0, -3], 5, { coneAngle: 40 });
+  const inst = createInstance(store), lights = collect(inst);
+  assert.equal(lights.count, 23);
+  assert.equal(lights.shadows.count, 16);
+  const tiles = Array.from({ length: 23 }, (_, i) => [-lights.data[i * LIGHT_STRIDE + 2], lights.data[i * LIGHT_STRIDE + 11]]);
+  assert.deepEqual(tiles.filter(([, tile]) => tile > 0).sort((a, b) => a[1] - b[1]), Array.from({ length: 16 }, (_, i) => [(i + 1) * 10, i + 1]));
+  // Each in a place of its own
+  assert.equal(new Set(Array.from({ length: 16 }, (_, i) => lights.shadows.tiles.slice(i * 4, i * 4 + 2).join())).size, 16);
+
+  // Once none cast any, no tile is left
+  for (const meta of store.meta) if (meta) meta.castShadow = false;
+  assert.equal(collect(inst).shadows.count, 0);
+  assert.ok(Array.from({ length: 23 }, (_, i) => lights.data[i * LIGHT_STRIDE + 11]).every(tile => tile === 0));
 });
 
 test("past 256 lights, those that light the most of the view are on", () => {

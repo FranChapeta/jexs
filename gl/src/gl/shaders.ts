@@ -284,6 +284,10 @@ export const CELLS_ACROSS = 16, CELLS_UP = 9, CELLS_ALONG = 24;
 export const CELL_COUNT = CELLS_ACROSS * CELLS_UP * CELLS_ALONG;
 /** How many numbers a row of the lists' texture holds. */
 export const CELL_ROW = 1024;
+/** How many numbers a point or spot light has, 4 in each of its texels. */
+export const LIGHT_STRIDE = 12;
+/** How many of those lights have shadows at once, each in a tile of a picture this many pixels wide. */
+export const MOST_TILES = 16, TILES_SIZE = 2048;
 
 // The colors of the lights and the fog come in linear light. An entity's color and
 // its texture are as the screen shows them.
@@ -300,8 +304,12 @@ uniform float u_surfaceMapEnabled;
 uniform vec3 u_lightColor;
 uniform vec3 u_ambientColor;
 // Point and spot lights, a row each: where it is and how far it reaches, its color and the cosine of
-// its cone (under -1 without one), and which way it points
+// its cone (under -1 without one), and which way it points and 1 more than the tile its shadows are in
 uniform highp sampler2D u_lights;
+// The shadows of those lights. For each tile what it shows, and its corner and size in the picture and how wide a pixel of it is 1 away
+uniform highp sampler2DShadow u_lightShadows;
+uniform mat4 u_tileViews[${MOST_TILES}];
+uniform vec4 u_tiles[${MOST_TILES}];
 // For each cell of the view, where its lights start in the lists times 512, plus how many it has. The lists follow, a byte for each light
 uniform highp usampler2D u_lightCells;
 // What gives the slice of cells a distance along the view is in, once multiplied and added, of its logarithm unless in ortho
@@ -422,6 +430,22 @@ uint readCells(int at) {
   return texelFetch(u_lightCells, ivec2(at % ${CELL_ROW}, at / ${CELL_ROW}), 0).r;
 }
 
+// How much of a light toward l and dist away reaches the pixel, by the tile its shadows are in
+float lightShadow(int tile, vec3 normal, vec3 l, float dist) {
+  vec4 place = u_tiles[tile];
+  // Moved off the surface as far as is read around it, as in calcShadow, and a little to the light
+  vec3 from = v_worldPos + (normal * (length(cross(normal, l)) * 2.2) + l * 0.5) * (place.w * dist);
+  vec4 p = u_tileViews[tile] * vec4(from, 1.0);
+  vec3 at = p.xyz / p.w * 0.5 + 0.5;
+  const float pixel = 1.0 / ${TILES_SIZE}.0;
+  vec2 uv = place.xy + clamp(at.xy * place.z, 1.5 * pixel, place.z - 1.5 * pixel);
+  float seen = 0.0;
+  for (int i = 0; i < 9; i++) {
+    seen += textureLod(u_lightShadows, vec3(uv + vec2(i % 3 - 1, i / 3 - 1) * pixel, at.z), 0.0);
+  }
+  return seen / 9.0;
+}
+
 void main() {
   vec4 base = v_color;
   vec2 inView = (gl_FragCoord.xy - u_viewRect.xy) * u_viewRect.zw;
@@ -495,17 +519,20 @@ void main() {
     float dist = length(toLight);
     if (dist > place.w) continue;
     vec3 plD = toLight / dist;
+    if (dot(n, plD) <= 0.0) continue;
     float atten = 1.0 - dist / place.w;
     atten = atten * atten;
     vec4 plColor = texelFetch(u_lights, ivec2(1, light), 0);
     float cosC = plColor.w;
     if (cosC >= -1.0) {
-      float cosA = dot(-plD, texelFetch(u_lights, ivec2(2, light), 0).xyz);
+      vec4 aim = texelFetch(u_lights, ivec2(2, light), 0);
+      float cosA = dot(-plD, aim.xyz);
       if (cosA < cosC) continue;
       // The soft rim takes up at most half of a narrow cone, so its middle is fully lit
       atten *= smoothstep(cosC, min(cosC + 0.15, (cosC + 1.0) * 0.5), cosA);
+      if (aim.w > 0.0) atten *= lightShadow(int(aim.w) - 1, normalize(v_normal), plD, dist);
     }
-    lit += plColor.rgb * max(dot(n, plD), 0.0) * atten;
+    lit += plColor.rgb * dot(n, plD) * atten;
     shine += plColor.rgb * highlight(n, viewDir, plD, f0, a2) * atten;
   }
   vec3 glow = u_glow;
@@ -555,6 +582,20 @@ void main() {
 
 /** The columns of an entity's model matrix, which every 3D shader that draws copies takes per instance. */
 export const MODEL_ATTRIBS = ["a_model0", "a_model1", "a_model2", "a_model3"];
+
+/** Draw nothing but depth, as a light sees it. */
+export const DEPTH_VERT_SRC = `
+attribute vec3 a_position;
+attribute vec4 a_model0;
+attribute vec4 a_model1;
+attribute vec4 a_model2;
+attribute vec4 a_model3;
+uniform mat4 u_viewProjection;
+void main() {
+  gl_Position = u_viewProjection * mat4(a_model0, a_model1, a_model2, a_model3) * vec4(a_position, 1.0);
+}`;
+export const DEPTH_FRAG_SRC = `
+void main() {}`;
 
 /**
  * Vertex shader for shadow depth pass. Outputs light-space position.

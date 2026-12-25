@@ -106,7 +106,7 @@ const ENTITY_FIELDS: Record<string, P> = {
   shader:       { type: "string", description: "Name of a custom shader registered with `glShader`." },
   blend:        { type: "string", enum: [...BLEND_MODES], description: "Blend mode (default `\"normal\"`)." },
   emissive:     { type: "boolean", description: "Draw at full color, unlit by the scene's lights." },
-  castShadow:   { type: ["boolean", "string"], enum: [true, false, "only"], description: "Cast a shadow in 3D, where the scene has `shadow` on (default `true`, or `false` for an `emissive` entity). `\"only\"` casts one without drawing the entity, such as a simple shape that stands in for a detailed one with this `false`. However high something is, it casts one, so set this to `false` on a sky or clouds drawn as a shape over the scene." },
+  castShadow:   { type: ["boolean", "string"], enum: [true, false, "only"], description: "Cast a shadow in 3D, where the scene has `shadow` on (default `true`, or `false` for an `emissive` entity). `\"only\"` casts one without drawing the entity, such as a simple shape that stands in for a detailed one with this `false`. However high something is, it casts one, so set this to `false` on a sky or clouds drawn as a shape over the scene. On a `light` with a `coneAngle` up to 75, `true` has what stands in its light cast shadows, with or without the scene's `shadow` (default `false`). Up to 16 lights in view do at once, those that light the most of it, and up to 4 are the sharpest." },
   billboard:    { type: "boolean", description: "Keep the entity turned to face the camera." },
 
   // A `light` entity's own inputs, which `collectLights` reads per frame.
