@@ -98,5 +98,5 @@ export function renderLightShadows(inst: GlInstance, needsPost: boolean, createP
       drawSolids(inst, solids, i, locs.aPosition, locs.aModel);
     });
   }
-  gl.bindFramebuffer(gl.FRAMEBUFFER, needsPost ? inst.fboA : null);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, needsPost ? inst.fboScene : null);
 }

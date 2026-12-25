@@ -17,19 +17,34 @@ function resizeFBOs(inst: GlInstance, w: number, h: number): boolean {
   // Clean up old
   if (inst.fboA) gl.deleteFramebuffer(inst.fboA);
   if (inst.fboTexA) gl.deleteTexture(inst.fboTexA);
-  if (inst.fboDepthA) gl.deleteRenderbuffer(inst.fboDepthA);
   if (inst.fboB) gl.deleteFramebuffer(inst.fboB);
   if (inst.fboTexB) gl.deleteTexture(inst.fboTexB);
 
-  // The scene is drawn into A, with the 24 bits of depth a canvas has, so
-  // turning an effect on brings no z-fighting.
-  const a = createFBO(gl, w, h, gl.DEPTH_COMPONENT24);
+  const a = createFBO(gl, w, h);
   const b = createFBO(gl, w, h);
   if (!a || !b) return false;
 
-  inst.fboA = a.fbo; inst.fboTexA = a.tex; inst.fboDepthA = a.depth;
+  inst.fboA = a.fbo; inst.fboTexA = a.tex;
   inst.fboB = b.fbo; inst.fboTexB = b.tex;
   inst.fboWidth = w; inst.fboHeight = h;
+
+  // The scene is drawn into one like the canvas, as smooth at its edges and with 24 bits of
+  // depth, so turning an effect on brings neither jagged edges nor z-fighting
+  inst.fboScene ??= gl.createFramebuffer();
+  inst.sceneColor ??= gl.createRenderbuffer();
+  inst.sceneDepth ??= gl.createRenderbuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  const samples = gl.getParameter(gl.SAMPLES);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, inst.fboScene);
+  for (const [buffer, format, attachment] of [
+    [inst.sceneColor, gl.RGBA8, gl.COLOR_ATTACHMENT0], [inst.sceneDepth, gl.DEPTH_COMPONENT24, gl.DEPTH_ATTACHMENT],
+  ] as const) {
+    gl.bindRenderbuffer(gl.RENDERBUFFER, buffer);
+    gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, format, w, h);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, attachment, gl.RENDERBUFFER, buffer);
+  }
+  gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 
   // Third FBO for bloom
   if (inst.fboC) gl.deleteFramebuffer(inst.fboC);
@@ -130,7 +145,7 @@ export function createFBO(
   const tex = gl.createTexture();
   if (!fbo || !tex) return null;
   gl.bindTexture(gl.TEXTURE_2D, tex);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
@@ -166,6 +181,12 @@ export function drawFullscreenQuad(inst: GlInstance, prog: WebGLProgram, aPos: n
 export function applyPostProcessing(inst: GlInstance, cw: number, ch: number): number {
   const gl = inst.gl;
   let drawCalls = 0;
+
+  // The samples of each pixel of the scene become one, in a texture the passes can read
+  gl.bindFramebuffer(gl.READ_FRAMEBUFFER, inst.fboScene);
+  gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, inst.fboA);
+  gl.blitFramebuffer(0, 0, cw, ch, 0, 0, cw, ch, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+  gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, [gl.COLOR_ATTACHMENT0, gl.DEPTH_ATTACHMENT]);
 
   // Disable blending for post-process passes
   gl.disable(gl.BLEND);
@@ -299,10 +320,6 @@ export function applyPostProcessing(inst: GlInstance, cw: number, ch: number): n
     drawFullscreenQuad(inst, pp, pl.aPosition);
     drawCalls++;
   }
-
-  // The next frame draws into the texture the last pass read: WebGL refuses to
-  // draw while a texture it draws into is bound for sampling
-  gl.bindTexture(gl.TEXTURE_2D, null);
 
   // Restore blend state
   gl.enable(gl.BLEND);

@@ -101,7 +101,7 @@ export function renderSsaoPass(
 
   // Restore state for main render
   gl.enable(gl.BLEND);
-  gl.bindFramebuffer(gl.FRAMEBUFFER, needsPost ? inst.fboA : null);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, needsPost ? inst.fboScene : null);
   gl.clearColor(clearColor[0], clearColor[1], clearColor[2], clearColor[3]);
   gl.enable(gl.DEPTH_TEST);
 }

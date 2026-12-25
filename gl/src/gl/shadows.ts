@@ -94,7 +94,7 @@ export function renderShadowPass(
   // Restore state
   if (inst.shadowClamp) gl.disable(inst.shadowClamp);
   gl.enable(gl.BLEND);
-  gl.bindFramebuffer(gl.FRAMEBUFFER, needsPost ? inst.fboA : null);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, needsPost ? inst.fboScene : null);
   gl.clearColor(clearColor[0], clearColor[1], clearColor[2], clearColor[3]);
 }
 

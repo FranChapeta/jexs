@@ -139,7 +139,7 @@ const SCENE_SIBLINGS: Record<string, P> = {
   fogNear:  { type: "number", description: "Distance where fog starts." },
   fogFar:   { type: "number", description: "Distance where fog is total." },
   ortho:    { type: "boolean", description: "Use an orthographic projection instead of a perspective one." },
-  fxaa:     { type: "boolean", description: "Apply FXAA anti-aliasing." },
+  fxaa:     { type: "boolean", description: "Apply FXAA, which smooths what is jagged inside surfaces, such as a texture's details, and softens the picture a little. The edges of shapes are smooth without it." },
   bloom: {
     type: ["boolean", "object"],
     description: "Bloom post-processing: `true` for the defaults, or `{ threshold, intensity, radius }` (defaults 0.8, 0.5, 4).",
@@ -774,7 +774,8 @@ export class GlNode extends Node {
       metricsTime: 0,
       metricsFps: 0,
       metricsDrawCalls: 0,
-      fboA: null, fboTexA: null, fboDepthA: null,
+      fboScene: null, sceneColor: null, sceneDepth: null,
+      fboA: null, fboTexA: null,
       fboB: null, fboTexB: null,
       fboWidth: 0, fboHeight: 0,
       postProg: null, postLocs: null, blurProg: null, blurLocs: null, postQuadBuf: null,
@@ -1735,7 +1736,9 @@ export class GlNode extends Node {
     const gl = inst.gl;
     if (inst.fboA) gl.deleteFramebuffer(inst.fboA);
     if (inst.fboTexA) gl.deleteTexture(inst.fboTexA);
-    if (inst.fboDepthA) gl.deleteRenderbuffer(inst.fboDepthA);
+    gl.deleteFramebuffer(inst.fboScene);
+    gl.deleteRenderbuffer(inst.sceneColor);
+    gl.deleteRenderbuffer(inst.sceneDepth);
     if (inst.fboB) gl.deleteFramebuffer(inst.fboB);
     if (inst.fboTexB) gl.deleteTexture(inst.fboTexB);
     if (inst.postProg) gl.deleteProgram(inst.postProg);
@@ -1985,7 +1988,7 @@ export class GlNode extends Node {
 
     const needsPost = inst.blur !== null || inst.transition !== null || inst.fxaa || inst.bloom !== null;
     if (needsPost && ensureFBOs(inst, GlNode.createProgram)) {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, inst.fboA);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, inst.fboScene);
     }
 
     // Clear entire canvas (or FBO)

@@ -183,9 +183,12 @@ export interface GlInstance {
   /** Draws flat entities, trails and tilemaps. */
   batch: FlatBatch;
   // Post-processing (lazily allocated)
+  /** What the scene is drawn into when there are post effects, with as many samples for each pixel as the canvas has. */
+  fboScene: WebGLFramebuffer | null;
+  sceneColor: WebGLRenderbuffer | null;
+  sceneDepth: WebGLRenderbuffer | null;
   fboA: WebGLFramebuffer | null;
   fboTexA: WebGLTexture | null;
-  fboDepthA: WebGLRenderbuffer | null;
   fboB: WebGLFramebuffer | null;
   fboTexB: WebGLTexture | null;
   fboWidth: number;
