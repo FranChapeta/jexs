@@ -25,6 +25,7 @@ import { collectLights, createLights, uploadLights } from "../gl/lightCells.js";
 import { renderLightShadows } from "../gl/lightShadows.js";
 import { parseBloom, hasEffects, createFBO, deleteFBOs, ensureFBOs, applyPostProcessing } from "../gl/postProcess.js";
 import { deleteOutlinePasses, drawOutlines, findOutlined } from "../gl/outlines.js";
+import { PassTimer, type Pass } from "../gl/passTimer.js";
 import { SNAPSHOT_FORMATS, encodePicture, findMostPixels, readFrame, sizeSnapshot } from "../gl/snapshot.js";
 import { emitGpuParticles, initGpuParticleProgram, renderGpuParticles, hasActiveParticles } from "../gl/particleSystem.js";
 import { updateTrails, renderTrails } from "../gl/trails.js";
@@ -196,7 +197,7 @@ export class GlNode extends Node {
         cameraZ:     { type: "number", description: "Initial camera Z in 3D (default 5)." },
         fov:         { type: "number", description: "Initial field of view in degrees in 3D (default 60)." },
         budget:      { type: "number", description: "Milliseconds `onFrame` may take; after a frame that ran over, the next run is deferred past rendering and input (default 8)." },
-        metrics:     { type: "boolean", description: "Show an FPS and draw-call overlay." },
+        metrics:     { type: "boolean", description: "Show the frames a second, the entities, the draw calls and how many milliseconds the graphics card takes for a frame and each of its passes, over the canvas. Chrome and Edge tell those times, but not every browser does." },
         resize:      { type: "boolean", default: true, description: "Resize the canvas backing store when its CSS size changes." },
         antialias:   { type: "boolean", default: true, description: "Smooth the edges of shapes. `false` takes less memory and time, for slow devices or hard pixel edges. A `<canvas>` of the page keeps what it was first given until the page is reloaded; one made in a container is new each time." },
         ...SCENE_SIBLINGS,
@@ -819,6 +820,7 @@ export class GlNode extends Node {
       metricsTime: 0,
       metricsFps: 0,
       metricsDrawCalls: 0,
+      passTimer: r.metrics ? new PassTimer(gl) : null,
       fboScene: null, fboMask: null, outlinePasses: null, drawnTo: null,
       fboA: null, fboTexA: null,
       fboB: null, fboTexB: null,
@@ -2024,7 +2026,11 @@ export class GlNode extends Node {
       if (willRender) store.computeRenderPositions(followSlot);
 
       const _rt0 = performance.now();
-      if (willRender) GlNode.draw(inst, delta, inst.camera, canvasTarget(inst.canvas));
+      if (willRender) {
+        const draw = () => GlNode.draw(inst, delta, inst.camera, canvasTarget(inst.canvas));
+        if (inst.passTimer) inst.passTimer.measure(draw);
+        else draw();
+      }
       const _rt1 = performance.now();
 
       if (inst.onFrame && inst.frameContext) {
@@ -2036,6 +2042,7 @@ export class GlNode extends Node {
 
       // Performance metrics
       if (inst.metrics && inst.metricsEl) {
+        inst.passTimer?.collect();
         inst.metricsFrames++;
         inst.metricsTime += delta;
         if (inst.metricsTime >= 0.5) {
@@ -2045,7 +2052,8 @@ export class GlNode extends Node {
           inst.metricsEl.textContent =
             `FPS: ${inst.metricsFps}\n` +
             `Entities: ${inst.store.count}\n` +
-            `Draw calls: ${inst.metricsDrawCalls}`;
+            `Draw calls: ${inst.metricsDrawCalls}\n` +
+            (inst.passTimer?.describe() ?? "");
         }
       }
 
@@ -2133,6 +2141,10 @@ export class GlNode extends Node {
     const { gl, program, positionBuf, store, target } = inst;
     inst.dirty = false;
 
+    /** Have the time the card takes from here on count for a pass, when that is measured. */
+    const time = (pass: Pass) => inst.passTimer?.start(inst.camera.size ? "Cameras" : pass);
+    time("Scene");
+
     const { width: cw, height: ch, transparent } = target;
     const [red, green, blue, alpha] = inst.clearColor;
     // Nothing is behind the picture of a camera to be seen through it
@@ -2205,14 +2217,17 @@ export class GlNode extends Node {
     // ── Lights, and what each that casts shadows sees ──────────────────────
     if (inst.mode3d) {
       collectLights(inst);
+      if (inst.shadow || inst.lights.shadows.count > 0) time("Shadows");
       renderShadowPass(inst, clearColor, GlNode.createProgram);
       renderLightShadows(inst, GlNode.createProgram);
     }
 
     // ── SSAO depth + sampling + blur passes (before main 3D render) ──────
     if (inst.mode3d && inst.ssao && target.effects) {
+      time("SSAO");
       renderSsaoPass(inst, clearColor);
     }
+    time("Scene");
 
     // The passes above draw to viewports of their own.
     gl.viewport(inst.vpOffsetX, ch - inst.vpOffsetY - inst.vpHeight, inst.vpWidth, inst.vpHeight);
@@ -2958,6 +2973,7 @@ export class GlNode extends Node {
       drawLayer(scene);
 
       // ── GPU Particles (instanced, stateless) ──────────────────────────────
+      if (inst.gpuParticles.size > 0) time("Particles");
       drawCalls += renderGpuParticles(inst, gl, cam.x + cam.shakeX, cam.y + cam.shakeY, cam.z, delta);
       if (hasActiveParticles(inst)) {
         inst.dirty = true;
@@ -2965,6 +2981,7 @@ export class GlNode extends Node {
       }
       drawCalls += drawOutlines(inst, outlined.filter(({ over }) => !over), GlNode.createProgram);
       currentTexture = null; // the lines are drawn from textures of their own
+      time("Scene");
 
       // With no depth left, nothing drawn so far hides what is over it
       if (over.solids.length + over.inOrder.length + over.seeThrough.length > 0) {
@@ -2976,6 +2993,7 @@ export class GlNode extends Node {
         }
         drawLayer(over);
         drawCalls += drawOutlines(inst, outlined.filter(({ over }) => over), GlNode.createProgram);
+        time("Scene");
       }
 
       gl.disable(gl.DEPTH_TEST);
@@ -2986,6 +3004,7 @@ export class GlNode extends Node {
 
     // ── Post-processing ─────────────────────────────────────────────────────
     if (needsPost) {
+      time("Effects");
       gl.viewport(0, 0, cw, ch);
       gl.disable(gl.DEPTH_TEST);
 

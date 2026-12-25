@@ -67,6 +67,7 @@ export function drawOutlines(inst: GlInstance, outlined: Outlined[], createProgr
   const passes = inst.outlinePasses ??= createPasses(inst, createProgram);
   const mask = inst.fboMask ??= createSceneFBO(gl, fboWidth, fboHeight, fboScene.depth);
   if (!passes || !mask) return 0;
+  inst.passTimer?.start("Outlines");
 
   const bottom = fboHeight - inst.vpOffsetY - vpHeight;
   const pixel = devicePixelRatio * vpHeight / inst.canvasViewHeight;

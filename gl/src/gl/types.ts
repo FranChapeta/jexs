@@ -9,6 +9,7 @@ import type { MsdfFont } from "./msdfText.js";
 import type { EquirectSkyProgram } from "./skybox.js";
 import type { FlatBatch } from "./flatBatch.js";
 import type { DepthPass } from "./depthPass.js";
+import type { PassTimer } from "./passTimer.js";
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -239,6 +240,8 @@ export interface GlInstance {
   metricsTime: number;
   metricsFps: number;
   metricsDrawCalls: number;
+  /** Only with `metrics`. */
+  passTimer: PassTimer | null;
   /** Draws flat entities, trails and tilemaps. */
   batch: FlatBatch;
   // Post-processing (lazily allocated)

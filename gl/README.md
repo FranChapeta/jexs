@@ -139,6 +139,38 @@ A 3D scene has only its `ambient` light until you add others. Each is an entity 
 
 Both sides of a surface are lit, each by the lights it faces. Which is the front of a mesh's triangle goes by its order: its vertices go around counterclockwise, as in glTF.
 
+## Finding what is slow
+
+`"metrics": true` on `$glInit` shows the frames a second, the entities, the draw calls and how many milliseconds the graphics card takes, over the canvas:
+
+```
+FPS: 60
+Entities: 304
+Draw calls: 26
+GPU: 0.89 ms
+  Cameras: 0.26
+  Shadows: 0.07
+  SSAO: 0.09
+  Scene: 0.19
+  Particles: 0.08
+  Outlines: 0.06
+  Effects: 0.14
+```
+
+A frame has 16.7 ms at 60 frames a second. When it is slow but the card takes far less than that, the time goes to the script instead: the entities, the physics or `onFrame`.
+
+| Pass | What it is | What it goes by |
+|---|---|---|
+| Cameras | The pictures of the cameras with a name | Their number and size |
+| Shadows | What the sun and the spot lights see | The lights with `castShadow`, their `resolution`, and the shapes near them |
+| SSAO | `$glSsao` | The size of the canvas |
+| Scene | All that is drawn, and in 2D the only one | The size of the canvas, the shapes, and what is see-through |
+| Particles | `$glParticle` | How many there are and how big on the screen |
+| Outlines | `outline` | How many different ones there are, and their width |
+| Effects | Bloom, blur, FXAA and transitions | The size of the canvas |
+
+Chrome and Edge tell these times. In a browser that doesn't, such as Firefox, the overlay says so.
+
 ## License
 
 [MIT](https://github.com/FranChapeta/jexs/blob/master/LICENSE)
