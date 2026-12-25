@@ -4,10 +4,10 @@ import type { GlInstance } from "./types.js";
 import { toLinear } from "./math.js";
 
 export interface SceneUniformLocs {
-  uLightDir: WebGLUniformLocation;
+  uSuns: WebGLUniformLocation; uSunDirs: WebGLUniformLocation; uSunColors: WebGLUniformLocation;
   uEyePos: WebGLUniformLocation;
   uSurface: WebGLUniformLocation; uSurfaceMap: WebGLUniformLocation;
-  uLightColor: WebGLUniformLocation; uAmbientColor: WebGLUniformLocation;
+  uAmbientColor: WebGLUniformLocation;
   uTexture: WebGLUniformLocation;
   uFogColor: WebGLUniformLocation; uFogNear: WebGLUniformLocation; uFogFar: WebGLUniformLocation;
   uShadowMap: WebGLUniformLocation; uLightViewProj: WebGLUniformLocation;
@@ -38,13 +38,14 @@ export function setSceneUniforms(
   gl: WebGL2RenderingContext, inst: GlInstance, locs: SceneUniformLocs,
   eyeX: number, eyeY: number, eyeZ: number,
 ): void {
-  gl.uniform3fv(locs.uLightDir, inst.lightDir);
+  gl.uniform1i(locs.uSuns, inst.lights.suns);
+  gl.uniform3fv(locs.uSunDirs, inst.lights.sunDirs);
+  gl.uniform3fv(locs.uSunColors, inst.lights.sunColors);
   gl.uniform3f(locs.uEyePos, eyeX, eyeY, eyeZ);
   gl.uniform3fv(locs.uSurface, surfaceUniform(inst));
   gl.uniform1i(locs.uSurfaceMap, 5);
   const setLight = (at: WebGLUniformLocation, [r, g, b]: [number, number, number], strength = 1) =>
     gl.uniform3f(at, toLinear(r * strength), toLinear(g * strength), toLinear(b * strength));
-  setLight(locs.uLightColor, inst.lightColor);
   setLight(locs.uAmbientColor, inst.ambientColor, inst.ambient);
   gl.uniform1i(locs.uTexture, 0);
   setLight(locs.uFogColor, inst.fogColor);
@@ -80,7 +81,7 @@ export function setSceneUniforms(
   } else {
     gl.uniform1f(locs.uSsaoEnabled, 0.0);
   }
-  // Point and spot lights
+  // Which point and spot lights reach a pixel
   gl.uniform4f(locs.uViewRect,
     inst.vpOffsetX, inst.canvas.height - inst.vpOffsetY - inst.vpHeight, 1.0 / inst.vpWidth, 1.0 / inst.vpHeight);
   gl.uniform3fv(locs.uCellSlices, inst.lights.slices);

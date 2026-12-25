@@ -9,7 +9,7 @@ type Vec = [number, number, number];
 /** As much of an instance as working out its cascades reads. */
 function createInstance(eye: Vec, lookAt: Vec, lightDir: Vec, ortho = false): GlInstance {
   return {
-    ortho, vpWidth: 1600, vpHeight: 900, lightDir,
+    ortho, vpWidth: 1600, vpHeight: 900, lights: { sunDirs: lightDir.map(v => v / Math.hypot(...lightDir)) },
     camera: { x: eye[0], y: eye[1], z: eye[2], shakeX: 0, shakeY: 0, fov: ortho ? 30 : 60, near: 0.1, far: 500, lookAt, up: [0, 1, 0] },
     shadow: { resolution: 1024, bias: 0.005, softness: 2, far: 100 },
     shadowCascadeSplits: new Float32Array(3), shadowLightVP: new Float32Array(48),

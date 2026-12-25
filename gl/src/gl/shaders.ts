@@ -288,6 +288,8 @@ export const CELL_ROW = 1024;
 export const LIGHT_STRIDE = 12;
 /** How many of those lights have shadows at once, each in a tile of a picture this many pixels wide. */
 export const MOST_TILES = 16, TILES_SIZE = 2048;
+/** How many directional lights are on at once. */
+export const MOST_SUNS = 8;
 
 // The colors of the lights and the fog come in linear light. An entity's color and
 // its texture are as the screen shows them.
@@ -295,13 +297,15 @@ export const FRAG_3D_SRC = `
 precision highp float;
 precision highp int;
 uniform sampler2D u_texture;
-uniform vec3 u_lightDir;
+// Directional lights: how many are on, the way each shines and its color. The first is the one with shadows
+uniform int u_suns;
+uniform vec3 u_sunDirs[${MOST_SUNS}];
+uniform vec3 u_sunColors[${MOST_SUNS}];
 uniform vec3 u_eyePos;
 // How rough and how metallic the surface is, how much it reflects seen head-on, and the picture of the first two
 uniform vec3 u_surface;
 uniform sampler2D u_surfaceMap;
 uniform float u_surfaceMapEnabled;
-uniform vec3 u_lightColor;
 uniform vec3 u_ambientColor;
 // Point and spot lights, a row each: where it is and how far it reaches, its color and the cosine of
 // its cone (under -1 without one), and which way it points and 1 more than the tile its shadows are in
@@ -490,20 +494,20 @@ void main() {
   float metal = clamp(surface.y, 0.0, 1.0);
   vec3 f0 = mix(vec3(u_surface.z), color, metal);
   vec3 viewDir = normalize(u_eyePos - v_worldPos);
-  // Directional light
-  vec3 ld = normalize(-u_lightDir);
-  // Shadow attenuation for directional light (cascaded)
-  float shadow = 1.0;
-  if (u_shadowEnabled > 0.5) {
-    shadow = calcShadow(v_worldPos, normalize(v_normal), ld, v_viewZ);
-  }
   // SSAO: attenuate ambient occlusion from screen-space texture
   float ao = 1.0;
   if (u_ssaoEnabled > 0.5) {
     ao = texture2D(u_ssaoMap, inView).r;
   }
-  vec3 lit = u_lightColor * max(dot(n, ld), 0.0) * shadow;
-  vec3 shine = u_lightColor * highlight(n, viewDir, ld, f0, a2) * shadow;
+  vec3 lit = vec3(0.0), shine = vec3(0.0);
+  for (int i = 0; i < u_suns; i++) {
+    vec3 ld = -u_sunDirs[i];
+    if (dot(n, ld) <= 0.0) continue;
+    vec3 sun = u_sunColors[i];
+    if (i == 0 && u_shadowEnabled > 0.5) sun *= calcShadow(v_worldPos, normalize(v_normal), ld, v_viewZ);
+    lit += sun * dot(n, ld);
+    shine += sun * highlight(n, viewDir, ld, f0, a2);
+  }
   // Point and spot lights: those listed for the cell of the view the pixel is in
   float slice = (u_cellSlices.z > 0.5 ? v_viewZ : log(v_viewZ)) * u_cellSlices.x + u_cellSlices.y;
   uint cell = 0u;

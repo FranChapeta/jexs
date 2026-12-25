@@ -1,16 +1,17 @@
 /**
- * The point and spot lights of a scene, by the part of the view each reaches (clustered shading).
+ * The lights of a scene: the directional ones, which shine on everything, and the point and spot
+ * lights by the part of the view each reaches (clustered shading).
  * The view is cut into cells, and a pixel is lit only by the lights listed for the cell it is in,
  * so many lights that each reach a little cost no more than the few around each pixel.
  */
 
-import { STRIDE, F_CR, F_FLAGS, FLAG_VISIBLE } from "@jexs/physics";
+import { STRIDE, F_CR, F_FLAGS, FLAG_VISIBLE, type EntityMeta, type EntityStore } from "@jexs/physics";
 import type { GlInstance, SceneLights } from "./types.js";
 import { setCameraMatrices } from "./camera.js";
 import { inSight, viewPlanes } from "./entity3d.js";
 import { WIDEST_CONE, bindLightShadows, createLightShadows, placeTiles } from "./lightShadows.js";
 import { mat4ModelQuat, mat4Multiply, toLinear, _projM, _viewM } from "./math.js";
-import { CELLS_ACROSS, CELLS_ALONG, CELLS_UP, CELL_COUNT, CELL_ROW, LIGHT_STRIDE } from "./shaders.js";
+import { CELLS_ACROSS, CELLS_ALONG, CELLS_UP, CELL_COUNT, CELL_ROW, LIGHT_STRIDE, MOST_SUNS } from "./shaders.js";
 
 /** The most lights drawn at once: the list of a cell has a byte for each. */
 const MOST_LIGHTS = 256;
@@ -20,7 +21,48 @@ export function createLights(): SceneLights {
     data: new Float32Array(MOST_LIGHTS * LIGHT_STRIDE), count: 0,
     cells: new Uint32Array(CELL_ROW * 4), used: 0, slices: [0, -1, 0],
     dataTex: null, cellsTex: null, rows: 0, shadows: createLightShadows(),
+    suns: 0, sunDirs: new Float32Array(MOST_SUNS * 3), sunColors: new Float32Array(MOST_SUNS * 3),
   };
+}
+
+const _turn = new Float32Array(16);
+
+/** The way a light shines, turned with it, as a unit vector. */
+function findAim(meta: EntityMeta, [qx, qy, qz, qw]: Iterable<number>): number[] {
+  mat4ModelQuat(_turn, 0, 0, 0, 0, 1, 1, 1, qx, qy, qz, qw);
+  const dir = [meta.dirX ?? 0, meta.dirY ?? 0, meta.dirZ ?? -1], length = Math.hypot(...dir) || 1;
+  return [0, 1, 2].map(i => (_turn[i] * dir[0] + _turn[4 + i] * dir[1] + _turn[8 + i] * dir[2]) / length);
+}
+
+/** Its color in linear light, and how bright that looks. */
+function readLight({ data }: EntityStore, slot: number): { color: number[]; bright: number } {
+  const color = [F_CR, F_CR + 1, F_CR + 2].map(field => toLinear(data[slot * STRIDE + field]));
+  const [red, green, blue] = color.map(Math.abs);
+  return { color, bright: 0.2126 * red + 0.7152 * green + 0.0722 * blue };
+}
+
+/** Collect the directional lights that are on, the brightest with shadows first and then by how bright they are. */
+function findSuns(inst: GlInstance): void {
+  const { store, lights } = inst;
+  const found = inst.lightSlots.flatMap(slot => {
+    const meta = store.meta[slot], light = readLight(store, slot);
+    if (!meta?.directional || !(store.data[slot * STRIDE + F_FLAGS] & FLAG_VISIBLE) || light.bright === 0) return [];
+    return { ...light, meta, dir: findAim(meta, store.getWorldTransform(slot, true).slice(6)) };
+  }).sort((a, b) => Number(!!b.meta.castShadow) - Number(!!a.meta.castShadow) || b.bright - a.bright).slice(0, MOST_SUNS);
+
+  lights.suns = found.length;
+  lights.sunDirs.set(found[0]?.dir ?? [0, -1, 0]);
+  found.forEach(({ dir, color }, i) => {
+    lights.sunDirs.set(dir, i * 3);
+    lights.sunColors.set(color, i * 3);
+  });
+  const { castShadow, shadow = {} } = found[0]?.meta ?? {};
+  inst.shadow = castShadow ? {
+    resolution: Number(shadow.resolution ?? 1024),
+    bias: Number(shadow.bias ?? 0.001),
+    softness: Number(shadow.softness ?? 2),
+    far: Number(shadow.far ?? 100),
+  } : null;
 }
 
 /** A light that reaches something in view. */
@@ -35,25 +77,20 @@ interface NearLight {
 }
 
 const _sphere = new Float32Array(4);
-const _turn = new Float32Array(16);
 
-/** The visible lights that reach into the view, in the order they were added. */
+/** The visible point and spot lights that reach into the view, in the order they were added. */
 function findLights(inst: GlInstance): NearLight[] {
-  const { store, camera: cam, lightSlots } = inst, d = store.data, found: NearLight[] = [];
+  const { store, camera: cam, lightSlots } = inst, found: NearLight[] = [];
   const planes = viewPlanes(mat4Multiply(_projM, _viewM));
   for (const slot of lightSlots) {
-    const b = slot * STRIDE, meta = store.meta[slot];
-    if (!meta || !(d[b + F_FLAGS] & FLAG_VISIBLE)) continue;
-    const [red, green, blue] = [F_CR, F_CR + 1, F_CR + 2].map(field => toLinear(d[b + field]));
-    const bright = 0.2126 * Math.abs(red) + 0.7152 * Math.abs(green) + 0.0722 * Math.abs(blue), radius = meta.radius ?? 30;
+    const meta = store.meta[slot];
+    if (!meta || meta.directional || !(store.data[slot * STRIDE + F_FLAGS] & FLAG_VISIBLE)) continue;
+    const { color, bright } = readLight(store, slot), radius = meta.radius ?? 30;
     if (bright === 0 || !(radius > 0)) continue;
 
-    // At its center, where its parent puts it, and pointing the way it is turned
-    const [left, bottom, back, w, h, depth, qx, qy, qz, qw] = store.getWorldTransform(slot, true);
-    const x = left + w / 2, y = bottom + h / 2, z = back + depth / 2;
-    mat4ModelQuat(_turn, 0, 0, 0, 0, 1, 1, 1, qx, qy, qz, qw);
-    const dir = [meta.dirX ?? 0, meta.dirY ?? 0, meta.dirZ ?? -1], length = Math.hypot(...dir) || 1;
-    const [dx, dy, dz] = [0, 1, 2].map(i => (_turn[i] * dir[0] + _turn[4 + i] * dir[1] + _turn[8 + i] * dir[2]) / length);
+    // At its center, where its parent puts it
+    const [left, bottom, back, w, h, depth, ...turn] = store.getWorldTransform(slot, true);
+    const x = left + w / 2, y = bottom + h / 2, z = back + depth / 2, [dx, dy, dz] = findAim(meta, turn);
 
     // A cone fits in a sphere smaller than all around it, whose center is along it
     const cone = (meta.coneAngle ?? 0) * Math.PI / 180, spot = cone > 0 && cone < Math.PI;
@@ -66,7 +103,7 @@ function findLights(inst: GlInstance): NearLight[] {
     // What it lights looks smaller the farther it is, but not in ortho
     const away = inst.ortho ? 1 : Math.max(Math.hypot(x - cam.x, y - cam.y, z - cam.z), 0.001);
     found.push({
-      data: [x, y, z, radius, red, green, blue, spot ? Math.cos(cone) : -2, dx, dy, dz, 0],
+      data: [x, y, z, radius, ...color, spot ? Math.cos(cone) : -2, dx, dy, dz, 0],
       sphere, gives: bright * (radius / away) ** 2,
       castsShadows: !!meta.castShadow && spot && cone <= WIDEST_CONE,
     });
@@ -74,7 +111,7 @@ function findLights(inst: GlInstance): NearLight[] {
   return found;
 }
 
-/** Collect the point and spot lights that reach into the view, list those that reach each cell of it, and place the shadows of those that cast any. */
+/** Collect the directional lights, and the point and spot lights that reach into the view: list those that reach each cell of it, and place the shadows of those that cast any. */
 export function collectLights(inst: GlInstance): void {
   const { store, lights } = inst;
   if (inst.lightsDirty) {
@@ -82,6 +119,7 @@ export function collectLights(inst: GlInstance): void {
     for (let slot = 0; slot < store.count; slot++) if (store.meta[slot]?.type === "light") inst.lightSlots.push(slot);
     inst.lightsDirty = false;
   }
+  findSuns(inst);
   lights.count = lights.shadows.count = 0;
   lights.slices = [0, -1, 0]; // where every pixel is in no cell
   if (inst.lightSlots.length === 0) return;

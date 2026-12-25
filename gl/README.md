@@ -42,7 +42,7 @@ Rendering reads directly from `@jexs/physics`'s `EntityStore` — there's no sce
 ```json
 [
   { "$entityInit": "world", "width": 800, "height": 600 },
-  { "$glInit": "#scene", "width": 800, "height": 600, "depth": true, "clear": [0.05, 0.06, 0.08, 1] },
+  { "$glInit": "#scene", "width": 800, "height": 600, "perspective": true, "depth": true, "clear": [0.05, 0.06, 0.08, 1] },
 
   { "$fetch": "/models/robot.glb", "$as": "buf" },
   { "$parseGLB": { "$var": "buf" }, "name": "robot", "$as": "scene" },
@@ -59,10 +59,23 @@ Rendering reads directly from `@jexs/physics`'s `EntityStore` — there's no sce
 
   { "$first": { "$keys": { "$var": "scene.meshes" } }, "$as": "meshId" },
   { "$entityAdd": "robot-1", "type": "mesh", "mesh": { "$var": "meshId" }, "translation": [0, 0, -5] },
+  { "$entityAdd": "sun", "type": "light", "directional": true, "dirX": -0.5, "dirY": -1, "dirZ": -0.7, "castShadow": true },
 
   { "$glCamera": true, "z": 5, "lookAt": [0, 0, 0] }
 ]
 ```
+
+## Lights
+
+A 3D scene has only its `ambient` light until you add others. Each is an entity of `type: "light"`, so it can be moved, tweened, hidden or attached to something like any other:
+
+| Light | How |
+|---|---|
+| Sun | `"directional": true`, shining along `dirX`, `dirY`, `dirZ` on everything |
+| Spot light | `"coneAngle": 30`, shining along `dirX`, `dirY`, `dirZ` as far as its `radius` |
+| Point light | Neither, shining every way as far as its `radius` |
+
+`color` is a light's color, and its brightness: it can go above 1. A sun and a spot light cast shadows with `"castShadow": true`.
 
 ## License
 

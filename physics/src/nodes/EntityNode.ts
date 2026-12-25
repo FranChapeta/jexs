@@ -106,20 +106,22 @@ const ENTITY_FIELDS: Record<string, P> = {
   shader:       { type: "string", description: "Name of a custom shader registered with `glShader`." },
   blend:        { type: "string", enum: [...BLEND_MODES], description: "Blend mode (default `\"normal\"`)." },
   emissive:     { type: "boolean", description: "Draw at full color, unlit by the scene's lights." },
-  castShadow:   { type: ["boolean", "string"], enum: [true, false, "only"], description: "Cast a shadow in 3D, where the scene has `shadow` on (default `true`, or `false` for an `emissive` entity). `\"only\"` casts one without drawing the entity, such as a simple shape that stands in for a detailed one with this `false`. However high something is, it casts one, so set this to `false` on a sky or clouds drawn as a shape over the scene. On a `light` with a `coneAngle` up to 75, `true` has what stands in its light cast shadows, with or without the scene's `shadow` (default `false`). Up to 16 lights in view do at once, those that light the most of it, and up to 4 are the sharpest." },
+  castShadow:   { type: ["boolean", "string"], enum: [true, false, "only"], description: "Cast a shadow in 3D from every light that has shadows (default `true`, or `false` for an `emissive` entity). `\"only\"` casts one without drawing the entity, such as a simple shape that stands in for a detailed one with this `false`. However high something is, it casts one, so set this to `false` on a sky or clouds drawn as a shape over the scene. On a `light`, `true` gives it shadows (default `false`): a `directional` one, the brightest if there are several, or one with a `coneAngle` up to 75. Of the latter up to 16 in view have them at once, those that light the most of it, and up to 4 are the sharpest." },
   billboard:    { type: "boolean", description: "Keep the entity turned to face the camera." },
 
   // A `light` entity's own inputs, which `collectLights` reads per frame.
+  directional: { type: "boolean", description: "Make a `light` shine on everything from one direction, as the sun does, wherever it stands. Up to 8 are on at once, the brightest ones." },
+  shadow:    { type: "object", description: "How the shadows of a `directional` light with `castShadow` look: `{ resolution, bias, softness, far }` (defaults 1024, 0.001, 2, 100). A higher `bias` clears grain from surfaces that shadow themselves, but moves shadows away from what casts them. `far` is how far from the camera they go." },
   radius:    { type: "number", description: "How far a `light` reaches, in world units (default `30`)." },
   coneAngle: { type: "number", description: "Angle in degrees from the middle of a `light`'s cone to its edge, so `30` makes a cone 60 degrees wide. `0`, the default, leaves it a point light shining every way." },
-  dirX:      { type: "number", description: "X of the direction a `light`'s cone points (default `0`), turned with the light and its parent. Read only when `coneAngle` is set." },
-  dirY:      { type: "number", description: "Y of the direction a `light`'s cone points (default `0`), turned with the light and its parent. Read only when `coneAngle` is set." },
-  dirZ:      { type: "number", description: "Z of the direction a `light`'s cone points (default `-1`), turned with the light and its parent. Read only when `coneAngle` is set." },
+  dirX:      { type: "number", description: "X of the direction a `light` shines in (default `0`), turned with the light and its parent. Read only when `directional` or `coneAngle` is set." },
+  dirY:      { type: "number", description: "Y of the direction a `light` shines in (default `0`), turned with the light and its parent. Read only when `directional` or `coneAngle` is set." },
+  dirZ:      { type: "number", description: "Z of the direction a `light` shines in (default `-1`), turned with the light and its parent. Read only when `directional` or `coneAngle` is set." },
 };
 
 /** The fields only one shape reads, which `entityAdd` scopes to that `type`; the
  *  rest apply to every shape. `entityUpdate` has no `type`, so it takes them all. */
-const { lineWidth, radius, coneAngle, dirX, dirY, dirZ, ...SHARED_FIELDS } = ENTITY_FIELDS;
+const { lineWidth, directional, shadow, radius, coneAngle, dirX, dirY, dirZ, ...SHARED_FIELDS } = ENTITY_FIELDS;
 
 /**
  * Every sibling the entity ops act on themselves. Derived from `ENTITY_FIELDS` so
@@ -273,8 +275,11 @@ export class EntityNode extends Node {
           variants: {
             light: {
               siblings: { radius },
-              // A cone's direction means nothing until it has an angle.
-              variants: { coneAngle: { ...coneAngle, siblings: { dirX, dirY, dirZ } } },
+              // A direction means nothing to a light that shines every way.
+              variants: {
+                directional: { ...directional, siblings: { dirX, dirY, dirZ, shadow } },
+                coneAngle: { ...coneAngle, siblings: { dirX, dirY, dirZ } },
+              },
             },
             line: { siblings: { lineWidth } },
             "line-strip": { siblings: { lineWidth } },
@@ -522,6 +527,8 @@ export class EntityNode extends Node {
     if (r["emissive"]     !== undefined) meta.emissive    = !!r["emissive"];
     if (r["castShadow"]   !== undefined) meta.castShadow  = r["castShadow"] === "only" ? "only" : toBooleanValue(r["castShadow"]);
     if (r["billboard"]    !== undefined) meta.billboard   = !!r["billboard"];
+    if (r["directional"]  !== undefined) meta.directional = toBooleanValue(r["directional"]);
+    if (isObject(r["shadow"]))           meta.shadow      = r["shadow"];
     if (r["radius"]       !== undefined) meta.radius      = Number(r["radius"]);
     if (r["coneAngle"]    !== undefined) meta.coneAngle   = Number(r["coneAngle"]);
     if (r["dirX"]         !== undefined) meta.dirX        = Number(r["dirX"]);
@@ -729,6 +736,8 @@ export class EntityNode extends Node {
         case "castShadow":  meta.castShadow = v === "only" ? "only" : toBooleanValue(v); meta.dirty |= DIRTY_VISUAL; break;
         case "billboard":   meta.billboard = !!v; meta.dirty |= DIRTY_VISUAL; break;
         // Read fresh from the store each frame, so no dirty flag.
+        case "directional": meta.directional = toBooleanValue(v); break;
+        case "shadow":      meta.shadow    = isObject(v) ? v : undefined; break;
         case "radius":      meta.radius    = Number(v); break;
         case "coneAngle":   meta.coneAngle = Number(v); break;
         case "dirX":        meta.dirX      = Number(v); break;
@@ -840,6 +849,8 @@ export class EntityNode extends Node {
     if (prop === "lineWidth") return meta.lineWidth ?? null;
     if (prop === "shader")    return meta.shader ?? null;
     if (prop === "blend")     return meta.blend ?? "normal";
+    if (prop === "directional") return !!meta.directional;
+    if (prop === "shadow")    return meta.shadow ?? null;
     if (prop === "radius")    return meta.radius ?? null;
     if (prop === "coneAngle") return meta.coneAngle ?? null;
     if (prop === "dirX")      return meta.dirX ?? null;

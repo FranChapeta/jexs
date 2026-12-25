@@ -8,36 +8,32 @@ import { mat4LookAt, mat4Ortho, mat4Multiply } from "./math.js";
 import { SHADOW_VERT_SRC, SHADOW_FRAG_SRC, MODEL_ATTRIBS } from "./shaders.js";
 import { castsShadow, drawSolids, gatherSolids, inSight, viewPlanes } from "./entity3d.js";
 
-export function initShadow(inst: GlInstance, createProgram: CreateProgram): void {
-  const gl = inst.gl;
-  if (!inst.shadow) return;
-  const res = inst.shadow.resolution;
-  const atlasW = res * 3;
+/** Make the maps for a resolution, and leave their framebuffer bound. */
+function sizeMaps(inst: GlInstance, resolution: number): void {
+  const { gl } = inst, width = resolution * 3;
+  inst.shadowFbo ??= gl.createFramebuffer();
+  inst.shadowTex ??= gl.createTexture();
+  inst.shadowDepth ??= gl.createRenderbuffer();
+  inst.shadowSize = resolution;
 
-  const fbo = gl.createFramebuffer();
-  const tex = gl.createTexture();
-  if (!fbo || !tex) return;
-
-  gl.bindTexture(gl.TEXTURE_2D, tex);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, atlasW, res, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  gl.bindTexture(gl.TEXTURE_2D, inst.shadowTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, resolution, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-
-  const depthBuf = gl.createRenderbuffer();
-  gl.bindRenderbuffer(gl.RENDERBUFFER, depthBuf);
-  gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, atlasW, res);
-
-  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
-  gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depthBuf);
-  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   gl.bindTexture(gl.TEXTURE_2D, null);
 
-  inst.shadowFbo = fbo;
-  inst.shadowTex = tex;
+  gl.bindRenderbuffer(gl.RENDERBUFFER, inst.shadowDepth);
+  gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, width, resolution);
 
+  gl.bindFramebuffer(gl.FRAMEBUFFER, inst.shadowFbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, inst.shadowTex, 0);
+  gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, inst.shadowDepth);
+}
+
+function initShadow(inst: GlInstance, createProgram: CreateProgram): void {
+  const { gl } = inst;
   inst.shadowClamp = gl.getExtension("EXT_depth_clamp")?.DEPTH_CLAMP_EXT;
   const define = inst.shadowClamp ? "#define DEPTH_CLAMP\n" : "";
   const sp = createProgram(gl, define + SHADOW_VERT_SRC, define + SHADOW_FRAG_SRC);
@@ -52,19 +48,22 @@ export function initShadow(inst: GlInstance, createProgram: CreateProgram): void
 }
 
 /**
- * Render the cascaded shadow depth pass.
+ * Render the cascaded shadow depth pass of the first directional light, if it casts shadows.
  * Writes depth into the shadow atlas FBO. Restores GL state afterward, but for the viewport.
  */
 export function renderShadowPass(
   inst: GlInstance, needsPost: boolean,
-  clearColor: readonly [number, number, number, number],
+  clearColor: readonly [number, number, number, number], createProgram: CreateProgram,
 ): void {
-  if (!inst.shadow || !inst.shadowFbo || !inst.shadowProg || !inst.shadowLocs) return;
+  if (!inst.shadow) return;
+  if (!inst.shadowProg) initShadow(inst, createProgram);
+  if (!inst.shadowLocs) return;
 
   const gl = inst.gl;
   const casters = computeShadowCascades(inst);
   const res = inst.shadow.resolution;
 
+  if (inst.shadowSize !== res) sizeMaps(inst, res);
   gl.bindFramebuffer(gl.FRAMEBUFFER, inst.shadowFbo);
   gl.viewport(0, 0, res * 3, res);
   gl.clearColor(1, 1, 1, 1);
@@ -109,7 +108,7 @@ export function computeShadowCascades(inst: GlInstance): Float32Array[] {
   const aspect = inst.vpWidth / inst.vpHeight;
   // Half the height of the view, at any distance in ortho and at a distance of 1 in perspective.
   const halfView = inst.ortho ? cam.fov / 2 : Math.tan(cam.fov * Math.PI / 360);
-  const ld = inst.lightDir;
+  const ld = inst.lights.sunDirs;
 
   const ex = cam.x + cam.shakeX, ey = cam.y + cam.shakeY, ez = cam.z;
   const la = cam.lookAt;
@@ -153,7 +152,7 @@ export function computeShadowCascades(inst: GlInstance): Float32Array[] {
     const radius = Math.ceil(Math.sqrt(maxR2) * 16) / 16;
 
     // Far enough back that what the cascade shows ends where its depth does, leaving the rest for what stands before it
-    const back = radius * 3 / (Math.hypot(ld[0], ld[1], ld[2]) || 1);
+    const back = radius * 3;
     const lp = [scx - ld[0] * back, scy - ld[1] * back, scz - ld[2] * back];
     // A light along y needs another axis to be up.
     const lv = mat4LookAt(lp, [scx, scy, scz], ld[0] || ld[2] ? [0, 1, 0] : [0, 0, 1]);

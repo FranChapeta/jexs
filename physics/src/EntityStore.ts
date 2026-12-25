@@ -116,7 +116,9 @@ export interface EntityMeta {
   /** Whether it casts a shadow in 3D, `"only"` for one that isn't drawn itself. When absent, it does unless `emissive`. */
   castShadow?: boolean | "only";
   billboard?: boolean;
-  /** Point/spot light inputs, read by the renderer for `type: "light"`. */
+  /** What the renderer reads for `type: "light"`. */
+  directional?: boolean;
+  shadow?: Record<string, unknown>;
   radius?: number;
   coneAngle?: number;
   dirX?: number;
@@ -556,7 +558,7 @@ export class EntityStore {
       parent: undefined, meshId: undefined, textureName: undefined, normalMap: undefined, normalScale: undefined,
       lineWidth: undefined, shader: undefined, blend: undefined, borderRadius: undefined, emissive: undefined,
       castShadow: undefined, billboard: undefined, anim: undefined, text: undefined,
-      radius: undefined, coneAngle: undefined, dirX: undefined, dirY: undefined, dirZ: undefined,
+      directional: undefined, shadow: undefined, radius: undefined, coneAngle: undefined, dirX: undefined, dirY: undefined, dirZ: undefined,
     };
     this.repackCollision(slot);
     this.idToSlot.set(id, slot);

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { EntityStore, STRIDE, F_CR, F_FLAGS } from "@jexs/physics";
+import { EntityStore, STRIDE, F_CR, F_FLAGS, F_QW, F_QZ, type EntityMeta } from "@jexs/physics";
 import { collectLights, createLights } from "../src/gl/lightCells.js";
 import { CELL_COUNT, LIGHT_STRIDE, TILES_SIZE } from "../src/gl/shaders.js";
 import type { GlInstance } from "../src/gl/types.js";
@@ -130,6 +130,45 @@ test("a light that is black, hidden or reaches nothing in view is left out", () 
   assert.equal(collect(inst).count, 1);
   assert.deepEqual(readCell(inst.lights, 0.5, 0.5, 0.5), [0]);
   assert.deepEqual(readCell(inst.lights, 0.5, 0.5, 5), []);
+});
+
+test("a directional light is on wherever it is, and shines the way it is turned", () => {
+  const store = new EntityStore(), inst = createInstance(store);
+  const addSun = (id: string, color: number, more: Partial<EntityMeta> = {}) => {
+    addLight(store, id, [0, 0, 500], 1, { color });
+    Object.assign(store.meta[store.slot(id)]!, { directional: true, ...more });
+    inst.lightsDirty = true;
+  };
+  // Without any, shaders that read a direction still have one
+  assert.equal(collect(inst).suns, 0);
+  assert.deepEqual([...inst.lights.sunDirs.subarray(0, 3)], [0, -1, 0]);
+  assert.equal(inst.shadow, null);
+
+  addSun("fill", 0.9, { dirX: 3, dirY: 0, dirZ: 4 });
+  addSun("sun", 0.5, { dirX: 0, dirY: -1, dirZ: 0, castShadow: true, shadow: { far: 40 } });
+  const { suns, sunDirs, sunColors, count } = collect(inst);
+  // The one with shadows comes first, though it isn't the brightest
+  assert.deepEqual([suns, count], [2, 0]);
+  assert.deepEqual([...sunDirs.subarray(0, 6)], [0, -1, 0, 0.6, 0, 0.8].map(Math.fround));
+  assert.ok(sunColors[0] < sunColors[3]);
+  assert.deepEqual(inst.shadow, { resolution: 1024, bias: 0.001, softness: 2, far: 40 });
+
+  // Turned a quarter around z, down is to the right
+  const at = store.slot("sun") * STRIDE;
+  store.data[at + F_QZ] = store.data[at + F_QW] = Math.SQRT1_2;
+  collect(inst);
+  assert.ok(Math.hypot(sunDirs[0] - 1, sunDirs[1], sunDirs[2]) < 1e-6);
+
+  // Hidden or black, it is off, and its shadows with it
+  store.data[at + F_FLAGS] = 0;
+  assert.deepEqual([collect(inst).suns, inst.shadow], [1, null]);
+  addSun("black", 0, { castShadow: true });
+  assert.deepEqual([collect(inst).suns, inst.shadow], [1, null]);
+
+  // No more than 8, the brightest
+  for (let i = 0; i < 10; i++) addSun(`star${i}`, 0.1 + i * 0.05);
+  assert.equal(collect(inst).suns, 8);
+  assert.ok(Array.from({ length: 7 }, (_, i) => sunColors[i * 3] >= sunColors[i * 3 + 3]).every(Boolean));
 });
 
 test("a spot light that casts shadows has a tile that shows all its cone reaches", () => {

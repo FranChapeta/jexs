@@ -77,7 +77,7 @@ export interface GlCamera {
   tpsHeight: number;      // height offset above entity in TPS mode
 }
 
-/** The point and spot lights that reach into the view, as the 3D shaders read them, see `lightCells.ts`. */
+/** The directional lights, and the point and spot lights that reach into the view, as the 3D shaders read them, see `lightCells.ts`. */
 export interface SceneLights {
   /** 12 numbers each: where it is and how far it reaches, its color in linear light and the cosine of its cone (-2 without one), which way it points, and 1 more than the tile its shadows are in (0 without one). */
   data: Float32Array;
@@ -93,6 +93,12 @@ export interface SceneLights {
   /** How many rows `cellsTex` has. */
   rows: number;
   shadows: LightShadows;
+  /** How many directional lights are on. One that casts shadows is the first. */
+  suns: number;
+  /** The way each of them shines, as a unit vector. The first is straight down where there is none, for shaders that read it to have one. */
+  sunDirs: Float32Array;
+  /** Their colors in linear light. */
+  sunColors: Float32Array;
 }
 
 /** The shadows of point and spot lights, each light's in a tile of one picture, see `lightShadows.ts`. */
@@ -206,11 +212,12 @@ export interface GlInstance {
     uView: WebGLUniformLocation;
     uModel: WebGLUniformLocation;
     uTexture: WebGLUniformLocation;
-    uLightDir: WebGLUniformLocation;
+    uSuns: WebGLUniformLocation;
+    uSunDirs: WebGLUniformLocation;
+    uSunColors: WebGLUniformLocation;
     uEyePos: WebGLUniformLocation;
     uSurface: WebGLUniformLocation;
     uSurfaceMap: WebGLUniformLocation;
-    uLightColor: WebGLUniformLocation;
     uAmbientColor: WebGLUniformLocation;
     uLights: WebGLUniformLocation;
     uLightCells: WebGLUniformLocation;
@@ -256,12 +263,13 @@ export interface GlInstance {
     uProjection: WebGLUniformLocation;
     uView: WebGLUniformLocation;
     uTexture: WebGLUniformLocation;
-    uLightDir: WebGLUniformLocation;
+    uSuns: WebGLUniformLocation;
+    uSunDirs: WebGLUniformLocation;
+    uSunColors: WebGLUniformLocation;
     uEyePos: WebGLUniformLocation;
     uSurface: WebGLUniformLocation;
     uSurfaceMap: WebGLUniformLocation;
     uSurfaceMapEnabled: WebGLUniformLocation;
-    uLightColor: WebGLUniformLocation;
     uAmbientColor: WebGLUniformLocation;
     uLights: WebGLUniformLocation;
     uLightCells: WebGLUniformLocation;
@@ -305,12 +313,10 @@ export interface GlInstance {
   placed: Float64Array;
   /** The bounds of the mesh each slot had then. */
   placedBounds: (Bounds | undefined)[];
-  lightDir: [number, number, number];
-  lightColor: [number, number, number];
   ambientColor: [number, number, number];
   ambient: number;
   shininess: number;
-  /** The point and spot lights in view. */
+  /** The lights in view. */
   lights: SceneLights;
   lightSlots: number[];         // cached slots of entities with type "light"
   lightsDirty: boolean;         // rebuild lightSlots on next frame
@@ -360,10 +366,14 @@ export interface GlInstance {
   } | null;
   gpuParticleQuadBuf: WebGLBuffer | null;
   // Shadow mapping (cascaded, 3 cascades)
+  /** How the shadows of the first directional light look, null when it casts none. */
   shadow: { resolution: number; bias: number; softness: number; far: number } | null;
   shadowCascadeSplits: Float32Array;
   shadowFbo: WebGLFramebuffer | null;
   shadowTex: WebGLTexture | null;
+  shadowDepth: WebGLRenderbuffer | null;
+  /** The resolution they were made for. */
+  shadowSize: number;
   shadowProg: WebGLProgram | null;
   shadowLocs: { aPosition: number; aModel: number[]; uLightViewProj: WebGLUniformLocation } | null;
   /** What to enable for the card to clamp depth, or undefined where it can't. */

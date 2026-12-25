@@ -24,7 +24,7 @@ import { renderLightShadows } from "../gl/lightShadows.js";
 import { parseBloom, ensureFBOs, applyPostProcessing } from "../gl/postProcess.js";
 import { emitGpuParticles, initGpuParticleProgram, renderGpuParticles, hasActiveParticles } from "../gl/particleSystem.js";
 import { updateTrails, renderTrails } from "../gl/trails.js";
-import { initShadow, renderShadowPass } from "../gl/shadows.js";
+import { renderShadowPass } from "../gl/shadows.js";
 import { initSsao, renderSsaoPass } from "../gl/ssao.js";
 import { renderTextTexture } from "../gl/textRendering.js";
 import { smoothFrames, uploadPicture } from "../gl/textures.js";
@@ -124,10 +124,8 @@ function vec3(v: unknown): [number, number, number] {
   return [x, y, z ?? 0];
 }
 
-/** Lighting, sky, fog and post-processing: set by `glInit` and changed later by `glCamera`. */
+/** Ambient light, sky, fog and post-processing: set by `glInit` and changed later by `glCamera`. */
 const SCENE_SIBLINGS: Record<string, P> = {
-  lightDir:     vec("Directional light direction `[x, y, z]` (default `[-0.5, -0.7, -1]`)."),
-  lightColor:   rgb("Directional light color `[r, g, b]`, each 0 to 1."),
   ambient:      { type: "number", description: "How bright a white surface looks where no other light reaches, from 0 to 1 (default 0.3)." },
   ambientColor: rgb("Ambient light color `[r, g, b]`, each 0 to 1."),
   shininess:    { type: "number", description: "How small and bright the highlights of lit surfaces are (default 32), or 0 for none. An imported model's material says how rough it is instead." },
@@ -145,10 +143,6 @@ const SCENE_SIBLINGS: Record<string, P> = {
   bloom: {
     type: ["boolean", "object"],
     description: "Bloom post-processing: `true` for the defaults, or `{ threshold, intensity, radius }` (defaults 0.8, 0.5, 4).",
-  },
-  shadow: {
-    type: ["object", "boolean"],
-    description: "Directional-light shadows: `{ resolution, bias, softness, far }` (defaults 1024, 0.001, 2, 100). A higher `bias` clears grain from surfaces that shadow themselves, but moves shadows away from what casts them. `glCamera` turns them off with `false`.",
   },
 };
 
@@ -793,8 +787,6 @@ export class GlNode extends Node {
       instanceData: new Float32Array(0),
       models: new Float32Array(0), spheres: new Float32Array(0), distances: new Float32Array(0),
       placed: new Float64Array(0), placedBounds: [],
-      lightDir: [-0.5, -0.7, -1.0],
-      lightColor: [1, 1, 1],
       ambientColor: [1, 1, 1],
       ambient: 0.3,
       shininess: 32,
@@ -822,7 +814,7 @@ export class GlNode extends Node {
       // Shadow mapping (cascaded, lazily initialized)
       shadow: null,
       shadowCascadeSplits: new Float32Array(3),
-      shadowFbo: null, shadowTex: null,
+      shadowFbo: null, shadowTex: null, shadowDepth: null, shadowSize: 0,
       shadowProg: null, shadowLocs: null,
       shadowLightVP: new Float32Array(48),
       // SSAO (lazily initialized)
@@ -844,10 +836,8 @@ export class GlNode extends Node {
       if (r["fov"] !== undefined) inst.camera.fov = Number(r["fov"]);
     }
 
-    if (r["lightDir"] !== undefined) inst.lightDir = vec3(r["lightDir"]);
     if (r["ambient"] !== undefined) inst.ambient = Number(r["ambient"]);
     if (r["shininess"] !== undefined) inst.shininess = Number(r["shininess"]);
-    if (r["lightColor"] !== undefined) inst.lightColor = r["lightColor"] as [number, number, number];
     if (r["ambientColor"] !== undefined) inst.ambientColor = r["ambientColor"] as [number, number, number];
     if (r["skyTop"] !== undefined) inst.skyTop = r["skyTop"] as [number, number, number];
     if (r["skyBottom"] !== undefined) inst.skyBottom = r["skyBottom"] as [number, number, number];
@@ -858,16 +848,6 @@ export class GlNode extends Node {
     if (r["ortho"] !== undefined) inst.ortho = !!r["ortho"];
     if (r["fxaa"] !== undefined) inst.fxaa = !!r["fxaa"];
     if (r["bloom"] !== undefined) { const bloom = parseBloom(r["bloom"]); if (bloom) inst.bloom = bloom; }
-    if (r["shadow"] !== undefined && r["shadow"] && typeof r["shadow"] === "object") {
-      const s = r["shadow"] as Record<string, unknown>;
-      inst.shadow = {
-        resolution: Number(s.resolution ?? 1024),
-        bias: Number(s.bias ?? 0.001),
-        softness: Number(s.softness ?? 2),
-        far: Number(s.far ?? 100),
-      };
-      initShadow(inst, GlNode.createProgram);
-    }
 
     if (r.resize !== false) {
       const ro = new ResizeObserver(() => {
@@ -1024,10 +1004,8 @@ export class GlNode extends Node {
     if (r["tpsDistance"] !== undefined) cam.tpsDistance = Number(r["tpsDistance"]);
     if (r["tpsHeight"] !== undefined) cam.tpsHeight = Number(r["tpsHeight"]);
 
-    if (r["lightDir"] !== undefined) inst.lightDir = vec3(r["lightDir"]);
     if (r["ambient"] !== undefined) inst.ambient = Number(r["ambient"]);
     if (r["shininess"] !== undefined) inst.shininess = Number(r["shininess"]);
-    if (r["lightColor"] !== undefined) inst.lightColor = r["lightColor"] as [number, number, number];
     if (r["ambientColor"] !== undefined) inst.ambientColor = r["ambientColor"] as [number, number, number];
     if (r["skyTop"] !== undefined) inst.skyTop = r["skyTop"] as [number, number, number];
     if (r["skyBottom"] !== undefined) inst.skyBottom = r["skyBottom"] as [number, number, number];
@@ -1038,20 +1016,6 @@ export class GlNode extends Node {
     if (r["ortho"] !== undefined) inst.ortho = !!r["ortho"];
     if (r["fxaa"] !== undefined) inst.fxaa = !!r["fxaa"];
     if (r["bloom"] !== undefined) inst.bloom = parseBloom(r["bloom"]);
-    if (r["shadow"] !== undefined) {
-      if (r["shadow"] && typeof r["shadow"] === "object") {
-        const s = r["shadow"] as Record<string, unknown>;
-        inst.shadow = {
-          resolution: Number(s.resolution ?? 1024),
-          bias: Number(s.bias ?? 0.001),
-          softness: Number(s.softness ?? 2),
-          far: Number(s.far ?? 100),
-        };
-        if (!inst.shadowFbo) initShadow(inst, GlNode.createProgram);
-      } else {
-        inst.shadow = null;
-      }
-    }
 
     inst.dirty = true;
     GlNode.scheduleRender(inst);
@@ -1789,6 +1753,7 @@ export class GlNode extends Node {
     // Shadow cleanup
     if (inst.shadowFbo) gl.deleteFramebuffer(inst.shadowFbo);
     if (inst.shadowTex) gl.deleteTexture(inst.shadowTex);
+    gl.deleteRenderbuffer(inst.shadowDepth);
     if (inst.shadowProg) gl.deleteProgram(inst.shadowProg);
     // 3D cleanup
     if (inst.prog3d) gl.deleteProgram(inst.prog3d);
@@ -2097,14 +2062,10 @@ export class GlNode extends Node {
     if (inst.mode3d) placeModels(inst);
     const { models, distances } = inst;
 
-    // ── Cascaded shadow depth pass (before main 3D render) ─────────────────
-    if (inst.mode3d && inst.shadow) {
-      renderShadowPass(inst, needsPost, clearColor);
-    }
-
-    // ── What each light that casts shadows sees ────────────────────────────
+    // ── Lights, and what each that casts shadows sees ──────────────────────
     if (inst.mode3d) {
       collectLights(inst);
+      renderShadowPass(inst, needsPost, clearColor, GlNode.createProgram);
       renderLightShadows(inst, needsPost, GlNode.createProgram);
     }
 
@@ -2150,12 +2111,11 @@ export class GlNode extends Node {
         }
       } else if (inst.skyTop && inst.skyBottom && inst.skyboxProg && inst.skyboxLocs && inst.skyboxBuf) {
       // ── Procedural gradient skybox (fallback) ──────────────────────────────
-        // Compute sun screen position: project a point far along -lightDir
-        const ld = inst.lightDir;
-        const ldLen = Math.sqrt(ld[0] * ld[0] + ld[1] * ld[1] + ld[2] * ld[2]) || 1;
-        const sx = cam.x + cam.shakeX - ld[0] / ldLen * 1000;
-        const sy = cam.y + cam.shakeY - ld[1] / ldLen * 1000;
-        const sz = cam.z - ld[2] / ldLen * 1000;
+        // Where the sun is on the screen: project a point far toward the first directional light
+        const ld = inst.lights.sunDirs;
+        const sx = cam.x + cam.shakeX - ld[0] * 1000;
+        const sy = cam.y + cam.shakeY - ld[1] * 1000;
+        const sz = cam.z - ld[2] * 1000;
         // Multiply by view matrix
         const v = _viewM;
         const vx = v[0] * sx + v[4] * sy + v[8] * sz + v[12];
@@ -2167,8 +2127,10 @@ export class GlNode extends Node {
         const cx2 = p[0] * vx + p[4] * vy + p[8] * vz + p[12] * vw;
         const cy2 = p[1] * vx + p[5] * vy + p[9] * vz + p[13] * vw;
         const cw2 = p[3] * vx + p[7] * vy + p[11] * vz + p[15] * vw;
-        const sunNdcX = cw2 !== 0 ? cx2 / cw2 : 0;
-        const sunNdcY = cw2 !== 0 ? cy2 / cw2 : 0;
+        // Far off the screen when it is behind the camera, or there is none
+        const ahead = inst.lights.suns > 0 && vz < 0;
+        const sunNdcX = ahead ? cx2 / cw2 : 100;
+        const sunNdcY = ahead ? cy2 / cw2 : 100;
 
         gl.depthMask(false);
         gl.disable(gl.DEPTH_TEST);
@@ -2371,7 +2333,7 @@ export class GlNode extends Node {
       gl.useProgram(program);
       gl.uniformMatrix4fv(u.u_projection, false, _projM);
       gl.uniformMatrix4fv(u.u_view, false, _viewM);
-      gl.uniform3fv(u.u_lightDir, inst.lightDir);
+      gl.uniform3fv(u.u_lightDir, inst.lights.sunDirs, 0, 3);
       gl.uniform1f(u.u_ambient, inst.ambient);
       gl.uniform1f(u.u_time, inst.lastTime / 1000);
       gl.uniform2f(u.u_resolution, vw, vh);
