@@ -150,7 +150,6 @@ function smoothTexture(
   gl.uniform1i(copier.at("u_margin"), margin);
   gl.bindTexture(gl.TEXTURE_2D, picture);
   gl.activeTexture(gl.TEXTURE1);
-  gl.bindTexture(gl.TEXTURE_2D, null);
   for (let level = -1; level < levels; level++) {
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, level < 0 ? copies : smooth, Math.max(0, level));
     gl.viewport(0, 0, Math.max(1, w >> Math.max(0, level)), Math.max(1, h >> Math.max(0, level)));
@@ -166,7 +165,10 @@ function smoothTexture(
   return smooth;
 }
 
-/** Get ready to draw something else than what is being drawn. Gives what puts all of that back as it was. */
+/**
+ * Get ready to draw something else than what is being drawn. Gives what puts all of that back as it was.
+ * The second unit is left empty: a shadow map there, which the copier can't read, would have the card refuse to draw.
+ */
 function stepAside(gl: WebGL2RenderingContext): () => void {
   const program = gl.getParameter(gl.CURRENT_PROGRAM), vao = gl.getParameter(gl.VERTEX_ARRAY_BINDING), fbo = gl.getParameter(gl.FRAMEBUFFER_BINDING);
   const viewport = gl.getParameter(gl.VIEWPORT), mask = gl.getParameter(gl.COLOR_WRITEMASK), unit = gl.getParameter(gl.ACTIVE_TEXTURE);
@@ -174,6 +176,7 @@ function stepAside(gl: WebGL2RenderingContext): () => void {
   const on = [gl.BLEND, gl.DEPTH_TEST, gl.SCISSOR_TEST, gl.CULL_FACE, gl.STENCIL_TEST].filter(cap => gl.isEnabled(cap));
   gl.activeTexture(gl.TEXTURE1);
   const bound1 = gl.getParameter(gl.TEXTURE_BINDING_2D);
+  gl.bindTexture(gl.TEXTURE_2D, null);
   gl.activeTexture(gl.TEXTURE0);
   const bound0 = gl.getParameter(gl.TEXTURE_BINDING_2D);
   for (const cap of on) gl.disable(cap);
