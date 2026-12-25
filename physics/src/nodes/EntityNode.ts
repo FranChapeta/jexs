@@ -111,7 +111,7 @@ const ENTITY_FIELDS: Record<string, P> = {
 
   // A `light` entity's own inputs, which `collectPointLights` reads per frame.
   radius:    { type: "number", description: "How far a `light` reaches, in world units (default `30`)." },
-  coneAngle: { type: "number", description: "Half-angle of a `light`'s cone, in radians. `0`, the default, leaves it a point light shining every way." },
+  coneAngle: { type: "number", description: "Angle in degrees from the middle of a `light`'s cone to its edge, so `30` makes a cone 60 degrees wide. `0`, the default, leaves it a point light shining every way." },
   dirX:      { type: "number", description: "X of the direction a `light`'s cone points (default `0`), turned with the light and its parent. Read only when `coneAngle` is set." },
   dirY:      { type: "number", description: "Y of the direction a `light`'s cone points (default `0`), turned with the light and its parent. Read only when `coneAngle` is set." },
   dirZ:      { type: "number", description: "Z of the direction a `light`'s cone points (default `-1`), turned with the light and its parent. Read only when `coneAngle` is set." },

@@ -54,7 +54,7 @@ export function collectPointLights(inst: GlInstance, store: EntityStore): void {
     pl[oi + 2] = z + depth / 2;
     for (let c = 0; c < 3; c++) pl[oi + 3 + c] = toLinear(d[lb + F_CR + c]);
     pl[oi + 6] = meta.radius ?? 30;
-    pl[oi + 7] = meta.coneAngle ?? 0;
+    pl[oi + 7] = (meta.coneAngle ?? 0) * Math.PI / 180;
     pl[oi + 8] = m[0] * dx + m[4] * dy + m[8] * dz;
     pl[oi + 9] = m[1] * dx + m[5] * dy + m[9] * dz;
     pl[oi + 10] = m[2] * dx + m[6] * dy + m[10] * dz;

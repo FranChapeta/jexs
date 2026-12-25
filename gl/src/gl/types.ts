@@ -275,7 +275,7 @@ export interface GlInstance {
   ambient: number;
   shininess: number;
   // Point/spot lights (max 8)
-  pointLights: Float32Array;   // packed: [x,y,z, r,g,b, radius, coneAngle, dirX,dirY,dirZ, pad] * 8
+  pointLights: Float32Array;   // packed: [x,y,z, r,g,b, radius, coneAngle (radians), dirX,dirY,dirZ, pad] * 8
   pointLightCount: number;
   lightSlots: number[];         // cached slots of entities with type "light"
   lightsDirty: boolean;         // rebuild lightSlots on next frame
