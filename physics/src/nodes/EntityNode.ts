@@ -109,7 +109,7 @@ const ENTITY_FIELDS: Record<string, P> = {
   castShadow:   { type: ["boolean", "string"], enum: [true, false, "only"], description: "Cast a shadow in 3D, where the scene has `shadow` on (default `true`, or `false` for an `emissive` entity). `\"only\"` casts one without drawing the entity, such as a simple shape that stands in for a detailed one with this `false`. However high something is, it casts one, so set this to `false` on a sky or clouds drawn as a shape over the scene." },
   billboard:    { type: "boolean", description: "Keep the entity turned to face the camera." },
 
-  // A `light` entity's own inputs, which `collectPointLights` reads per frame.
+  // A `light` entity's own inputs, which `collectLights` reads per frame.
   radius:    { type: "number", description: "How far a `light` reaches, in world units (default `30`)." },
   coneAngle: { type: "number", description: "Angle in degrees from the middle of a `light`'s cone to its edge, so `30` makes a cone 60 degrees wide. `0`, the default, leaves it a point light shining every way." },
   dirX:      { type: "number", description: "X of the direction a `light`'s cone points (default `0`), turned with the light and its parent. Read only when `coneAngle` is set." },
@@ -269,7 +269,7 @@ export class EntityNode extends Node {
           type: "string",
           enum: [...ENTITY_TYPES],
           default: "quad",
-          markdownDescription: "Entity shape (default `\"quad\"`). A shape with depth (`scale[2]` above 0) is drawn solid and flat otherwise, so a `circle` is a disc or a cylinder and a `triangle` a triangle or a cone. It collides as the shape it is drawn as, turned as it is.\n`line`, `line-strip` and `points` take their geometry from `vertices`; `mesh` draws the mesh named by `mesh`, its geometry multiplied by `scale`, and collides against its triangles, or as its bounding box against another mesh; `light` and `pivot` are never drawn.",
+          markdownDescription: "Entity shape (default `\"quad\"`). A shape with depth (`scale[2]` above 0) is drawn solid and flat otherwise, so a `circle` is a disc or a cylinder and a `triangle` a triangle or a cone. It collides as the shape it is drawn as, turned as it is.\n`line`, `line-strip` and `points` take their geometry from `vertices`; `mesh` draws the mesh named by `mesh`, its geometry multiplied by `scale`, and collides against its triangles, or as its bounding box against another mesh; `light` and `pivot` are never drawn. Up to 256 lights are on in view at once.",
           variants: {
             light: {
               siblings: { radius },

@@ -113,12 +113,6 @@ export function mat4Multiply(a: Float32Array, b: Float32Array): Float32Array {
 }
 
 export const _invM = new Float32Array(16);
-// Preallocated point light upload buffers (max 8 lights)
-export const _plPos = new Float32Array(24);   // 8 × 3
-export const _plCol = new Float32Array(24);   // 8 × 3
-export const _plRad = new Float32Array(8);
-export const _plCone = new Float32Array(8);
-export const _plDir = new Float32Array(24);   // 8 × 3
 
 /** Bind a texture only if it differs from the currently bound one. Returns the new current texture. */
 export function bindTex(gl: WebGL2RenderingContext, tex: WebGLTexture, current: WebGLTexture | null): WebGLTexture {

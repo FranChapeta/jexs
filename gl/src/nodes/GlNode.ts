@@ -18,7 +18,8 @@ export type { GlCamera, GlInstance } from "../gl/types.js";
 import { EASINGS, TWEENABLE_KEYS } from "../gl/easing.js";
 import { tickTweens, cancelConflictingTweens, settleTweens } from "../gl/tweening.js";
 import { setCameraMatrices, updateCameraFollow, updateCameraShake } from "../gl/camera.js";
-import { collectPointLights, uploadPointLights, setSceneUniforms, surfaceUniform } from "../gl/lighting.js";
+import { setSceneUniforms, surfaceUniform } from "../gl/lighting.js";
+import { collectLights, createLights, uploadLights } from "../gl/lightCells.js";
 import { parseBloom, ensureFBOs, applyPostProcessing } from "../gl/postProcess.js";
 import { emitGpuParticles, initGpuParticleProgram, renderGpuParticles, hasActiveParticles } from "../gl/particleSystem.js";
 import { updateTrails, renderTrails } from "../gl/trails.js";
@@ -796,8 +797,7 @@ export class GlNode extends Node {
       ambientColor: [1, 1, 1],
       ambient: 0.3,
       shininess: 32,
-      pointLights: new Float32Array(96), // 12 floats * 8 lights
-      pointLightCount: 0,
+      lights: createLights(),
       lightSlots: [],
       lightsDirty: true,
       skyboxProg: null, skyboxLocs: null, skyboxBuf: null,
@@ -1779,6 +1779,9 @@ export class GlNode extends Node {
     // Skybox cleanup
     if (inst.skyboxProg) gl.deleteProgram(inst.skyboxProg);
     if (inst.skyboxBuf) gl.deleteBuffer(inst.skyboxBuf);
+    // Light cleanup
+    gl.deleteTexture(inst.lights.dataTex);
+    gl.deleteTexture(inst.lights.cellsTex);
     // Shadow cleanup
     if (inst.shadowFbo) gl.deleteFramebuffer(inst.shadowFbo);
     if (inst.shadowTex) gl.deleteTexture(inst.shadowTex);
@@ -2107,6 +2110,8 @@ export class GlNode extends Node {
     const is3d = inst.mode3d && inst.prog3d && inst.prog3dLocs && inst.progInst && inst.progInstLocs;
     if (is3d) {
       gl.enable(gl.DEPTH_TEST);
+      collectLights(inst);
+      uploadLights(inst);
       const locs3d = inst.prog3dLocs!;
       gl.useProgram(inst.prog3d);
       setCameraMatrices(inst);
@@ -2608,16 +2613,6 @@ export class GlNode extends Node {
       placeEntity(slot, meta, 1, 1);
       batch.addText(entityTextLayout(meta.text, font.font, msdf.size), _xform9, entityColor(slot, meta), font.font, font.tex);
     };
-
-    // ── Collect point/spot lights from cached light slot list ──────────────
-    if (is3d) {
-      collectPointLights(inst, store);
-      gl.useProgram(inst.prog3d);
-      uploadPointLights(gl, inst, inst.prog3dLocs!);
-      gl.useProgram(inst.progInst);
-      uploadPointLights(gl, inst, inst.progInstLocs!);
-      gl.useProgram(inst.prog3d);
-    }
 
     // ── Tilemap rendering (before entities, typically z < 0) ─────────────────
     if (!is3d) {

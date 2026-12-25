@@ -10,6 +10,7 @@ export * from "./easing.js";
 export * from "./tweening.js";
 export * from "./camera.js";
 export * from "./lighting.js";
+export * from "./lightCells.js";
 export * from "./postProcess.js";
 export * from "./particleSystem.js";
 export * from "./trails.js";

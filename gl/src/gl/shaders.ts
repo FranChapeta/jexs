@@ -279,10 +279,17 @@ vec3 toScreen(vec3 c) {
   return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
 }`;
 
+/** How many cells the view is cut into to list the lights that reach each, see `lightCells.ts`. */
+export const CELLS_ACROSS = 16, CELLS_UP = 9, CELLS_ALONG = 24;
+export const CELL_COUNT = CELLS_ACROSS * CELLS_UP * CELLS_ALONG;
+/** How many numbers a row of the lists' texture holds. */
+export const CELL_ROW = 1024;
+
 // The colors of the lights and the fog come in linear light. An entity's color and
 // its texture are as the screen shows them.
 export const FRAG_3D_SRC = `
 precision highp float;
+precision highp int;
 uniform sampler2D u_texture;
 uniform vec3 u_lightDir;
 uniform vec3 u_eyePos;
@@ -292,13 +299,14 @@ uniform sampler2D u_surfaceMap;
 uniform float u_surfaceMapEnabled;
 uniform vec3 u_lightColor;
 uniform vec3 u_ambientColor;
-// Point/spot lights (max 8)
-uniform int u_numPL;
-uniform vec3 u_plPos[8];
-uniform vec3 u_plColor[8];
-uniform float u_plRadius[8];
-uniform float u_plCone[8];
-uniform vec3 u_plDir[8];
+// Point and spot lights, a row each: where it is and how far it reaches, its color and the cosine of
+// its cone (under -1 without one), and which way it points
+uniform highp sampler2D u_lights;
+// For each cell of the view, where its lights start in the lists times 512, plus how many it has. The lists follow, a byte for each light
+uniform highp usampler2D u_lightCells;
+// What gives the slice of cells a distance along the view is in, once multiplied and added, of its logarithm unless in ortho
+uniform vec3 u_cellSlices;
+uniform vec4 u_viewRect; // the 3D view: its corner, and 1 over its size, in pixels
 // Fog
 uniform vec3 u_fogColor;
 uniform float u_fogNear;
@@ -322,7 +330,6 @@ uniform float u_glowMapEnabled;
 // SSAO (sampled in screen space, multiplied into ambient)
 uniform sampler2D u_ssaoMap;
 uniform float u_ssaoEnabled;
-uniform vec4 u_ssaoRect; // the 3D view: its corner, and 1 over its size, in pixels
 varying vec2 v_uv;
 varying vec4 v_color;
 varying float v_useTexture;
@@ -411,8 +418,13 @@ vec3 highlight(vec3 n, vec3 v, vec3 l, vec3 f0, float a2) {
   return f * (a2 / (d * d) * seen * nl);
 }
 
+uint readCells(int at) {
+  return texelFetch(u_lightCells, ivec2(at % ${CELL_ROW}, at / ${CELL_ROW}), 0).r;
+}
+
 void main() {
   vec4 base = v_color;
+  vec2 inView = (gl_FragCoord.xy - u_viewRect.xy) * u_viewRect.zw;
   if (v_useTexture > 0.5) {
     base *= texture2D(u_texture, v_uv);
     // What is clear hides nothing behind it
@@ -464,29 +476,37 @@ void main() {
   // SSAO: attenuate ambient occlusion from screen-space texture
   float ao = 1.0;
   if (u_ssaoEnabled > 0.5) {
-    ao = texture2D(u_ssaoMap, (gl_FragCoord.xy - u_ssaoRect.xy) * u_ssaoRect.zw).r;
+    ao = texture2D(u_ssaoMap, inView).r;
   }
   vec3 lit = u_lightColor * max(dot(n, ld), 0.0) * shadow;
   vec3 shine = u_lightColor * highlight(n, viewDir, ld, f0, a2) * shadow;
-  // Point/spot lights
-  for (int i = 0; i < 8; i++) {
-    if (i >= u_numPL) break;
-    vec3 toLight = u_plPos[i] - v_worldPos;
+  // Point and spot lights: those listed for the cell of the view the pixel is in
+  float slice = (u_cellSlices.z > 0.5 ? v_viewZ : log(v_viewZ)) * u_cellSlices.x + u_cellSlices.y;
+  uint cell = 0u;
+  if (slice >= 0.0 && slice < ${CELLS_ALONG}.0) {
+    ivec2 at = clamp(ivec2(inView * vec2(${CELLS_ACROSS}, ${CELLS_UP})), ivec2(0), ivec2(${CELLS_ACROSS - 1}, ${CELLS_UP - 1}));
+    cell = readCells((int(slice) * ${CELLS_UP} + at.y) * ${CELLS_ACROSS} + at.x);
+  }
+  int first = int(cell >> 9), last = first + int(cell & 511u);
+  for (int i = first; i < last; i++) {
+    int light = int((readCells(${CELL_COUNT} + i / 4) >> uint(i % 4 * 8)) & 255u);
+    vec4 place = texelFetch(u_lights, ivec2(0, light), 0);
+    vec3 toLight = place.xyz - v_worldPos;
     float dist = length(toLight);
-    if (dist > u_plRadius[i]) continue;
+    if (dist > place.w) continue;
     vec3 plD = toLight / dist;
-    float atten = 1.0 - dist / u_plRadius[i];
+    float atten = 1.0 - dist / place.w;
     atten = atten * atten;
-    // Spot cone
-    if (u_plCone[i] > 0.0) {
-      float cosA = dot(-plD, normalize(u_plDir[i]));
-      float cosC = cos(u_plCone[i]);
+    vec4 plColor = texelFetch(u_lights, ivec2(1, light), 0);
+    float cosC = plColor.w;
+    if (cosC >= -1.0) {
+      float cosA = dot(-plD, texelFetch(u_lights, ivec2(2, light), 0).xyz);
       if (cosA < cosC) continue;
       // The soft rim takes up at most half of a narrow cone, so its middle is fully lit
       atten *= smoothstep(cosC, min(cosC + 0.15, (cosC + 1.0) * 0.5), cosA);
     }
-    lit += u_plColor[i] * max(dot(n, plD), 0.0) * atten;
-    shine += u_plColor[i] * highlight(n, viewDir, plD, f0, a2) * atten;
+    lit += plColor.rgb * max(dot(n, plD), 0.0) * atten;
+    shine += plColor.rgb * highlight(n, viewDir, plD, f0, a2) * atten;
   }
   vec3 glow = u_glow;
   if (u_glowMapEnabled > 0.5) glow *= toLinear(texture2D(u_glowMap, v_uv).rgb);

@@ -33,12 +33,10 @@ export function init3dProgram(inst: GlInstance, createProgram: CreateProgram): v
     uSurfaceMap: gl.getUniformLocation(prog, "u_surfaceMap")!,
     uLightColor:   gl.getUniformLocation(prog, "u_lightColor")!,
     uAmbientColor: gl.getUniformLocation(prog, "u_ambientColor")!,
-    uNumPL:    gl.getUniformLocation(prog, "u_numPL")!,
-    uPlPos:    gl.getUniformLocation(prog, "u_plPos")!,
-    uPlColor:  gl.getUniformLocation(prog, "u_plColor")!,
-    uPlRadius: gl.getUniformLocation(prog, "u_plRadius")!,
-    uPlCone:   gl.getUniformLocation(prog, "u_plCone")!,
-    uPlDir:    gl.getUniformLocation(prog, "u_plDir")!,
+    uLights:     gl.getUniformLocation(prog, "u_lights")!,
+    uLightCells: gl.getUniformLocation(prog, "u_lightCells")!,
+    uCellSlices: gl.getUniformLocation(prog, "u_cellSlices")!,
+    uViewRect:   gl.getUniformLocation(prog, "u_viewRect")!,
     uFogColor: gl.getUniformLocation(prog, "u_fogColor")!,
     uFogNear:  gl.getUniformLocation(prog, "u_fogNear")!,
     uFogFar:   gl.getUniformLocation(prog, "u_fogFar")!,
@@ -55,7 +53,6 @@ export function init3dProgram(inst: GlInstance, createProgram: CreateProgram): v
     uNormalScale:      gl.getUniformLocation(prog, "u_normalScale")!,
     uSsaoMap:          gl.getUniformLocation(prog, "u_ssaoMap")!,
     uSsaoEnabled:      gl.getUniformLocation(prog, "u_ssaoEnabled")!,
-    uSsaoRect:         gl.getUniformLocation(prog, "u_ssaoRect")!,
   };
 
   // ── Instanced rendering setup ──────────────────────────────────────────
@@ -83,12 +80,10 @@ export function init3dProgram(inst: GlInstance, createProgram: CreateProgram): v
       uSurfaceMapEnabled: gl.getUniformLocation(ip, "u_surfaceMapEnabled")!,
       uLightColor:   gl.getUniformLocation(ip, "u_lightColor")!,
       uAmbientColor: gl.getUniformLocation(ip, "u_ambientColor")!,
-      uNumPL:    gl.getUniformLocation(ip, "u_numPL")!,
-      uPlPos:    gl.getUniformLocation(ip, "u_plPos")!,
-      uPlColor:  gl.getUniformLocation(ip, "u_plColor")!,
-      uPlRadius: gl.getUniformLocation(ip, "u_plRadius")!,
-      uPlCone:   gl.getUniformLocation(ip, "u_plCone")!,
-      uPlDir:    gl.getUniformLocation(ip, "u_plDir")!,
+      uLights:     gl.getUniformLocation(ip, "u_lights")!,
+      uLightCells: gl.getUniformLocation(ip, "u_lightCells")!,
+      uCellSlices: gl.getUniformLocation(ip, "u_cellSlices")!,
+      uViewRect:   gl.getUniformLocation(ip, "u_viewRect")!,
       uFogColor: gl.getUniformLocation(ip, "u_fogColor")!,
       uFogNear:  gl.getUniformLocation(ip, "u_fogNear")!,
       uFogFar:   gl.getUniformLocation(ip, "u_fogFar")!,
@@ -107,7 +102,6 @@ export function init3dProgram(inst: GlInstance, createProgram: CreateProgram): v
       uNormalScale:      gl.getUniformLocation(ip, "u_normalScale")!,
       uSsaoMap:          gl.getUniformLocation(ip, "u_ssaoMap")!,
       uSsaoEnabled:      gl.getUniformLocation(ip, "u_ssaoEnabled")!,
-      uSsaoRect:         gl.getUniformLocation(ip, "u_ssaoRect")!,
     };
     inst.instanceBuf = gl.createBuffer()!;
   }
