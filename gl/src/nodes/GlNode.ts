@@ -191,6 +191,7 @@ export class GlNode extends Node {
         budget:      { type: "number", description: "Milliseconds `onFrame` may take; after a frame that ran over, the next run is deferred past rendering and input (default 8)." },
         metrics:     { type: "boolean", description: "Show an FPS and draw-call overlay." },
         resize:      { type: "boolean", default: true, description: "Resize the canvas backing store when its CSS size changes." },
+        antialias:   { type: "boolean", default: true, description: "Smooth the edges of shapes. `false` takes less memory and time, for slow devices or hard pixel edges. A canvas keeps what it was first given until the page is reloaded." },
         ...SCENE_SIBLINGS,
       },
     },
@@ -701,7 +702,7 @@ export class GlNode extends Node {
     canvas.width = r["width"] !== undefined ? Number(r["width"]) * dpr : (canvas.clientWidth || 300) * dpr;
     canvas.height = r["height"] !== undefined ? Number(r["height"]) * dpr : (canvas.clientHeight || 150) * dpr;
 
-    const gl = canvas.getContext("webgl2", { antialias: true });
+    const gl = canvas.getContext("webgl2", { antialias: r["antialias"] == null || toBooleanValue(r["antialias"]) });
     if (!gl) { console.error("[GL] WebGL2 is required, and this browser can't provide it"); return null; }
 
     const clearColor = (r["clear"] ?? [0, 0, 0, 1]) as [number, number, number, number];
