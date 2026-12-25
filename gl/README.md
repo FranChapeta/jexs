@@ -86,6 +86,24 @@ In 3D, what is nearer hides what is behind it. Two fields of an entity change th
 | `"depthTest": false` | Nothing else in the scene hides it | Markers, name tags, handles to drag |
 | `"depthBias": -1` | It is seen over another surface in the same place, where the two would flicker | Posters, road lines, shadows drawn as a picture |
 
+## Outlines
+
+`outline` draws a line around an entity in a 3D scene, to show what is selected or can be picked up:
+
+```json
+{ "$entityUpdate": "chest", "outline": { "color": [1, 0.8, 0], "width": 3 } }
+```
+
+| Field | What it does |
+|---|---|
+| `color` | `[r, g, b, a]`, white by default |
+| `width` | Pixels of the page, 3 by default, however far the entity is |
+| `depthTest` | `false` shows the line through what is in front of the entity |
+
+The line goes around the entity and all that is attached to it, so a character made of parts has one line around all of it. A part can have an `outline` of its own, or `false` to be left out. `"outline": null` takes the line off.
+
+Each different `outline` in view takes a few more passes over the picture, however many entities share it.
+
 ## Screens, mirrors and maps
 
 `$glCamera` with a name in place of `true` makes another camera. What has that name as its `texture` shows what the camera sees, live:
@@ -105,7 +123,7 @@ In 3D, what is nearer hides what is behind it. Two fields of an entity change th
 | A map in 2D | A camera with a `zoom` under 1, on an entity with `"pinned": true` |
 | A picture of one thing | A camera that nothing shows, and `$glSnapshot` with its name as `camera` |
 
-Each is about as much work as drawing the scene again at the size of its picture, but only while something in view shows it. The canvas's effects, such as bloom and SSAO, aren't in it.
+Each is about as much work as drawing the scene again at the size of its picture, but only while something in view shows it. The canvas's effects, such as bloom and SSAO, and outlines aren't in it.
 
 ## Lights
 

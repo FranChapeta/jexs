@@ -288,8 +288,9 @@ const WHOLE = new Float64Array([0, 0, 1, 1]);
 /**
  * Every solid entity in any of up to three views by its shape and what it is cut out by, with their model matrices uploaded,
  * for `drawSolids`: what the shadow and SSAO passes read depth from. `findViews` tells which views a slot is in, a bit each.
+ * One that is as see-through as its picture is solid all over, unless it is to be cut out at `clearCutoff`.
  */
-export function gatherSolids(inst: GlInstance, findViews: (slot: number) => number): Solids[] {
+export function gatherSolids(inst: GlInstance, findViews: (slot: number) => number, clearCutoff = 0): Solids[] {
   const { gl, store, models } = inst;
   const groups = new Map<object, Solids[]>();
   for (let i = 0; i < store.count; i++) {
@@ -302,9 +303,10 @@ export function gatherSolids(inst: GlInstance, findViews: (slot: number) => numb
 
     const shape = mesh ?? entityGeometry(meta, store.data[i * STRIDE + F_SZ]);
     const own = !mesh && !!meta.vertices;
-    const cutoff = findCutoff(meta, mesh) ?? 0;
-    const picture = cutoff > 0 ? inst.textures.get(meta.textureName ?? mesh?.texture ?? "") : undefined;
-    if (picture) keepCoverage(gl, picture, cutoff);
+    const shown = inst.textures.get(meta.textureName ?? mesh?.texture ?? ""), told = findCutoff(meta, mesh);
+    const cutoff = told ?? (shown?.clear ? clearCutoff : 0);
+    const picture = cutoff > 0 ? shown : undefined;
+    if (picture && told) keepCoverage(gl, picture, cutoff);
     const at = i * STRIDE + F_U, rect = mesh || !picture ? WHOLE : store.data.subarray(at, at + 4);
     const looks = groups.get(own ? meta : shape) ?? [];
     let group = looks.find(look => look.picture === picture

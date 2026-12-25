@@ -20,14 +20,15 @@ export function deleteFBOs(inst: GlInstance): void {
   const { gl } = inst;
   for (const fbo of [inst.fboA, inst.fboB, inst.fboC]) gl.deleteFramebuffer(fbo);
   for (const tex of [inst.fboTexA, inst.fboTexB, inst.fboTexC]) gl.deleteTexture(tex);
+  if (inst.fboMask) deleteSceneFBO(gl, inst.fboMask);
   if (inst.fboScene) deleteSceneFBO(gl, inst.fboScene);
-  inst.fboScene = inst.fboA = inst.fboB = inst.fboC = null;
+  inst.fboMask = inst.fboScene = inst.fboA = inst.fboB = inst.fboC = null;
   inst.fboTexA = inst.fboTexB = inst.fboTexC = null;
 }
 
-/** A framebuffer to draw a scene into that is like the canvas, as smooth at its edges and with 24 bits of depth. */
-export function createSceneFBO(gl: WebGL2RenderingContext, width: number, height: number): SceneFBO | null {
-  const fbo = gl.createFramebuffer(), color = gl.createRenderbuffer(), depth = gl.createRenderbuffer();
+/** A framebuffer to draw a scene into that is like the canvas, as smooth at its edges and with 24 bits of depth, or that of another scene of its size. */
+export function createSceneFBO(gl: WebGL2RenderingContext, width: number, height: number, shared?: WebGLRenderbuffer): SceneFBO | null {
+  const fbo = gl.createFramebuffer(), color = gl.createRenderbuffer(), depth = shared ?? gl.createRenderbuffer();
   if (!fbo || !color || !depth) return null;
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   const samples = gl.getParameter(gl.SAMPLES);
@@ -36,7 +37,7 @@ export function createSceneFBO(gl: WebGL2RenderingContext, width: number, height
     [color, gl.RGBA8, gl.COLOR_ATTACHMENT0], [depth, gl.DEPTH_COMPONENT24, gl.DEPTH_ATTACHMENT],
   ] as const) {
     gl.bindRenderbuffer(gl.RENDERBUFFER, buffer);
-    gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, format, width, height);
+    if (buffer !== shared) gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, format, width, height);
     gl.framebufferRenderbuffer(gl.FRAMEBUFFER, attachment, gl.RENDERBUFFER, buffer);
   }
   gl.bindRenderbuffer(gl.RENDERBUFFER, null);

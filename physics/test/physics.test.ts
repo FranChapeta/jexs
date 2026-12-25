@@ -66,6 +66,26 @@ test("an entity is hidden by what is nearer, with no bias, unless told", async (
   }
 });
 
+test("an outline has what was left out filled in, and can be told apart from none", async () => {
+  const r = physicsResolver();
+  try {
+    const context: Context = {};
+    const outline = async (value?: unknown) => {
+      if (value !== undefined) await r({ "$entityUpdate": "a", outline: value }, context);
+      return r({ "$entityGet": "a", prop: "outline" }, context);
+    };
+    await r({ "$entityInit": "#game" }, context);
+    await r({ "$entityAdd": "a", outline: { color: [1, 0.5, 0] } }, context);
+    assert.deepEqual(await outline(), { color: [1, 0.5, 0, 1], width: 3, depthTest: true });
+    assert.deepEqual(await outline({ width: 2, depthTest: false }), { color: [1, 1, 1, 1], width: 2, depthTest: false });
+    assert.equal(await outline(false), false);
+    assert.deepEqual(await outline(true), { color: [1, 1, 1, 1], width: 3, depthTest: true });
+    assert.equal(await outline(null), null);
+  } finally {
+    r.destroy();
+  }
+});
+
 test("null takes a look off an entity", async () => {
   const r = physicsResolver();
   try {

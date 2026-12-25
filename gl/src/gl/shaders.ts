@@ -654,6 +654,64 @@ void main() {
 export const DEPTH_FRAG_SRC = `
 void main() {}`;
 
+/** Mark every pixel that is drawn, in the channels the color mask lets through. */
+export const MARK_FRAG_SRC = `
+void main() {
+  gl_FragColor = vec4(1.0);
+}`;
+
+/**
+ * For each pixel, the nearest one of its row that outlined entities cover: how far it is, how much of it they
+ * cover, and how much of that is seen. The mask has what they cover in red and what of it is seen in green.
+ */
+export const OUTLINE_ROWS_FRAG_SRC = `
+precision highp float;
+uniform sampler2D u_texture;
+uniform int u_reach;
+void main() {
+  ivec2 at = ivec2(gl_FragCoord.xy);
+  float least = 1e6, covered = 0.0, seen = 0.0;
+  int nearest = 0;
+  for (int x = -u_reach; x <= u_reach; x++) {
+    float mask = texelFetch(u_texture, at + ivec2(x, 0), 0).r, away = abs(float(x)) - mask;
+    if (mask > 0.0 && away < least) {
+      least = away;
+      covered = mask;
+      nearest = x;
+    }
+  }
+  // By whether half of what is right around it is seen: along the ground a thing stands on, its last row is as near as the ground
+  if (covered > 0.0) {
+    vec2 around = vec2(0.0);
+    for (int i = 0; i < 9; i++) around += texelFetch(u_texture, at + ivec2(nearest + i % 3 - 1, i / 3 - 1), 0).rg;
+    seen = min(1.0, 2.0 * around.g / around.r);
+  }
+  gl_FragColor = vec4(abs(float(nearest)) / 255.0, covered, seen, 1.0);
+}`;
+
+/** Draw the line, from the nearest that each row of a column has. It is seen where what it goes around is. */
+export const OUTLINE_FRAG_SRC = `
+precision highp float;
+uniform sampler2D u_texture;
+uniform int u_reach;
+uniform float u_width;
+uniform vec4 u_color;
+void main() {
+  ivec2 at = ivec2(gl_FragCoord.xy);
+  float least = 1e6, seen = 0.0;
+  for (int y = -u_reach; y <= u_reach; y++) {
+    vec3 found = texelFetch(u_texture, at + ivec2(0, y), 0).rgb;
+    float away = length(vec2(found.r * 255.0, y)) - found.g;
+    if (found.g > 0.0 && away < least) {
+      least = away;
+      seen = found.b;
+    }
+  }
+  vec3 here = texelFetch(u_texture, at, 0).rgb;
+  float inside = here.r == 0.0 ? here.g : 0.0;
+  gl_FragColor = vec4(u_color.rgb, u_color.a * seen * clamp(u_width - least, 0.0, 1.0) * (1.0 - inside));
+}`;
+
 /**
  * Vertex shader for shadow depth pass. Outputs light-space position.
  *

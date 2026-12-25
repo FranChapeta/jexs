@@ -154,6 +154,13 @@ export interface SceneFBO {
   depth: WebGLRenderbuffer;
 }
 
+/** See `outlines.ts`: what marks the entities, and the two passes that make a line of that. */
+export interface OutlinePasses {
+  mark: DepthPass;
+  rows: WebGLProgram;
+  line: WebGLProgram;
+}
+
 /** What a camera with a name draws into: the scene, that with one sample for each pixel, and that the right way up for entities to show. */
 export interface CameraPicture {
   width: number;
@@ -237,6 +244,8 @@ export interface GlInstance {
   // Post-processing (lazily allocated)
   /** What the scene is drawn into when there are post effects, or for a snapshot, with as many samples for each pixel as the canvas has. */
   fboScene: SceneFBO | null;
+  /** What entities with an outline are marked in. Its depth is that of `fboScene`. */
+  fboMask: SceneFBO | null;
   /** What the scene is being drawn into: that, or the target itself. */
   drawnTo: WebGLFramebuffer | null;
   fboA: WebGLFramebuffer | null;
@@ -246,6 +255,8 @@ export interface GlInstance {
   fboWidth: number;
   fboHeight: number;
   snapshotProg: WebGLProgram | null;
+  /** The programs of `drawOutlines`, made when an entity first has one. */
+  outlinePasses: OutlinePasses | null;
   postProg: WebGLProgram | null;
   postLocs: { uTexture: WebGLUniformLocation; uOpacity: WebGLUniformLocation; aPosition: number } | null;
   blurProg: WebGLProgram | null;

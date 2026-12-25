@@ -96,6 +96,14 @@ export const BLEND_MODES = ["normal", "additive", "multiply", "screen"] as const
 
 export type BlendMode = (typeof BLEND_MODES)[number];
 
+export interface OutlineLook {
+  color: number[];
+  /** In pixels of the page. */
+  width: number;
+  /** `false` for one that is seen through what is in front of it. */
+  depthTest: boolean;
+}
+
 export interface EntityMeta {
   id: string;
   type: EntityType;
@@ -122,6 +130,8 @@ export interface EntityMeta {
   depthTest?: boolean;
   /** How much farther from the camera it counts as in 3D for what hides what, or nearer when it is under 0. */
   depthBias?: number;
+  /** The line around it in 3D, `false` for none even if what it is attached to has one. When absent, it is part of that. */
+  outline?: OutlineLook | false;
   /** What the renderer reads for `type: "light"`. */
   directional?: boolean;
   shadow?: Record<string, unknown>;
@@ -563,7 +573,7 @@ export class EntityStore {
       id, type, group, mask, vertices, dirty: 0, children: [], worldTransform: null, custom: {},
       parent: undefined, meshId: undefined, textureName: undefined, normalMap: undefined, normalScale: undefined, alphaCutoff: undefined,
       lineWidth: undefined, shader: undefined, blend: undefined, borderRadius: undefined, emissive: undefined,
-      castShadow: undefined, billboard: undefined, depthTest: undefined, depthBias: undefined, anim: undefined, text: undefined,
+      castShadow: undefined, billboard: undefined, depthTest: undefined, depthBias: undefined, outline: undefined, anim: undefined, text: undefined,
       directional: undefined, shadow: undefined, radius: undefined, coneAngle: undefined, dirX: undefined, dirY: undefined, dirZ: undefined,
     };
     this.repackCollision(slot);

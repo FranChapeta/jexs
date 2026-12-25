@@ -18,9 +18,9 @@
  * - { "$entityGet": id }               — full entity object
  */
 
-import { Node, Context, getResolver, isObject, isOwnedKey, toBooleanValue } from "@jexs/core";
+import { Node, Context, getResolver, isObject, isOwnedKey, toBooleanValue, toVec } from "@jexs/core";
 import {
-  EntityStore, EntityMeta, FIELD_OFFSETS,
+  EntityStore, EntityMeta, OutlineLook, FIELD_OFFSETS,
   ENTITY_TYPES, BLEND_MODES,
   STRIDE,
   F_TX, F_TY, F_TZ,
@@ -111,6 +111,7 @@ const ENTITY_FIELDS: Record<string, P> = {
   billboard:    { type: "boolean", description: "Keep the entity turned to face the camera." },
   depthTest:    { type: "boolean", description: "`false` draws the entity over the rest of a 3D scene, whatever is in front of it, as a marker or a name tag is (default `true`). Of several, the nearer hide the others. It still casts a shadow, unless `castShadow` is `false`." },
   depthBias:    { type: "number", description: "Settles which of two surfaces in the same place is seen in 3D, where they would flicker: `-1` puts the entity over the other, as a poster on a wall or a line on a road is, and `1` under it (default `0`). Of several, the lowest is on top. It moves nothing, and has no effect on the `line`, `line-strip` and `points` types." },
+  outline:      { type: ["object", "boolean", "null"], description: "Draw a line around the entity in 3D, as what is selected or can be picked up has: `{ color, width, depthTest }` (defaults `[1, 1, 1, 1]`, 3, `true`), or `true` for the defaults. `width` is in pixels of the page, however far the entity is, and `depthTest: false` shows the line through what is in front of it. All that is attached to the entity is within the line too, so a `pivot` can have one around a group, unless it has an `outline` of its own, `false` for none. `null` goes back to that. Entities with the same line share it where they meet on the screen. Text drawn with `msdf` and the `line`, `line-strip` and `points` types have none." },
 
   // A `light` entity's own inputs, which `collectLights` reads per frame.
   directional: { type: "boolean", description: "Make a `light` shine on everything from one direction, as the sun does, wherever it stands. Up to 8 are on at once, the brightest ones." },
@@ -189,6 +190,14 @@ const MOTION_FIELDS = new Set([
 
 /** Degrees in a radian, which the store keeps spins in. */
 const DEGREES = 180 / Math.PI;
+
+/** An `outline` as it was given, with what was left out filled in. */
+function parseOutline(v: unknown): OutlineLook | false {
+  if (!isObject(v) && !toBooleanValue(v)) return false;
+  const { color, width, depthTest } = isObject(v) ? v : {};
+  const [red, green, blue, alpha = 1] = toVec(color ?? [1, 1, 1], [3, 4]);
+  return { color: [red, green, blue, alpha], width: Number(width ?? 3), depthTest: depthTest == null || toBooleanValue(depthTest) };
+}
 
 /** Build a plain object from entity slot (shared by entityList, entityNearest, entityGet). */
 function entityToObject(store: EntityStore, slot: number): Record<string, unknown> {
@@ -533,6 +542,7 @@ export class EntityNode extends Node {
     if (r["billboard"]    !== undefined) meta.billboard   = !!r["billboard"];
     if (r["depthTest"]    != null)       meta.depthTest   = toBooleanValue(r["depthTest"]);
     if (r["depthBias"]    != null)       meta.depthBias   = Number(r["depthBias"]);
+    if (r["outline"]      != null)       meta.outline     = parseOutline(r["outline"]);
     if (r["directional"]  !== undefined) meta.directional = toBooleanValue(r["directional"]);
     if (isObject(r["shadow"]))           meta.shadow      = r["shadow"];
     if (r["radius"]       !== undefined) meta.radius      = Number(r["radius"]);
@@ -744,6 +754,7 @@ export class EntityNode extends Node {
         case "billboard":   meta.billboard = !!v; meta.dirty |= DIRTY_VISUAL; break;
         case "depthTest":   meta.depthTest = v == null || toBooleanValue(v); meta.dirty |= DIRTY_VISUAL; break;
         case "depthBias":   meta.depthBias = Number(v ?? 0); meta.dirty |= DIRTY_VISUAL; break;
+        case "outline":     meta.outline = v == null ? undefined : parseOutline(v); meta.dirty |= DIRTY_VISUAL; break;
         // Read fresh from the store each frame, so no dirty flag.
         case "directional": meta.directional = toBooleanValue(v); break;
         case "shadow":      meta.shadow    = isObject(v) ? v : undefined; break;
@@ -858,6 +869,7 @@ export class EntityNode extends Node {
     if (prop === "alphaCutoff") return meta.alphaCutoff ?? null;
     if (prop === "depthTest") return meta.depthTest ?? true;
     if (prop === "depthBias") return meta.depthBias ?? 0;
+    if (prop === "outline")   return meta.outline ?? null;
     if (prop === "lineWidth") return meta.lineWidth ?? null;
     if (prop === "shader")    return meta.shader ?? null;
     if (prop === "blend")     return meta.blend ?? "normal";

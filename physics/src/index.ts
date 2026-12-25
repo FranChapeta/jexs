@@ -1,6 +1,6 @@
 // ── Entity Store ──
 export {
-  EntityStore, type EntityMeta,
+  EntityStore, type EntityMeta, type OutlineLook,
   ENTITY_TYPES, type EntityType,
   BLEND_MODES, type BlendMode,
   STRIDE, FIELD_OFFSETS,

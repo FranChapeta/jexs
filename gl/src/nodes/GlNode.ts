@@ -24,6 +24,7 @@ import { setSceneUniforms, surfaceUniform } from "../gl/lighting.js";
 import { collectLights, createLights, uploadLights } from "../gl/lightCells.js";
 import { renderLightShadows } from "../gl/lightShadows.js";
 import { parseBloom, hasEffects, createFBO, deleteFBOs, ensureFBOs, applyPostProcessing } from "../gl/postProcess.js";
+import { deleteOutlinePasses, drawOutlines, findOutlined } from "../gl/outlines.js";
 import { SNAPSHOT_FORMATS, encodePicture, findMostPixels, readFrame, sizeSnapshot } from "../gl/snapshot.js";
 import { emitGpuParticles, initGpuParticleProgram, renderGpuParticles, hasActiveParticles } from "../gl/particleSystem.js";
 import { updateTrails, renderTrails } from "../gl/trails.js";
@@ -818,7 +819,7 @@ export class GlNode extends Node {
       metricsTime: 0,
       metricsFps: 0,
       metricsDrawCalls: 0,
-      fboScene: null, drawnTo: null,
+      fboScene: null, fboMask: null, outlinePasses: null, drawnTo: null,
       fboA: null, fboTexA: null,
       fboB: null, fboTexB: null,
       fboWidth: 0, fboHeight: 0, snapshotProg: null,
@@ -1828,6 +1829,7 @@ export class GlNode extends Node {
     // Post-processing cleanup
     const gl = inst.gl;
     deleteFBOs(inst);
+    deleteOutlinePasses(inst);
     gl.deleteProgram(inst.snapshotProg);
     if (inst.postProg) gl.deleteProgram(inst.postProg);
     if (inst.blurProg) gl.deleteProgram(inst.blurProg);
@@ -2137,7 +2139,8 @@ export class GlNode extends Node {
     const clearColor: GlInstance["clearColor"] = transparent ? [0, 0, 0, 0] : [red, green, blue, target.effects ? alpha : 1];
     const [vw, vh] = viewSize(inst);
 
-    const needsPost = target.effects && (target.fbo !== null || hasEffects(inst)) && ensureFBOs(inst, GlNode.createProgram);
+    const outlined = inst.mode3d && target.effects ? findOutlined(store) : [];
+    const needsPost = target.effects && (target.fbo !== null || hasEffects(inst) || outlined.length > 0) && ensureFBOs(inst, GlNode.createProgram);
     inst.drawnTo = needsPost && inst.fboScene ? inst.fboScene.fbo : target.fbo;
     gl.bindFramebuffer(gl.FRAMEBUFFER, inst.drawnTo);
 
@@ -2960,6 +2963,8 @@ export class GlNode extends Node {
         inst.dirty = true;
         GlNode.scheduleRender(inst);
       }
+      drawCalls += drawOutlines(inst, outlined.filter(({ over }) => !over), GlNode.createProgram);
+      currentTexture = null; // the lines are drawn from textures of their own
 
       // With no depth left, nothing drawn so far hides what is over it
       if (over.solids.length + over.inOrder.length + over.seeThrough.length > 0) {
@@ -2970,6 +2975,7 @@ export class GlNode extends Node {
           gl.uniform1f(locs!.uSsaoEnabled, 0.0);
         }
         drawLayer(over);
+        drawCalls += drawOutlines(inst, outlined.filter(({ over }) => over), GlNode.createProgram);
       }
 
       gl.disable(gl.DEPTH_TEST);
