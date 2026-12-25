@@ -19,9 +19,11 @@
 import { test, before, after, describe } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -351,49 +353,75 @@ describe("list_nodes", () => {
   });
 });
 
-/**
- * Run the `jexs-mcp` bin in `cwd` for one short session: send `messages` (ids 1..n) and
- * collect the response to each, in order.
- * @param {string} cwd
- * @param {Array<{ method: string, params?: unknown }>} messages
- * @returns {Promise<RpcResponse[]>}
- */
-function binSession(cwd, messages) {
-  const proc = spawn("node", [path.join(repoRoot, "mcp", "bin", "jexs-mcp.mjs")], { cwd });
-  /** @type {Map<number, RpcResponse>} */
-  const byId = new Map();
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => { proc.kill(); reject(new Error(`bin answered ${byId.size}/${messages.length} requests`)); }, 30000);
-    let buf = "";
-    proc.stdout.setEncoding("utf8");
-    proc.stdout.on("data", chunk => {
-      buf += chunk;
-      let nl;
-      while ((nl = buf.indexOf("\n")) !== -1) {
-        const line = buf.slice(0, nl).trim();
-        buf = buf.slice(nl + 1);
-        if (!line) continue;
-        const msg = JSON.parse(line);
-        if (typeof msg.id === "number") byId.set(msg.id, msg);
-      }
-      if (byId.size === messages.length) {
-        clearTimeout(timer);
-        // Wait for the exit: on Windows a live process holds its cwd, so the caller couldn't remove it yet.
-        proc.once("exit", () => resolve(messages.map((_, i) => /** @type {RpcResponse} */ (byId.get(i + 1)))));
-        proc.kill();
-      }
-    });
-    for (const [i, m] of messages.entries()) {
-      proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: i + 1, ...m }) + "\n");
+describe("a schema generated while the server runs", () => {
+  test("is used by the next call, with no restart", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "jexs-mcp-"));
+    const read = name => JSON.parse(readFileSync(path.join(repoRoot, ".jexs", name), "utf8"));
+    const write = (name, value) => writeFileSync(path.join(dir, ".jexs", name), JSON.stringify(value));
+    const schema = read("schema.json"), combined = read("combined.schema.json");
+    writeFileSync(path.join(dir, "page.json"), JSON.stringify([{ $concat: ["a", "b"] }]));
+    try {
+      await binSession(dir, async send => {
+        const call = async (name, args) => String((await send({ method: "tools/call", params: { name, arguments: args } })).result?.content?.[0]?.text);
+        const describeNew = () => call("describe_op", { op: "brandNew" });
+        const validate = () => call("validate_file", { filePath: "page.json" });
+
+        assert.match(await describeNew(), /run `npx jexs schema`/);
+        mkdirSync(path.join(dir, ".jexs"));
+        write("schema.json", schema);
+        write("combined.schema.json", combined);
+        assert.match(await describeNew(), /^Unknown op: brandNew/);
+        assert.match(await validate(), /^page\.json validates/);
+
+        schema.byKey.brandNew = schema.byKey.concat;
+        write("schema.json", schema);
+        assert.doesNotMatch(await describeNew(), /Unknown op/);
+        write("combined.schema.json", { ...combined, not: {} });
+        assert.match(await validate(), /does not validate/);
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+/**
+ * Run the `jexs-mcp` bin in `cwd` for one short session, and stop it when `session` is done.
+ * `send` gives the response to one message.
+ * @template T
+ * @param {string} cwd
+ * @param {(send: (message: { method: string, params?: unknown }) => Promise<RpcResponse>) => Promise<T>} session
+ * @returns {Promise<T>}
+ */
+async function binSession(cwd, session) {
+  const proc = spawn("node", [path.join(repoRoot, "mcp", "bin", "jexs-mcp.mjs")], { cwd });
+  const exited = once(proc, "exit");
+  /** @type {Map<number, (r: RpcResponse) => void>} */
+  const waiting = new Map();
+  createInterface({ input: proc.stdout }).on("line", line => {
+    if (!line.trim()) return;
+    const msg = JSON.parse(line);
+    waiting.get(msg.id)?.(msg);
+  });
+  let id = 0;
+  try {
+    return await session(message => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`bin gave no response to ${message.method}`)), 30000);
+      waiting.set(++id, r => { clearTimeout(timer); resolve(r); });
+      proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, ...message }) + "\n");
+    }));
+  } finally {
+    // Wait for the exit: on Windows a live process holds its cwd, so the caller couldn't remove it yet.
+    proc.kill();
+    await exited;
+  }
 }
 
 describe("jexs-mcp bin", () => {
   const init = { method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } } };
 
   test("starts the same server as `jexs run @jexs/mcp`", async () => {
-    const [i, list] = await binSession(repoRoot, [init, { method: "tools/list" }]);
+    const [i, list] = await binSession(repoRoot, send => Promise.all([send(init), send({ method: "tools/list" })]));
     assert.equal(i.result?.serverInfo?.name, "jexs");
     assert.ok((list.result?.tools ?? []).some(t => t.name === "search_ops"));
   });
@@ -401,7 +429,7 @@ describe("jexs-mcp bin", () => {
   test("outside a Jexs project, tools point the reader at `npm create @jexs`", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "jexs-mcp-"));
     try {
-      const [, call] = await binSession(dir, [init, { method: "tools/call", params: { name: "search_ops", arguments: { query: "concat" } } }]);
+      const call = await binSession(dir, send => send({ method: "tools/call", params: { name: "search_ops", arguments: { query: "concat" } } }));
       assert.match(String(call.result?.content?.[0]?.text), /npm create @jexs/);
     } finally {
       rmSync(dir, { recursive: true, force: true });

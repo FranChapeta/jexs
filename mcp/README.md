@@ -74,7 +74,10 @@ rooted at the cwd. `FileNode` resolves a relative `{ file }` against the loading
 directory, so the template's siblings are just `"tools.json"`, `"walk.json"`, wherever the package is
 installed; a `/`-prefixed path anchors at `root`, which is how it reads the target project's files.
 
-At startup it loads both artifacts `jexs schema` writes into the project's `.jexs/`:
+The first tool call loads both artifacts `jexs schema` writes into the project's `.jexs/`, and a
+later one loads them again when either has changed, so rerunning `jexs schema` needs no restart.
+What `resolve_expression` can run stays as it was when the server started, so restart it after
+upgrading Jexs. The artifacts:
 
 - **`schema.json`** is the flat catalog: `byKey` (every op with its prose, examples and return type),
   `byNode`, `extraDefs`, `keyPackage` / `nodePackage` / `keyNode` for attribution, and `siblingDocs`,
@@ -94,6 +97,8 @@ The rest of `src/`:
   `console.log` to stderr to keep stdout clean for protocol data), and a `switch` on
   `message.method` for `initialize`, `tools/list`, `tools/call`, `ping`, notifications, and a
   JSON-RPC error for anything else.
+- `catalog.json` reads the two artifacts and works out everything the tools look up in them. It leaves
+  out the combined schema's `$id`, since Ajv refuses a second schema with the id of one it has.
 - `tools.json` is the tool list returned by `tools/list`.
 - `walk.json` collects every key in a target file; `walk-unknown.json` finds keys that are not an op,
   a global key, or a sibling of their step's op but are one character-shuffle from one;
