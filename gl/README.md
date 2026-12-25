@@ -162,7 +162,7 @@ A frame has 16.7 ms at 60 frames a second. When it is slow but the card takes fa
 | Pass | What it is | What it goes by |
 |---|---|---|
 | Cameras | The pictures of the cameras with a name | Their number and size |
-| Shadows | What the sun and the spot lights see | The lights with `castShadow`, their `resolution`, and the shapes near them |
+| Shadows | What the sun and the spot lights see | The lights with `castShadow`, their `resolution`, and the shapes near them. A spot light's are drawn again only when it or a shape in it changes, the sun's also when the camera moves |
 | SSAO | `$glSsao` | The size of the canvas |
 | Scene | All that is drawn, and in 2D the only one | The size of the canvas, the shapes, and what is see-through |
 | Particles | `$glParticle` | How many there are and how big on the screen |

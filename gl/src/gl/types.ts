@@ -9,6 +9,7 @@ import type { MsdfFont } from "./msdfText.js";
 import type { EquirectSkyProgram } from "./skybox.js";
 import type { FlatBatch } from "./flatBatch.js";
 import type { DepthPass } from "./depthPass.js";
+import type { Casters, DrawnPart } from "./depthMaps.js";
 import type { PassTimer } from "./passTimer.js";
 
 // ─── Types ──────────────────────────────────────────────────────────────────
@@ -109,14 +110,16 @@ export interface SceneLights {
 
 /** The shadows of point and spot lights, each light's in a tile of one picture, see `lightShadows.ts`. */
 export interface LightShadows {
-  /** How many tiles are in use. */
-  count: number;
-  /** How many tiles there are across, and as many up. */
+  /** The tiles in use, that of the most important light first. */
+  used: number[];
+  /** How many tiles there are across, and as many up: 0 until a light casts shadows. */
   across: number;
   /** What each tile shows, as a view and projection matrix. */
   views: Float32Array;
   /** 4 numbers each: its corner and its size in the picture, from 0 to 1, and how wide a pixel of it is at a distance of 1 from the light. */
   tiles: Float32Array;
+  /** What is in each tile, in use or not. */
+  drawn: DrawnPart[];
   tex: WebGLTexture | null;
   /** How many pixels wide `tex` is: 1 until a light casts shadows. */
   size: number;
@@ -134,6 +137,8 @@ export interface TextureInfo {
   clear?: boolean;
   /** What `keepCoverage` made its smaller copies for. */
   cutoff?: number;
+  /** Whether it is drawn anew in place, as a camera's is. */
+  live?: boolean;
 }
 
 /** What a frame is drawn to: the canvas, a snapshot or the picture of a camera. */
@@ -447,6 +452,10 @@ export interface GlInstance {
   shadowTex: WebGLTexture | null;
   /** The resolution it was made for. */
   shadowSize: number;
+  /** What is in it, for each cascade. */
+  shadowDrawn: DrawnPart[];
+  /** What casts shadows, to find what of it changes. */
+  casters: Casters;
   shadowPass: DepthPass | null;
   /** What to enable for the card to clamp depth, or undefined where it can't. */
   shadowClamp?: number;

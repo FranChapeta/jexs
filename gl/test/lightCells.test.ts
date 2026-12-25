@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { EntityStore, STRIDE, F_CR, F_FLAGS, F_QW, F_QZ, type EntityMeta } from "@jexs/physics";
+import { EntityStore, STRIDE, F_CR, F_FLAGS, F_QW, F_QZ, F_TX, FLAG_VISIBLE, type EntityMeta } from "@jexs/physics";
 import { collectLights, createLights } from "../src/gl/lightCells.js";
 import { CELL_COUNT, LIGHT_STRIDE, TILES_SIZE } from "../src/gl/shaders.js";
 import type { GlInstance } from "../src/gl/types.js";
@@ -179,7 +179,7 @@ test("a spot light that casts shadows has a tile that shows all its cone reaches
       const store = new EntityStore();
       addLight(store, "lamp", [i, 2, -10], 20, { coneAngle, dir, castShadow: true });
       const { data, shadows } = collect(createInstance(store));
-      assert.equal(shadows.count, 1);
+      assert.deepEqual(shadows.used, [0]);
       assert.equal(data[11], 1);
       const [left, bottom, size, pixel] = shadows.tiles;
       assert.deepEqual([left, bottom, size], [0, 0, 0.5]);
@@ -202,6 +202,34 @@ test("a spot light that casts shadows has a tile that shows all its cone reaches
   });
 });
 
+test("a light that stays as it was keeps its tile, whichever others come, go or matter more", () => {
+  const store = new EntityStore(), spots: Vec[] = [[-6, 0, -20], [0, 0, -20], [6, 0, -20], [2, 0, -24]];
+  const cast = { coneAngle: 30, castShadow: true };
+  spots.forEach((at, i) => addLight(store, `lamp${i}`, at, 5, cast));
+  const inst = createInstance(store);
+  /** The tile of each light by its id, once each is found to show its own light in its middle. */
+  const place = () => {
+    const { data, count, shadows } = collect(inst), tiles = new Map<string, number>();
+    for (let i = 0; i < count; i++) {
+      const [x, y, z, , , , , , dx, dy, dz, tile] = data.subarray(i * LIGHT_STRIDE), view = shadows.views.subarray((tile - 1) * 16);
+      const [cx, cy, , cw] = [0, 1, 2, 3].map(k => view[k] * (x + dx) + view[k + 4] * (y + dy) + view[k + 8] * (z + dz) + view[k + 12]);
+      assert.ok(Math.abs(cx) < 1e-4 && Math.abs(cy) < 1e-4 && Math.abs(cw - 1) < 1e-4, `tile ${tile} shows another light`);
+      const slot = inst.lightSlots.find(s => store.data[s * STRIDE + F_TX] === x && store.data[s * STRIDE + F_TX + 2] === z)!;
+      tiles.set(store.meta[slot]!.id, tile);
+    }
+    assert.equal(new Set(tiles.values()).size, count);
+    return tiles;
+  };
+
+  const first = place();
+  Object.assign(inst.camera, { x: -6, lookAt: [-6, 0, -1] });
+  assert.deepEqual([...place()].sort(), [...first].sort(), "as the camera moves");
+  store.data[store.slot("lamp0") * STRIDE + F_FLAGS] ^= FLAG_VISIBLE;
+  store.data[store.slot("lamp3") * STRIDE + F_TX] = 3;
+  const then = place();
+  assert.deepEqual([then.get("lamp1"), then.get("lamp2")], [first.get("lamp1"), first.get("lamp2")], "as one goes and another moves");
+});
+
 test("up to 16 lights cast shadows, those that light the most of the view first", () => {
   const store = new EntityStore();
   const cast = { coneAngle: 40, castShadow: true };
@@ -211,7 +239,7 @@ test("up to 16 lights cast shadows, those that light the most of the view first"
   addLight(store, "plain", [0, 0, -3], 5, { coneAngle: 40 });
   const inst = createInstance(store), lights = collect(inst);
   assert.equal(lights.count, 23);
-  assert.equal(lights.shadows.count, 16);
+  assert.equal(lights.shadows.used.length, 16);
   const tiles = Array.from({ length: 23 }, (_, i) => [-lights.data[i * LIGHT_STRIDE + 2], lights.data[i * LIGHT_STRIDE + 11]]);
   assert.deepEqual(tiles.filter(([, tile]) => tile > 0).sort((a, b) => a[1] - b[1]), Array.from({ length: 16 }, (_, i) => [(i + 1) * 10, i + 1]));
   // Each in a place of its own
@@ -219,7 +247,7 @@ test("up to 16 lights cast shadows, those that light the most of the view first"
 
   // Once none cast any, no tile is left
   for (const meta of store.meta) if (meta) meta.castShadow = false;
-  assert.equal(collect(inst).shadows.count, 0);
+  assert.equal(collect(inst).shadows.used.length, 0);
   assert.ok(Array.from({ length: 23 }, (_, i) => lights.data[i * LIGHT_STRIDE + 11]).every(tile => tile === 0));
 });
 

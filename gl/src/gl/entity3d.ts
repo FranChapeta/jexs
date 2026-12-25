@@ -290,36 +290,50 @@ const RUNS = [-1, 0, 1, 1, 4, 2, 3, 2];
 /** All of a picture, as the part of it that is shown. */
 const WHOLE = new Float64Array([0, 0, 1, 1]);
 
+const _solid: Omit<Solids, "runs" | "starts"> = { shape: FLAT_QUAD_VERTS, own: false, mode: 0, picture: undefined, rect: WHOLE, cutoff: 0 };
+
+/**
+ * What a pass that draws depth draws an entity as, if it does. One that is as see-through as its picture is
+ * solid all over, unless it is to be cut out at `clearCutoff`. What it gives is written over the next time.
+ */
+export function findSolid(inst: GlInstance, slot: number, clearCutoff = 0): typeof _solid | null {
+  const { gl, store } = inst, meta = store.meta[slot];
+  if (!meta || meta.text?.msdf) return null;
+  const mesh = meta.meshId ? store.meshes.get(meta.meshId)?.gpu as GpuMesh | undefined : undefined;
+  if (!mesh && (meta.meshId || !SHAPE_3D[meta.type])) return null;
+
+  const shown = inst.textures.get(meta.textureName ?? mesh?.texture ?? ""), told = findCutoff(meta, mesh);
+  _solid.shape = mesh ?? entityGeometry(meta, store.data[slot * STRIDE + F_SZ]);
+  _solid.own = !mesh && !!meta.vertices;
+  _solid.mode = _solid.own ? entityDrawMode(gl, meta) : gl.TRIANGLES;
+  _solid.cutoff = told ?? (shown?.clear ? clearCutoff : 0);
+  _solid.picture = _solid.cutoff > 0 ? shown : undefined;
+  if (_solid.picture && told) keepCoverage(gl, _solid.picture, told);
+  const at = slot * STRIDE + F_U;
+  _solid.rect = mesh || !_solid.picture ? WHOLE : store.data.subarray(at, at + 4);
+  return _solid;
+}
+
 /**
  * Every solid entity in any of up to three views by its shape and what it is cut out by, with their model matrices uploaded,
  * for `drawSolids`: what the shadow and SSAO passes read depth from. `findViews` tells which views a slot is in, a bit each.
- * One that is as see-through as its picture is solid all over, unless it is to be cut out at `clearCutoff`.
+ * `clearCutoff` is that of `findSolid`.
  */
 export function gatherSolids(inst: GlInstance, findViews: (slot: number) => number, clearCutoff = 0): Solids[] {
   const { gl, store, models } = inst;
   const groups = new Map<object, Solids[]>();
   for (let i = 0; i < store.count; i++) {
     const views = findViews(i);
-    if (views === 0) continue;
-    const meta = store.meta[i];
-    if (!meta || meta.text?.msdf) continue;
-    const mesh = meta.meshId ? store.meshes.get(meta.meshId)?.gpu as GpuMesh | undefined : undefined;
-    if (!mesh && (meta.meshId || !SHAPE_3D[meta.type])) continue;
-
-    const shape = mesh ?? entityGeometry(meta, store.data[i * STRIDE + F_SZ]);
-    const own = !mesh && !!meta.vertices;
-    const shown = inst.textures.get(meta.textureName ?? mesh?.texture ?? ""), told = findCutoff(meta, mesh);
-    const cutoff = told ?? (shown?.clear ? clearCutoff : 0);
-    const picture = cutoff > 0 ? shown : undefined;
-    if (picture && told) keepCoverage(gl, picture, cutoff);
-    const at = i * STRIDE + F_U, rect = mesh || !picture ? WHOLE : store.data.subarray(at, at + 4);
-    const looks = groups.get(own ? meta : shape) ?? [];
+    const solid = views === 0 ? null : findSolid(inst, i, clearCutoff);
+    if (!solid) continue;
+    const { shape, own, picture, rect, cutoff } = solid, kind = own ? store.meta[i]! : shape;
+    const looks = groups.get(kind) ?? [];
     let group = looks.find(look => look.picture === picture
-      && (!picture || (look.cutoff === cutoff && (look.rect === rect || rect.every((v, k) => v === look.rect[k])))));
+      && (!picture || (look.cutoff === cutoff && (look.rect === rect || [0, 1, 2, 3].every(k => rect[k] === look.rect[k])))));
     if (!group) {
-      group = { shape, own, mode: own ? entityDrawMode(gl, meta) : gl.TRIANGLES, picture, rect, cutoff, runs: [[], [], [], [], []], starts: [] };
+      group = { ...solid, runs: [[], [], [], [], []], starts: [] };
       looks.push(group);
-      groups.set(own ? meta : shape, looks);
+      groups.set(kind, looks);
     }
     group.runs[RUNS[views]].push(i);
   }

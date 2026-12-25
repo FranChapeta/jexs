@@ -91,9 +91,9 @@ export function setSceneUniforms(
   gl.uniform1i(locs.uLights, 8);
   gl.uniform1i(locs.uLightCells, 9);
   gl.uniform1i(locs.uLightShadows, 6);
-  const { count, views, tiles } = inst.lights.shadows;
-  if (count > 0) {
-    gl.uniformMatrix4fv(locs.uTileViews, false, views, 0, count * 16);
-    gl.uniform4fv(locs.uTiles, tiles, 0, count * 4);
+  const { used, across, views, tiles } = inst.lights.shadows;
+  if (used.length > 0) {
+    gl.uniformMatrix4fv(locs.uTileViews, false, views, 0, across * across * 16);
+    gl.uniform4fv(locs.uTiles, tiles, 0, across * across * 4);
   }
 }

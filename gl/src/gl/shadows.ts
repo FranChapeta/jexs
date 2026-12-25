@@ -7,7 +7,8 @@ import type { CreateProgram, GlInstance } from "./types.js";
 import { mat4LookAt, mat4Ortho, mat4Multiply } from "./math.js";
 import { CLAMPED_DEPTH_FRAG_SRC, CLAMPED_DEPTH_VERT_SRC, DEPTH_FRAG_SRC, DEPTH_VERT_SRC } from "./shaders.js";
 import { DepthPass, createDepthMap } from "./depthPass.js";
-import { castsShadow, drawSolids, gatherSolids, inSight, viewPlanes } from "./entity3d.js";
+import { DrawnPart, drawParts } from "./depthMaps.js";
+import { viewPlanes } from "./entity3d.js";
 
 /** Make the maps for a resolution, and leave their framebuffer bound. */
 function sizeMaps(inst: GlInstance, resolution: number): void {
@@ -16,6 +17,7 @@ function sizeMaps(inst: GlInstance, resolution: number): void {
   // Read as they are, since the shader spreads its reads by itself
   inst.shadowTex = createDepthMap(gl, resolution * 3, resolution, gl.NEAREST);
   inst.shadowSize = resolution;
+  inst.shadowDrawn = [new DrawnPart(), new DrawnPart(), new DrawnPart()];
   gl.bindTexture(gl.TEXTURE_2D, null);
 
   inst.shadowFbo ??= gl.createFramebuffer();
@@ -46,24 +48,10 @@ export function renderShadowPass(inst: GlInstance, createProgram: CreateProgram)
 
   if (inst.shadowSize !== res) sizeMaps(inst, res);
   gl.bindFramebuffer(gl.FRAMEBUFFER, inst.shadowFbo);
-  gl.enable(gl.DEPTH_TEST);
-  gl.clear(gl.DEPTH_BUFFER_BIT);
   if (inst.shadowClamp) gl.enable(inst.shadowClamp);
-
-  const { spheres, store } = inst;
-  /** Which cascades a slot may cast a shadow in that is seen, a bit each. */
-  const findCascades = (slot: number) => {
-    if (!castsShadow(store.meta[slot])) return 0;
-    let found = 0;
-    for (let c = 0; c < 3; c++) if (inSight(spheres, slot, casters[c])) found |= 1 << c;
-    return found;
-  };
-
-  const solids = gatherSolids(inst, findCascades);
-  for (let cascade = 0; cascade < 3; cascade++) {
-    gl.viewport(cascade * res, 0, res, res);
-    drawSolids(inst, solids, cascade, pass, at => gl.uniformMatrix4fv(at.u_viewProjection, false, inst.shadowLightVP, cascade * 16, 16));
-  }
+  drawParts(inst, pass, casters.map((planes, cascade) => ({
+    view: inst.shadowLightVP.subarray(cascade * 16, cascade * 16 + 16), planes, x: cascade * res, y: 0, size: res, drawn: inst.shadowDrawn[cascade],
+  })), inst.shadowDrawn);
 
   // Restore state
   if (inst.shadowClamp) gl.disable(inst.shadowClamp);

@@ -120,7 +120,8 @@ export function collectLights(inst: GlInstance): void {
     inst.lightsDirty = false;
   }
   findSuns(inst);
-  lights.count = lights.shadows.count = 0;
+  lights.count = 0;
+  lights.shadows.used = [];
   lights.slices = [0, -1, 0]; // where every pixel is in no cell
   if (inst.lightSlots.length === 0) return;
 

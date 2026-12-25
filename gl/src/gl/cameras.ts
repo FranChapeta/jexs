@@ -97,7 +97,7 @@ export function findPicture(inst: GlInstance, name: string, [width, height]: [nu
   gl.bindTexture(gl.TEXTURE_2D, null);
   const picture = { width, height, scene, flat, shown };
   inst.pictures.set(name, picture);
-  inst.textures.set(name, { tex: shown.tex, w: width, h: height });
+  inst.textures.set(name, { tex: shown.tex, w: width, h: height, live: true });
   return picture;
 }
 

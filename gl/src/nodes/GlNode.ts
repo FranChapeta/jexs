@@ -22,6 +22,7 @@ import { PICTURE_SIZE, canvasTarget, createCamera, findPicture, findShown, finis
 import { giveUpContext, takeBackContext } from "../gl/context.js";
 import { setSceneUniforms, surfaceUniform } from "../gl/lighting.js";
 import { collectLights, createLights, uploadLights } from "../gl/lightCells.js";
+import { Casters } from "../gl/depthMaps.js";
 import { renderLightShadows } from "../gl/lightShadows.js";
 import { parseBloom, hasEffects, createFBO, deleteFBOs, ensureFBOs, applyPostProcessing } from "../gl/postProcess.js";
 import { deleteOutlinePasses, drawOutlines, findOutlined } from "../gl/outlines.js";
@@ -861,7 +862,7 @@ export class GlNode extends Node {
       // Shadow mapping (cascaded, lazily initialized)
       shadow: null,
       shadowCascadeSplits: new Float32Array(3),
-      shadowFbo: null, shadowTex: null, shadowSize: 0,
+      shadowFbo: null, shadowTex: null, shadowSize: 0, shadowDrawn: [], casters: new Casters(),
       shadowPass: null,
       shadowLightVP: new Float32Array(48),
       // SSAO (lazily initialized)
@@ -2219,7 +2220,8 @@ export class GlNode extends Node {
     // ── Lights, and what each that casts shadows sees ──────────────────────
     if (inst.mode3d) {
       collectLights(inst);
-      if (inst.shadow || inst.lights.shadows.count > 0) time("Shadows");
+      inst.casters.known = undefined;
+      if (inst.shadow || inst.lights.shadows.used.length > 0) time("Shadows");
       renderShadowPass(inst, GlNode.createProgram);
       renderLightShadows(inst, GlNode.createProgram);
     }
