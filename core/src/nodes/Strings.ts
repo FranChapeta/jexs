@@ -14,6 +14,11 @@ const STRING_LIST = { type: "array", items: { type: "string" } } as const satisf
 
 const PAD = { type: "string", default: " ", description: "The text to pad with, repeated as needed (default `\" \"`)." } as const satisfies JexsPropertySchema;
 
+const PAD_SLOTS = [
+  { type: ["string", "number"], description: "The string or number to pad." },
+  { type: "number", description: "Target total length." },
+] as const satisfies readonly JexsPropertySchema[];
+
 const FLAGS = {
   type: "string",
   pattern: "^(?!.*(.).*\\1)[imsuv]*$",
@@ -243,13 +248,10 @@ const schema = {
     },
     padStart: {
       tuple: 2,
-      prefixItems: [
-        { type: "string", description: "The string to pad." },
-        { type: "number", description: "Target total length." },
-      ],
+      prefixItems: PAD_SLOTS,
       output: "string",
       pure: true,
-      markdownDescription:"Pads the start of a string to a target length, with `pad` (default `\" \"`).",
+      markdownDescription:"Pads the start of a string or number to a target length, with `pad` (default `\" \"`).",
       examples: [
         "{ \"$padStart\": [\"5\", 3], \"pad\": \"0\" }",
       ],
@@ -259,13 +261,10 @@ const schema = {
     },
     padEnd: {
       tuple: 2,
-      prefixItems: [
-        { type: "string", description: "The string to pad." },
-        { type: "number", description: "Target total length." },
-      ],
+      prefixItems: PAD_SLOTS,
       output: "string",
       pure: true,
-      markdownDescription:"Pads the end of a string to a target length, with `pad` (default `\" \"`).",
+      markdownDescription:"Pads the end of a string or number to a target length, with `pad` (default `\" \"`).",
       examples: [
         "{ \"$padEnd\": [\"hi\", 5], \"pad\": \".\" }",
       ],
@@ -557,8 +556,8 @@ export class StringNode extends Node implements Methods<typeof schema> {
     return s.split(separator);
   }
 
-  padStart(s: string, length: number, { pad }: Options<typeof schema.padStart>): string { return s.padStart(length, pad); }
-  padEnd(s: string, length: number, { pad }: Options<typeof schema.padEnd>): string { return s.padEnd(length, pad); }
+  padStart(s: string | number, length: number, { pad }: Options<typeof schema.padStart>): string { return text(s).padStart(length, pad); }
+  padEnd(s: string | number, length: number, { pad }: Options<typeof schema.padEnd>): string { return text(s).padEnd(length, pad); }
   repeat(s: string, count: number): string { return s.repeat(Math.max(0, count)); }
   startsWith(s: string, prefix: string): boolean { return s.startsWith(prefix); }
   endsWith(s: string, suffix: string): boolean { return s.endsWith(suffix); }

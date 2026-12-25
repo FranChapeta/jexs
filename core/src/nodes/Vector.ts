@@ -1,6 +1,6 @@
 import { isNumberArray, type NumberArray } from "../helpers.js";
 import { Node } from "./Node.js";
-import type { JexsNodeSchema, JexsPropertySchema, Methods } from "../schema.js";
+import type { JexsMethodSchema, JexsNodeSchema, JexsPropertySchema, Methods } from "../schema.js";
 
 /** A vector: `[x, y]` or `[x, y, z]` in space, or one of any length, such as an
  *  embedding, or a typed array, such as a clip's samples, read in place. */
@@ -106,6 +106,12 @@ const schemaDefs = {
   },
 };
 
+/** The output of the ops that also work on colors: a plain array, since a color slot refuses a `_vec`. */
+const VEC_OR_COLOR = {
+  output: "array",
+  outputDescription: "An array of numbers: a vector, or a color when given colors.",
+} as const satisfies JexsMethodSchema;
+
 const DIMS = {
   dims: {
     type: ["number", "array"],
@@ -132,7 +138,7 @@ const schema = {
         vec("End vector `b`."),
         { type: "number", description: "Interpolation fraction `t` (0-1)." },
       ],
-      output: { $ref: "#/$defs/_vec" },
+      ...VEC_OR_COLOR,
       pure: true,
       markdownDescription:"Linearly interpolates between two vectors. Pass `[a, b, t]` where `t` is 0-1.",
       examples: [
@@ -146,7 +152,7 @@ const schema = {
         vec("The target vector `b`."),
         { type: "number", description: "Maximum distance to move toward `b`." },
       ],
-      output: { $ref: "#/$defs/_vec" },
+      ...VEC_OR_COLOR,
       pure: true,
       markdownDescription:"Moves vector `a` toward `b` by at most `maxDist`. Returns `b` if already within range. Pass `[a, b, maxDist]`.",
       examples: [
@@ -168,14 +174,14 @@ const schema = {
         vec("The vector to scale."),
         { type: "number", description: "The scalar multiplier." },
       ],
-      output: { $ref: "#/$defs/_vec" },
+      ...VEC_OR_COLOR,
       pure: true,
       markdownDescription:"Multiplies a vector by a scalar. Pass `[vector, scalar]`.",
     },
     vectorAdd: {
       tuple: 2,
       prefixItems: [vec("First vector `a`."), vec("Second vector `b`.")],
-      output: { $ref: "#/$defs/_vec" },
+      ...VEC_OR_COLOR,
       pure: true,
       markdownDescription:"Adds two vectors component-wise. Pass `[a, b]`.",
       examples: [
@@ -185,7 +191,7 @@ const schema = {
     vectorSub: {
       tuple: 2,
       prefixItems: [vec("The minuend vector `a`."), vec("The subtrahend vector `b`.")],
-      output: { $ref: "#/$defs/_vec" },
+      ...VEC_OR_COLOR,
       pure: true,
       markdownDescription:"Subtracts vector `b` from `a`. Pass `[a, b]`.",
     },

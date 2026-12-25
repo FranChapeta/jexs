@@ -116,4 +116,6 @@ test("padStart and padEnd pad with `pad`, a space by default", () => {
   assert.equal(resolve({ $padStart: ["5", 3], pad: "0" }, {}), "005");
   assert.equal(resolve({ $padEnd: ["hi", 5], pad: { $var: "dot" } }, { dot: "." }), "hi...");
   assert.equal(resolve({ $padStart: ["x", 3] }, {}), "  x");
+  assert.equal(resolve({ $padStart: [{ $floor: { $var: "seconds" } }, 2], pad: "0" }, { seconds: 7.9 }), "07");
+  assert.equal(resolve({ $padEnd: [5, 3], pad: "." }, {}), "5..");
 });
