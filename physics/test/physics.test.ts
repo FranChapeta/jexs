@@ -1691,6 +1691,36 @@ test("a body that moves among sleeping ones hits the one in its way", () => {
   assert.ok(!at(rows[55]).asleep, "the one the wall is in is awake");
 });
 
+test("a change to a fixed body among many is met in the next step", () => {
+  const touching = (store: EntityStore) =>
+    physicsStep(store, { gravity: [0, 0, 0], damping: 0, bounds: null }, 1 / 60).map(({ slotA, slotB }) => [slotA, slotB].map(slot => store.meta[slot]!.id).sort().join(" ")).sort();
+  const { store, add, at, step } = bodyWorld([0, 0, 0]);
+  // Rows of fixed bodies, and one that sleeps in the gap beside each
+  for (let i = 0; i < 30; i++) add(`wall${i}`, [i * 10, 0, 0], [1, 1, 1], { fixed: true });
+  for (let i = 0; i < 30; i++) add(`box${i}`, [i * 10 + 5, 0, 0], [1, 1, 1]);
+  step(100);
+  assert.ok(at(store.slot("box3")).asleep, "they sleep");
+  assert.deepEqual(touching(store), []);
+
+  // Written straight to the store, as a tween does
+  store.data[store.slot("wall3") * STRIDE + F_TX] += 5 - 0.1;
+  assert.deepEqual(touching(store), ["box3 wall3"], "moved");
+  store.data[store.slot("wall3") * STRIDE + F_TX] -= 5 - 0.1;
+  step(1);
+  assert.deepEqual(touching(store), [], "moved back");
+
+  add("new", [75, 0.9, 0], [1, 1, 1], { fixed: true, trigger: true });
+  assert.deepEqual(touching(store), ["box7 new"], "added");
+  assert.deepEqual(touching(store), ["box7 new"], "a trigger still, with neither moving");
+
+  // The last entity takes the slot of the one that goes
+  store.remove("wall0");
+  store.remove("new");
+  assert.deepEqual(touching(store), [], "removed");
+  add("ball", [85, 1.5, 0], [1, 1, 1], { type: "sphere", vy: -60 });
+  assert.deepEqual(touching(store), ["ball box8"], "what is there is met wherever its slot went");
+});
+
 test("what a pile does is its own, whatever else is in the world", () => {
   const build = (others: number) => {
     const { add, at, step } = bodyWorld(DOWN_3D, { damping: 0.01 });

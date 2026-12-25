@@ -4,8 +4,9 @@
  * is only compared with those that begin before it ends. That needs no size to be known
  * of a world, be it in pixels or meters, or of what is in it.
  *
- * What is at rest is only compared with what isn't, and what hasn't moved since the last
- * step isn't read again: a level costs little however much there is of it.
+ * What is at rest is only compared with what isn't, and while it hasn't changed since the
+ * last step it isn't read or put in order again: a level costs little however much there
+ * is of it.
  */
 import {
   EntityStore, STRIDE, F_TX, F_FLAGS, F_INV_MASS, FLAG_SLEEPING, FLAG_TRIGGER,
@@ -22,6 +23,10 @@ const SEEN = 14;
 const TURN_AXIS = 1.5;
 /** Added to the key of a pair whose second body doesn't move, to come after all others. */
 const STILL = 2 ** 41;
+/** Which list a body is in. */
+const ACTIVE = 1, RESTING = 2;
+/** Numbers of how spread out a list is: how many boxes it has along x, y and z, the sum of their middles and that of those squared, and whether any is flat. */
+const SPREAD = 10;
 
 const _worlds = new WeakMap<EntityStore, Neighbors>();
 
@@ -41,13 +46,19 @@ export class Neighbors {
   /** Which of them are flat. */
   private flat = new Uint8Array(0);
   private seen = new Float64Array(0);
-  /** Which have to be compared with those at rest: they are awake, or have changed, or are triggers. */
-  private active = new Uint8Array(0);
+  /** Which list each is in, or 0 for neither. */
+  private list = new Uint8Array(0);
   /** The step each was last read in. */
   private readIn = new Float64Array(0);
   private step = 0;
-  /** The bodies in the order their boxes begin along `axis`. */
-  private order: number[] = [];
+  /** Those that have to be compared with the ones at rest, in the order their boxes begin along `axis`: they are awake, or have changed, or are triggers. */
+  private active: number[] = [];
+  /** Those at rest, in the same order. */
+  private resting: number[] = [];
+  /** How many at rest were read in this step, and whether the list may have ones that aren't in order yet. */
+  private restingRead = 0;
+  private newResting = false;
+  private restingSpread: Float64Array = new Float64Array(SPREAD);
   private axis = 0;
 
   constructor(private readonly store: EntityStore) {}
@@ -55,15 +66,17 @@ export class Neighbors {
   /** Start a step. */
   open(): void {
     this.step++;
+    this.restingRead = 0;
     const { count } = this.store;
     if (this.flat.length >= count) return;
     this.bounds = new Float64Array(count * 12);
     this.reach = new Float64Array(count * 12);
     this.flat = new Uint8Array(count * 2);
     this.seen = new Float64Array(count * 2 * SEEN).fill(NaN);
-    this.active = new Uint8Array(count * 2);
+    this.list = new Uint8Array(count * 2);
     this.readIn = new Float64Array(count * 2);
-    this.order.length = 0;
+    this.active.length = this.resting.length = 0;
+    this.newResting = true;
   }
 
   /** Read again what a body takes up. */
@@ -76,39 +89,48 @@ export class Neighbors {
     const { store, seen } = this, d = store.data, s = slot * SEEN;
     const carried = !!store.meta[slot]?.parent;
     const from = carried ? store.getWorldTransform(slot) : d, at = carried ? 0 : slot * STRIDE + F_TX;
-    let same = true;
-    const see = (k: number, value: number) => {
-      if (seen[s + k] !== value) { seen[s + k] = value; same = false; }
-    };
-    for (let k = 0; k < 10; k++) see(k, from[at + k]);
-    see(10, d[slot * STRIDE + F_FLAGS] & ~FLAG_SLEEPING);
-    see(11, store.shapeType[slot]);
-    see(12, store.groupId[slot]);
-    see(13, store.maskBits[slot]);
+    const flags = d[slot * STRIDE + F_FLAGS] & ~FLAG_SLEEPING, shape = store.shapeType[slot], group = store.groupId[slot], mask = store.maskBits[slot];
+    let same = seen[s + 10] === flags && seen[s + 11] === shape && seen[s + 12] === group && seen[s + 13] === mask;
+    for (let k = 0; k < 10; k++) {
+      if (seen[s + k] !== from[at + k]) { seen[s + k] = from[at + k]; same = false; }
+    }
+    if (!same) { seen[s + 10] = flags; seen[s + 11] = shape; seen[s + 12] = group; seen[s + 13] = mask; }
     return same;
   }
 
   /** Take in a body that went by `move` in this step, as part of `body`. */
   read(slot: number, body: number, move: Float64Array): void {
-    const { store, bounds, reach } = this, b = slot * 6;
+    const { store } = this;
     if (this.readIn[slot] !== this.step - 1 || this.step === 1) this.seen[slot * SEEN] = NaN;
-    if (this.readIn[slot] === 0) this.order.push(slot);
     this.readIn[slot] = this.step;
 
     const flags = store.data[body * STRIDE + F_FLAGS], awake = store.data[body * STRIDE + F_INV_MASS] > 0 && !(flags & FLAG_SLEEPING);
     const same = this.isAsSeen(slot);
-    this.active[slot] = awake || !same || store.data[slot * STRIDE + F_FLAGS] & FLAG_TRIGGER ? 1 : 0;
+    let active = awake || !same || (store.data[slot * STRIDE + F_FLAGS] & FLAG_TRIGGER) !== 0;
     // A mesh may be registered after the entity that is drawn with it
-    if (same && !awake && store.meshIndex[slot] === -1) return;
+    if (!same || awake || store.meshIndex[slot] !== -1) active = this.readReach(slot, move) || active;
+
+    if (!active) this.restingRead++;
+    if (this.list[slot] === (active ? ACTIVE : RESTING)) return;
+    this.list[slot] = active ? ACTIVE : RESTING;
+    (active ? this.active : this.resting).push(slot);
+    if (!active) this.newResting = true;
+  }
+
+  /** Read again what a body takes up on its way through the step. Returns whether that isn't what it was. */
+  private readReach(slot: number, move: Float64Array): boolean {
+    const { bounds, reach } = this, b = slot * 6;
     this.readBounds(slot);
     const near = NEAR * this.longestSide(slot);
+    let changed = false;
     for (let k = 0; k < 3; k++) {
       const low = Math.min(bounds[b + k], bounds[b + k] - move[k]) - near, high = Math.max(bounds[b + k + 3], bounds[b + k + 3] - move[k]) + near;
-      if (reach[b + k] !== low || reach[b + k + 3] !== high) this.active[slot] = 1;
+      if (reach[b + k] !== low || reach[b + k + 3] !== high) changed = true;
       // One that is nowhere is near nothing
       reach[b + k] = low === low ? low : Infinity;
       reach[b + k + 3] = high === high ? high : -Infinity;
     }
+    return changed;
   }
 
   /** The longest side of what a body takes up. */
@@ -128,32 +150,55 @@ export class Neighbors {
     return near;
   }
 
-  /** Put the bodies read in this step in the order they begin along the axis they are the most spread out on. */
-  private sortBodies(): void {
-    const { reach, readIn, step } = this, order = this.order;
-    let kept = 0, dims = 3;
-    for (const slot of order) {
-      if (readIn[slot] === step) order[kept++] = slot;
-      else readIn[slot] = 0;
-      // Two flat ones may touch however far apart they are along z
-      if (this.flat[slot]) dims = 2;
+  /** Drop from a list the bodies that went to the other one, or weren't read in this step. */
+  private keepRead(slots: number[], which: number): void {
+    const { list, readIn, step } = this;
+    let kept = 0;
+    for (const slot of slots) {
+      if (list[slot] !== which) continue;
+      if (readIn[slot] === step) slots[kept++] = slot;
+      else list[slot] = 0;
     }
-    order.length = kept;
+    slots.length = kept;
+  }
 
-    const spread = [0, 0, 0];
-    for (let k = 0; k < dims; k++) {
-      let count = 0, sum = 0, squares = 0;
-      for (const slot of order) {
+  private readSpread(slots: number[]): Float64Array {
+    const { reach, flat } = this, out = new Float64Array(SPREAD);
+    for (const slot of slots) {
+      if (flat[slot]) out[9] = 1;
+      for (let k = 0; k < 3; k++) {
         const mid = (reach[slot * 6 + k] + reach[slot * 6 + k + 3]) / 2;
         if (!Number.isFinite(mid)) continue;
-        count++; sum += mid; squares += mid * mid;
+        out[k]++; out[k + 3] += mid; out[k + 6] += mid * mid;
       }
-      if (count > 0) spread[k] = squares / count - (sum / count) ** 2;
+    }
+    return out;
+  }
+
+  /** Put the bodies read in this step in the order they begin along the axis they are the most spread out on. */
+  private sortBodies(): void {
+    const { reach, active, resting } = this;
+    this.keepRead(active, ACTIVE);
+    const restingChanged = this.newResting || this.restingRead !== resting.length;
+    if (restingChanged) {
+      this.keepRead(resting, RESTING);
+      this.restingSpread = this.readSpread(resting);
+      this.newResting = false;
+    }
+
+    const a = this.readSpread(active), r = this.restingSpread, spread = [0, 0, 0];
+    // Two flat ones may touch however far apart they are along z
+    const dims = a[9] || r[9] ? 2 : 3;
+    for (let k = 0; k < dims; k++) {
+      const count = a[k] + r[k];
+      if (count > 0) spread[k] = (a[k + 6] + r[k + 6]) / count - ((a[k + 3] + r[k + 3]) / count) ** 2;
     }
     let widest = this.axis < dims ? this.axis : 0;
     for (let k = 0; k < dims; k++) if (spread[k] > spread[widest] * TURN_AXIS) widest = k;
+    const begin = (a: number, b: number) => reach[a * 6 + widest] - reach[b * 6 + widest] || a - b;
+    active.sort(begin);
+    if (restingChanged || widest !== this.axis) resting.sort(begin);
     this.axis = widest;
-    order.sort((a, b) => reach[a * 6 + widest] - reach[b * 6 + widest] || a - b);
   }
 
   /**
@@ -163,9 +208,7 @@ export class Neighbors {
    */
   findPairs(moves: Uint8Array): Float64Array {
     this.sortBodies();
-    const { store, reach, active, flat, axis } = this, keys: number[] = [];
-    const awake: number[] = [], resting: number[] = [];
-    for (const slot of this.order) (active[slot] ? awake : resting).push(slot);
+    const { store, reach, active, resting, flat, axis } = this, keys: number[] = [];
 
     const compare = (sa: number, sb: number): void => {
       if (!moves[sa] && !moves[sb]) return;
@@ -187,13 +230,13 @@ export class Neighbors {
         for (let i = from; i < others.length && reach[others[i] * 6 + axis] <= high; i++) compare(slot, others[i]);
       }
     };
-    for (let i = 0; i < awake.length; i++) {
-      const high = reach[awake[i] * 6 + axis + 3];
-      for (let j = i + 1; j < awake.length && reach[awake[j] * 6 + axis] <= high; j++) compare(awake[i], awake[j]);
+    for (let i = 0; i < active.length; i++) {
+      const high = reach[active[i] * 6 + axis + 3];
+      for (let j = i + 1; j < active.length && reach[active[j] * 6 + axis] <= high; j++) compare(active[i], active[j]);
     }
-    if (awake.length > 0) {
-      sweep(awake, resting, true);
-      sweep(resting, awake, false);
+    if (active.length > 0) {
+      sweep(active, resting, true);
+      sweep(resting, active, false);
     }
     return Float64Array.from(keys).sort();
   }
