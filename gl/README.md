@@ -34,6 +34,7 @@ A single `GlNode` exposes the full renderer through JSON keys:
 | `glBlur` | Apply a separable Gaussian blur |
 | `glSsao` | Toggle screen-space ambient occlusion |
 | `glHit` `glRaycast` | Pick an entity under the cursor, or cast a ray into the scene |
+| `glSnapshot` | Take a picture of the scene as a file, of any size and without its background if you want |
 
 Rendering reads directly from `@jexs/physics`'s `EntityStore` — there's no scene graph to maintain; whatever's in the store is what gets drawn.
 

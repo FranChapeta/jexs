@@ -10,15 +10,27 @@ import {
   POST_QUAD_VERTS,
 } from "./shaders.js";
 
+/** Whether what is on the canvas goes through any effect once it is drawn. */
+export function hasEffects(inst: GlInstance): boolean {
+  return inst.blur !== null || inst.transition !== null || inst.fxaa || inst.bloom !== null;
+}
+
+/** Let go of the FBOs, which are made again when they are next needed. */
+export function deleteFBOs(inst: GlInstance): void {
+  const { gl } = inst;
+  for (const fbo of [inst.fboScene, inst.fboA, inst.fboB, inst.fboC]) gl.deleteFramebuffer(fbo);
+  for (const tex of [inst.fboTexA, inst.fboTexB, inst.fboTexC]) gl.deleteTexture(tex);
+  gl.deleteRenderbuffer(inst.sceneColor);
+  gl.deleteRenderbuffer(inst.sceneDepth);
+  inst.fboScene = inst.fboA = inst.fboB = inst.fboC = null;
+  inst.fboTexA = inst.fboTexB = inst.fboTexC = null;
+  inst.sceneColor = inst.sceneDepth = null;
+}
+
 /** Rebuild the post-processing FBOs at the given size. Returns true if they are ready. */
 function resizeFBOs(inst: GlInstance, w: number, h: number): boolean {
   const gl = inst.gl;
-
-  // Clean up old
-  if (inst.fboA) gl.deleteFramebuffer(inst.fboA);
-  if (inst.fboTexA) gl.deleteTexture(inst.fboTexA);
-  if (inst.fboB) gl.deleteFramebuffer(inst.fboB);
-  if (inst.fboTexB) gl.deleteTexture(inst.fboTexB);
+  deleteFBOs(inst);
 
   const a = createFBO(gl, w, h);
   const b = createFBO(gl, w, h);
@@ -30,9 +42,9 @@ function resizeFBOs(inst: GlInstance, w: number, h: number): boolean {
 
   // The scene is drawn into one like the canvas, as smooth at its edges and with 24 bits of
   // depth, so turning an effect on brings neither jagged edges nor z-fighting
-  inst.fboScene ??= gl.createFramebuffer();
-  inst.sceneColor ??= gl.createRenderbuffer();
-  inst.sceneDepth ??= gl.createRenderbuffer();
+  inst.fboScene = gl.createFramebuffer();
+  inst.sceneColor = gl.createRenderbuffer();
+  inst.sceneDepth = gl.createRenderbuffer();
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   const samples = gl.getParameter(gl.SAMPLES);
   gl.bindFramebuffer(gl.FRAMEBUFFER, inst.fboScene);
@@ -47,8 +59,6 @@ function resizeFBOs(inst: GlInstance, w: number, h: number): boolean {
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 
   // Third FBO for bloom
-  if (inst.fboC) gl.deleteFramebuffer(inst.fboC);
-  if (inst.fboTexC) gl.deleteTexture(inst.fboTexC);
   const c = createFBO(gl, w, h);
   inst.fboC = c?.fbo ?? null;
   inst.fboTexC = c?.tex ?? null;
@@ -65,13 +75,13 @@ export function initPostQuad(inst: GlInstance): void {
 }
 
 /**
- * Ensure post-processing FBOs exist and match canvas size, and that every effect
+ * Ensure post-processing FBOs exist and match the size of what is drawn to, and that every effect
  * now on has its programs: one can be turned on long after the FBOs were made.
  * Returns true if FBOs are ready.
  */
 export function ensureFBOs(inst: GlInstance, createProgramFn: CreateProgram): boolean {
   const gl = inst.gl;
-  const w = inst.canvas.width, h = inst.canvas.height;
+  const { width: w, height: h } = inst.target;
   const sized = inst.fboA && inst.fboWidth === w && inst.fboHeight === h;
   if (!sized && !resizeFBOs(inst, w, h)) return false;
 
@@ -180,6 +190,9 @@ export function drawFullscreenQuad(inst: GlInstance, prog: WebGLProgram, aPos: n
  */
 export function applyPostProcessing(inst: GlInstance, cw: number, ch: number): number {
   const gl = inst.gl;
+  const output = inst.target.fbo;
+  // A pixel of the canvas in what is drawn to, as far as the blurs go
+  const pixel = inst.vpHeight / inst.canvasViewHeight, pixelX = pixel / cw, pixelY = pixel / ch;
   let drawCalls = 0;
 
   // The samples of each pixel of the scene become one, in a texture the passes can read
@@ -218,7 +231,7 @@ export function applyPostProcessing(inst: GlInstance, cw: number, ch: number): n
     gl.useProgram(bp);
     gl.bindTexture(gl.TEXTURE_2D, inst.fboTexC);
     gl.uniform1i(bl.uTexture, 0);
-    gl.uniform2f(bl.uDirection, 1 / cw, 0);
+    gl.uniform2f(bl.uDirection, pixelX, 0);
     gl.uniform1f(bl.uRadius, bloom.radius);
     drawFullscreenQuad(inst, bp, bl.aPosition);
     drawCalls++;
@@ -227,7 +240,7 @@ export function applyPostProcessing(inst: GlInstance, cw: number, ch: number): n
     gl.bindFramebuffer(gl.FRAMEBUFFER, inst.fboC);
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.bindTexture(gl.TEXTURE_2D, inst.fboTexB);
-    gl.uniform2f(bl.uDirection, 0, 1 / ch);
+    gl.uniform2f(bl.uDirection, 0, pixelY);
     drawFullscreenQuad(inst, bp, bl.aPosition);
     drawCalls++;
 
@@ -263,7 +276,7 @@ export function applyPostProcessing(inst: GlInstance, cw: number, ch: number): n
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, srcTex);
     gl.uniform1i(bl.uTexture, 0);
-    gl.uniform2f(bl.uDirection, 1 / cw, 0);
+    gl.uniform2f(bl.uDirection, pixelX, 0);
     gl.uniform1f(bl.uRadius, inst.blur.radius);
     drawFullscreenQuad(inst, bp, bl.aPosition);
     drawCalls++;
@@ -273,7 +286,7 @@ export function applyPostProcessing(inst: GlInstance, cw: number, ch: number): n
     gl.bindFramebuffer(gl.FRAMEBUFFER, dstV);
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.bindTexture(gl.TEXTURE_2D, dstHTex);
-    gl.uniform2f(bl.uDirection, 0, 1 / ch);
+    gl.uniform2f(bl.uDirection, 0, pixelY);
     drawFullscreenQuad(inst, bp, bl.aPosition);
     drawCalls++;
 
@@ -284,7 +297,7 @@ export function applyPostProcessing(inst: GlInstance, cw: number, ch: number): n
   if (inst.fxaa && inst.fxaaProg && inst.fxaaLocs) {
     const fl = inst.fxaaLocs;
     const hasMore = !!(inst.transition);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, hasMore ? altFbo : null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, hasMore ? altFbo : output);
     if (hasMore) gl.clear(gl.COLOR_BUFFER_BIT);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, srcTex);
@@ -298,7 +311,7 @@ export function applyPostProcessing(inst: GlInstance, cw: number, ch: number): n
 
   // Transition: fade
   if (inst.transition && inst.postProg && inst.postLocs) {
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, output);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, srcTex);
     const pp = inst.postProg, pl = inst.postLocs;
@@ -309,8 +322,8 @@ export function applyPostProcessing(inst: GlInstance, cw: number, ch: number): n
     drawFullscreenQuad(inst, pp, pl.aPosition);
     drawCalls++;
   } else if (!inst.fxaa || !inst.fxaaProg) {
-    // If no FXAA and no transition, blit srcTex to screen
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    // If no FXAA and no transition, copy srcTex as it is
+    gl.bindFramebuffer(gl.FRAMEBUFFER, output);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, srcTex);
     const pp = inst.postProg!, pl = inst.postLocs!;

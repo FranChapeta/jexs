@@ -132,8 +132,19 @@ export interface TextureInfo {
   cutoff?: number;
 }
 
+/** What a frame is drawn to: the canvas, or a snapshot. */
+export interface FrameTarget {
+  /** Null for the canvas. */
+  fbo: WebGLFramebuffer | null;
+  width: number;
+  height: number;
+  /** Whether there is nothing behind the scene, neither a color nor a sky. */
+  transparent: boolean;
+}
+
 export interface GlInstance {
   canvas: HTMLCanvasElement;
+  target: FrameTarget;
   gl: WebGL2RenderingContext;
   // Default program (color + optional texture)
   program: WebGLProgram;
@@ -168,6 +179,8 @@ export interface GlInstance {
   vpOffsetY: number;
   vpWidth: number;
   vpHeight: number;
+  /** How tall the view on the canvas is. A blur has its size in the pixels of that, whatever is drawn to. */
+  canvasViewHeight: number;
   camera: GlCamera;
   textures: Map<string, TextureInfo>;
   loading: Set<string>; // names of the mesh textures on their way
@@ -197,7 +210,7 @@ export interface GlInstance {
   /** Draws flat entities, trails and tilemaps. */
   batch: FlatBatch;
   // Post-processing (lazily allocated)
-  /** What the scene is drawn into when there are post effects, with as many samples for each pixel as the canvas has. */
+  /** What the scene is drawn into when there are post effects, or for a snapshot, with as many samples for each pixel as the canvas has. */
   fboScene: WebGLFramebuffer | null;
   sceneColor: WebGLRenderbuffer | null;
   sceneDepth: WebGLRenderbuffer | null;
@@ -207,6 +220,7 @@ export interface GlInstance {
   fboTexB: WebGLTexture | null;
   fboWidth: number;
   fboHeight: number;
+  snapshotProg: WebGLProgram | null;
   postProg: WebGLProgram | null;
   postLocs: { uTexture: WebGLUniformLocation; uOpacity: WebGLUniformLocation; aPosition: number } | null;
   blurProg: WebGLProgram | null;

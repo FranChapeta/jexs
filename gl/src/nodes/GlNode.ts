@@ -22,7 +22,8 @@ import { giveUpContext, takeBackContext } from "../gl/context.js";
 import { setSceneUniforms, surfaceUniform } from "../gl/lighting.js";
 import { collectLights, createLights, uploadLights } from "../gl/lightCells.js";
 import { renderLightShadows } from "../gl/lightShadows.js";
-import { parseBloom, ensureFBOs, applyPostProcessing } from "../gl/postProcess.js";
+import { parseBloom, hasEffects, createFBO, deleteFBOs, ensureFBOs, applyPostProcessing } from "../gl/postProcess.js";
+import { SNAPSHOT_FORMATS, encodePicture, findMostPixels, readFrame, sizeSnapshot } from "../gl/snapshot.js";
 import { emitGpuParticles, initGpuParticleProgram, renderGpuParticles, hasActiveParticles } from "../gl/particleSystem.js";
 import { updateTrails, renderTrails } from "../gl/trails.js";
 import { renderShadowPass } from "../gl/shadows.js";
@@ -55,7 +56,7 @@ import {
 } from "../gl/math.js";
 import { initEquirectSky, drawEquirectSky } from "../gl/skybox.js";
 import { rayEntity, raycastStore, EntityNode, STORE_SIBLING, MESH_SIBLINGS, buildMeshEntry, type MeshMaterial } from "@jexs/physics";
-import type { CustomShader, GpuMesh, TextureInfo } from "../gl/types.js";
+import type { CustomShader, FrameTarget, GpuMesh, TextureInfo } from "../gl/types.js";
 import { SPACE_DIMS, toVec, type JexsNodeSchema, type JexsPropertySchema } from "@jexs/core";
 
 // ─── Module-level scratch buffers ────────────────────────────────────────────
@@ -221,6 +222,25 @@ export class GlNode extends Node {
           type: "number",
           description: "Y on the canvas, in CSS pixels from its top edge, as in a pointer event's `offsetY`.",
         },
+      },
+    },
+    glSnapshot: {
+      type: "boolean",
+      output: { type: "object", $ref: "#/$defs/_blob" },
+      outputDescription: "A promise of the picture as a blob: for an `<img>`, a link that saves it, a `$fetch` body or a named store.",
+      markdownDescription: "Takes a picture of the scene as it is now, with all the canvas shows, and gives it as a file. It is drawn apart from the canvas, which doesn't change, and no time goes by for what moves. HTML over the canvas isn't in it.\n\nIn a shape other than the canvas's, a 3D scene shows more or less at its sides, and one with a `virtualWidth`, or in 2D, fits in as `fit` says.",
+      examples: [
+        "{ \"$glSnapshot\": true, \"$as\": \"photo\" }",
+        "{ \"$glSnapshot\": true, \"width\": 512, \"height\": 512, \"transparent\": true, \"$as\": \"icon\" }",
+        "[{ \"$glSnapshot\": true, \"width\": 1920, \"format\": \"jpeg\", \"$as\": \"photo\" }, { \"$setProp\": [\"#save\", \"href\", { \"$var\": \"photo\" }] }, { \"$setProp\": [\"#save\", \"download\", \"photo.jpg\"] }]",
+      ],
+      siblings: {
+        store: STORE_SIBLING,
+        width: { type: "number", description: "Width of the picture in pixels. By default the canvas's, or what `height` makes it in the canvas's shape." },
+        height: { type: "number", description: "Height of the picture in pixels. By default the canvas's, or what `width` makes it in the canvas's shape." },
+        transparent: { type: "boolean", description: "Leave out what is behind the scene, its `clear` color and its sky, so only what is in it shows (default `false`). A JPEG can't be." },
+        format: { type: "string", enum: [...SNAPSHOT_FORMATS], description: "The kind of file (default `\"png\"`). A browser that can't write WebP, as Safari, gives a PNG, as the blob's `type` says." },
+        quality: { type: "number", description: "How close a JPEG or a WebP is to the scene, from 0 to 1: the higher, the bigger the file. By default as the browser has it." },
       },
     },
     glCamera: {
@@ -766,6 +786,8 @@ export class GlNode extends Node {
       vpOffsetY: 0,
       vpWidth: canvas.width,
       vpHeight: canvas.height,
+      canvasViewHeight: canvas.height,
+      target: { fbo: null, width: canvas.width, height: canvas.height, transparent: false },
       camera: { x: 0, y: 0, zoom: 1, rotation: 0, follow: null, shake: 0, shakeDuration: 0.3, shakeDecay: 1, shakeElapsed: 0, shakeX: 0, shakeY: 0, shakeAngle: 0, trauma: 0, traumaDecay: 1, maxShake: 10, maxShakeAngle: 3, z: 0, fov: 60, near: 0.1, far: 1000, lookAt: [0, 0, 0], up: [0, 1, 0], pitch: 0, yaw: 0, followMode: null, followOffsetZ: 0, tpsDistance: 8, tpsHeight: 6 },
       textures: new Map(),
       loading: new Set(),
@@ -785,7 +807,7 @@ export class GlNode extends Node {
       fboScene: null, sceneColor: null, sceneDepth: null,
       fboA: null, fboTexA: null,
       fboB: null, fboTexB: null,
-      fboWidth: 0, fboHeight: 0,
+      fboWidth: 0, fboHeight: 0, snapshotProg: null,
       postProg: null, postLocs: null, blurProg: null, blurLocs: null, postQuadBuf: null,
       blur: null, transition: null,
       tweens: [],
@@ -976,6 +998,24 @@ export class GlNode extends Node {
       if (rayEntity(store, slot, pinned ? px : wx, pinned ? py : wy, 1e6, 0, 0, -1) >= 0) return meta.id;
     }
     return null;
+  }
+
+  // ── glSnapshot ─────────────────────────────────────────────────────────
+
+  glSnapshot(_value: unknown, r: Readonly<Record<string, unknown>>, context: Context): Promise<Blob> {
+    const inst = GlNode.getInstance(context, r.store);
+    const format = SNAPSHOT_FORMATS.find(name => name === r.format) ?? "png";
+    const transparent = r.transparent != null && toBooleanValue(r.transparent);
+    if (transparent && format === "jpeg") throw new Error("$glSnapshot: a JPEG can't be transparent, but a PNG or a WebP can");
+
+    const [width, height] = sizeSnapshot(
+      inst.canvas, r.width == null ? undefined : Number(r.width), r.height == null ? undefined : Number(r.height),
+    );
+    const most = findMostPixels(inst.gl);
+    if (!(width <= most && height <= most)) {
+      throw new Error(`$glSnapshot: a picture is up to ${most} pixels a side on this device, not ${width} by ${height}`);
+    }
+    return encodePicture(GlNode.drawSnapshot(inst, width, height, transparent), format, r.quality == null ? undefined : Number(r.quality));
   }
 
   // ── glCamera ───────────────────────────────────────────────────────────
@@ -1748,13 +1788,8 @@ export class GlNode extends Node {
     inst.batch.destroy();
     // Post-processing cleanup
     const gl = inst.gl;
-    if (inst.fboA) gl.deleteFramebuffer(inst.fboA);
-    if (inst.fboTexA) gl.deleteTexture(inst.fboTexA);
-    gl.deleteFramebuffer(inst.fboScene);
-    gl.deleteRenderbuffer(inst.sceneColor);
-    gl.deleteRenderbuffer(inst.sceneDepth);
-    if (inst.fboB) gl.deleteFramebuffer(inst.fboB);
-    if (inst.fboTexB) gl.deleteTexture(inst.fboTexB);
+    deleteFBOs(inst);
+    gl.deleteProgram(inst.snapshotProg);
     if (inst.postProg) gl.deleteProgram(inst.postProg);
     if (inst.blurProg) gl.deleteProgram(inst.blurProg);
     if (inst.postQuadBuf) gl.deleteBuffer(inst.postQuadBuf);
@@ -1995,27 +2030,49 @@ export class GlNode extends Node {
     if (inst.tweens.length > 0 || finished) GlNode.scheduleRender(inst);
   }
 
-  private static render(inst: GlInstance, delta: number): void {
-    const { gl, canvas, program, positionBuf, store, clearColor } = inst;
-    inst.dirty = false;
-
-    const cw = canvas.width, ch = canvas.height;
-    const vw = store.virtualWidth || cw;
-    const vh = store.virtualHeight || ch;
-
-    const needsPost = inst.blur !== null || inst.transition !== null || inst.fxaa || inst.bloom !== null;
-    if (needsPost && ensureFBOs(inst, GlNode.createProgram)) {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, inst.fboScene);
+  /** Draw the scene as it is now, without any time going by, into a picture of its own. */
+  private static drawSnapshot(inst: GlInstance, width: number, height: number, transparent: boolean): ImageData {
+    const { gl, store, vpOffsetX, vpOffsetY, vpWidth, vpHeight } = inst;
+    const frame = createFBO(gl, width, height);
+    if (!frame) throw new Error("$glSnapshot could not draw the picture");
+    try {
+      updateCameraFollow(inst);
+      store.computeRenderPositions(inst.camera.follow ? store.slot(inst.camera.follow) : -1);
+      GlNode.render(inst, 0, { fbo: frame.fbo, width, height, transparent });
+      return readFrame(inst, frame.tex, width, height, GlNode.createProgram);
+    } finally {
+      gl.deleteFramebuffer(frame.fbo);
+      gl.deleteTexture(frame.tex);
+      // `glHit` goes by where the view is on the canvas
+      Object.assign(inst, { vpOffsetX, vpOffsetY, vpWidth, vpHeight });
+      if (!hasEffects(inst)) deleteFBOs(inst);
+      // The next frame has the shadows and buffers fit the canvas again
+      inst.dirty = true;
+      GlNode.scheduleRender(inst);
     }
+  }
+
+  private static render(inst: GlInstance, delta: number, snapshot?: FrameTarget): void {
+    const { gl, canvas, program, positionBuf, store } = inst;
+    inst.dirty = false;
+    inst.target = snapshot ?? { fbo: null, width: canvas.width, height: canvas.height, transparent: false };
+
+    const { width: cw, height: ch, transparent } = inst.target;
+    const clearColor: GlInstance["clearColor"] = transparent ? [0, 0, 0, 0] : inst.clearColor;
+    const vw = store.virtualWidth || canvas.width;
+    const vh = store.virtualHeight || canvas.height;
+
+    const needsPost = (snapshot !== undefined || hasEffects(inst)) && ensureFBOs(inst, GlNode.createProgram);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, needsPost ? inst.fboScene : null);
 
     // Clear entire canvas (or FBO)
     gl.viewport(0, 0, cw, ch);
     gl.clearColor(...clearColor);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
-    // Compute viewport based on fit mode
+    // Compute viewport based on fit mode. A 3D scene without a size of its own fills any shape
     let vpX = 0, vpY = 0, vpW = cw, vpH = ch;
-    if (store.virtualWidth && inst.fit !== "stretch") {
+    if ((store.virtualWidth || !inst.mode3d) && inst.fit !== "stretch") {
       const sx = cw / vw, sy = ch / vh;
       const scale = inst.fit === "cover" ? Math.max(sx, sy) : Math.min(sx, sy);
       vpW = Math.round(vw * scale);
@@ -2028,6 +2085,7 @@ export class GlNode extends Node {
     inst.vpOffsetY = vpY;
     inst.vpWidth = vpW;
     inst.vpHeight = vpH;
+    if (!snapshot) inst.canvasViewHeight = vpH;
 
     // Sort by z if needed — delegates to EntityStore so slotToOrderIdx is rebuilt atomically
     if (store.zDirty) store.sortByZ();
@@ -2119,7 +2177,7 @@ export class GlNode extends Node {
 
       // ── Equirect env skybox (LDR panorama / HDR) — takes priority over the
       //    procedural gradient when an env texture is set ──────────────────────
-      const envSky = inst.envSky;
+      const envSky = transparent ? null : inst.envSky;
       const envTex = envSky ? inst.textures.get(envSky.texture) : undefined;
       if (envSky && envTex) {
         if (!inst.envSkyProg) inst.envSkyProg = initEquirectSky(gl, GlNode.createProgram);
@@ -2129,7 +2187,7 @@ export class GlNode extends Node {
           drawCalls++;
           gl.useProgram(inst.prog3d); // restore
         }
-      } else if (inst.skyTop && inst.skyBottom && inst.skyboxProg && inst.skyboxLocs && inst.skyboxBuf) {
+      } else if (!transparent && inst.skyTop && inst.skyBottom && inst.skyboxProg && inst.skyboxLocs && inst.skyboxBuf) {
       // ── Procedural gradient skybox (fallback) ──────────────────────────────
         // Where the sun is on the screen: project a point far toward the first directional light
         const ld = inst.lights.sunDirs;
@@ -2860,8 +2918,7 @@ export class GlNode extends Node {
     }
 
     // ── Post-processing ─────────────────────────────────────────────────────
-    if (needsPost && inst.fboA) {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    if (needsPost) {
       gl.viewport(0, 0, cw, ch);
       gl.disable(gl.DEPTH_TEST);
 

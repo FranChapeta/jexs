@@ -150,7 +150,7 @@ export const lazyGroups: readonly LazyGroup[] = [
     ops: ["glInit", "glDestroy", "glHit", "glCamera", "glTexture", "glAnimate",
       "glText", "glFont", "glShader", "glBlur", "glTransition", "glTween", "glSsao",
       "glRegisterMesh", "glAtlas", "glFrame", "glTilemap", "glTilemapSet",
-      "glTrail", "glTrailRemove", "glRaycast", "glParticle"],
+      "glTrail", "glTrailRemove", "glRaycast", "glParticle", "glSnapshot"],
     modules: ["@jexs/gl", ...PHYSICS_MODULES],
     load: (r) => Promise.all([import("@jexs/gl").catch(missingPackage("@jexs/gl", "gl ops")), loadPhysics(r)])
       .then(([{ GlNode }]) => {

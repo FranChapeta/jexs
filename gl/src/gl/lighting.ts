@@ -84,7 +84,7 @@ export function setSceneUniforms(
   }
   // Which point and spot lights reach a pixel
   gl.uniform4f(locs.uViewRect,
-    inst.vpOffsetX, inst.canvas.height - inst.vpOffsetY - inst.vpHeight, 1.0 / inst.vpWidth, 1.0 / inst.vpHeight);
+    inst.vpOffsetX, inst.target.height - inst.vpOffsetY - inst.vpHeight, 1.0 / inst.vpWidth, 1.0 / inst.vpHeight);
   gl.uniform3fv(locs.uCellSlices, inst.lights.slices);
   gl.uniform1i(locs.uLights, 8);
   gl.uniform1i(locs.uLightCells, 9);

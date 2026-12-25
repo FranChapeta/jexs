@@ -163,15 +163,14 @@ void main() {
   float dirReduce = max((lumaNW + lumaNE + lumaSW + lumaSE) * 0.25 * FXAA_REDUCE_MUL, FXAA_REDUCE_MIN);
   float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
   dir = min(vec2(FXAA_SPAN_MAX), max(vec2(-FXAA_SPAN_MAX), dir * rcpDirMin)) * u_texelSize;
-  vec3 rgbA = 0.5 * (
-    texture2D(u_texture, v_uv + dir * (1.0/3.0 - 0.5)).rgb +
-    texture2D(u_texture, v_uv + dir * (2.0/3.0 - 0.5)).rgb);
-  vec3 rgbB = rgbA * 0.5 + 0.25 * (
-    texture2D(u_texture, v_uv + dir * -0.5).rgb +
-    texture2D(u_texture, v_uv + dir *  0.5).rgb);
-  float lumaB = dot(rgbB, luma);
-  vec3 finalColor = (lumaB < lumaMin || lumaB > lumaMax) ? rgbA : rgbB;
-  gl_FragColor = vec4(finalColor, 1.0);
+  vec4 near = 0.5 * (
+    texture2D(u_texture, v_uv + dir * (1.0/3.0 - 0.5)) +
+    texture2D(u_texture, v_uv + dir * (2.0/3.0 - 0.5)));
+  vec4 wide = near * 0.5 + 0.25 * (
+    texture2D(u_texture, v_uv + dir * -0.5) +
+    texture2D(u_texture, v_uv + dir *  0.5));
+  float lumaWide = dot(wide.rgb, luma);
+  gl_FragColor = (lumaWide < lumaMin || lumaWide > lumaMax) ? near : wide;
 }`;
 
 // Bloom brightness extraction
@@ -194,9 +193,22 @@ uniform sampler2D u_bloom;
 uniform float u_intensity;
 varying vec2 v_uv;
 void main() {
-  vec3 scene = texture2D(u_texture, v_uv).rgb;
-  vec3 bloom = texture2D(u_bloom, v_uv).rgb;
-  gl_FragColor = vec4(scene + bloom * u_intensity, 1.0);
+  // Where the scene is clear, the glow is as solid as it is over what it glows from
+  gl_FragColor = min(texture2D(u_texture, v_uv) + texture2D(u_bloom, v_uv) * u_intensity, 1.0);
+}`;
+
+/**
+ * Turns a frame the right way up, from the top as picture files are, with its colors as they are in one:
+ * not multiplied by how solid they are. What only adds light is as solid as it is bright.
+ */
+export const SNAPSHOT_FRAG_SRC = `
+precision mediump float;
+uniform sampler2D u_texture;
+varying vec2 v_uv;
+void main() {
+  vec4 c = texture2D(u_texture, vec2(v_uv.x, 1.0 - v_uv.y));
+  float solid = max(c.a, max(c.r, max(c.g, c.b)));
+  gl_FragColor = solid > 0.0 ? vec4(c.rgb / solid, solid) : vec4(0.0);
 }`;
 
 export const POST_QUAD_VERTS = new Float32Array([-1, -1, 1, -1, -1, 1, 1, -1, 1, 1, -1, 1]);
