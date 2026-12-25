@@ -50,6 +50,22 @@ test("a ray passes through a light and a pivot, unless it is a body", async () =
   }
 });
 
+test("an entity is hidden by what is nearer, with no bias, unless told", async () => {
+  const r = physicsResolver();
+  try {
+    const context: Context = {};
+    const read = (id: string) => Promise.all(["depthTest", "depthBias"].map(prop => r({ "$entityGet": id, prop }, context)));
+    await r({ "$entityInit": "#game" }, context);
+    await r({ "$entityAdd": "plain" }, context);
+    await r({ "$entityAdd": "marker", depthTest: false, depthBias: -1 }, context);
+    assert.deepEqual([await read("plain"), await read("marker")], [[true, 0], [false, -1]]);
+    await r({ "$entityUpdate": "marker", depthTest: true, depthBias: 2 }, context);
+    assert.deepEqual(await read("marker"), [true, 2]);
+  } finally {
+    r.destroy();
+  }
+});
+
 test("null takes a look off an entity", async () => {
   const r = physicsResolver();
   try {

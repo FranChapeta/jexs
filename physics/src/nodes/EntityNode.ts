@@ -109,6 +109,8 @@ const ENTITY_FIELDS: Record<string, P> = {
   emissive:     { type: "boolean", description: "Draw at full color, unlit by the scene's lights." },
   castShadow:   { type: ["boolean", "string", "null"], enum: [true, false, "only", null], description: "Cast a shadow in 3D from every light that has shadows (default `true`, or `false` for an `emissive` entity; `null` goes back to it). `\"only\"` casts one without drawing the entity, such as a simple shape that stands in for a detailed one with this `false`. However high something is, it casts one, so set this to `false` on a sky or clouds drawn as a shape over the scene. On a `light`, `true` gives it shadows (default `false`): a `directional` one, the brightest if there are several, or one with a `coneAngle` up to 75. Of the latter up to 16 in view have them at once, those that light the most of it, and up to 4 are the sharpest." },
   billboard:    { type: "boolean", description: "Keep the entity turned to face the camera." },
+  depthTest:    { type: "boolean", description: "`false` draws the entity over the rest of a 3D scene, whatever is in front of it, as a marker or a name tag is (default `true`). Of several, the nearer hide the others. It still casts a shadow, unless `castShadow` is `false`." },
+  depthBias:    { type: "number", description: "Settles which of two surfaces in the same place is seen in 3D, where they would flicker: `-1` puts the entity over the other, as a poster on a wall or a line on a road is, and `1` under it (default `0`). Of several, the lowest is on top. It moves nothing, and has no effect on the `line`, `line-strip` and `points` types." },
 
   // A `light` entity's own inputs, which `collectLights` reads per frame.
   directional: { type: "boolean", description: "Make a `light` shine on everything from one direction, as the sun does, wherever it stands. Up to 8 are on at once, the brightest ones." },
@@ -529,6 +531,8 @@ export class EntityNode extends Node {
     if (r["emissive"]     !== undefined) meta.emissive    = !!r["emissive"];
     if (r["castShadow"]   != null)       meta.castShadow  = r["castShadow"] === "only" ? "only" : toBooleanValue(r["castShadow"]);
     if (r["billboard"]    !== undefined) meta.billboard   = !!r["billboard"];
+    if (r["depthTest"]    != null)       meta.depthTest   = toBooleanValue(r["depthTest"]);
+    if (r["depthBias"]    != null)       meta.depthBias   = Number(r["depthBias"]);
     if (r["directional"]  !== undefined) meta.directional = toBooleanValue(r["directional"]);
     if (isObject(r["shadow"]))           meta.shadow      = r["shadow"];
     if (r["radius"]       !== undefined) meta.radius      = Number(r["radius"]);
@@ -738,6 +742,8 @@ export class EntityNode extends Node {
         case "emissive":    meta.emissive  = !!v; meta.dirty |= DIRTY_VISUAL; break;
         case "castShadow":  meta.castShadow = v == null ? undefined : v === "only" ? "only" : toBooleanValue(v); meta.dirty |= DIRTY_VISUAL; break;
         case "billboard":   meta.billboard = !!v; meta.dirty |= DIRTY_VISUAL; break;
+        case "depthTest":   meta.depthTest = v == null || toBooleanValue(v); meta.dirty |= DIRTY_VISUAL; break;
+        case "depthBias":   meta.depthBias = Number(v ?? 0); meta.dirty |= DIRTY_VISUAL; break;
         // Read fresh from the store each frame, so no dirty flag.
         case "directional": meta.directional = toBooleanValue(v); break;
         case "shadow":      meta.shadow    = isObject(v) ? v : undefined; break;
@@ -850,6 +856,8 @@ export class EntityNode extends Node {
     if (prop === "normalMap") return meta.normalMap ?? null;
     if (prop === "normalScale") return meta.normalScale ?? 1.0;
     if (prop === "alphaCutoff") return meta.alphaCutoff ?? null;
+    if (prop === "depthTest") return meta.depthTest ?? true;
+    if (prop === "depthBias") return meta.depthBias ?? 0;
     if (prop === "lineWidth") return meta.lineWidth ?? null;
     if (prop === "shader")    return meta.shader ?? null;
     if (prop === "blend")     return meta.blend ?? "normal";

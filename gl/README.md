@@ -76,6 +76,15 @@ A texture with clear parts can be drawn in two ways in 3D:
 
 An imported mesh is cut out, blended or solid as its material says.
 
+## What hides what
+
+In 3D, what is nearer hides what is behind it. Two fields of an entity change that:
+
+| Field | What it does | For |
+|---|---|---|
+| `"depthTest": false` | Nothing else in the scene hides it | Markers, name tags, handles to drag |
+| `"depthBias": -1` | It is seen over another surface in the same place, where the two would flicker | Posters, road lines, shadows drawn as a picture |
+
 ## Lights
 
 A 3D scene has only its `ambient` light until you add others. Each is an entity of `type: "light"`, so it can be moved, tweened, hidden or attached to something like any other:

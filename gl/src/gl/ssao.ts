@@ -42,7 +42,8 @@ export function renderSsaoPass(
   gl.disable(gl.BLEND); // depth is packed into all four channels, alpha included
 
   setCameraMatrices(inst);
-  const solids = gatherSolids(inst, slot => inst.distances[slot] === Infinity ? 0 : 1);
+  // What is drawn over the scene isn't in it
+  const solids = gatherSolids(inst, slot => inst.distances[slot] === Infinity || inst.store.meta[slot]?.depthTest === false ? 0 : 1);
   drawSolids(inst, solids, 0, inst.ssaoDepthPass, at => {
     gl.uniformMatrix4fv(at.u_projection, false, _projM);
     gl.uniformMatrix4fv(at.u_view, false, _viewM);

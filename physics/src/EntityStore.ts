@@ -118,6 +118,10 @@ export interface EntityMeta {
   /** Whether it casts a shadow in 3D, `"only"` for one that isn't drawn itself. When absent, it does unless `emissive`. */
   castShadow?: boolean | "only";
   billboard?: boolean;
+  /** `false` for one that nothing else in a 3D scene hides. */
+  depthTest?: boolean;
+  /** How much farther from the camera it counts as in 3D for what hides what, or nearer when it is under 0. */
+  depthBias?: number;
   /** What the renderer reads for `type: "light"`. */
   directional?: boolean;
   shadow?: Record<string, unknown>;
@@ -559,7 +563,7 @@ export class EntityStore {
       id, type, group, mask, vertices, dirty: 0, children: [], worldTransform: null, custom: {},
       parent: undefined, meshId: undefined, textureName: undefined, normalMap: undefined, normalScale: undefined, alphaCutoff: undefined,
       lineWidth: undefined, shader: undefined, blend: undefined, borderRadius: undefined, emissive: undefined,
-      castShadow: undefined, billboard: undefined, anim: undefined, text: undefined,
+      castShadow: undefined, billboard: undefined, depthTest: undefined, depthBias: undefined, anim: undefined, text: undefined,
       directional: undefined, shadow: undefined, radius: undefined, coneAngle: undefined, dirX: undefined, dirY: undefined, dirZ: undefined,
     };
     this.repackCollision(slot);

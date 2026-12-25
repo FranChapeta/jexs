@@ -942,15 +942,18 @@ export class GlNode extends Node {
       const [ox, oy, oz] = ray.origin;
       const [rdx, rdy, rdz] = ray.dir;
 
-      // Test all entities, find closest hit (front-to-back by draw order, but pick nearest by distance)
-      let bestDist = Infinity;
+      // The nearest of all it hits, or of those drawn over the scene when it hits any
+      let bestDist = Infinity, bestOver = false;
       let bestId: string | null = null;
       for (let i = store.order.length - 1; i >= 0; i--) {
         const slot = store.order[i], meta = store.meta[slot]!;
         if (!canHit(slot, meta)) continue;
+        const over = meta.depthTest === false;
+        if (bestOver && !over) continue;
         const t = rayEntity(store, slot, ox, oy, oz, rdx, rdy, rdz);
-        if (t >= 0 && t < bestDist) {
+        if (t >= 0 && (t < bestDist || over !== bestOver)) {
           bestDist = t;
+          bestOver = over;
           bestId = meta.id;
         }
       }
@@ -2328,6 +2331,7 @@ export class GlNode extends Node {
     let b3dSmoothCut = false;  // whether it is cut out with smooth edges
     let instOffset = 0;        // write position in instance data (floats)
     let instCount = 0;         // instances in current batch
+    let depthBias = 0;
     const instData = is3d ? instanceRoom(inst) : inst.instanceData;
 
     const setup3dAttribs = () => {
@@ -2553,11 +2557,22 @@ export class GlNode extends Node {
       drawBlended(meta.blend, smoothCut, () => gl.drawArrays(entityDrawMode(gl, meta), 0, vertCount));
     };
 
+    /** Draw what follows as if it were this much farther from the camera, or nearer when it is under 0. */
+    const useDepthBias = (bias: number) => {
+      if (bias === depthBias) return;
+      flush3dBatch();
+      depthBias = bias;
+      if (bias === 0) gl.disable(gl.POLYGON_OFFSET_FILL);
+      else gl.enable(gl.POLYGON_OFFSET_FILL);
+      gl.polygonOffset(bias, bias);
+    };
+
     /** Draw a 3D entity after those before it: on its own, or along with the ones that share its shape and look. */
     const draw3d = (slot: number, meta: EntityMeta) => {
       const b = slot * STRIDE;
       const mesh = meshOf(meta);
       if (meta.meshId && !mesh) return;
+      useDepthBias(meta.depthBias ?? 0);
       if (drawnAlone(slot, meta)) {
         flush3dBatch();
         drawShape(slot, meta);
@@ -2604,16 +2619,55 @@ export class GlNode extends Node {
       instCount++;
     };
 
-    // Solid shapes and meshes
-    const solids: number[] = [];
-    // What keeps its place in the order: flat shapes, outlines, and all that has a custom shader, which
-    // may let what is behind it show. Solid copies with one shader and picture are drawn along with the first of them
-    const inOrder: number[][] = [];
-    const shaded = new Map<Float32Array | GpuMesh, { shader: CustomShader; picture?: string; slots: number[] }[]>();
-    // What can be seen through is drawn after the rest, the farthest first
-    const seeThrough: { slot: number; solid: boolean }[] = [];
+    const makeLayer = () => ({
+      // Solid shapes and meshes
+      solids: [] as number[],
+      // What keeps its place in the order: flat shapes, outlines, and all that has a custom shader, which
+      // may let what is behind it show. Solid copies with one shader and picture are drawn along with the first of them
+      inOrder: [] as number[][],
+      shaded: new Map<Float32Array | GpuMesh, { shader: CustomShader; picture?: string; slots: number[] }[]>(),
+      // What can be seen through is drawn after the rest, the farthest first
+      seeThrough: [] as { slot: number; solid: boolean }[],
+    });
+    // The scene in 3D, and what nothing in it hides
+    const scene = makeLayer(), over = makeLayer();
     // MSDF text is over the whole scene
     const texts: number[] = [];
+
+    /** Draw the entities of a layer, those that are nearer over the others. */
+    const drawLayer = ({ solids, inOrder, seeThrough }: ReturnType<typeof makeLayer>) => {
+      for (const slots of inOrder) for (const slot of slots) draw3d(slot, store.meta[slot]!);
+
+      // The nearest solids first, for the pixels they cover not to be worked out for what is behind them,
+      // and the copies of a shape or mesh that show the same picture together
+      const copies = new Map<Float32Array | GpuMesh, Map<string | undefined, number[]>>();
+      for (const slot of sortNearest(solids, distances)) {
+        const meta = store.meta[slot]!;
+        const shape = meta.meshId ? meshOf(meta) : entityGeometry(meta, d[slot * STRIDE + F_SZ]);
+        if (!shape) continue;
+        let looks = copies.get(shape);
+        if (!looks) copies.set(shape, looks = new Map());
+        const slots = looks.get(meta.textureName);
+        if (slots) slots.push(slot);
+        else looks.set(meta.textureName, [slot]);
+      }
+      for (const looks of copies.values()) {
+        for (const slots of looks.values()) for (const slot of slots) draw3d(slot, store.meta[slot]!);
+      }
+
+      let writes = true;
+      for (const { slot, solid } of seeThrough.sort((a, b) => distances[b.slot] - distances[a.slot])) {
+        if (solid !== writes) {
+          flush3dBatch();
+          gl.depthMask(solid);
+          writes = solid;
+        }
+        draw3d(slot, store.meta[slot]!);
+      }
+      flush3dBatch();
+      gl.depthMask(true);
+      useDepthBias(0);
+    };
 
     /** Get the batch ready for an entity, by drawing what is in it first if the two can't be drawn together. */
     const joinBatch = (pinned: boolean, mode: string | undefined, picture: WebGLTexture | null) => {
@@ -2718,6 +2772,7 @@ export class GlNode extends Node {
 
       // ── 3D path ─────────────────────────────────────────────────────────────
       if (is3d) {
+        const { solids, inOrder, shaded, seeThrough } = meta.depthTest === false ? over : scene;
         // One that is see-through all over hides nothing, and a picture only where it is solid
         const mesh = meshOf(meta), opacity = d[b + F_CA] * d[b + F_OPACITY] * (mesh?.color[3] ?? 1);
         const solid = opacity >= 1 && (meta.blend ?? "normal") === "normal";
@@ -2777,49 +2832,27 @@ export class GlNode extends Node {
     // Flush remaining batches
     flushBatch();
 
-    for (const slots of inOrder) for (const slot of slots) draw3d(slot, store.meta[slot]!);
-
-    // ── Solid 3D pass ───────────────────────────────────────────────────────
-    // The nearest first, for the pixels it covers not to be worked out for what is behind it,
-    // and the copies of a shape or mesh that show the same picture together
-    const copies = new Map<Float32Array | GpuMesh, Map<string | undefined, number[]>>();
-    for (const slot of sortNearest(solids, distances)) {
-      const meta = store.meta[slot]!;
-      const shape = meta.meshId ? meshOf(meta) : entityGeometry(meta, d[slot * STRIDE + F_SZ]);
-      if (!shape) continue;
-      let looks = copies.get(shape);
-      if (!looks) copies.set(shape, looks = new Map());
-      const slots = looks.get(meta.textureName);
-      if (slots) slots.push(slot);
-      else looks.set(meta.textureName, [slot]);
-    }
-    for (const looks of copies.values()) {
-      for (const slots of looks.values()) for (const slot of slots) draw3d(slot, store.meta[slot]!);
-    }
-    flush3dBatch();
-
-    // ── See-through 3D pass (depth test on, back to front) ──────────────────
-    if (seeThrough.length > 0) {
-      let writes = true;
-      for (const { slot, solid } of seeThrough.sort((a, b) => distances[b.slot] - distances[a.slot])) {
-        if (solid !== writes) {
-          flush3dBatch();
-          gl.depthMask(solid);
-          writes = solid;
-        }
-        draw3d(slot, store.meta[slot]!);
-      }
-      flush3dBatch();
-      gl.depthMask(true);
-    }
-
-    // ── GPU Particles (instanced, stateless) ────────────────────────────────
     if (is3d) {
+      drawLayer(scene);
+
+      // ── GPU Particles (instanced, stateless) ──────────────────────────────
       drawCalls += renderGpuParticles(inst, gl, cam.x + cam.shakeX, cam.y + cam.shakeY, cam.z, delta);
       if (hasActiveParticles(inst)) {
         inst.dirty = true;
         GlNode.scheduleRender(inst);
       }
+
+      // With no depth left, nothing drawn so far hides what is over it
+      if (over.solids.length + over.inOrder.length + over.seeThrough.length > 0) {
+        gl.clear(gl.DEPTH_BUFFER_BIT);
+        // The occlusion at a pixel is that of what is behind it
+        for (const [prog, locs] of [[inst.progInst, inst.progInstLocs], [inst.prog3d, inst.prog3dLocs]] as const) {
+          gl.useProgram(prog);
+          gl.uniform1f(locs!.uSsaoEnabled, 0.0);
+        }
+        drawLayer(over);
+      }
+
       gl.disable(gl.DEPTH_TEST);
       for (const slot of texts) addText(slot, store.meta[slot]!);
       flushBatch();
