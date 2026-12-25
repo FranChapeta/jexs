@@ -65,8 +65,13 @@ export function sleepAtRest(store: EntityStore, slots: number[]): void {
     const b = slot * STRIDE, flags = d[b + F_FLAGS];
     if (d[b + F_INV_MASS] === 0 || flags & FLAG_SLEEPING) continue;
     let reach = reaches.get(slot);
-    if (reach === undefined) reach = Math.max(...readSolid(store, slot, _solid).half);
-    const speed = Math.hypot(d[b + F_VX], d[b + F_VX + 1], d[b + F_VX + 2]) + Math.hypot(d[b + F_WX], d[b + F_WX + 1], d[b + F_WX + 2]) * reach;
+    if (reach === undefined) {
+      const { half } = readSolid(store, slot, _solid);
+      reach = Math.max(half[0], half[1], half[2]);
+    }
+    const vx = d[b + F_VX], vy = d[b + F_VX + 1], vz = d[b + F_VX + 2], wx = d[b + F_WX], wy = d[b + F_WX + 1], wz = d[b + F_WX + 2];
+    // Math.hypot is many times slower, and this is for every body that is awake
+    const speed = Math.sqrt(vx * vx + vy * vy + vz * vz) + Math.sqrt(wx * wx + wy * wy + wz * wz) * reach;
     const motion = store.motion[slot] = MOTION_BIAS * speed + (1 - MOTION_BIAS) * store.motion[slot];
     const still = _touched[slot] < 2 && motion <= 2 * reach * (_touched[slot] ? REST_SPEED : DRIFT_SPEED) && !(d[b + F_MOVE_X] || d[b + F_MOVE_Y]);
     store.sleepFrames[slot] = still ? Math.min(store.sleepFrames[slot] + 1, REST_STEPS) : 0;
