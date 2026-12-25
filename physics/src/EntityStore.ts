@@ -107,6 +107,8 @@ export interface EntityMeta {
   textureName?: string;
   normalMap?: string;
   normalScale?: number;
+  /** What of its picture is less solid than this isn't there in 3D, and the rest is solid. As its mesh's material says when absent. */
+  alphaCutoff?: number;
   lineWidth?: number;
   shader?: string;
   blend?: BlendMode;
@@ -555,7 +557,7 @@ export class EntityStore {
     // With every field from the start, all are laid out alike, which makes them faster to read
     this.meta[slot] = {
       id, type, group, mask, vertices, dirty: 0, children: [], worldTransform: null, custom: {},
-      parent: undefined, meshId: undefined, textureName: undefined, normalMap: undefined, normalScale: undefined,
+      parent: undefined, meshId: undefined, textureName: undefined, normalMap: undefined, normalScale: undefined, alphaCutoff: undefined,
       lineWidth: undefined, shader: undefined, blend: undefined, borderRadius: undefined, emissive: undefined,
       castShadow: undefined, billboard: undefined, anim: undefined, text: undefined,
       directional: undefined, shadow: undefined, radius: undefined, coneAngle: undefined, dirX: undefined, dirY: undefined, dirZ: undefined,

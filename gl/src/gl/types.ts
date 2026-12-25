@@ -8,6 +8,7 @@ import { Context } from "@jexs/core";
 import type { MsdfFont } from "./msdfText.js";
 import type { EquirectSkyProgram } from "./skybox.js";
 import type { FlatBatch } from "./flatBatch.js";
+import type { DepthPass } from "./depthPass.js";
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -34,6 +35,7 @@ export interface GpuMesh {
   metalness: number;
   surfaceMap?: string;     // what the two are multiplied by: its green and its blue
   color: [number, number, number, number]; // the material's own, as the screen shows it
+  alphaCutoff?: number;    // what of its texture isn't there, see `MeshMaterial`
 }
 
 /** A program made by `glShader`, and where the uniforms it is given are. */
@@ -115,8 +117,19 @@ export interface LightShadows {
   /** How many pixels wide `tex` is: 1 until a light casts shadows. */
   size: number;
   fbo: WebGLFramebuffer | null;
-  program: WebGLProgram | null;
-  locs: { aPosition: number; aModel: number[]; uViewProjection: WebGLUniformLocation | null } | null;
+  pass: DepthPass | null;
+}
+
+/** A picture that is loaded. */
+export interface TextureInfo {
+  tex: WebGLTexture;
+  w: number;
+  h: number;
+  float?: boolean;
+  /** Whether it can be seen through anywhere. Only looked at where it matters. */
+  clear?: boolean;
+  /** What `keepCoverage` made its smaller copies for. */
+  cutoff?: number;
 }
 
 export interface GlInstance {
@@ -156,8 +169,7 @@ export interface GlInstance {
   vpWidth: number;
   vpHeight: number;
   camera: GlCamera;
-  /** `clear` is set in 3D on a texture that can be seen through somewhere. */
-  textures: Map<string, { tex: WebGLTexture; w: number; h: number; float?: boolean; clear?: boolean }>;
+  textures: Map<string, TextureInfo>;
   loading: Set<string>; // names of the mesh textures on their way
   textCache: Map<string, { tex: WebGLTexture; w: number; h: number }>;
   atlases: Map<string, { texture: string; frames: [number, number, number, number][] }>;
@@ -217,6 +229,7 @@ export interface GlInstance {
     uView: WebGLUniformLocation;
     uModel: WebGLUniformLocation;
     uTexture: WebGLUniformLocation;
+    uAlphaCutoff: WebGLUniformLocation;
     uSuns: WebGLUniformLocation;
     uSunDirs: WebGLUniformLocation;
     uSunColors: WebGLUniformLocation;
@@ -252,6 +265,8 @@ export interface GlInstance {
     uSsaoEnabled: WebGLUniformLocation;
   } | null;
   prog3dBuf: WebGLBuffer | null;
+  /** Whether a pixel has the samples it takes for what is cut out by its picture to have smooth edges. */
+  smoothCuts: boolean;
   // Instanced 3D rendering
   progInst: WebGLProgram | null;
   progInstLocs: {
@@ -268,6 +283,7 @@ export interface GlInstance {
     uProjection: WebGLUniformLocation;
     uView: WebGLUniformLocation;
     uTexture: WebGLUniformLocation;
+    uAlphaCutoff: WebGLUniformLocation;
     uSuns: WebGLUniformLocation;
     uSunDirs: WebGLUniformLocation;
     uSunColors: WebGLUniformLocation;
@@ -379,8 +395,7 @@ export interface GlInstance {
   shadowDepth: WebGLRenderbuffer | null;
   /** The resolution they were made for. */
   shadowSize: number;
-  shadowProg: WebGLProgram | null;
-  shadowLocs: { aPosition: number; aModel: number[]; uLightViewProj: WebGLUniformLocation } | null;
+  shadowPass: DepthPass | null;
   /** What to enable for the card to clamp depth, or undefined where it can't. */
   shadowClamp?: number;
   /** Light view-projection matrix (computed per frame, used by both shadow pass and main pass). */
@@ -396,12 +411,7 @@ export interface GlInstance {
   ssaoBlurTex: WebGLTexture | null;
   ssaoWidth: number;                      // size of the view the buffers were made for
   ssaoHeight: number;
-  ssaoDepthProg: WebGLProgram | null;
-  ssaoDepthLocs: {
-    aPosition: number; aModel: number[];
-    uProjection: WebGLUniformLocation; uView: WebGLUniformLocation;
-    uFar: WebGLUniformLocation;
-  } | null;
+  ssaoDepthPass: DepthPass | null;
   ssaoProg: WebGLProgram | null;
   ssaoLocs: {
     aPosition: number;

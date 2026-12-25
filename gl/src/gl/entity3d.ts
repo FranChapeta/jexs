@@ -1,9 +1,11 @@
 /** Where a 3D entity is drawn, and what shape it has. */
 
 import {
-  STRIDE, F_SX, F_SY, F_SZ, F_FLAGS, FLAG_VISIBLE, type EntityMeta,
+  STRIDE, F_SX, F_SY, F_SZ, F_FLAGS, F_U, FLAG_VISIBLE, type EntityMeta,
 } from "@jexs/physics";
-import type { GlInstance, GpuMesh } from "./types.js";
+import type { GlInstance, GpuMesh, TextureInfo } from "./types.js";
+import type { DepthPass, DepthProgram } from "./depthPass.js";
+import { keepCoverage } from "./textures.js";
 import { mat4Billboard, mat4ModelQuat, mat4Multiply, turnInPlace, _projM, _viewM } from "./math.js";
 import { setCameraMatrices } from "./camera.js";
 import { CUBE_VERTS, FLAT_QUAD_VERTS, SHAPE_3D, SHAPE_FLAT, getRoundedCubeVerts } from "./geometry.js";
@@ -240,12 +242,25 @@ export function drawCopies(gl: WebGL2RenderingContext, shape: Float32Array | Gpu
   }
 }
 
+/**
+ * What of an entity's picture is less solid than this isn't there, and the rest is solid: all of it
+ * at 0. Without one, the entity is as see-through as its picture. A mesh whose material is solid
+ * makes its own picture so, not another it is given.
+ */
+export function findCutoff(meta: EntityMeta, mesh: GpuMesh | undefined): number | undefined {
+  return meta.alphaCutoff ?? (meta.textureName && !mesh?.alphaCutoff ? undefined : mesh?.alphaCutoff);
+}
+
 /** Entities of one shape. Their model matrices are next to each other in the instance buffer. */
 interface Solids {
   shape: Float32Array | GpuMesh;
   /** Whether the shape is an entity's own `vertices`. */
   own: boolean;
   mode: number;
+  /** The picture they are cut out by, if they are, the part of it they show and what of that isn't there. */
+  picture?: TextureInfo;
+  rect: ArrayLike<number>;
+  cutoff: number;
   /** The slots by the views they are in, for each view to need only runs next to each other. */
   runs: number[][];
   /** Where in the instance buffer each run starts, and where the last ends. */
@@ -258,13 +273,16 @@ interface Solids {
  */
 const RUNS = [-1, 0, 1, 1, 4, 2, 3, 2];
 
+/** All of a picture, as the part of it that is shown. */
+const WHOLE = new Float64Array([0, 0, 1, 1]);
+
 /**
- * Every solid entity in any of up to three views by its shape, with their model matrices uploaded, for
- * `drawSolids`: what the shadow and SSAO passes read depth from. `findViews` tells which views a slot is in, a bit each.
+ * Every solid entity in any of up to three views by its shape and what it is cut out by, with their model matrices uploaded,
+ * for `drawSolids`: what the shadow and SSAO passes read depth from. `findViews` tells which views a slot is in, a bit each.
  */
 export function gatherSolids(inst: GlInstance, findViews: (slot: number) => number): Solids[] {
   const { gl, store, models } = inst;
-  const groups = new Map<object, Solids>();
+  const groups = new Map<object, Solids[]>();
   for (let i = 0; i < store.count; i++) {
     const views = findViews(i);
     if (views === 0) continue;
@@ -275,15 +293,22 @@ export function gatherSolids(inst: GlInstance, findViews: (slot: number) => numb
 
     const shape = mesh ?? entityGeometry(meta, store.data[i * STRIDE + F_SZ]);
     const own = !mesh && !!meta.vertices;
-    let group = groups.get(own ? meta : shape);
+    const cutoff = findCutoff(meta, mesh) ?? 0;
+    const picture = cutoff > 0 ? inst.textures.get(meta.textureName ?? mesh?.texture ?? "") : undefined;
+    if (picture) keepCoverage(gl, picture, cutoff);
+    const at = i * STRIDE + F_U, rect = mesh || !picture ? WHOLE : store.data.subarray(at, at + 4);
+    const looks = groups.get(own ? meta : shape) ?? [];
+    let group = looks.find(look => look.picture === picture
+      && (!picture || (look.cutoff === cutoff && (look.rect === rect || rect.every((v, k) => v === look.rect[k])))));
     if (!group) {
-      group = { shape, own, mode: own ? entityDrawMode(gl, meta) : gl.TRIANGLES, runs: [[], [], [], [], []], starts: [] };
-      groups.set(own ? meta : shape, group);
+      group = { shape, own, mode: own ? entityDrawMode(gl, meta) : gl.TRIANGLES, picture, rect, cutoff, runs: [[], [], [], [], []], starts: [] };
+      looks.push(group);
+      groups.set(own ? meta : shape, looks);
     }
     group.runs[RUNS[views]].push(i);
   }
 
-  const solids = [...groups.values()];
+  const solids = [...groups.values()].flat();
   const matrices = instanceRoom(inst);
   let offset = 0;
   for (const { runs, starts } of solids) {
@@ -300,17 +325,33 @@ export function gatherSolids(inst: GlInstance, findViews: (slot: number) => numb
   return solids;
 }
 
-/** Draw the position of what `gatherSolids` found in one of its views with the program in use, where and as the main pass draws it. */
-export function drawSolids(inst: GlInstance, solids: Solids[], view: number, aPosition: number, aModel: number[]): void {
+/**
+ * Draw the depth of what `gatherSolids` found in one of its views, where and as the main pass draws it.
+ * `setView` gives each program that is used its uniforms, by where they are.
+ */
+export function drawSolids(
+  inst: GlInstance, solids: Solids[], view: number, pass: DepthPass, setView: (at: Record<string, WebGLUniformLocation | null>) => void,
+): void {
+  const seen = solids.filter(({ starts }) => starts[view + 3] > starts[view]);
+  for (const holes of [false, true]) {
+    const some = seen.filter(({ picture }) => !!picture === holes);
+    const found = some.length > 0 ? pass.findProgram(holes) : null;
+    if (!found) continue;
+    inst.gl.useProgram(found.program);
+    setView(found.at);
+    drawWith(inst, some, view, found);
+  }
+}
+
+function drawWith(inst: GlInstance, solids: Solids[], view: number, { aPosition, aModel, aUv, at }: DepthProgram): void {
   const { gl } = inst;
   gl.enableVertexAttribArray(aPosition);
   for (const column of aModel) {
     gl.enableVertexAttribArray(column);
     gl.vertexAttribDivisor(column, 1);
   }
-  for (const { shape, own, mode, starts } of solids) {
+  for (const { shape, own, mode, starts, picture, rect, cutoff } of solids) {
     const first = starts[view], copies = starts[view + 3] - first;
-    if (copies === 0) continue;
     gl.bindBuffer(gl.ARRAY_BUFFER, inst.instanceBuf);
     aModel.forEach((column, i) => gl.vertexAttribPointer(column, 4, gl.FLOAT, false, 64, first * 64 + i * 16));
 
@@ -322,6 +363,13 @@ export function drawSolids(inst: GlInstance, solids: Solids[], view: number, aPo
       if (own) gl.bufferData(gl.ARRAY_BUFFER, shape, gl.DYNAMIC_DRAW);
     }
     gl.vertexAttribPointer(aPosition, 3, gl.FLOAT, false, MESH_STRIDE_BYTES, 0);
+    if (picture) {
+      gl.bindTexture(gl.TEXTURE_2D, picture.tex);
+      gl.uniform4f(at.u_uvRect, rect[0], rect[1], rect[2], rect[3]);
+      gl.uniform1f(at.u_alphaCutoff, cutoff);
+      gl.enableVertexAttribArray(aUv);
+      gl.vertexAttribPointer(aUv, 2, gl.FLOAT, false, MESH_STRIDE_BYTES, 24);
+    }
     drawCopies(gl, shape, mode, copies);
   }
   for (const column of aModel) {

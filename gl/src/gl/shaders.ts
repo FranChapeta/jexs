@@ -295,6 +295,8 @@ export const LIGHT_STRIDE = 12;
 export const MOST_TILES = 16, TILES_SIZE = 2048;
 /** How many directional lights are on at once. */
 export const MOST_SUNS = 8;
+/** How much a picture's alpha changes over the edge of what is cut out by it, at the least: it is all there half of this over the cutoff. */
+export const CUT_EDGE = 1 / 16;
 
 // The colors of the lights and the fog come in linear light. An entity's color and
 // its texture are as the screen shows them.
@@ -302,6 +304,8 @@ export const FRAG_3D_SRC = `
 precision highp float;
 precision highp int;
 uniform sampler2D u_texture;
+// What of the picture is less solid than this isn't there and the rest is solid, all of it at 0. Under 0, it is as see-through as it is
+uniform float u_alphaCutoff;
 // Directional lights: how many are on, the way each shines and its color. The first is the one with shadows
 uniform int u_suns;
 uniform vec3 u_sunDirs[${MOST_SUNS}];
@@ -460,7 +464,15 @@ void main() {
   vec4 base = v_color;
   vec2 inView = (gl_FragCoord.xy - u_viewRect.xy) * u_viewRect.zw;
   if (v_useTexture > 0.5) {
-    base *= texture2D(u_texture, v_uv);
+    vec4 picture = texture2D(u_texture, v_uv);
+    if (u_alphaCutoff == 0.0) picture.a = 1.0;
+#ifdef SMOOTH_CUTS
+    // The edge is a pixel wide, however large or small the picture is
+    else if (u_alphaCutoff > 0.0) picture.a = clamp((picture.a - u_alphaCutoff) / max(fwidth(picture.a), ${CUT_EDGE}) + 0.5, 0.0, 1.0);
+#else
+    else if (u_alphaCutoff > 0.0) picture.a = step(u_alphaCutoff, picture.a);
+#endif
+    base *= picture;
     // What is clear hides nothing behind it
     if (base.a < 0.01) discard;
   }
@@ -597,6 +609,16 @@ void main() {
 
 /** The columns of an entity's model matrix, which every 3D shader that draws copies takes per instance. */
 export const MODEL_ATTRIBS = ["a_model0", "a_model1", "a_model2", "a_model3"];
+
+/** Have the shaders of a depth pass leave out what isn't there of an entity's picture, see `alphaCutoff`. */
+export function cutOut(vert: string, frag: string): { vert: string; frag: string } {
+  return {
+    vert: "attribute vec2 a_uv;\nuniform vec4 u_uvRect;\nvarying vec2 v_uv;\n"
+      + vert.replace("void main() {", "void main() {\n  v_uv = u_uvRect.xy + a_uv * u_uvRect.zw;"),
+    frag: "precision highp float;\nuniform sampler2D u_texture;\nuniform float u_alphaCutoff;\nvarying vec2 v_uv;\n"
+      + frag.replace("void main() {", "void main() {\n  if (texture2D(u_texture, v_uv).a < u_alphaCutoff) discard;\n"),
+  };
+}
 
 /** Draw nothing but depth, as a light sees it. */
 export const DEPTH_VERT_SRC = `

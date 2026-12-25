@@ -1,6 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readPerCopy } from "../src/gl/shaders.js";
+import {
+  cutOut, readPerCopy, DEPTH_FRAG_SRC, DEPTH_VERT_SRC, SHADOW_FRAG_SRC, SHADOW_VERT_SRC, SSAO_DEPTH_FRAG_SRC, SSAO_DEPTH_VERT_SRC,
+} from "../src/gl/shaders.js";
+
+test("every depth pass can leave out what isn't there of a picture", () => {
+  for (const [vert, frag] of [[DEPTH_VERT_SRC, DEPTH_FRAG_SRC], [SHADOW_VERT_SRC, SHADOW_FRAG_SRC], [SSAO_DEPTH_VERT_SRC, SSAO_DEPTH_FRAG_SRC]]) {
+    const cut = cutOut(vert, frag);
+    assert.match(cut.vert, /void main\(\) \{\n {2}v_uv = /);
+    assert.match(cut.frag, /void main\(\) \{\n {2}if \(texture2D\(u_texture, v_uv\)\.a < u_alphaCutoff\) discard;/);
+  }
+});
 
 test("a custom shader reads its entity's matrix and color per copy", () => {
   const { vert, frag } = readPerCopy(

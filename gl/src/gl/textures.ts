@@ -4,12 +4,16 @@
  * skips most of them, and others each time it moves, which shimmers.
  */
 
-import type { CreateProgram } from "./types.js";
+import type { CreateProgram, TextureInfo } from "./types.js";
+import { CUT_EDGE } from "./shaders.js";
 
 type Picture = ImageBitmap | HTMLImageElement | HTMLCanvasElement;
 
 /** The most samples taken along a surface that is seen at a slant. */
 const SLANTED = 8;
+
+/** In how many places across and down `keepCoverage` looks at a picture. An odd number, for them to be between its pixels as well as on them. */
+const LOOKED_AT = 127;
 
 const VERT = `#version 300 es
 void main() {
@@ -19,7 +23,8 @@ void main() {
 // First, at level -1, the picture with its colors weighed by how solid they are, for
 // its smaller copies not to take in the color of what isn't seen. Then each copy with
 // its own colors back, and what isn't seen in the color of what is near it, as far as
-// an edge is blended with, in this copy or the next smaller one.
+// an edge is blended with, in this copy or the next smaller one. For `keepCoverage`, at
+// level -2, an alpha to blend with that of a copy, or under 0 how a copy looks: -1 the first.
 const FRAG = `#version 300 es
 precision highp float;
 precision highp int;
@@ -30,6 +35,7 @@ uniform ivec2 u_cells;
 uniform ivec2 u_cell;
 uniform int u_margin;
 uniform int u_level;
+uniform float u_alpha;
 out vec4 color;
 
 // A cell's margin repeats the pixels at its edge
@@ -40,6 +46,7 @@ vec4 picture(ivec2 at) {
 }
 
 void main() {
+  if (u_level == -2) { color = u_alpha < 0.0 ? textureLod(u_copies, mod(gl_FragCoord.xy, ${LOOKED_AT}.0) / ${LOOKED_AT}.0, -u_alpha - 1.0) : vec4(u_alpha); return; }
   ivec2 at = ivec2(gl_FragCoord.xy);
   vec4 own = u_level > 0 ? vec4(0.0) : picture(at);
   if (u_level < 0) { color = vec4(own.rgb * own.a, own.a); return; }
@@ -117,14 +124,7 @@ function smoothTexture(
   // A copy half the size again reaches twice as far across the margins
   const levels = 1 + Math.floor(Math.log2(margin > 0 ? margin / 2 : Math.max(w, h)));
 
-  const program = gl.getParameter(gl.CURRENT_PROGRAM), vao = gl.getParameter(gl.VERTEX_ARRAY_BINDING), fbo = gl.getParameter(gl.FRAMEBUFFER_BINDING);
-  const viewport = gl.getParameter(gl.VIEWPORT), mask = gl.getParameter(gl.COLOR_WRITEMASK), unit = gl.getParameter(gl.ACTIVE_TEXTURE);
-  const on = [gl.BLEND, gl.DEPTH_TEST, gl.SCISSOR_TEST, gl.CULL_FACE, gl.STENCIL_TEST].filter(cap => gl.isEnabled(cap));
-  gl.activeTexture(gl.TEXTURE1);
-  const bound1 = gl.getParameter(gl.TEXTURE_BINDING_2D);
-  gl.activeTexture(gl.TEXTURE0);
-  const bound0 = gl.getParameter(gl.TEXTURE_BINDING_2D);
-
+  const goBack = stepAside(gl);
   const copies = makeTexture(gl);
   gl.texStorage2D(gl.TEXTURE_2D, levels, gl.RGBA8, w, h);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST_MIPMAP_NEAREST);
@@ -135,8 +135,6 @@ function smoothTexture(
   const slanted = gl.getExtension("EXT_texture_filter_anisotropic");
   if (slanted) gl.texParameterf(gl.TEXTURE_2D, slanted.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(SLANTED, gl.getParameter(slanted.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
 
-  for (const cap of on) gl.disable(cap);
-  gl.colorMask(true, true, true, true);
   gl.useProgram(copier.program);
   gl.bindVertexArray(copier.vao);
   gl.bindFramebuffer(gl.FRAMEBUFFER, copier.fbo);
@@ -159,16 +157,103 @@ function smoothTexture(
   }
   gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
   gl.deleteTexture(copies);
-
-  gl.bindTexture(gl.TEXTURE_2D, bound1);
-  gl.activeTexture(gl.TEXTURE0);
-  gl.bindTexture(gl.TEXTURE_2D, bound0);
-  gl.activeTexture(unit);
-  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-  gl.bindVertexArray(vao);
-  gl.useProgram(program);
-  gl.colorMask(mask[0], mask[1], mask[2], mask[3]);
-  gl.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
-  for (const cap of on) gl.enable(cap);
+  goBack();
   return smooth;
+}
+
+/** Get ready to draw something else than what is being drawn. Gives what puts all of that back as it was. */
+function stepAside(gl: WebGL2RenderingContext): () => void {
+  const program = gl.getParameter(gl.CURRENT_PROGRAM), vao = gl.getParameter(gl.VERTEX_ARRAY_BINDING), fbo = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+  const viewport = gl.getParameter(gl.VIEWPORT), mask = gl.getParameter(gl.COLOR_WRITEMASK), unit = gl.getParameter(gl.ACTIVE_TEXTURE);
+  const blend = [gl.BLEND_SRC_RGB, gl.BLEND_DST_RGB, gl.BLEND_SRC_ALPHA, gl.BLEND_DST_ALPHA].map(factor => gl.getParameter(factor));
+  const on = [gl.BLEND, gl.DEPTH_TEST, gl.SCISSOR_TEST, gl.CULL_FACE, gl.STENCIL_TEST].filter(cap => gl.isEnabled(cap));
+  gl.activeTexture(gl.TEXTURE1);
+  const bound1 = gl.getParameter(gl.TEXTURE_BINDING_2D);
+  gl.activeTexture(gl.TEXTURE0);
+  const bound0 = gl.getParameter(gl.TEXTURE_BINDING_2D);
+  for (const cap of on) gl.disable(cap);
+  gl.colorMask(true, true, true, true);
+
+  return () => {
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, bound1);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, bound0);
+    gl.activeTexture(unit);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.bindVertexArray(vao);
+    gl.useProgram(program);
+    gl.colorMask(mask[0], mask[1], mask[2], mask[3]);
+    gl.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+    gl.blendFuncSeparate(blend[0], blend[1], blend[2], blend[3]);
+    gl.disable(gl.BLEND);
+    for (const cap of on) gl.enable(cap);
+  };
+}
+
+/**
+ * Have the smaller copies of a picture that shapes are cut out by show as much of it as the picture
+ * does. What is thin gets less solid the smaller it is, and would go missing once under the cutoff.
+ */
+export function keepCoverage(gl: WebGL2RenderingContext, texture: TextureInfo, cutoff: number): void {
+  const copier = _copiers.get(gl);
+  if (texture.cutoff !== undefined || !copier) return;
+  texture.cutoff = cutoff;
+  const goBack = stepAside(gl), looked = makeTexture(gl);
+  gl.bindTexture(gl.TEXTURE_2D, texture.tex);
+  // One of hard pixels has none
+  const levels: number = Math.max(1, gl.getTexParameter(gl.TEXTURE_2D, gl.TEXTURE_IMMUTABLE_LEVELS));
+  gl.useProgram(copier.program);
+  gl.bindVertexArray(copier.vao);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, copier.fbo);
+  gl.uniform1i(copier.at("u_copies"), 0);
+  gl.uniform1i(copier.at("u_picture"), 1);
+  gl.uniform1i(copier.at("u_level"), -2);
+
+  // Every copy as it is drawn, blended between its pixels, where what is thin is less solid again. One above
+  // another, to be read at once: the card is waited for each time
+  gl.bindTexture(gl.TEXTURE_2D, looked);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, LOOKED_AT, LOOKED_AT * levels);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, looked, 0);
+  gl.bindTexture(gl.TEXTURE_2D, texture.tex);
+  for (let level = 0; level < levels; level++) {
+    gl.viewport(0, level * LOOKED_AT, LOOKED_AT, LOOKED_AT);
+    gl.uniform1f(copier.at("u_alpha"), -1 - level);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+  const pixels = new Uint8Array(LOOKED_AT * LOOKED_AT * levels * 4);
+  gl.readPixels(0, 0, LOOKED_AT, LOOKED_AT * levels, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+  gl.bindTexture(gl.TEXTURE_2D, null);
+  gl.enable(gl.BLEND);
+
+  let whole = 0;
+  for (let level = 0; level < levels; level++) {
+    const counts = new Array<number>(256).fill(0), first = LOOKED_AT * LOOKED_AT * level * 4;
+    for (let i = 3; i < LOOKED_AT * LOOKED_AT * 4; i += 4) counts[pixels[first + i]]++;
+    /** How much of this copy shows, with its alpha multiplied, as the 3D shader has it. */
+    const shown = (by: number) => counts.reduce((sum, count, alpha) =>
+      sum + count * Math.min(1, Math.max(0, (alpha / 255 * by - cutoff) / CUT_EDGE + 0.5)), 0) / (LOOKED_AT * LOOKED_AT);
+    if (level === 0) whole = shown(1);
+    if (Math.abs(shown(1) - whole) < 0.002) continue;
+
+    let least = 0, by = 16;
+    for (let i = 0; i < 16; i++) {
+      const middle = (least + by) / 2;
+      if (shown(middle) < whole) least = middle;
+      else by = middle;
+    }
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture.tex, level);
+    gl.viewport(0, 0, Math.max(1, texture.w >> level), Math.max(1, texture.h >> level));
+    // Blending multiplies what is there by up to 1, or adds up to as much again
+    for (let left = by; Math.abs(left - 1) > 0.001;) {
+      const step = Math.min(left, 2);
+      gl.blendFuncSeparate(gl.ZERO, gl.ONE, step < 1 ? gl.ZERO : gl.DST_ALPHA, step < 1 ? gl.SRC_ALPHA : gl.ONE);
+      gl.uniform1f(copier.at("u_alpha"), step < 1 ? step : step - 1);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      left /= step;
+    }
+  }
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
+  gl.deleteTexture(looked);
+  goBack();
 }

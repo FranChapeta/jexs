@@ -9,8 +9,8 @@ import {
   POST_VERT_SRC,
   SSAO_DEPTH_VERT_SRC, SSAO_DEPTH_FRAG_SRC,
   SSAO_FRAG_SRC, SSAO_BLUR_FRAG_SRC, SSAO_COMPOSITE_FRAG_SRC,
-  MODEL_ATTRIBS,
 } from "./shaders.js";
+import { DepthPass } from "./depthPass.js";
 import { _projM, _viewM } from "./math.js";
 import { setCameraMatrices } from "./camera.js";
 import { drawSolids, gatherSolids } from "./entity3d.js";
@@ -23,7 +23,7 @@ export function renderSsaoPass(
   inst: GlInstance, needsPost: boolean,
   clearColor: readonly [number, number, number, number],
 ): void {
-  if (!inst.ssao || !inst.ssaoDepthProg || !inst.ssaoDepthLocs) return;
+  if (!inst.ssao || !inst.ssaoDepthPass) return;
   const w = inst.vpWidth, h = inst.vpHeight;
   if (inst.ssaoWidth !== w || inst.ssaoHeight !== h) resizeSsao(inst, w, h);
   if (!inst.ssaoDepthFbo) return;
@@ -31,7 +31,6 @@ export function renderSsaoPass(
   const gl = inst.gl;
   const hw = halfRes(w), hh = halfRes(h);
   const cam = inst.camera;
-  const sdl = inst.ssaoDepthLocs;
   const camFar = cam.far;
 
   // 1. Depth-only pass: render the entities in view to ssaoDepthFbo
@@ -42,14 +41,13 @@ export function renderSsaoPass(
   gl.enable(gl.DEPTH_TEST);
   gl.disable(gl.BLEND); // depth is packed into all four channels, alpha included
 
-  gl.useProgram(inst.ssaoDepthProg);
   setCameraMatrices(inst);
-  gl.uniformMatrix4fv(sdl.uProjection, false, _projM);
-  gl.uniformMatrix4fv(sdl.uView, false, _viewM);
-  gl.uniform1f(sdl.uFar, camFar);
-
   const solids = gatherSolids(inst, slot => inst.distances[slot] === Infinity ? 0 : 1);
-  drawSolids(inst, solids, 0, sdl.aPosition, sdl.aModel);
+  drawSolids(inst, solids, 0, inst.ssaoDepthPass, at => {
+    gl.uniformMatrix4fv(at.u_projection, false, _projM);
+    gl.uniformMatrix4fv(at.u_view, false, _viewM);
+    gl.uniform1f(at.u_far, camFar);
+  });
 
   // 2. SSAO sampling pass (half-res)
   if (inst.ssaoProg && inst.ssaoLocs && inst.ssaoFbo && inst.ssaoDepthTex) {
@@ -150,18 +148,7 @@ export function initSsao(inst: GlInstance, createProgram: CreateProgram): void {
   const gl = inst.gl;
   initPostQuad(inst);
 
-  // Compile SSAO depth program
-  const dp = createProgram(gl, SSAO_DEPTH_VERT_SRC, SSAO_DEPTH_FRAG_SRC);
-  if (dp) {
-    inst.ssaoDepthProg = dp;
-    inst.ssaoDepthLocs = {
-      aPosition:   gl.getAttribLocation(dp, "a_position"),
-      aModel:      MODEL_ATTRIBS.map(name => gl.getAttribLocation(dp, name)),
-      uProjection: gl.getUniformLocation(dp, "u_projection")!,
-      uView:       gl.getUniformLocation(dp, "u_view")!,
-      uFar:        gl.getUniformLocation(dp, "u_far")!,
-    };
-  }
+  inst.ssaoDepthPass = new DepthPass(gl, SSAO_DEPTH_VERT_SRC, SSAO_DEPTH_FRAG_SRC, ["u_projection", "u_view", "u_far"], createProgram);
 
   // SSAO sampling program
   const sp = createProgram(gl, POST_VERT_SRC, SSAO_FRAG_SRC);

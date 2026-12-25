@@ -65,6 +65,17 @@ Rendering reads directly from `@jexs/physics`'s `EntityStore` — there's no sce
 ]
 ```
 
+## Leaves and fences
+
+A texture with clear parts can be drawn in two ways in 3D:
+
+| Way | How | For |
+|---|---|---|
+| Cut out | `"alphaCutoff": 0.5` | Leaves, grass, fences: each part is there or it isn't. Its shadow has the same holes, and any number of them can stand in front of each other |
+| Blended | Without it | Glass, smoke, soft edges: each part is as see-through as the texture. Drawn from the farthest to the nearest |
+
+An imported mesh is cut out, blended or solid as its material says.
+
 ## Lights
 
 A 3D scene has only its `ambient` light until you add others. Each is an entity of `type: "light"`, so it can be moved, tweened, hidden or attached to something like any other:

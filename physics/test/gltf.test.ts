@@ -67,6 +67,19 @@ test("a glTF material is see-through only when it says it blends", async () => {
   assert.equal((await readMaterial({ materials: [{ pbrMetallicRoughness, alphaMode: "BLEND" }] }))?.baseColorFactor?.[3], 0.5);
 });
 
+test("a glTF material is solid, cut out or see-through as its alpha mode says", async () => {
+  const cutoff = async (material: object) => (await readMaterial({ materials: [material] }))?.alphaCutoff;
+  assert.equal(await cutoff({}), 0);
+  assert.equal(await cutoff({ alphaMode: "BLEND" }), undefined);
+  assert.equal(await cutoff({ alphaMode: "MASK" }), 0.5);
+  assert.equal(await cutoff({ alphaMode: "MASK", alphaCutoff: 0.2 }), 0.2);
+  // Its color's alpha multiplies that of its texture, so half of one cuts off at twice as much of the other
+  const pbrMetallicRoughness = { baseColorFactor: [1, 0, 0, 0.5] };
+  const material = await readMaterial({ materials: [{ alphaMode: "MASK", alphaCutoff: 0.2, pbrMetallicRoughness }] });
+  assert.equal(material?.alphaCutoff, 0.4);
+  assert.deepEqual(material?.baseColorFactor, [1, 0, 0, 1]);
+});
+
 test("an image inside the file is given as itself, once for all that use it", async () => {
   const image = new Uint8Array([1, 2, 3, 4]);
   const bytes = new Uint8Array(40);

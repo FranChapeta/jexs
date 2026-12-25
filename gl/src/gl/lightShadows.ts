@@ -3,7 +3,8 @@
 import type { CreateProgram, GlInstance, LightShadows, SceneLights } from "./types.js";
 import { castsShadow, drawSolids, gatherSolids, inSight, viewPlanes } from "./entity3d.js";
 import { mat4LookAt, mat4Multiply, mat4Perspective } from "./math.js";
-import { DEPTH_FRAG_SRC, DEPTH_VERT_SRC, LIGHT_STRIDE, MODEL_ATTRIBS, MOST_TILES, TILES_SIZE } from "./shaders.js";
+import { DEPTH_FRAG_SRC, DEPTH_VERT_SRC, LIGHT_STRIDE, MOST_TILES, TILES_SIZE } from "./shaders.js";
+import { DepthPass } from "./depthPass.js";
 
 /** The widest cone, in radians from its middle to its edge, that one flat picture shows well. */
 export const WIDEST_CONE = 75 * Math.PI / 180;
@@ -13,7 +14,7 @@ const MARGIN = 4;
 export function createLightShadows(): LightShadows {
   return {
     count: 0, across: 2, views: new Float32Array(MOST_TILES * 16), tiles: new Float32Array(MOST_TILES * 4),
-    tex: null, size: 0, fbo: null, program: null, locs: null,
+    tex: null, size: 0, fbo: null, pass: null,
   };
 }
 
@@ -63,23 +64,16 @@ export function bindLightShadows({ gl, lights: { shadows } }: GlInstance): void 
 export function renderLightShadows(inst: GlInstance, needsPost: boolean, createProgram: CreateProgram): void {
   const { gl, spheres, store, lights: { shadows } } = inst;
   if (shadows.count === 0) return;
-  if (!shadows.program) {
-    const program = shadows.program = createProgram(gl, DEPTH_VERT_SRC, DEPTH_FRAG_SRC);
-    if (!program) return;
-    shadows.locs = {
-      aPosition: gl.getAttribLocation(program, "a_position"),
-      aModel: MODEL_ATTRIBS.map(name => gl.getAttribLocation(program, name)),
-      uViewProjection: gl.getUniformLocation(program, "u_viewProjection"),
-    };
+  const pass = shadows.pass ??= new DepthPass(gl, DEPTH_VERT_SRC, DEPTH_FRAG_SRC, ["u_viewProjection"], createProgram);
+  if (!shadows.fbo) {
     makeTiles(gl, shadows, TILES_SIZE);
     shadows.fbo = gl.createFramebuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, shadows.fbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, shadows.tex, 0);
     gl.drawBuffers([gl.NONE]);
   }
-  if (!shadows.locs) return;
 
-  const { locs, across, views } = shadows, pixels = shadows.size / across;
+  const { across, views } = shadows, pixels = shadows.size / across;
   gl.bindFramebuffer(gl.FRAMEBUFFER, shadows.fbo);
   gl.enable(gl.DEPTH_TEST);
   gl.clear(gl.DEPTH_BUFFER_BIT);
@@ -90,12 +84,10 @@ export function renderLightShadows(inst: GlInstance, needsPost: boolean, createP
       if (!castsShadow(store.meta[slot])) return 0;
       return planes.reduce((found, around, i) => inSight(spheres, slot, around) ? found | 1 << i : found, 0);
     });
-    gl.useProgram(shadows.program);
     planes.forEach((_, i) => {
       const tile = first + i;
       gl.viewport(tile % across * pixels, Math.floor(tile / across) * pixels, pixels, pixels);
-      gl.uniformMatrix4fv(locs.uViewProjection, false, views, tile * 16, 16);
-      drawSolids(inst, solids, i, locs.aPosition, locs.aModel);
+      drawSolids(inst, solids, i, pass, at => gl.uniformMatrix4fv(at.u_viewProjection, false, views, tile * 16, 16));
     });
   }
   gl.bindFramebuffer(gl.FRAMEBUFFER, needsPost ? inst.fboScene : null);

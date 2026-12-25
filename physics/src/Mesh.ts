@@ -35,6 +35,8 @@ export interface MeshMaterial {
   emissiveFactor?: [number, number, number];
   /** In linear light, as glTF has it. */
   baseColorFactor?: [number, number, number, number];
+  /** What of its base color texture is less solid than this isn't there, and the rest is solid: all of it at 0. As see-through as the texture is when absent. */
+  alphaCutoff?: number;
   /** Along u and v. Both repeat when absent. */
   wrap?: [TextureWrap, TextureWrap];
   /** False for hard pixels. */

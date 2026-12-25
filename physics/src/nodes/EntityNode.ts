@@ -101,6 +101,7 @@ const ENTITY_FIELDS: Record<string, P> = {
   texture:      { type: "string", description: "Name of a texture loaded with `glTexture`. A box shows the whole of it on every side. A sphere, a cylinder or a cone has it wrapped around, its middle at the front and its top at the top: that of a cylinder or a cone, which run along z, once turned up with `rx: -90`." },
   normalMap:    { type: "string", description: "Name of a texture to light the surface with as a normal map, its green pointing up (the OpenGL kind). An imported mesh has its own by default." },
   normalScale:  { type: "number", description: "How strongly the normal map perturbs the surface (default 1, or what the mesh's material says)." },
+  alphaCutoff:  { type: "number", description: "Cuts the entity out by its texture in 3D, as leaves and fences are: what is less solid than this, from 0 to 1, isn't there, and the rest is solid. Its shadow has the same holes. `0.5` suits most, and `0` makes all of it solid. An imported mesh is cut out as its material says. Without it, the entity is as see-through as its texture." },
   lineWidth:    { type: "number", description: "Line width in pixels, read for the `line` and `line-strip` shapes." },
   borderRadius: { type: "number", description: "Corner radius in pixels, rounding the box an entity with depth (`scale[2]` above 0) is drawn as. It replaces the shape's geometry outright, so it is for a quad." },
   shader:       { type: "string", description: "Name of a custom shader registered with `glShader`." },
@@ -519,6 +520,7 @@ export class EntityNode extends Node {
     if (r["texture"])                   meta.textureName  = String(r["texture"]);
     if (r["normalMap"])                 meta.normalMap    = String(r["normalMap"]);
     if (r["normalScale"] !== undefined) meta.normalScale  = Number(r["normalScale"]);
+    if (r["alphaCutoff"] !== undefined) meta.alphaCutoff  = Number(r["alphaCutoff"]);
     if (r["lineWidth"])                 meta.lineWidth    = Number(r["lineWidth"]);
     if (r["shader"])                    meta.shader       = String(r["shader"]);
     if (r["blend"])                     meta.blend        = String(r["blend"]) as EntityMeta["blend"];
@@ -727,6 +729,7 @@ export class EntityNode extends Node {
         case "texture":     meta.textureName = String(v); meta.dirty |= DIRTY_VISUAL; break;
         case "normalMap":   meta.normalMap   = String(v); meta.dirty |= DIRTY_VISUAL; break;
         case "normalScale": meta.normalScale = Number(v); meta.dirty |= DIRTY_VISUAL; break;
+        case "alphaCutoff": meta.alphaCutoff = Number(v); meta.dirty |= DIRTY_VISUAL; break;
         case "lineWidth":   meta.lineWidth   = Number(v); meta.dirty |= DIRTY_VISUAL; break;
         case "shader":      meta.shader      = String(v); meta.dirty |= DIRTY_VISUAL; break;
         case "blend":       meta.blend       = String(v) as EntityMeta["blend"]; meta.dirty |= DIRTY_VISUAL; break;
@@ -846,6 +849,7 @@ export class EntityNode extends Node {
     if (prop === "texture")   return meta.textureName ?? null;
     if (prop === "normalMap") return meta.normalMap ?? null;
     if (prop === "normalScale") return meta.normalScale ?? 1.0;
+    if (prop === "alphaCutoff") return meta.alphaCutoff ?? null;
     if (prop === "lineWidth") return meta.lineWidth ?? null;
     if (prop === "shader")    return meta.shader ?? null;
     if (prop === "blend")     return meta.blend ?? "normal";

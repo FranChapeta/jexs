@@ -12,7 +12,9 @@ import {
 
 export function init3dProgram(inst: GlInstance, createProgram: CreateProgram): void {
   const gl = inst.gl;
-  const prog = createProgram(gl, VERT_3D_SRC, FRAG_3D_SRC);
+  inst.smoothCuts = gl.getParameter(gl.SAMPLES) > 0;
+  const frag = (inst.smoothCuts ? "#define SMOOTH_CUTS\n" : "") + FRAG_3D_SRC;
+  const prog = createProgram(gl, VERT_3D_SRC, frag);
   if (!prog) { console.error("[GL] Failed to compile 3D shaders"); return; }
   inst.prog3d = prog;
   inst.prog3dBuf = gl.createBuffer()!;
@@ -27,6 +29,7 @@ export function init3dProgram(inst: GlInstance, createProgram: CreateProgram): v
     uView:       gl.getUniformLocation(prog, "u_view")!,
     uModel:      gl.getUniformLocation(prog, "u_model")!,
     uTexture:    gl.getUniformLocation(prog, "u_texture")!,
+    uAlphaCutoff: gl.getUniformLocation(prog, "u_alphaCutoff")!,
     uSuns:       gl.getUniformLocation(prog, "u_suns")!,
     uSunDirs:    gl.getUniformLocation(prog, "u_sunDirs[0]")!,
     uSunColors:  gl.getUniformLocation(prog, "u_sunColors[0]")!,
@@ -60,7 +63,7 @@ export function init3dProgram(inst: GlInstance, createProgram: CreateProgram): v
   };
 
   // ── Instanced rendering setup ──────────────────────────────────────────
-  const ip = createProgram(gl, VERT_3D_INST_SRC, FRAG_3D_SRC);
+  const ip = createProgram(gl, VERT_3D_INST_SRC, frag);
   if (ip) {
     inst.progInst = ip;
     inst.progInstLocs = {
@@ -77,6 +80,7 @@ export function init3dProgram(inst: GlInstance, createProgram: CreateProgram): v
       uProjection: gl.getUniformLocation(ip, "u_projection")!,
       uView:       gl.getUniformLocation(ip, "u_view")!,
       uTexture:    gl.getUniformLocation(ip, "u_texture")!,
+      uAlphaCutoff: gl.getUniformLocation(ip, "u_alphaCutoff")!,
       uSuns:       gl.getUniformLocation(ip, "u_suns")!,
       uSunDirs:    gl.getUniformLocation(ip, "u_sunDirs[0]")!,
       uSunColors:  gl.getUniformLocation(ip, "u_sunColors[0]")!,

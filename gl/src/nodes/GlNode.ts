@@ -28,7 +28,7 @@ import { updateTrails, renderTrails } from "../gl/trails.js";
 import { renderShadowPass } from "../gl/shadows.js";
 import { initSsao, renderSsaoPass } from "../gl/ssao.js";
 import { renderTextTexture } from "../gl/textRendering.js";
-import { smoothFrames, uploadPicture } from "../gl/textures.js";
+import { keepCoverage, smoothFrames, uploadPicture } from "../gl/textures.js";
 import { parseMsdfFont, entityTextLayout } from "../gl/msdfText.js";
 import { decodeHdr } from "../gl/hdr.js";
 import { init3dProgram } from "../gl/setup3d.js";
@@ -46,7 +46,7 @@ import {
 import { FlatBatch, CORNER } from "../gl/flatBatch.js";
 import {
   updateModel, placeModels, entityGeometry, entityDrawMode, isOutline,
-  instanceRoom, shapeBuffer, drawCopies, sortNearest,
+  instanceRoom, shapeBuffer, drawCopies, sortNearest, findCutoff,
 } from "../gl/entity3d.js";
 import {
   mat4Multiply, mat4Invert, unprojectRay,
@@ -55,7 +55,7 @@ import {
 } from "../gl/math.js";
 import { initEquirectSky, drawEquirectSky } from "../gl/skybox.js";
 import { rayEntity, raycastStore, EntityNode, STORE_SIBLING, MESH_SIBLINGS, buildMeshEntry, type MeshMaterial } from "@jexs/physics";
-import type { CustomShader, GpuMesh } from "../gl/types.js";
+import type { CustomShader, GpuMesh, TextureInfo } from "../gl/types.js";
 import { SPACE_DIMS, toVec, type JexsNodeSchema, type JexsPropertySchema } from "@jexs/core";
 
 // ─── Module-level scratch buffers ────────────────────────────────────────────
@@ -791,7 +791,7 @@ export class GlNode extends Node {
       tweens: [],
       mode3d: !!(r.perspective || r.mode3d),
       prog3d: null, prog3dLocs: null, prog3dBuf: null,
-      progInst: null, progInstLocs: null,
+      progInst: null, progInstLocs: null, smoothCuts: false,
       geoVBOs: new Map(), instanceBuf: null,
       instanceData: new Float32Array(0),
       models: new Float32Array(0), spheres: new Float32Array(0), distances: new Float32Array(0),
@@ -824,7 +824,7 @@ export class GlNode extends Node {
       shadow: null,
       shadowCascadeSplits: new Float32Array(3),
       shadowFbo: null, shadowTex: null, shadowDepth: null, shadowSize: 0,
-      shadowProg: null, shadowLocs: null,
+      shadowPass: null,
       shadowLightVP: new Float32Array(48),
       // SSAO (lazily initialized)
       ssao: null,
@@ -832,7 +832,7 @@ export class GlNode extends Node {
       ssaoFbo: null, ssaoTex: null,
       ssaoBlurFbo: null, ssaoBlurTex: null,
       ssaoWidth: 0, ssaoHeight: 0,
-      ssaoDepthProg: null, ssaoDepthLocs: null,
+      ssaoDepthPass: null,
       ssaoProg: null, ssaoLocs: null,
       ssaoBlurProg: null, ssaoBlurLocs: null,
       ssaoCompProg: null, ssaoCompLocs: null,
@@ -1173,12 +1173,12 @@ export class GlNode extends Node {
     // An entity's color is as the screen shows it, and a material's in linear light
     const [cr, cg, cb, ca] = entry.material?.baseColorFactor ?? WHITE;
     const {
-      baseColorUri, normalUri, normalScale, emissiveUri, emissiveFactor, metallicRoughnessUri,
+      baseColorUri, normalUri, normalScale, emissiveUri, emissiveFactor, metallicRoughnessUri, alphaCutoff,
       roughnessFactor = metallicRoughnessUri ? 1 : undefined, metallicFactor = metallicRoughnessUri ? 1 : 0,
     } = entry.material ?? {};
     const gpu: GpuMesh = {
       vbo, ibo, vertCount: vertexCount, indexCount, indexType, hasUvs, color: [toScreen(cr), toScreen(cg), toScreen(cb), ca],
-      roughness: roughnessFactor, metalness: metallicFactor,
+      roughness: roughnessFactor, metalness: metallicFactor, alphaCutoff,
     };
     entry.gpu = gpu;
 
@@ -1195,10 +1195,11 @@ export class GlNode extends Node {
   }
 
   /** Load a texture of a mesh's material, once however many meshes share it. Gives the name it will have. */
-  private static loadMeshTexture(inst: GlInstance, picture: string | Blob, { wrap, linear }: MeshMaterial = {}): string {
+  private static loadMeshTexture(inst: GlInstance, picture: string | Blob, { wrap, linear, baseColorUri, alphaCutoff }: MeshMaterial = {}): string {
     const { gl } = inst;
+    const blended = picture === baseColorUri && alphaCutoff === undefined;
     // Meshes may read one picture in different ways
-    const name = [pictureName(picture), ...wrap ?? [], ...linear === false ? ["hard"] : []].join(" ");
+    const name = [pictureName(picture), ...wrap ?? [], ...linear === false ? ["hard"] : [], ...blended ? ["blended"] : []].join(" ");
     if (inst.textures.has(name) || inst.loading.has(name)) return name;
     inst.loading.add(name);
     // A glTF image is its numbers, whatever color profile it carries
@@ -1213,7 +1214,7 @@ export class GlNode extends Node {
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wraps[across]);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wraps[down]);
         gl.bindTexture(gl.TEXTURE_2D, null);
-        inst.textures.set(name, { tex, w: source.width, h: source.height });
+        inst.textures.set(name, { tex, w: source.width, h: source.height, clear: blended && hasClearPart(source) });
       }
       if ("close" in source) source.close(); // free the ImageBitmap after upload
       inst.dirty = true;
@@ -1762,12 +1763,13 @@ export class GlNode extends Node {
     gl.deleteTexture(inst.lights.cellsTex);
     gl.deleteTexture(inst.lights.shadows.tex);
     gl.deleteFramebuffer(inst.lights.shadows.fbo);
-    gl.deleteProgram(inst.lights.shadows.program);
+    inst.lights.shadows.pass?.delete();
     // Shadow cleanup
     if (inst.shadowFbo) gl.deleteFramebuffer(inst.shadowFbo);
     if (inst.shadowTex) gl.deleteTexture(inst.shadowTex);
     gl.deleteRenderbuffer(inst.shadowDepth);
-    if (inst.shadowProg) gl.deleteProgram(inst.shadowProg);
+    inst.shadowPass?.delete();
+    inst.ssaoDepthPass?.delete();
     // 3D cleanup
     if (inst.prog3d) gl.deleteProgram(inst.prog3d);
     if (inst.prog3dBuf) gl.deleteBuffer(inst.prog3dBuf);
@@ -2322,6 +2324,8 @@ export class GlNode extends Node {
     let b3dBlend: string | undefined;
     let b3dNormalTex: WebGLTexture | null = null;
     let b3dNormalScale = 1.0;
+    let b3dCutoff = -1;        // as the shader has it, under 0 for none
+    let b3dSmoothCut = false;  // whether it is cut out with smooth edges
     let instOffset = 0;        // write position in instance data (floats)
     let instCount = 0;         // instances in current batch
     const instData = is3d ? instanceRoom(inst) : inst.instanceData;
@@ -2388,6 +2392,29 @@ export class GlNode extends Node {
       }
     };
 
+    /** Whether an entity is cut out by its picture with smooth edges. One that fades is blended instead. */
+    const isSmoothCut = (meta: EntityMeta, cutoff: number, picture: TextureInfo | undefined, alpha: number) => {
+      if (!picture || !(cutoff > 0)) return false;
+      keepCoverage(gl, picture, cutoff);
+      return inst.smoothCuts && alpha >= 1 && (meta.blend ?? "normal") === "normal";
+    };
+
+    /**
+     * Draw in a blend mode. A smooth cut has its edges cover as many of a pixel's samples as it is of the pixel, in its own
+     * color, so what is behind it shows through the others whether it was drawn before or not.
+     */
+    const drawBlended = (mode: string | undefined, smoothCut: boolean, draw: () => void) => {
+      applyBlendMode(mode);
+      if (smoothCut) {
+        gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE);
+        gl.blendFuncSeparate(gl.ONE, gl.ZERO, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      }
+      draw();
+      drawCalls++;
+      if (smoothCut) gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
+      if (mode || smoothCut) applyBlendMode(undefined);
+    };
+
     const flush3dBatch = () => {
       if (instCount === 0) return;
       // Every program has what a vertex carries at the same places
@@ -2399,6 +2426,7 @@ export class GlNode extends Node {
         gl.vertexAttrib1f(inst.prog3dLocs!.aUseTex, b3dTex ? 1.0 : 0.0);
       } else {
         gl.useProgram(inst.progInst);
+        gl.uniform1f(il.uAlphaCutoff, b3dCutoff);
         useMaps(mesh);
       }
 
@@ -2431,10 +2459,7 @@ export class GlNode extends Node {
       }
 
       if (b3dTex) currentTexture = bindTex(gl, b3dTex, currentTexture);
-      applyBlendMode(b3dBlend);
-      drawCopies(gl, b3dShape, gl.TRIANGLES, instCount);
-      drawCalls++;
-      if (b3dBlend) applyBlendMode(undefined);
+      drawBlended(b3dBlend, b3dSmoothCut, () => drawCopies(gl, b3dShape, gl.TRIANGLES, instCount));
 
       // Reset divisors
       for (const [at] of attrs) gl.vertexAttribDivisor(at, 0);
@@ -2455,6 +2480,12 @@ export class GlNode extends Node {
     };
 
     const meshOf = (meta: EntityMeta) => meta.meshId ? store.meshes.get(meta.meshId)?.gpu as GpuMesh | undefined : undefined;
+
+    /** The picture on an entity: its own, or else its mesh's. */
+    const pictureOf = (meta: EntityMeta, mesh: GpuMesh | undefined) => {
+      const name = meta.textureName ?? mesh?.texture;
+      return name ? inst.textures.get(name) : undefined;
+    };
 
     /** An entity's color, over its mesh's own. The next call writes over it. */
     const entityColor = (slot: number, meta: EntityMeta): Float32Array => {
@@ -2501,8 +2532,9 @@ export class GlNode extends Node {
       const verts = entityGeometry(meta, d[b + F_SZ]);
       const vertCount = verts.length / MESH_STRIDE;
       if (vertCount * STRIDE_3D > _singleBuf.length) _singleBuf = new Float32Array(vertCount * STRIDE_3D * 2);
-      const tex = meta.textureName ? inst.textures.get(meta.textureName)?.tex : undefined;
-      const color = entityColor(slot, meta);
+      const picture = meta.textureName ? inst.textures.get(meta.textureName) : undefined, tex = picture?.tex;
+      const color = entityColor(slot, meta), shader = findShader(meta);
+      const cutoff = shader ? -1 : meta.alphaCutoff ?? -1, smoothCut = isSmoothCut(meta, cutoff, picture, color[3]);
       for (let i = 0; i < vertCount; i++) {
         const from = i * MESH_STRIDE, to = i * STRIDE_3D;
         for (let j = 0; j < 6; j++) _singleBuf[to + j] = verts[from + j]; // position and normal
@@ -2512,15 +2544,13 @@ export class GlNode extends Node {
         _singleBuf[to + 12] = tex ? 1.0 : 0.0;
       }
       useEntityProgram(slot, meta);
+      if (!shader) gl.uniform1f(inst.prog3dLocs!.uAlphaCutoff, cutoff);
       gl.bindBuffer(gl.ARRAY_BUFFER, inst.prog3dBuf);
       gl.bufferData(gl.ARRAY_BUFFER, _singleBuf.subarray(0, vertCount * STRIDE_3D), gl.DYNAMIC_DRAW);
       setup3dAttribs();
       if (tex) currentTexture = bindTex(gl, tex, currentTexture);
       if (isOutline(meta) && meta.lineWidth) gl.lineWidth(meta.lineWidth);
-      applyBlendMode(meta.blend);
-      gl.drawArrays(entityDrawMode(gl, meta), 0, vertCount);
-      drawCalls++;
-      if (meta.blend) applyBlendMode(undefined);
+      drawBlended(meta.blend, smoothCut, () => gl.drawArrays(entityDrawMode(gl, meta), 0, vertCount));
     };
 
     /** Draw a 3D entity after those before it: on its own, or along with the ones that share its shape and look. */
@@ -2536,15 +2566,15 @@ export class GlNode extends Node {
 
       const shape = mesh ?? entityGeometry(meta, d[b + F_SZ]);
       const shader = findShader(meta);
-      const texName = meta.textureName ?? mesh?.texture;
-      const tex = (texName && inst.textures.get(texName)?.tex) || null;
+      const picture = pictureOf(meta, mesh), tex = picture?.tex ?? null, color = entityColor(slot, meta);
+      const cutoff = shader ? -1 : findCutoff(meta, mesh) ?? -1, smoothCut = isSmoothCut(meta, cutoff, picture, color[3]);
       // A custom shader isn't given a normal map
       const normalName = shader ? undefined : meta.normalMap ?? mesh?.normalMap;
       const normalTex = (normalName && inst.textures.get(normalName)?.tex) || null;
       const normalScale = normalTex ? meta.normalScale ?? mesh?.normalScale ?? 1.0 : 1.0;
       // The default shader is told per copy whether to show the picture, a custom one per draw
       if (shape !== b3dShape || shader !== b3dShader || ((tex || shader) && tex !== b3dTex) || meta.blend !== b3dBlend
-        || normalTex !== b3dNormalTex || normalScale !== b3dNormalScale) {
+        || (tex && (cutoff !== b3dCutoff || smoothCut !== b3dSmoothCut)) || normalTex !== b3dNormalTex || normalScale !== b3dNormalScale) {
         flush3dBatch();
       }
       if (instCount === 0) {
@@ -2554,6 +2584,8 @@ export class GlNode extends Node {
         b3dBlend = meta.blend;
         b3dNormalTex = normalTex;
         b3dNormalScale = normalScale;
+        b3dCutoff = cutoff;
+        b3dSmoothCut = smoothCut;
       }
       // Inverse squared scale for normal matrix in shader: 1/w², 1/h², 1/d², a parent's scale included
       const m = slot * 16;
@@ -2561,7 +2593,7 @@ export class GlNode extends Node {
       // model matrix (column-major, 16 floats)
       for (let i = 0; i < 16; i++) instData[instOffset++] = models[m + i];
       // color (4 floats)
-      instData.set(entityColor(slot, meta), instOffset);
+      instData.set(color, instOffset);
       instOffset += 4;
       // uvRect (4 floats): the part of its picture a shape shows. A mesh has its own laid out
       instData[instOffset++] = mesh ? 0 : d[b + F_U]; instData[instOffset++] = mesh ? 0 : d[b + F_V];
@@ -2687,10 +2719,9 @@ export class GlNode extends Node {
       // ── 3D path ─────────────────────────────────────────────────────────────
       if (is3d) {
         // One that is see-through all over hides nothing, and a picture only where it is solid
-        const opacity = d[b + F_CA] * d[b + F_OPACITY] * (meshOf(meta)?.color[3] ?? 1);
+        const mesh = meshOf(meta), opacity = d[b + F_CA] * d[b + F_OPACITY] * (mesh?.color[3] ?? 1);
         const solid = opacity >= 1 && (meta.blend ?? "normal") === "normal";
-        const picture = !meta.meshId && meta.textureName && inst.textures.get(meta.textureName)?.clear;
-        if (!solid || picture) {
+        if (!solid || (findCutoff(meta, mesh) === undefined && pictureOf(meta, mesh)?.clear)) {
           seeThrough.push({ slot, solid });
           continue;
         }

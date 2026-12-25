@@ -1,8 +1,20 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EntityStore, STRIDE, F_TX, F_SX, F_QX, F_WZ, F_FLAGS, FLAG_VISIBLE } from "@jexs/physics";
-import { placeModels } from "../src/gl/entity3d.js";
-import type { GlInstance } from "../src/gl/types.js";
+import { findCutoff, placeModels } from "../src/gl/entity3d.js";
+import type { GlInstance, GpuMesh } from "../src/gl/types.js";
+
+test("an entity is cut out as it says, or else as its mesh's material does", () => {
+  const store = new EntityStore();
+  const [plain, own, pictured] = ["plain", "own", "pictured"].map(id => store.meta[store.add(id, "quad", "", [], undefined, { translation: [0, 0, 0], scale: [1, 1, 1] })]!);
+  own.alphaCutoff = 0.3;
+  pictured.textureName = "leaves";
+  const mesh = (alphaCutoff?: number) => ({ alphaCutoff }) as GpuMesh;
+  assert.deepEqual([undefined, mesh(), mesh(0), mesh(0.5)].map(m => findCutoff(plain, m)), [undefined, undefined, 0, 0.5]);
+  assert.equal(findCutoff(own, mesh(0.5)), 0.3);
+  // A solid material makes its own picture solid, not another
+  assert.deepEqual([mesh(0), mesh(0.5)].map(m => findCutoff(pictured, m)), [undefined, 0.5]);
+});
 
 /** As much of an instance as placing entities reads. */
 function createInstance(store: EntityStore, camera: { x: number; y: number }): GlInstance {

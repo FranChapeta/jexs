@@ -5,7 +5,8 @@
 
 import type { CreateProgram, GlInstance } from "./types.js";
 import { mat4LookAt, mat4Ortho, mat4Multiply } from "./math.js";
-import { SHADOW_VERT_SRC, SHADOW_FRAG_SRC, MODEL_ATTRIBS } from "./shaders.js";
+import { SHADOW_VERT_SRC, SHADOW_FRAG_SRC } from "./shaders.js";
+import { DepthPass } from "./depthPass.js";
 import { castsShadow, drawSolids, gatherSolids, inSight, viewPlanes } from "./entity3d.js";
 
 /** Make the maps for a resolution, and leave their framebuffer bound. */
@@ -32,19 +33,11 @@ function sizeMaps(inst: GlInstance, resolution: number): void {
   gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, inst.shadowDepth);
 }
 
-function initShadow(inst: GlInstance, createProgram: CreateProgram): void {
+function initShadow(inst: GlInstance, createProgram: CreateProgram): DepthPass {
   const { gl } = inst;
   inst.shadowClamp = gl.getExtension("EXT_depth_clamp")?.DEPTH_CLAMP_EXT;
   const define = inst.shadowClamp ? "#define DEPTH_CLAMP\n" : "";
-  const sp = createProgram(gl, define + SHADOW_VERT_SRC, define + SHADOW_FRAG_SRC);
-  if (sp) {
-    inst.shadowProg = sp;
-    inst.shadowLocs = {
-      aPosition:      gl.getAttribLocation(sp, "a_position"),
-      aModel:         MODEL_ATTRIBS.map(name => gl.getAttribLocation(sp, name)),
-      uLightViewProj: gl.getUniformLocation(sp, "u_lightViewProj")!,
-    };
-  }
+  return new DepthPass(gl, define + SHADOW_VERT_SRC, define + SHADOW_FRAG_SRC, ["u_lightViewProj"], createProgram);
 }
 
 /**
@@ -56,8 +49,7 @@ export function renderShadowPass(
   clearColor: readonly [number, number, number, number], createProgram: CreateProgram,
 ): void {
   if (!inst.shadow) return;
-  if (!inst.shadowProg) initShadow(inst, createProgram);
-  if (!inst.shadowLocs) return;
+  const pass = inst.shadowPass ??= initShadow(inst, createProgram);
 
   const gl = inst.gl;
   const casters = computeShadowCascades(inst);
@@ -82,13 +74,9 @@ export function renderShadowPass(
   };
 
   const solids = gatherSolids(inst, findCascades);
-  gl.useProgram(inst.shadowProg);
-
   for (let cascade = 0; cascade < 3; cascade++) {
     gl.viewport(cascade * res, 0, res, res);
-    gl.uniformMatrix4fv(inst.shadowLocs.uLightViewProj, false, inst.shadowLightVP, cascade * 16, 16);
-
-    drawSolids(inst, solids, cascade, inst.shadowLocs.aPosition, inst.shadowLocs.aModel);
+    drawSolids(inst, solids, cascade, pass, at => gl.uniformMatrix4fv(at.u_lightViewProj, false, inst.shadowLightVP, cascade * 16, 16));
   }
 
   // Restore state
