@@ -268,7 +268,7 @@ export interface GlInstance {
   postProg: WebGLProgram | null;
   postLocs: { uTexture: WebGLUniformLocation; uOpacity: WebGLUniformLocation; aPosition: number } | null;
   blurProg: WebGLProgram | null;
-  blurLocs: { uTexture: WebGLUniformLocation; uDirection: WebGLUniformLocation; uRadius: WebGLUniformLocation; aPosition: number } | null;
+  blurLocs: { uTexture: WebGLUniformLocation; uDirection: WebGLUniformLocation; uReads: WebGLUniformLocation; aPosition: number } | null;
   postQuadBuf: WebGLBuffer | null;
   blur: { radius: number } | null;
   transition: { type: "fade"; duration: number; elapsed: number } | null;
@@ -418,11 +418,11 @@ export interface GlInstance {
   // Bloom
   bloom: { threshold: number; intensity: number; radius: number } | null;
   bloomBrightProg: WebGLProgram | null;
-  bloomBrightLocs: { uTexture: WebGLUniformLocation; uThreshold: WebGLUniformLocation; aPosition: number } | null;
+  bloomBrightLocs: { uTexture: WebGLUniformLocation; uTexelSize: WebGLUniformLocation; uThreshold: WebGLUniformLocation; aPosition: number } | null;
   bloomCompProg: WebGLProgram | null;
   bloomCompLocs: { uTexture: WebGLUniformLocation; uBloom: WebGLUniformLocation; uIntensity: WebGLUniformLocation; aPosition: number } | null;
-  fboC: WebGLFramebuffer | null;
-  fboTexC: WebGLTexture | null;
+  /** The two that the glow is blurred in, half as wide and tall as the others. There are none until there is bloom. */
+  bloomFbos: { fbo: WebGLFramebuffer; tex: WebGLTexture }[];
   // Trails
   trails: Map<string, GlTrail>;
   // GPU Particle emitters

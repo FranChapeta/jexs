@@ -18,12 +18,13 @@ export function hasEffects(inst: GlInstance): boolean {
 /** Let go of the FBOs, which are made again when they are next needed. */
 export function deleteFBOs(inst: GlInstance): void {
   const { gl } = inst;
-  for (const fbo of [inst.fboA, inst.fboB, inst.fboC]) gl.deleteFramebuffer(fbo);
-  for (const tex of [inst.fboTexA, inst.fboTexB, inst.fboTexC]) gl.deleteTexture(tex);
+  for (const fbo of [inst.fboA, inst.fboB, ...inst.bloomFbos.map(half => half.fbo)]) gl.deleteFramebuffer(fbo);
+  for (const tex of [inst.fboTexA, inst.fboTexB, ...inst.bloomFbos.map(half => half.tex)]) gl.deleteTexture(tex);
   if (inst.fboMask) deleteSceneFBO(gl, inst.fboMask);
   if (inst.fboScene) deleteSceneFBO(gl, inst.fboScene);
-  inst.fboMask = inst.fboScene = inst.fboA = inst.fboB = inst.fboC = null;
-  inst.fboTexA = inst.fboTexB = inst.fboTexC = null;
+  inst.fboMask = inst.fboScene = inst.fboA = inst.fboB = null;
+  inst.fboTexA = inst.fboTexB = null;
+  inst.bloomFbos = [];
 }
 
 /** A framebuffer to draw a scene into that is like the canvas, as smooth at its edges and with 24 bits of depth, or that of another scene of its size. */
@@ -66,11 +67,6 @@ function resizeFBOs(inst: GlInstance, w: number, h: number): boolean {
 
   // Turning an effect on brings neither jagged edges nor z-fighting
   inst.fboScene = createSceneFBO(gl, w, h);
-
-  // Third FBO for bloom
-  const c = createFBO(gl, w, h);
-  inst.fboC = c?.fbo ?? null;
-  inst.fboTexC = c?.tex ?? null;
   return true;
 }
 
@@ -106,7 +102,7 @@ export function ensureFBOs(inst: GlInstance, createProgramFn: CreateProgram): bo
     };
     if (bp) inst.blurLocs = {
       uTexture: gl.getUniformLocation(bp, "u_texture")!, uDirection: gl.getUniformLocation(bp, "u_direction")!,
-      uRadius: gl.getUniformLocation(bp, "u_radius")!, aPosition: gl.getAttribLocation(bp, "a_position"),
+      uReads: gl.getUniformLocation(bp, "u_reads")!, aPosition: gl.getAttribLocation(bp, "a_position"),
     };
     initPostQuad(inst);
   }
@@ -126,6 +122,7 @@ export function ensureFBOs(inst: GlInstance, createProgramFn: CreateProgram): bo
     inst.bloomBrightProg = bbp;
     if (bbp) inst.bloomBrightLocs = {
       uTexture: gl.getUniformLocation(bbp, "u_texture")!,
+      uTexelSize: gl.getUniformLocation(bbp, "u_texelSize")!,
       uThreshold: gl.getUniformLocation(bbp, "u_threshold")!,
       aPosition: gl.getAttribLocation(bbp, "a_position"),
     };
@@ -137,6 +134,10 @@ export function ensureFBOs(inst: GlInstance, createProgramFn: CreateProgram): bo
       uIntensity: gl.getUniformLocation(bcp, "u_intensity")!,
       aPosition: gl.getAttribLocation(bcp, "a_position"),
     };
+  }
+  if (inst.bloom && inst.bloomFbos.length === 0) {
+    const half = () => createFBO(gl, Math.max(1, w >> 1), Math.max(1, h >> 1)) ?? [];
+    inst.bloomFbos = [half(), half()].flat();
   }
   return true;
 }
@@ -194,6 +195,25 @@ export function drawFullscreenQuad(inst: GlInstance, prog: WebGLProgram, aPos: n
 }
 
 /**
+ * Where a blur of `radius` reads along a line, up to 8 steps away: for each read how many steps from the middle it is,
+ * and its weight. Those but the first are read on both sides. Each is between two steps, where the card gives both
+ * as one, mixed by how near they are. A step beyond `reach` has no weight.
+ */
+export function findBlurReads(radius: number, reach: number): Float32Array {
+  const weigh = (step: number) => step > reach ? 0 : Math.exp(-0.5 * step * step / (radius * radius));
+  const reads = new Float32Array(10);
+  let total = 1;
+  for (let step = 1; step < 8; step += 2) {
+    const near = weigh(step), far = weigh(step + 1), both = near + far;
+    if (both > 0) reads.set([step + far / both, both], step + 1);
+    total += both * 2;
+  }
+  reads[1] = 1;
+  for (let i = 1; i < 10; i += 2) reads[i] /= total;
+  return reads;
+}
+
+/**
  * Run the full post-processing chain (bloom → blur → FXAA → transition → blit).
  * Returns the number of draw calls issued.
  */
@@ -214,46 +234,50 @@ export function applyPostProcessing(inst: GlInstance, cw: number, ch: number): n
   gl.disable(gl.BLEND);
 
   let srcTex = inst.fboTexA!;
-  let curFbo: WebGLFramebuffer | null = inst.fboA!;
   const altFbo = inst.fboB!, altTex = inst.fboTexB!;
 
+  type Picture = GlInstance["bloomFbos"][number];
+  /** Blur `from` along both directions, by way of `over` and back into it. A step is as many pixels of the canvas. */
+  const blur = (from: Picture, over: Picture, radius: number, reach: number, step: number) => {
+    const bl = inst.blurLocs!;
+    gl.useProgram(inst.blurProg);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.uniform1i(bl.uTexture, 0);
+    gl.uniform2fv(bl.uReads, findBlurReads(radius, reach));
+    for (const [{ tex }, { fbo }, x, y] of [[from, over, pixelX * step, 0], [over, from, 0, pixelY * step]] as const) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.uniform2f(bl.uDirection, x, y);
+      drawFullscreenQuad(inst, inst.blurProg!, bl.aPosition);
+      drawCalls++;
+    }
+  };
+
   // Bloom: extract bright → blur → composite
-  if (inst.bloom && inst.bloomBrightProg && inst.bloomBrightLocs && inst.bloomCompProg && inst.bloomCompLocs && inst.blurProg && inst.blurLocs && inst.fboC) {
+  const [glow, over] = inst.bloomFbos;
+  if (inst.bloom && inst.bloomBrightProg && inst.bloomBrightLocs && inst.bloomCompProg && inst.bloomCompLocs && inst.blurProg && over) {
     const bloom = inst.bloom;
     const bbl = inst.bloomBrightLocs, bcl = inst.bloomCompLocs;
-    const bp = inst.blurProg, bl = inst.blurLocs;
 
-    // 1. Extract bright pixels: fboA → fboC
-    gl.bindFramebuffer(gl.FRAMEBUFFER, inst.fboC);
+    // 1. Extract bright pixels, at half the size
+    gl.viewport(0, 0, Math.max(1, cw >> 1), Math.max(1, ch >> 1));
+    gl.bindFramebuffer(gl.FRAMEBUFFER, glow.fbo);
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, srcTex);
     gl.useProgram(inst.bloomBrightProg);
     gl.uniform1i(bbl.uTexture, 0);
+    gl.uniform2f(bbl.uTexelSize, 1 / cw, 1 / ch);
     gl.uniform1f(bbl.uThreshold, bloom.threshold);
     drawFullscreenQuad(inst, inst.bloomBrightProg, bbl.aPosition);
     drawCalls++;
 
-    // 2. Blur bright: fboC → fboB (horizontal)
-    gl.bindFramebuffer(gl.FRAMEBUFFER, inst.fboB);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.useProgram(bp);
-    gl.bindTexture(gl.TEXTURE_2D, inst.fboTexC);
-    gl.uniform1i(bl.uTexture, 0);
-    gl.uniform2f(bl.uDirection, pixelX, 0);
-    gl.uniform1f(bl.uRadius, bloom.radius);
-    drawFullscreenQuad(inst, bp, bl.aPosition);
-    drawCalls++;
+    // 2. Blur them, as far as `glBlur` does
+    blur(glow, over, bloom.radius / 2, 4, 2);
+    gl.viewport(0, 0, cw, ch);
 
-    // 3. Blur bright: fboB → fboC (vertical)
-    gl.bindFramebuffer(gl.FRAMEBUFFER, inst.fboC);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.bindTexture(gl.TEXTURE_2D, inst.fboTexB);
-    gl.uniform2f(bl.uDirection, 0, pixelY);
-    drawFullscreenQuad(inst, bp, bl.aPosition);
-    drawCalls++;
-
-    // 4. Composite: scene (fboA) + bloom (fboC) → fboB
+    // 3. Composite: scene (fboA) + bloom → fboB
     gl.bindFramebuffer(gl.FRAMEBUFFER, inst.fboB);
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.useProgram(inst.bloomCompProg);
@@ -261,45 +285,21 @@ export function applyPostProcessing(inst: GlInstance, cw: number, ch: number): n
     gl.bindTexture(gl.TEXTURE_2D, srcTex); // scene
     gl.uniform1i(bcl.uTexture, 0);
     gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, inst.fboTexC!); // bloom
+    gl.bindTexture(gl.TEXTURE_2D, glow.tex); // bloom
     gl.uniform1i(bcl.uBloom, 1);
     gl.uniform1f(bcl.uIntensity, bloom.intensity);
     drawFullscreenQuad(inst, inst.bloomCompProg, bcl.aPosition);
     gl.activeTexture(gl.TEXTURE0); // restore
     drawCalls++;
 
-    srcTex = inst.fboTexB!;
-    curFbo = inst.fboB!;
+    srcTex = altTex;
   }
 
   // Blur: two-pass separable Gaussian (horizontal then vertical)
-  if (inst.blur && inst.blurProg && inst.blurLocs) {
-    const bp = inst.blurProg, bl = inst.blurLocs;
-
-    // Horizontal: src → alt
-    const dstH = curFbo === inst.fboA ? altFbo : inst.fboA!;
-    const dstHTex = curFbo === inst.fboA ? altTex : inst.fboTexA!;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, dstH);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.useProgram(bp);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, srcTex);
-    gl.uniform1i(bl.uTexture, 0);
-    gl.uniform2f(bl.uDirection, pixelX, 0);
-    gl.uniform1f(bl.uRadius, inst.blur.radius);
-    drawFullscreenQuad(inst, bp, bl.aPosition);
-    drawCalls++;
-
-    // Vertical: dstH → curFbo (or fboA)
-    const dstV = curFbo === inst.fboA ? inst.fboA! : altFbo;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, dstV);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.bindTexture(gl.TEXTURE_2D, dstHTex);
-    gl.uniform2f(bl.uDirection, 0, pixelY);
-    drawFullscreenQuad(inst, bp, bl.aPosition);
-    drawCalls++;
-
-    srcTex = dstV === inst.fboA ? inst.fboTexA! : altTex;
+  if (inst.blur && inst.blurProg) {
+    const a = { fbo: inst.fboA!, tex: inst.fboTexA! }, b = { fbo: altFbo, tex: altTex };
+    if (srcTex === a.tex) blur(a, b, inst.blur.radius, 8, 1);
+    else blur(b, a, inst.blur.radius, 8, 1);
   }
 
   // FXAA: anti-aliasing pass

@@ -852,7 +852,7 @@ export class GlNode extends Node {
       bloom: null,
       bloomBrightProg: null, bloomBrightLocs: null,
       bloomCompProg: null, bloomCompLocs: null,
-      fboC: null, fboTexC: null,
+      bloomFbos: [],
       trails: new Map(),
       // GPU Particles (lazily initialized)
       gpuParticles: new Map(),

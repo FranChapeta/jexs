@@ -117,21 +117,21 @@ void main() {
   gl_FragColor = texture2D(u_texture, v_uv) * u_opacity;
 }`;
 
+/** One direction of a blur, with what `findBlurReads` gives. It reads between pixels, so a place in the picture has to be exact. */
 export const BLUR_FRAG_SRC = `
-precision mediump float;
+precision highp float;
 uniform sampler2D u_texture;
 uniform vec2 u_direction;
-uniform float u_radius;
+uniform vec2 u_reads[5];
 varying vec2 v_uv;
 void main() {
-  vec4 sum = vec4(0.0);
-  float total = 0.0;
-  for (float i = -8.0; i <= 8.0; i += 1.0) {
-    float w = exp(-0.5 * i * i / (u_radius * u_radius));
-    sum += texture2D(u_texture, v_uv + u_direction * i) * w;
-    total += w;
+  vec4 sum = texture2D(u_texture, v_uv) * u_reads[0].y;
+  for (int i = 1; i < 5; i++) {
+    if (u_reads[i].y == 0.0) break;
+    vec2 away = u_direction * u_reads[i].x;
+    sum += (texture2D(u_texture, v_uv + away) + texture2D(u_texture, v_uv - away)) * u_reads[i].y;
   }
-  gl_FragColor = sum / total;
+  gl_FragColor = sum;
 }`;
 
 // FXAA fragment shader (Nvidia FXAA 3.11 simplified)
@@ -173,16 +173,19 @@ void main() {
   gl_FragColor = (lumaWide < lumaMin || lumaWide > lumaMax) ? near : wide;
 }`;
 
-// Bloom brightness extraction
+/** What is bright enough to glow, at half the size: each of the four pixels that become one is told apart, or a small light would be lost among what is dark around it. */
 export const BLOOM_BRIGHT_FRAG_SRC = `
-precision mediump float;
+precision highp float;
 uniform sampler2D u_texture;
+uniform vec2 u_texelSize;
 uniform float u_threshold;
 varying vec2 v_uv;
+vec4 findBright(vec2 away) {
+  vec4 c = texture2D(u_texture, v_uv + away * u_texelSize);
+  return dot(c.rgb, vec3(0.2126, 0.7152, 0.0722)) > u_threshold ? c : vec4(0.0);
+}
 void main() {
-  vec4 c = texture2D(u_texture, v_uv);
-  float brightness = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
-  gl_FragColor = (brightness > u_threshold) ? c : vec4(0.0);
+  gl_FragColor = 0.25 * (findBright(vec2(-0.5)) + findBright(vec2(0.5, -0.5)) + findBright(vec2(-0.5, 0.5)) + findBright(vec2(0.5)));
 }`;
 
 // Bloom composite: add bloom texture on top of scene
