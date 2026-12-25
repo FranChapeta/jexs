@@ -77,6 +77,8 @@ A 3D scene has only its `ambient` light until you add others. Each is an entity 
 
 `color` is a light's color, and its brightness: it can go above 1. A sun and a spot light cast shadows with `"castShadow": true`.
 
+Both sides of a surface are lit, each by the lights it faces. Which is the front of a mesh's triangle goes by its order: its vertices go around counterclockwise, as in glTF.
+
 ## License
 
 [MIT](https://github.com/FranChapeta/jexs/blob/master/LICENSE)

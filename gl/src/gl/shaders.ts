@@ -261,15 +261,20 @@ varying vec3 v_normal;
 varying vec3 v_worldPos;
 varying float v_emissive;
 varying float v_viewZ;
+varying float v_front;
 void main() {
   vec4 worldPos = u_model * vec4(a_position, 1.0);
   v_worldPos = worldPos.xyz;
+  vec3 at = (u_view * worldPos).xyz;
+  // What is drawn with this is flat, and its vertices may go around it either way: its normal is turned to the viewer here
   v_normal = mat3(u_model) * a_normal;
+  if (dot(mat3(u_view) * v_normal, mix(-at, vec3(0.0, 0.0, 1.0), u_projection[3].w)) < 0.0) v_normal = -v_normal;
+  v_front = 0.0;
   v_uv = a_uv;
   v_color = a_color;
   v_useTexture = a_useTexture;
   v_emissive = u_emissive;
-  v_viewZ = -(u_view * worldPos).z;
+  v_viewZ = -at.z;
   gl_Position = u_projection * u_view * worldPos;
 }`;
 
@@ -349,6 +354,7 @@ varying vec3 v_normal;
 varying vec3 v_worldPos;
 varying float v_emissive;
 varying float v_viewZ;
+varying float v_front; // whether the front of a shape counts as its front: 1, or -1 when it is mirrored. 0 if its normal faces the viewer already
 
 ${TO_SCREEN}
 vec3 toLinear(vec3 c) {
@@ -463,7 +469,9 @@ void main() {
     gl_FragColor = vec4(toScreen(fogged(toLinear(base.rgb))), base.a);
     return;
   }
-  vec3 n = normalize(v_normal);
+  // The back of a surface faces the other way than its front
+  float side = v_front == 0.0 ? 1.0 : gl_FrontFacing ? v_front : -v_front;
+  vec3 facing = normalize(v_normal) * side, n = facing;
   // Normal mapping: perturb n using screen-space tangent frame (dFdx/dFdy)
   if (u_normalMapEnabled > 0.5) {
     vec3 dp1 = dFdx(v_worldPos);
@@ -478,8 +486,8 @@ void main() {
     // Where the picture isn't laid out there is no telling which way it goes
     if (most > 0.0) {
       vec3 mapN = texture2D(u_normalMap, v_uv).xyz * 2.0 - 1.0;
-      // Its green points up the picture, and v goes down it
-      mapN.xy *= vec2(u_normalScale, -u_normalScale);
+      // Its green points up the picture, and v goes down it. A bump is a dent from behind
+      mapN.xy *= vec2(u_normalScale, -u_normalScale) * side;
       n = normalize(mat3(T * inversesqrt(most), B * inversesqrt(most), n) * mapN);
     }
   }
@@ -504,7 +512,7 @@ void main() {
     vec3 ld = -u_sunDirs[i];
     if (dot(n, ld) <= 0.0) continue;
     vec3 sun = u_sunColors[i];
-    if (i == 0 && u_shadowEnabled > 0.5) sun *= calcShadow(v_worldPos, normalize(v_normal), ld, v_viewZ);
+    if (i == 0 && u_shadowEnabled > 0.5) sun *= calcShadow(v_worldPos, facing, ld, v_viewZ);
     lit += sun * dot(n, ld);
     shine += sun * highlight(n, viewDir, ld, f0, a2);
   }
@@ -534,7 +542,7 @@ void main() {
       if (cosA < cosC) continue;
       // The soft rim takes up at most half of a narrow cone, so its middle is fully lit
       atten *= smoothstep(cosC, min(cosC + 0.15, (cosC + 1.0) * 0.5), cosA);
-      if (aim.w > 0.0) atten *= lightShadow(int(aim.w) - 1, normalize(v_normal), plD, dist);
+      if (aim.w > 0.0) atten *= lightShadow(int(aim.w) - 1, facing, plD, dist);
     }
     lit += plColor.rgb * dot(n, plD) * atten;
     shine += plColor.rgb * highlight(n, viewDir, plD, f0, a2) * atten;
@@ -567,12 +575,15 @@ varying vec3 v_normal;
 varying vec3 v_worldPos;
 varying float v_emissive;
 varying float v_viewZ;
+varying float v_front;
 void main() {
   mat4 model = mat4(a_model0, a_model1, a_model2, a_model3);
   vec4 worldPos = model * vec4(a_position, 1.0);
   v_worldPos = worldPos.xyz;
   mat3 m3 = mat3(a_model0.xyz, a_model1.xyz, a_model2.xyz);
   v_normal = m3 * (a_normal * a_extra.xyz);
+  // A mirrored shape shows its vertices going around the other way
+  v_front = determinant(m3) < 0.0 ? -1.0 : 1.0;
   v_uv = a_uvRect.xy + a_uv * a_uvRect.zw;
   v_color = a_color;
   float ew = a_extra.w;
