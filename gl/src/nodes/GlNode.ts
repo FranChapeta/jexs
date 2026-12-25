@@ -798,6 +798,7 @@ export class GlNode extends Node {
       frameLoopContext: null,
       onFrameRunning: false,
       onFramePending: false,
+      onFrameDeferred: false,
       onFrameLatestTime: 0,
       onFrameLatestDelta: 0,
       onFrameLastDuration: 0,
@@ -1926,31 +1927,29 @@ export class GlNode extends Node {
     if (!inst.onFrame || !inst.frameContext) return;
 
     inst.onFrameLatestTime = time;
-    inst.onFrameLatestDelta = delta;
+    // The run that is waiting makes up for this frame too
+    inst.onFrameLatestDelta = inst.onFrameDeferred ? inst.onFrameLatestDelta + delta : delta;
 
-    if (inst.onFrameRunning) {
-      inst.onFramePending = true;
+    if (inst.onFrameRunning) inst.onFramePending = true;
+    else if (!inst.onFrameDeferred) GlNode.startOnFrame(inst);
+  }
+
+  /** Run `onFrame` now, or after the browser has painted and handled input when the last run went over budget. */
+  private static startOnFrame(inst: GlInstance): void {
+    if (inst.onFrameLastDuration <= inst.onFrameBudgetMs) {
+      GlNode.runOnFrameOnce(inst);
       return;
     }
-
-    // Budget guard: if previous onFrame ran over budget, defer this RAF's invocation
-    // to a microtask so render and input get a clear lane. Latest time/delta are
-    // captured above, so the deferred run sees the most recent values.
-    if (inst.onFrameLastDuration > inst.onFrameBudgetMs) {
-      inst.onFrameRunning = true;
-      Promise.resolve().then(() => GlNode.runOnFrameOnce(inst));
-      return;
-    }
-
-    GlNode.runOnFrameOnce(inst);
+    // Only a task lets the browser do those first: a microtask runs before them
+    inst.onFrameDeferred = true;
+    setTimeout(() => {
+      inst.onFrameDeferred = false;
+      GlNode.runOnFrameOnce(inst);
+    });
   }
 
   private static runOnFrameOnce(inst: GlInstance): void {
-    if (!inst.onFrame || !inst.frameContext) {
-      inst.onFrameRunning = false;
-      inst.onFramePending = false;
-      return;
-    }
+    if (!inst.onFrame || !inst.frameContext || inst.destroyed) return;
 
     inst.onFrameRunning = true;
     const frameCtx = childContext(inst.frameContext, {
@@ -1961,12 +1960,11 @@ export class GlNode extends Node {
     const _t0 = performance.now();
     const drain = (): void => {
       inst.onFrameLastDuration = performance.now() - _t0;
+      inst.onFrameRunning = false;
       if (inst.onFramePending) {
         inst.onFramePending = false;
-        GlNode.runOnFrameOnce(inst);
-        return;
+        GlNode.startOnFrame(inst);
       }
-      inst.onFrameRunning = false;
     };
 
     let r: unknown;

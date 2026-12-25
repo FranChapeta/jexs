@@ -203,6 +203,7 @@ export interface GlInstance {
   frameLoopContext: Context | null;  // pre-allocated context for onFrame (avoids spread per frame)
   onFrameRunning: boolean;
   onFramePending: boolean;
+  onFrameDeferred: boolean;          // waiting for the browser to paint and handle input
   onFrameLatestTime: number;
   onFrameLatestDelta: number;
   onFrameLastDuration: number;
