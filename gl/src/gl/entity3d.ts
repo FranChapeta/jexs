@@ -154,8 +154,13 @@ function placeModel(inst: GlInstance, slot: number): void {
   let w = d[b + F_SX], h = d[b + F_SY], depth = d[b + F_SZ];
   let qx = rq[q], qy = rq[q + 1], qz = rq[q + 2], qw = rq[q + 3];
   if (meta?.parent) [x, y, z, w, h, depth, qx, qy, qz, qw] = store.getWorldTransform(slot, true);
-  if (meta?.billboard) mat4Billboard(models, at, x, y, z, w, h, depth || 0.01, cam.x + cam.shakeX, cam.y + cam.shakeY, cam.z, cam.up);
-  else mat4ModelQuat(models, at, x, y, z, w, h, depth || 0.01, qx, qy, qz, qw);
+  if (meta?.billboard) {
+    // In ortho the camera is the same way from everything
+    const [ex, ey, ez] = inst.ortho
+      ? [x + _viewM[2], y + _viewM[6], z + _viewM[10]]
+      : [cam.x + cam.shakeX, cam.y + cam.shakeY, cam.z];
+    mat4Billboard(models, at, x, y, z, w, h, depth || 0.01, ex, ey, ez, cam.up);
+  } else mat4ModelQuat(models, at, x, y, z, w, h, depth || 0.01, qx, qy, qz, qw);
   if (store.turnsInPlace(slot)) turnInPlace(models, at, w, h, depth);
 }
 

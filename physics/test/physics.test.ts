@@ -32,6 +32,45 @@ test("a raycast takes array vectors and reports where it hit as one", async () =
   }
 });
 
+test("a ray passes through a light and a pivot, unless it is a body", async () => {
+  const r = physicsResolver();
+  try {
+    const context: Context = {};
+    const hits = async () =>
+      (await r({ "$physicsRaycast": true, from: [0, 0.5, 0.5], dir: [1, 0, 0] }, context) as { id: string }[]).map(({ id }) => id);
+    await r({ "$entityInit": "#game" }, context);
+    await r({ "$entityAdd": "lamp", type: "light", translation: [2, 0, 0], scale: [1, 1, 1] }, context);
+    await r({ "$entityAdd": "arm", type: "pivot", translation: [4, 0.5, 0.5] }, context);
+    await r({ "$entityAdd": "wall", translation: [6, 0, 0], scale: [1, 1, 1] }, context);
+    assert.deepEqual(await hits(), ["wall"]);
+    await r({ "$entityUpdate": "arm", physics: true }, context);
+    assert.deepEqual(await hits(), ["arm", "wall"]);
+  } finally {
+    r.destroy();
+  }
+});
+
+test("null takes a look off an entity", async () => {
+  const r = physicsResolver();
+  try {
+    const context: Context = {};
+    const look = { texture: "wood", normalMap: "bumps", normalScale: 2, alphaCutoff: 0.5, shader: "waves", mesh: "tree" };
+    const read = () => Promise.all(Object.keys(look).map(prop => r({ "$entityGet": "a", prop }, context)));
+    await r({ "$entityInit": "#game" }, context);
+    await r({ "$entityAdd": "a", ...look, castShadow: false }, context);
+    assert.deepEqual(await read(), Object.values(look));
+    const nothing = Object.fromEntries(Object.keys(look).map(prop => [prop, null]));
+    await r({ "$entityUpdate": "a", ...nothing, castShadow: null }, context);
+    const cleared = [null, null, 1, null, null, null];
+    assert.deepEqual(await read(), cleared);
+    await r({ "$entityAdd": "a", ...nothing, castShadow: null }, context);
+    assert.deepEqual(await read(), cleared);
+    assert.equal(EntityNode.getStore(context, undefined).meta[0]?.castShadow, undefined);
+  } finally {
+    r.destroy();
+  }
+});
+
 test("a ray hits a turned box where it is turned to", async () => {
   const r = physicsResolver();
   try {

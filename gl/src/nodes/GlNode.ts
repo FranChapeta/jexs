@@ -496,7 +496,7 @@ export class GlNode extends Node {
       type: "boolean",
       output: { type: "array", items: { $ref: "#/$defs/_rayHit" } },
       outputDescription: "The entities hit, nearest first; empty when nothing is hit.",
-      markdownDescription: "Casts a ray from `from` in direction `dir` and returns all hit entities sorted by distance.\nPass `mask` (array of group names) to restrict which entities are tested.",
+      markdownDescription: "Casts a ray from `from` in direction `dir` and returns all hit entities sorted by distance. It passes through a `light` or a `pivot`, unless it is a body with `physics`.\nPass `mask` (array of group names) to restrict which entities are tested.",
       examples: [
         "{ \"$glRaycast\": true, \"from\": [0, 0, 0], \"dir\": [1, 0, 0], \"mask\": [\"enemies\"] }",
       ],

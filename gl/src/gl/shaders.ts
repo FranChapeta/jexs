@@ -311,6 +311,8 @@ uniform int u_suns;
 uniform vec3 u_sunDirs[${MOST_SUNS}];
 uniform vec3 u_sunColors[${MOST_SUNS}];
 uniform vec3 u_eyePos;
+// Which way the camera is from everything in ortho, 0 in perspective
+uniform vec3 u_backward;
 // How rough and how metallic the surface is, how much it reflects seen head-on, and the picture of the first two
 uniform vec3 u_surface;
 uniform sampler2D u_surfaceMap;
@@ -422,9 +424,15 @@ float calcShadow(vec3 worldPos, vec3 normal, vec3 ld, float viewZ) {
   return s * 0.125;
 }
 
+// From the surface to the camera, or in ortho straight back to the plane the camera is in
+vec3 toCamera() {
+  vec3 away = u_eyePos - v_worldPos;
+  return u_backward == vec3(0.0) ? away : max(dot(away, u_backward), 0.0001) * u_backward;
+}
+
 vec3 fogged(vec3 color) {
   if (u_fogFar <= 0.0) return color;
-  float dist = length(u_eyePos - v_worldPos);
+  float dist = length(toCamera());
   return mix(u_fogColor, color, clamp((u_fogFar - dist) / (u_fogFar - u_fogNear), 0.0, 1.0));
 }
 
@@ -513,7 +521,7 @@ void main() {
   a2 = min(a2 + min(0.5 * (dot(bumpX, bumpX) + dot(bumpY, bumpY)), 0.18), 1.0);
   float metal = clamp(surface.y, 0.0, 1.0);
   vec3 f0 = mix(vec3(u_surface.z), color, metal);
-  vec3 viewDir = normalize(u_eyePos - v_worldPos);
+  vec3 viewDir = normalize(toCamera());
   // SSAO: attenuate ambient occlusion from screen-space texture
   float ao = 1.0;
   if (u_ssaoEnabled > 0.5) {
@@ -713,9 +721,9 @@ void main() {
   vec3 pos = a_posLife.xyz + a_velSize.xyz * t + 0.5 * u_gravity * t * t;
   float sizeEnd = a_colorEnd.w;
   float sz = mix(a_velSize.w, sizeEnd, lifeT);
-  // Billboard facing camera
-  vec3 toCamera = normalize(u_eyePos - pos);
-  vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), toCamera));
+  // Billboard facing camera, which in ortho is the same way from everything
+  vec3 toCamera = u_projection[3][3] == 1.0 ? vec3(u_view[0][2], u_view[1][2], u_view[2][2]) : normalize(u_eyePos - pos);
+  vec3 right = normalize(cross(vec3(u_view[0][1], u_view[1][1], u_view[2][1]), toCamera));
   vec3 up = cross(toCamera, right);
   vec3 worldPos = pos + (right * a_corner.x + up * a_corner.y) * sz;
   gl_Position = u_projection * u_view * vec4(worldPos, 1.0);

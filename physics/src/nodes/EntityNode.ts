@@ -58,7 +58,7 @@ export const STORE_SIBLING: P = {
 const ENTITY_FIELDS: Record<string, P> = {
   group:    { type: "string", description: "Collision group name (default `\"default\"`)." },
   mask:     { type: "array", items: { type: "string" }, description: "Collision groups this entity is tested against (default `[\"default\"]`)." },
-  mesh:     { type: "string", description: "Id of a mesh registered in the store. An entity of `type: \"mesh\"` also collides as it; any other type draws it and collides as its own shape, as big as the mesh." },
+  mesh:     { type: ["string", "null"], description: "Id of a mesh registered in the store, or `null` for none. An entity of `type: \"mesh\"` also collides as it; any other type draws it and collides as its own shape, as big as the mesh." },
   vertices: { type: "array", items: { type: "number" }, description: "Flat vertex list, for the `line`, `line-strip` and `points` types." },
   parent:   { type: "string", description: "Id of a parent entity: this entity's transform becomes relative to it. It never collides with its parent, and with `fixed: true` or `mass: 0` it is part of a parent that moves: what it hits stops the parent. Pass an empty value to detach." },
 
@@ -84,8 +84,8 @@ const ENTITY_FIELDS: Record<string, P> = {
   restitution: { type: "number", description: "Bounciness from 0 (dead stop, the default) to 1 (no energy lost). Of two bodies that meet, the bouncier one counts." },
   friction:    { type: "number", description: "How much a body holds on to what it touches, from 0 (ice) up (default `0.6`). Two bodies hold by the square root of theirs multiplied." },
   damping:     { type: "number", description: "How much of its velocity and spin it loses, from 0 to 1, overriding the world's `damping`." },
-  moveX:       { type: "number", description: "Pin the X velocity each step, after gravity and damping, for driven (character-style) movement. A driven body stays upright: what it hits doesn't turn it. Pass `null` to hand the axis back to the simulation." },
-  moveY:       { type: "number", description: "Pin the Y velocity each step, after gravity and damping, for driven (character-style) movement. Pass `null` to hand the axis back to the simulation." },
+  moveX:       { type: ["number", "null"], description: "Pin the X velocity each step, after gravity and damping, for driven (character-style) movement. A driven body stays upright: what it hits doesn't turn it. Pass `null` to hand the axis back to the simulation." },
+  moveY:       { type: ["number", "null"], description: "Pin the Y velocity each step, after gravity and damping, for driven (character-style) movement. Pass `null` to hand the axis back to the simulation." },
 
   physics: { type: "boolean", description: "Simulate this entity. Without it the entity is drawn but never stepped." },
   fixed:   { type: "boolean", description: "Immovable body, as a wall or a floor is: things collide with it, but neither they nor gravity move it, whatever its `mass`." },
@@ -98,16 +98,16 @@ const ENTITY_FIELDS: Record<string, P> = {
   color:        { $ref: "#/$defs/_color", description: "RGBA `[r, g, b, a]`, each 0 to 1, alpha 1 if left out (default `[1, 1, 1, 1]`)." },
   uv:           vec("Texture sub-rect `[u, v, w, h]`, for drawing one frame out of an atlas."),
   opacity:      { type: "number", description: "Opacity from 0 to 1." },
-  texture:      { type: "string", description: "Name of a texture loaded with `glTexture`. A box shows the whole of it on every side. A sphere, a cylinder or a cone has it wrapped around, its middle at the front and its top at the top: that of a cylinder or a cone, which run along z, once turned up with `rx: -90`." },
-  normalMap:    { type: "string", description: "Name of a texture to light the surface with as a normal map, its green pointing up (the OpenGL kind). An imported mesh has its own by default." },
-  normalScale:  { type: "number", description: "How strongly the normal map perturbs the surface (default 1, or what the mesh's material says)." },
-  alphaCutoff:  { type: "number", description: "Cuts the entity out by its texture in 3D, as leaves and fences are: what is less solid than this, from 0 to 1, isn't there, and the rest is solid. Its shadow has the same holes. `0.5` suits most, and `0` makes all of it solid. An imported mesh is cut out as its material says. Without it, the entity is as see-through as its texture." },
+  texture:      { type: ["string", "null"], description: "Name of a texture loaded with `glTexture`. Pass `null` to take it off, which gives an imported mesh its own back. A box shows the whole of it on every side. A sphere, a cylinder or a cone has it wrapped around, its middle at the front and its top at the top: that of a cylinder or a cone, which run along z, once turned up with `rx: -90`." },
+  normalMap:    { type: ["string", "null"], description: "Name of a texture to light the surface with as a normal map, its green pointing up (the OpenGL kind). An imported mesh has its own by default, which `null` gives it back." },
+  normalScale:  { type: ["number", "null"], description: "How strongly the normal map perturbs the surface. By default, or once `null`, it is 1, or what the mesh's material says." },
+  alphaCutoff:  { type: ["number", "null"], description: "Cuts the entity out by its texture in 3D, as leaves and fences are: what is less solid than this, from 0 to 1, isn't there, and the rest is solid. Its shadow has the same holes. `0.5` suits most, and `0` makes all of it solid. An imported mesh is cut out as its material says. Without it, or once `null`, the entity is as see-through as its texture." },
   lineWidth:    { type: "number", description: "Line width in pixels, read for the `line` and `line-strip` shapes." },
   borderRadius: { type: "number", description: "Corner radius in pixels, rounding the box an entity with depth (`scale[2]` above 0) is drawn as. It replaces the shape's geometry outright, so it is for a quad." },
-  shader:       { type: "string", description: "Name of a custom shader registered with `glShader`." },
+  shader:       { type: ["string", "null"], description: "Name of a custom shader registered with `glShader`, or `null` for the built-in one." },
   blend:        { type: "string", enum: [...BLEND_MODES], description: "Blend mode (default `\"normal\"`)." },
   emissive:     { type: "boolean", description: "Draw at full color, unlit by the scene's lights." },
-  castShadow:   { type: ["boolean", "string"], enum: [true, false, "only"], description: "Cast a shadow in 3D from every light that has shadows (default `true`, or `false` for an `emissive` entity). `\"only\"` casts one without drawing the entity, such as a simple shape that stands in for a detailed one with this `false`. However high something is, it casts one, so set this to `false` on a sky or clouds drawn as a shape over the scene. On a `light`, `true` gives it shadows (default `false`): a `directional` one, the brightest if there are several, or one with a `coneAngle` up to 75. Of the latter up to 16 in view have them at once, those that light the most of it, and up to 4 are the sharpest." },
+  castShadow:   { type: ["boolean", "string", "null"], enum: [true, false, "only", null], description: "Cast a shadow in 3D from every light that has shadows (default `true`, or `false` for an `emissive` entity; `null` goes back to it). `\"only\"` casts one without drawing the entity, such as a simple shape that stands in for a detailed one with this `false`. However high something is, it casts one, so set this to `false` on a sky or clouds drawn as a shape over the scene. On a `light`, `true` gives it shadows (default `false`): a `directional` one, the brightest if there are several, or one with a `coneAngle` up to 75. Of the latter up to 16 in view have them at once, those that light the most of it, and up to 4 are the sharpest." },
   billboard:    { type: "boolean", description: "Keep the entity turned to face the camera." },
 
   // A `light` entity's own inputs, which `collectLights` reads per frame.
@@ -501,8 +501,8 @@ export class EntityNode extends Node {
         restitution: r["restitution"] !== undefined ? Number(r["restitution"]) : undefined,
         friction:    r["friction"]    !== undefined ? Number(r["friction"])    : undefined,
         damping:     r["damping"]     !== undefined ? Number(r["damping"])     : undefined,
-        moveX:       r["moveX"]       !== undefined ? Number(r["moveX"])       : null,
-        moveY:       r["moveY"]       !== undefined ? Number(r["moveY"])       : null,
+        moveX:       r["moveX"]       != null ? Number(r["moveX"])       : null,
+        moveY:       r["moveY"]       != null ? Number(r["moveY"])       : null,
         visible: r["visible"] !== undefined ? toBooleanValue(r["visible"]) : undefined,
         physics: r["physics"] !== undefined ? toBooleanValue(r["physics"]) : undefined,
         fixed:   r["fixed"]   !== undefined ? toBooleanValue(r["fixed"])   : undefined,
@@ -519,15 +519,15 @@ export class EntityNode extends Node {
     if (meshId)                         meta.meshId       = meshId;
     if (r["texture"])                   meta.textureName  = String(r["texture"]);
     if (r["normalMap"])                 meta.normalMap    = String(r["normalMap"]);
-    if (r["normalScale"] !== undefined) meta.normalScale  = Number(r["normalScale"]);
-    if (r["alphaCutoff"] !== undefined) meta.alphaCutoff  = Number(r["alphaCutoff"]);
+    if (r["normalScale"] != null)       meta.normalScale  = Number(r["normalScale"]);
+    if (r["alphaCutoff"] != null)       meta.alphaCutoff  = Number(r["alphaCutoff"]);
     if (r["lineWidth"])                 meta.lineWidth    = Number(r["lineWidth"]);
     if (r["shader"])                    meta.shader       = String(r["shader"]);
     if (r["blend"])                     meta.blend        = String(r["blend"]) as EntityMeta["blend"];
     if (r["opacity"]      !== undefined) store.data[slot * STRIDE + F_OPACITY] = Number(r["opacity"]);
     if (r["borderRadius"] !== undefined) meta.borderRadius = Number(r["borderRadius"]);
     if (r["emissive"]     !== undefined) meta.emissive    = !!r["emissive"];
-    if (r["castShadow"]   !== undefined) meta.castShadow  = r["castShadow"] === "only" ? "only" : toBooleanValue(r["castShadow"]);
+    if (r["castShadow"]   != null)       meta.castShadow  = r["castShadow"] === "only" ? "only" : toBooleanValue(r["castShadow"]);
     if (r["billboard"]    !== undefined) meta.billboard   = !!r["billboard"];
     if (r["directional"]  !== undefined) meta.directional = toBooleanValue(r["directional"]);
     if (isObject(r["shadow"]))           meta.shadow      = r["shadow"];
@@ -726,17 +726,17 @@ export class EntityNode extends Node {
         case "group":       meta.group       = String(v); store.repackCollision(slot); break;
         case "mask":        meta.mask        = v as string[]; store.repackCollision(slot); break;
         case "mesh":        meta.meshId      = v ? String(v) : undefined; meta.dirty |= DIRTY_VISUAL; store.repackCollision(slot); break;
-        case "texture":     meta.textureName = String(v); meta.dirty |= DIRTY_VISUAL; break;
-        case "normalMap":   meta.normalMap   = String(v); meta.dirty |= DIRTY_VISUAL; break;
-        case "normalScale": meta.normalScale = Number(v); meta.dirty |= DIRTY_VISUAL; break;
-        case "alphaCutoff": meta.alphaCutoff = Number(v); meta.dirty |= DIRTY_VISUAL; break;
+        case "texture":     meta.textureName = v ? String(v) : undefined; meta.dirty |= DIRTY_VISUAL; break;
+        case "normalMap":   meta.normalMap   = v ? String(v) : undefined; meta.dirty |= DIRTY_VISUAL; break;
+        case "normalScale": meta.normalScale = v == null ? undefined : Number(v); meta.dirty |= DIRTY_VISUAL; break;
+        case "alphaCutoff": meta.alphaCutoff = v == null ? undefined : Number(v); meta.dirty |= DIRTY_VISUAL; break;
         case "lineWidth":   meta.lineWidth   = Number(v); meta.dirty |= DIRTY_VISUAL; break;
-        case "shader":      meta.shader      = String(v); meta.dirty |= DIRTY_VISUAL; break;
+        case "shader":      meta.shader      = v ? String(v) : undefined; meta.dirty |= DIRTY_VISUAL; break;
         case "blend":       meta.blend       = String(v) as EntityMeta["blend"]; meta.dirty |= DIRTY_VISUAL; break;
         case "opacity":     d[b + F_OPACITY] = Number(v); meta.dirty |= DIRTY_VISUAL; break;
         case "borderRadius": meta.borderRadius = Number(v); meta.dirty |= DIRTY_VISUAL; break;
         case "emissive":    meta.emissive  = !!v; meta.dirty |= DIRTY_VISUAL; break;
-        case "castShadow":  meta.castShadow = v === "only" ? "only" : toBooleanValue(v); meta.dirty |= DIRTY_VISUAL; break;
+        case "castShadow":  meta.castShadow = v == null ? undefined : v === "only" ? "only" : toBooleanValue(v); meta.dirty |= DIRTY_VISUAL; break;
         case "billboard":   meta.billboard = !!v; meta.dirty |= DIRTY_VISUAL; break;
         // Read fresh from the store each frame, so no dirty flag.
         case "directional": meta.directional = toBooleanValue(v); break;

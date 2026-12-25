@@ -5,7 +5,7 @@
  * No WebGL or rendering dependencies.
  */
 
-import { EntityStore, STRIDE, F_FLAGS, FLAG_VISIBLE } from "./EntityStore.js";
+import { EntityStore, STRIDE, F_FLAGS, FLAG_PHYSICS, FLAG_VISIBLE } from "./EntityStore.js";
 import { raycastBvh } from "./Bvh.js";
 import { makeSolid, raySolid, readSolid } from "./shapes.js";
 import { ensureBvh, worldToMeshLocal } from "./collision.js";
@@ -77,7 +77,8 @@ export function rayEntity(
 }
 
 /**
- * Cast a ray against all visible entities in an EntityStore.
+ * Cast a ray against all visible entities in an EntityStore. A light or a pivot is
+ * nothing to hit, unless it is a body.
  * Returns hits sorted by distance (nearest first).
  *
  * @param maskGroups - If provided, only entities whose group is in this set are tested.
@@ -94,10 +95,11 @@ export function raycastStore(
   const d = store.data;
 
   for (let i = 0; i < store.count; i++) {
-    const b = i * STRIDE;
-    if (!(d[b + F_FLAGS] & FLAG_VISIBLE)) continue;
+    const flags = d[i * STRIDE + F_FLAGS];
+    if (!(flags & FLAG_VISIBLE)) continue;
     const meta = store.meta[i];
     if (!meta || (maskGroups && !maskGroups.has(meta.group))) continue;
+    if ((meta.type === "light" || meta.type === "pivot") && !(flags & FLAG_PHYSICS)) continue;
 
     const t = rayEntity(store, i, ox, oy, oz, dx, dy, dz);
     if (t >= 0) hits.push({ id: meta.id, slot: i, distance: t, point: [ox + dx * t, oy + dy * t, oz + dz * t] });

@@ -1,11 +1,11 @@
 /** The uniforms that say how a scene is lit, for every 3D program alike. */
 
 import type { GlInstance } from "./types.js";
-import { toLinear } from "./math.js";
+import { toLinear, _viewM } from "./math.js";
 
 export interface SceneUniformLocs {
   uSuns: WebGLUniformLocation; uSunDirs: WebGLUniformLocation; uSunColors: WebGLUniformLocation;
-  uEyePos: WebGLUniformLocation;
+  uEyePos: WebGLUniformLocation; uBackward: WebGLUniformLocation;
   uSurface: WebGLUniformLocation; uSurfaceMap: WebGLUniformLocation;
   uAmbientColor: WebGLUniformLocation;
   uTexture: WebGLUniformLocation;
@@ -33,7 +33,7 @@ export function surfaceUniform({ shininess }: GlInstance, roughness?: number, me
     : [(2 / (shininess + 2)) ** 0.25, metalness, shininess > 0 ? REFLECTANCE : 0];
 }
 
-/** Upload shared scene uniforms (lighting, fog, shadow, texture unit) to a 3D program. */
+/** Upload shared scene uniforms (lighting, fog, shadow, texture unit) to a 3D program, once `_viewM` is the camera's. */
 export function setSceneUniforms(
   gl: WebGL2RenderingContext, inst: GlInstance, locs: SceneUniformLocs,
   eyeX: number, eyeY: number, eyeZ: number,
@@ -42,6 +42,7 @@ export function setSceneUniforms(
   gl.uniform3fv(locs.uSunDirs, inst.lights.sunDirs);
   gl.uniform3fv(locs.uSunColors, inst.lights.sunColors);
   gl.uniform3f(locs.uEyePos, eyeX, eyeY, eyeZ);
+  gl.uniform3fv(locs.uBackward, inst.ortho ? [_viewM[2], _viewM[6], _viewM[10]] : [0, 0, 0]);
   gl.uniform3fv(locs.uSurface, surfaceUniform(inst));
   gl.uniform1i(locs.uSurfaceMap, 5);
   const setLight = (at: WebGLUniformLocation, [r, g, b]: [number, number, number], strength = 1) =>

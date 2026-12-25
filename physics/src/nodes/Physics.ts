@@ -733,7 +733,7 @@ export class PhysicsNode extends Node {
     physicsRaycast: {
       type: "boolean",
       output: { type: "array", items: { $ref: "#/$defs/_rayHit" } },
-      markdownDescription: "Casts a ray through the world and returns every entity it hits, nearest first. Works on both client and server.",
+      markdownDescription: "Casts a ray through the world and returns every entity it hits, nearest first. It passes through a `light` or a `pivot`, unless it is a body with `physics`. Works on both client and server.",
       outputDescription: "An array of hits ordered by distance, empty when nothing is hit.",
       examples: [
         "{ \"$physicsRaycast\": true, \"from\": [0, 0], \"dir\": [1, 0], \"mask\": [\"enemy\"] }",

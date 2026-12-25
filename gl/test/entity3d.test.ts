@@ -98,6 +98,27 @@ test("what an instance has placed before is where a new one places it, whatever 
   }
 });
 
+test("in ortho a billboard faces the way the camera is turned, wherever it is", () => {
+  const store = new EntityStore();
+  const inst = createInstance(store, { x: 0, y: 60 });
+  const slots = [[0, 0, 0], [30, 0, 0]].map(([x, y, z], i) => {
+    const slot = store.add(`b${i}`, "cube", "", [], undefined, { translation: [x, y, z], scale: [1, 1, 1] });
+    store.meta[slot]!.billboard = true;
+    return slot;
+  });
+  store.computeRenderPositions();
+  const facings = () => slots.map(slot => [8, 9, 10].map(i => Math.round(inst.models[slot * 16 + i] * 1000) / 1000));
+
+  placeModels(inst);
+  const [middle, side] = facings();
+  assert.deepEqual(middle, [0, 0.707, 0.707]);
+  assert.notDeepEqual(side, middle);
+
+  inst.ortho = true;
+  placeModels(inst);
+  assert.deepEqual(facings(), [middle, middle]);
+});
+
 test("an entity that hasn't moved isn't placed again", () => {
   const store = new EntityStore();
   const inst = createInstance(store, { x: 0, y: 0 });

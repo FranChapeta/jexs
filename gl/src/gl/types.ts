@@ -234,6 +234,7 @@ export interface GlInstance {
     uSunDirs: WebGLUniformLocation;
     uSunColors: WebGLUniformLocation;
     uEyePos: WebGLUniformLocation;
+    uBackward: WebGLUniformLocation;
     uSurface: WebGLUniformLocation;
     uSurfaceMap: WebGLUniformLocation;
     uAmbientColor: WebGLUniformLocation;
@@ -288,6 +289,7 @@ export interface GlInstance {
     uSunDirs: WebGLUniformLocation;
     uSunColors: WebGLUniformLocation;
     uEyePos: WebGLUniformLocation;
+    uBackward: WebGLUniformLocation;
     uSurface: WebGLUniformLocation;
     uSurfaceMap: WebGLUniformLocation;
     uSurfaceMapEnabled: WebGLUniformLocation;
