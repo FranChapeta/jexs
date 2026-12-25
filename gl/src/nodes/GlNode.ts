@@ -18,6 +18,7 @@ export type { GlCamera, GlInstance } from "../gl/types.js";
 import { EASINGS, TWEENABLE_KEYS } from "../gl/easing.js";
 import { tickTweens, cancelConflictingTweens, settleTweens } from "../gl/tweening.js";
 import { setCameraMatrices, updateCameraFollow, updateCameraShake } from "../gl/camera.js";
+import { giveUpContext, takeBackContext } from "../gl/context.js";
 import { setSceneUniforms, surfaceUniform } from "../gl/lighting.js";
 import { collectLights, createLights, uploadLights } from "../gl/lightCells.js";
 import { renderLightShadows } from "../gl/lightShadows.js";
@@ -80,6 +81,9 @@ function customVerts(v: number[]): Float32Array {
   if (!f) { f = new Float32Array(v); _customVerts.set(v, f); }
   return f;
 }
+
+/** The canvases `glInit` made itself, for a selector that names a container. */
+const _madeCanvases = new WeakSet<HTMLCanvasElement>();
 
 const _pictureNames = new WeakMap<Blob, string>();
 let _pictures = 0;
@@ -154,7 +158,7 @@ export class GlNode extends Node {
       glInit: {
       type: "string",
       output: "null",
-      markdownDescription: "Initializes a WebGL canvas, in a browser that supports WebGL2. Pass the canvas CSS selector as `glInit`.\nUse `width`/`height` to set logical size, `clear` for background color, `depth: true` for 3D depth test.\nPass `onFrame` steps to run every animation frame, with `glDelta` (seconds since the last frame) and `glTime` (milliseconds) in context.",
+      markdownDescription: "Initializes a WebGL canvas, in a browser that supports WebGL2. Pass the CSS selector of a canvas as `glInit`, or of a container to make one in. Once more for the same selector, it starts over with a new scene.\nUse `width`/`height` to set logical size, `clear` for background color, `depth: true` for 3D depth test.\nPass `onFrame` steps to run every animation frame, with `glDelta` (seconds since the last frame) and `glTime` (milliseconds) in context.",
       examples: [
         "{ \"$glInit\": \"#canvas\", \"width\": 800, \"height\": 600, \"clear\": [0, 0, 0, 1], \"onFrame\": [] }",
       ],
@@ -191,7 +195,7 @@ export class GlNode extends Node {
         budget:      { type: "number", description: "Milliseconds `onFrame` may take; after a frame that ran over, the next run is deferred past rendering and input (default 8)." },
         metrics:     { type: "boolean", description: "Show an FPS and draw-call overlay." },
         resize:      { type: "boolean", default: true, description: "Resize the canvas backing store when its CSS size changes." },
-        antialias:   { type: "boolean", default: true, description: "Smooth the edges of shapes. `false` takes less memory and time, for slow devices or hard pixel edges. A canvas keeps what it was first given until the page is reloaded." },
+        antialias:   { type: "boolean", default: true, description: "Smooth the edges of shapes. `false` takes less memory and time, for slow devices or hard pixel edges. A `<canvas>` of the page keeps what it was first given until the page is reloaded; one made in a container is new each time." },
         ...SCENE_SIBLINGS,
       },
     },
@@ -697,6 +701,8 @@ export class GlNode extends Node {
 
     const canvas = GlNode.resolveCanvas(selector);
     if (!canvas) { console.error("[GL] No element found for selector:", selector); return null; }
+    const back = takeBackContext(canvas);
+    if (back) return back.then(() => this.glInit(selector, r, context));
 
     const dpr = window.devicePixelRatio || 1;
     canvas.width = r["width"] !== undefined ? Number(r["width"]) * dpr : (canvas.clientWidth || 300) * dpr;
@@ -742,6 +748,7 @@ export class GlNode extends Node {
       store,
       clearColor,
       rafId: null,
+      destroyed: false,
       dirty: true,
       resizeObserver: null,
       onFrame,
@@ -1721,10 +1728,12 @@ export class GlNode extends Node {
     canvas.style.width = "100%";
     canvas.style.height = "100%";
     el.appendChild(canvas);
+    _madeCanvases.add(canvas);
     return canvas;
   }
 
   private static destroyInstance(inst: GlInstance): void {
+    inst.destroyed = true;
     settleTweens(inst.tweens);
     if (inst.rafId !== null) { cancelAnimationFrame(inst.rafId); inst.rafId = null; }
     if (inst.resizeObserver) inst.resizeObserver.disconnect();
@@ -1766,7 +1775,9 @@ export class GlNode extends Node {
     if (inst.instanceBuf) gl.deleteBuffer(inst.instanceBuf);
     for (const buf of inst.geoVBOs.values()) gl.deleteBuffer(buf);
     if (inst.metricsEl) inst.metricsEl.remove();
-    gl.getExtension("WEBGL_lose_context")?.loseContext();
+    giveUpContext(inst.canvas, gl);
+    // One made for a container goes, and the next `glInit` makes another
+    if (_madeCanvases.has(inst.canvas)) inst.canvas.remove();
   }
 
   // ── 3D program init ───────────────────────────────────────────────────
@@ -1882,7 +1893,7 @@ export class GlNode extends Node {
   }
 
   static scheduleRender(inst: GlInstance): void {
-    if (inst.rafId !== null) return;
+    if (inst.rafId !== null || inst.destroyed) return;
     inst.rafId = requestAnimationFrame((time) => {
       inst.rafId = null;
       const delta = inst.lastTime ? (time - inst.lastTime) / 1000 : 0;

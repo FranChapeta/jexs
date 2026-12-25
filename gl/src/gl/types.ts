@@ -128,6 +128,8 @@ export interface GlInstance {
   store: EntityStore;
   clearColor: [number, number, number, number];
   rafId: number | null;
+  /** Set when it is torn down, for what still finishes later not to draw it over the next one. */
+  destroyed: boolean;
   dirty: boolean;
   // Default program uniforms/attribs
   uTransform: WebGLUniformLocation;
