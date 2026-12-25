@@ -347,7 +347,7 @@ uniform vec3 u_fogColor;
 uniform float u_fogNear;
 uniform float u_fogFar;
 // Shadow mapping (cascaded, 3 cascades)
-uniform sampler2D u_shadowMap;
+uniform highp sampler2DShadow u_shadowMap;
 uniform mat4 u_lightViewProj[3];
 uniform vec3 u_cascadeSplits;
 uniform float u_shadowEnabled;
@@ -379,16 +379,11 @@ vec3 toLinear(vec3 c) {
   return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
 }
 
-// Unpack depth from RGBA (matches SHADOW_FRAG_SRC encoding)
-float unpackDepth(vec4 c) {
-  return dot(c, vec4(1.0, 1.0/255.0, 1.0/65025.0, 1.0/16581375.0));
-}
-
 // Poisson disk shadow sample with per-pixel rotation
 float poissonShadow(vec2 base, vec2 offset, float r, float ca, float sa, float d, float ci) {
   vec2 o = vec2(ca * offset.x - sa * offset.y, sa * offset.x + ca * offset.y) * r;
   vec2 atlasUV = vec2((base.x + o.x + ci) / 3.0, base.y + o.y);
-  return step(d, unpackDepth(texture2D(u_shadowMap, atlasUV)));
+  return textureLod(u_shadowMap, vec3(atlasUV, d), 0.0);
 }
 
 // Cascaded shadow map with rotated Poisson disk PCF (8 samples)
@@ -713,44 +708,27 @@ void main() {
 }`;
 
 /**
- * Vertex shader for shadow depth pass. Outputs light-space position.
- *
- * What is nearer the light than the map goes back casts its shadow too, so it must not be cut off there.
- * The card sees to that where it can (`DEPTH_CLAMP` defined). Elsewhere it is all drawn flat and
- * each pixel writes its own depth, which is slower.
+ * The same with nothing cut off for being too near or too far, for a card that can't see to that
+ * itself. It is all drawn flat and each pixel writes its own depth, which is slower.
  */
-export const SHADOW_VERT_SRC = `
+export const CLAMPED_DEPTH_VERT_SRC = `
 attribute vec3 a_position;
 attribute vec4 a_model0;
 attribute vec4 a_model1;
 attribute vec4 a_model2;
 attribute vec4 a_model3;
-uniform mat4 u_lightViewProj;
+uniform mat4 u_viewProjection;
 varying float v_depth;
 void main() {
-  mat4 model = mat4(a_model0, a_model1, a_model2, a_model3);
-  gl_Position = u_lightViewProj * model * vec4(a_position, 1.0);
+  gl_Position = u_viewProjection * mat4(a_model0, a_model1, a_model2, a_model3) * vec4(a_position, 1.0);
   v_depth = gl_Position.z * 0.5 + 0.5;
-#ifndef DEPTH_CLAMP
   gl_Position.z = 0.0;
-#endif
 }`;
-
-/** Fragment shader for shadow depth pass. Writes depth to color. */
-export const SHADOW_FRAG_SRC = `
+export const CLAMPED_DEPTH_FRAG_SRC = `
 precision highp float;
 varying float v_depth;
 void main() {
-  // Short of 1, which would pack as 0
-  float d = clamp(v_depth, 0.0, 0.99999);
-#ifndef DEPTH_CLAMP
-  gl_FragDepth = d;
-#endif
-  // Pack depth into RGBA, for more precision than one 8-bit channel holds
-  vec4 enc = vec4(1.0, 255.0, 65025.0, 16581375.0) * d;
-  enc = fract(enc);
-  enc -= enc.yzww * vec4(1.0/255.0, 1.0/255.0, 1.0/255.0, 0.0);
-  gl_FragColor = enc;
+  gl_FragDepth = clamp(v_depth, 0.0, 1.0);
 }`;
 
 export const INST_STRIDE = 28; // floats per instance: model(16) + color(4) + uvRect(4) + extra(4)

@@ -4,7 +4,7 @@ import type { CreateProgram, GlInstance, LightShadows, SceneLights } from "./typ
 import { castsShadow, drawSolids, gatherSolids, inSight, viewPlanes } from "./entity3d.js";
 import { mat4LookAt, mat4Multiply, mat4Perspective } from "./math.js";
 import { DEPTH_FRAG_SRC, DEPTH_VERT_SRC, LIGHT_STRIDE, MOST_TILES, TILES_SIZE } from "./shaders.js";
-import { DepthPass } from "./depthPass.js";
+import { DepthPass, createDepthMap } from "./depthPass.js";
 
 /** The widest cone, in radians from its middle to its edge, that one flat picture shows well. */
 export const WIDEST_CONE = 75 * Math.PI / 180;
@@ -39,17 +39,9 @@ export function placeTiles({ data, shadows }: SceneLights, casting: number[]): v
 /** Make the picture of the tiles, and bind it to the unit the 3D shaders read it from. They need one there even without shadows. */
 function makeTiles(gl: WebGL2RenderingContext, shadows: LightShadows, size: number): void {
   if (shadows.tex) gl.deleteTexture(shadows.tex);
-  shadows.tex = gl.createTexture();
-  shadows.size = size;
   gl.activeTexture(gl.TEXTURE6);
-  gl.bindTexture(gl.TEXTURE_2D, shadows.tex);
-  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, size, size);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL);
+  shadows.tex = createDepthMap(gl, size, size, gl.LINEAR);
+  shadows.size = size;
   gl.activeTexture(gl.TEXTURE0);
 }
 

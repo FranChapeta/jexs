@@ -861,7 +861,7 @@ export class GlNode extends Node {
       // Shadow mapping (cascaded, lazily initialized)
       shadow: null,
       shadowCascadeSplits: new Float32Array(3),
-      shadowFbo: null, shadowTex: null, shadowDepth: null, shadowSize: 0,
+      shadowFbo: null, shadowTex: null, shadowSize: 0,
       shadowPass: null,
       shadowLightVP: new Float32Array(48),
       // SSAO (lazily initialized)
@@ -1848,7 +1848,6 @@ export class GlNode extends Node {
     // Shadow cleanup
     if (inst.shadowFbo) gl.deleteFramebuffer(inst.shadowFbo);
     if (inst.shadowTex) gl.deleteTexture(inst.shadowTex);
-    gl.deleteRenderbuffer(inst.shadowDepth);
     inst.shadowPass?.delete();
     inst.ssaoDepthPass?.delete();
     // 3D cleanup
@@ -2221,7 +2220,7 @@ export class GlNode extends Node {
     if (inst.mode3d) {
       collectLights(inst);
       if (inst.shadow || inst.lights.shadows.count > 0) time("Shadows");
-      renderShadowPass(inst, clearColor, GlNode.createProgram);
+      renderShadowPass(inst, GlNode.createProgram);
       renderLightShadows(inst, GlNode.createProgram);
     }
 

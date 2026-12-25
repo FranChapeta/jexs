@@ -66,6 +66,8 @@ export function setSceneUniforms(
     gl.activeTexture(gl.TEXTURE0);
   } else {
     gl.uniform1f(locs.uShadowEnabled, 0.0);
+    // Nothing is read from it, but a program only draws with a picture of depth there: that of the other lights
+    gl.uniform1i(locs.uShadowMap, 6);
   }
   // Normal map defaults
   gl.uniform1f(locs.uNormalMapEnabled, 0.0);

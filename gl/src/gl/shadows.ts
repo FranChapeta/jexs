@@ -5,49 +5,38 @@
 
 import type { CreateProgram, GlInstance } from "./types.js";
 import { mat4LookAt, mat4Ortho, mat4Multiply } from "./math.js";
-import { SHADOW_VERT_SRC, SHADOW_FRAG_SRC } from "./shaders.js";
-import { DepthPass } from "./depthPass.js";
+import { CLAMPED_DEPTH_FRAG_SRC, CLAMPED_DEPTH_VERT_SRC, DEPTH_FRAG_SRC, DEPTH_VERT_SRC } from "./shaders.js";
+import { DepthPass, createDepthMap } from "./depthPass.js";
 import { castsShadow, drawSolids, gatherSolids, inSight, viewPlanes } from "./entity3d.js";
 
 /** Make the maps for a resolution, and leave their framebuffer bound. */
 function sizeMaps(inst: GlInstance, resolution: number): void {
-  const { gl } = inst, width = resolution * 3;
-  inst.shadowFbo ??= gl.createFramebuffer();
-  inst.shadowTex ??= gl.createTexture();
-  inst.shadowDepth ??= gl.createRenderbuffer();
+  const { gl } = inst;
+  gl.deleteTexture(inst.shadowTex);
+  // Read as they are, since the shader spreads its reads by itself
+  inst.shadowTex = createDepthMap(gl, resolution * 3, resolution, gl.NEAREST);
   inst.shadowSize = resolution;
-
-  gl.bindTexture(gl.TEXTURE_2D, inst.shadowTex);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, resolution, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
   gl.bindTexture(gl.TEXTURE_2D, null);
 
-  gl.bindRenderbuffer(gl.RENDERBUFFER, inst.shadowDepth);
-  gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, width, resolution);
-
+  inst.shadowFbo ??= gl.createFramebuffer();
   gl.bindFramebuffer(gl.FRAMEBUFFER, inst.shadowFbo);
-  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, inst.shadowTex, 0);
-  gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, inst.shadowDepth);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, inst.shadowTex, 0);
+  gl.drawBuffers([gl.NONE]);
 }
 
+/** What is nearer the light than a map goes back casts its shadow too, so it must not be cut off there: the card sees to that, or the shaders do. */
 function initShadow(inst: GlInstance, createProgram: CreateProgram): DepthPass {
   const { gl } = inst;
   inst.shadowClamp = gl.getExtension("EXT_depth_clamp")?.DEPTH_CLAMP_EXT;
-  const define = inst.shadowClamp ? "#define DEPTH_CLAMP\n" : "";
-  return new DepthPass(gl, define + SHADOW_VERT_SRC, define + SHADOW_FRAG_SRC, ["u_lightViewProj"], createProgram);
+  const [vert, frag] = inst.shadowClamp ? [DEPTH_VERT_SRC, DEPTH_FRAG_SRC] : [CLAMPED_DEPTH_VERT_SRC, CLAMPED_DEPTH_FRAG_SRC];
+  return new DepthPass(gl, vert, frag, ["u_viewProjection"], createProgram);
 }
 
 /**
  * Render the cascaded shadow depth pass of the first directional light, if it casts shadows.
  * Writes depth into the shadow atlas FBO. Restores GL state afterward, but for the viewport.
  */
-export function renderShadowPass(
-  inst: GlInstance,
-  clearColor: readonly [number, number, number, number], createProgram: CreateProgram,
-): void {
+export function renderShadowPass(inst: GlInstance, createProgram: CreateProgram): void {
   if (!inst.shadow) return;
   const pass = inst.shadowPass ??= initShadow(inst, createProgram);
 
@@ -57,11 +46,8 @@ export function renderShadowPass(
 
   if (inst.shadowSize !== res) sizeMaps(inst, res);
   gl.bindFramebuffer(gl.FRAMEBUFFER, inst.shadowFbo);
-  gl.viewport(0, 0, res * 3, res);
-  gl.clearColor(1, 1, 1, 1);
-  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   gl.enable(gl.DEPTH_TEST);
-  gl.disable(gl.BLEND); // depth is packed into all four channels, alpha included
+  gl.clear(gl.DEPTH_BUFFER_BIT);
   if (inst.shadowClamp) gl.enable(inst.shadowClamp);
 
   const { spheres, store } = inst;
@@ -76,14 +62,12 @@ export function renderShadowPass(
   const solids = gatherSolids(inst, findCascades);
   for (let cascade = 0; cascade < 3; cascade++) {
     gl.viewport(cascade * res, 0, res, res);
-    drawSolids(inst, solids, cascade, pass, at => gl.uniformMatrix4fv(at.u_lightViewProj, false, inst.shadowLightVP, cascade * 16, 16));
+    drawSolids(inst, solids, cascade, pass, at => gl.uniformMatrix4fv(at.u_viewProjection, false, inst.shadowLightVP, cascade * 16, 16));
   }
 
   // Restore state
   if (inst.shadowClamp) gl.disable(inst.shadowClamp);
-  gl.enable(gl.BLEND);
   gl.bindFramebuffer(gl.FRAMEBUFFER, inst.drawnTo);
-  gl.clearColor(clearColor[0], clearColor[1], clearColor[2], clearColor[3]);
 }
 
 /** Work out how far each cascade goes and its light matrix. Gives the planes around what may cast a shadow seen in each. */

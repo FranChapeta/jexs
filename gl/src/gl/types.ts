@@ -445,8 +445,7 @@ export interface GlInstance {
   shadowCascadeSplits: Float32Array;
   shadowFbo: WebGLFramebuffer | null;
   shadowTex: WebGLTexture | null;
-  shadowDepth: WebGLRenderbuffer | null;
-  /** The resolution they were made for. */
+  /** The resolution it was made for. */
   shadowSize: number;
   shadowPass: DepthPass | null;
   /** What to enable for the card to clamp depth, or undefined where it can't. */
