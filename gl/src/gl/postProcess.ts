@@ -233,10 +233,10 @@ export function applyPostProcessing(inst: GlInstance, cw: number, ch: number): n
   // Disable blending for post-process passes
   gl.disable(gl.BLEND);
 
-  let srcTex = inst.fboTexA!;
-  const altFbo = inst.fboB!, altTex = inst.fboTexB!;
-
   type Picture = GlInstance["bloomFbos"][number];
+  /** What the frame is in so far, and what the next pass draws it into: a texture can't be read while it is drawn into. */
+  let shown: Picture = { fbo: inst.fboA!, tex: inst.fboTexA! }, next: Picture = { fbo: inst.fboB!, tex: inst.fboTexB! };
+
   /** Blur `from` along both directions, by way of `over` and back into it. A step is as many pixels of the canvas. */
   const blur = (from: Picture, over: Picture, radius: number, reach: number, step: number) => {
     const bl = inst.blurLocs!;
@@ -265,7 +265,7 @@ export function applyPostProcessing(inst: GlInstance, cw: number, ch: number): n
     gl.bindFramebuffer(gl.FRAMEBUFFER, glow.fbo);
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, srcTex);
+    gl.bindTexture(gl.TEXTURE_2D, shown.tex);
     gl.useProgram(inst.bloomBrightProg);
     gl.uniform1i(bbl.uTexture, 0);
     gl.uniform2f(bbl.uTexelSize, 1 / cw, 1 / ch);
@@ -277,12 +277,12 @@ export function applyPostProcessing(inst: GlInstance, cw: number, ch: number): n
     blur(glow, over, bloom.radius / 2, 4, 2);
     gl.viewport(0, 0, cw, ch);
 
-    // 3. Composite: scene (fboA) + bloom → fboB
-    gl.bindFramebuffer(gl.FRAMEBUFFER, inst.fboB);
+    // 3. Composite: scene + bloom
+    gl.bindFramebuffer(gl.FRAMEBUFFER, next.fbo);
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.useProgram(inst.bloomCompProg);
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, srcTex); // scene
+    gl.bindTexture(gl.TEXTURE_2D, shown.tex); // scene
     gl.uniform1i(bcl.uTexture, 0);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, glow.tex); // bloom
@@ -292,37 +292,33 @@ export function applyPostProcessing(inst: GlInstance, cw: number, ch: number): n
     gl.activeTexture(gl.TEXTURE0); // restore
     drawCalls++;
 
-    srcTex = altTex;
+    [shown, next] = [next, shown];
   }
 
   // Blur: two-pass separable Gaussian (horizontal then vertical)
-  if (inst.blur && inst.blurProg) {
-    const a = { fbo: inst.fboA!, tex: inst.fboTexA! }, b = { fbo: altFbo, tex: altTex };
-    if (srcTex === a.tex) blur(a, b, inst.blur.radius, 8, 1);
-    else blur(b, a, inst.blur.radius, 8, 1);
-  }
+  if (inst.blur && inst.blurProg) blur(shown, next, inst.blur.radius, 8, 1);
 
   // FXAA: anti-aliasing pass
   if (inst.fxaa && inst.fxaaProg && inst.fxaaLocs) {
     const fl = inst.fxaaLocs;
     const hasMore = !!(inst.transition);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, hasMore ? altFbo : output);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, hasMore ? next.fbo : output);
     if (hasMore) gl.clear(gl.COLOR_BUFFER_BIT);
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, srcTex);
+    gl.bindTexture(gl.TEXTURE_2D, shown.tex);
     gl.useProgram(inst.fxaaProg);
     gl.uniform1i(fl.uTexture, 0);
     gl.uniform2f(fl.uTexelSize, 1 / cw, 1 / ch);
     drawFullscreenQuad(inst, inst.fxaaProg, fl.aPosition);
     drawCalls++;
-    if (hasMore) srcTex = altTex;
+    if (hasMore) [shown, next] = [next, shown];
   }
 
   // Transition: fade
   if (inst.transition && inst.postProg && inst.postLocs) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, output);
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, srcTex);
+    gl.bindTexture(gl.TEXTURE_2D, shown.tex);
     const pp = inst.postProg, pl = inst.postLocs;
     gl.useProgram(pp);
     gl.uniform1i(pl.uTexture, 0);
@@ -331,10 +327,10 @@ export function applyPostProcessing(inst: GlInstance, cw: number, ch: number): n
     drawFullscreenQuad(inst, pp, pl.aPosition);
     drawCalls++;
   } else if (!inst.fxaa || !inst.fxaaProg) {
-    // If no FXAA and no transition, copy srcTex as it is
+    // If no FXAA and no transition, copy the frame as it is
     gl.bindFramebuffer(gl.FRAMEBUFFER, output);
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, srcTex);
+    gl.bindTexture(gl.TEXTURE_2D, shown.tex);
     const pp = inst.postProg!, pl = inst.postLocs!;
     gl.useProgram(pp);
     gl.uniform1i(pl.uTexture, 0);
