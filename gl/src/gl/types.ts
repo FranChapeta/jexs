@@ -508,6 +508,10 @@ export interface GpuParticleEmitter {
   gravity: [number, number, number];
   /** Ring buffer write head (next slot to emit into). */
   head: number;
+  /** When it last emitted, in seconds, -Infinity before it has. */
+  lastEmit: number;
+  /** Emitted once, and is removed with its last particle. */
+  burst: boolean;
   /** Instance data: 16 floats per particle (posLife, velSize, colorStart, colorEnd). */
   data: Float32Array;
   vbo: WebGLBuffer;

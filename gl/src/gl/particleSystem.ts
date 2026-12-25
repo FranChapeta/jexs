@@ -15,8 +15,10 @@ export function emitGpuParticles(inst: GlInstance, em: GpuParticleEmitter, x: nu
   const time = inst.lastTime / 1000;
   const S = GPU_PARTICLE_INST_STRIDE;
   const data = em.data;
+  const from = em.head;
 
-  for (let i = 0; i < count; i++) {
+  let emitted = 0;
+  for (; emitted < count; emitted++) {
     const idx = em.head * S;
     em.head = (em.head + 1) % em.maxParticles;
 
@@ -44,8 +46,30 @@ export function emitGpuParticles(inst: GlInstance, em: GpuParticleEmitter, x: nu
     data[idx + 15] = em.sizeEnd;
   }
 
+  if (emitted === 0) return;
+  em.lastEmit = time;
+
+  // Only the slots written to, which go on from the start of the ring past its end
   gl.bindBuffer(gl.ARRAY_BUFFER, em.vbo);
-  gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
+  const upload = (first: number, slots: number) => gl.bufferSubData(gl.ARRAY_BUFFER, first * GPU_PARTICLE_INST_BYTES, data, first * S, slots * S);
+  if (emitted >= em.maxParticles) return upload(0, em.maxParticles);
+  const past = Math.max(0, from + emitted - em.maxParticles);
+  upload(from, emitted - past);
+  if (past > 0) upload(0, past);
+}
+
+/** Whether any particle of an emitter lives, which is as long as the last one does. */
+function hasLiving(inst: GlInstance, em: GpuParticleEmitter): boolean {
+  return inst.lastTime / 1000 - em.lastEmit < em.lifetime;
+}
+
+/** Remove the bursts whose particles have all died. */
+export function removeSpentBursts(inst: GlInstance): void {
+  for (const [id, em] of inst.gpuParticles) {
+    if (!em.burst || em.continuous || hasLiving(inst, em)) continue;
+    inst.gl.deleteBuffer(em.vbo);
+    inst.gpuParticles.delete(id);
+  }
 }
 
 /**
@@ -113,6 +137,8 @@ export function renderGpuParticles(
       }
     }
 
+    if (!hasLiving(inst, em)) continue;
+
     gl.uniform3f(gpl.uGravity, em.gravity[0], em.gravity[1], em.gravity[2]);
     gl.uniform1f(gpl.uLifetime, em.lifetime);
 
@@ -164,13 +190,8 @@ export function renderGpuParticles(
  * Check if any emitters have active particles or are continuous.
  */
 export function hasActiveParticles(inst: GlInstance): boolean {
-  const now = inst.lastTime / 1000;
   for (const em of inst.gpuParticles.values()) {
-    if (em.continuous) return true;
-    for (let i = 0; i < em.maxParticles; i++) {
-      const spawn = em.data[i * GPU_PARTICLE_INST_STRIDE + 3];
-      if (now - spawn < em.lifetime) return true;
-    }
+    if (em.continuous || hasLiving(inst, em)) return true;
   }
   return false;
 }

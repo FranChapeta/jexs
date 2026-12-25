@@ -27,7 +27,7 @@ import { parseBloom, hasEffects, createFBO, deleteFBOs, ensureFBOs, applyPostPro
 import { deleteOutlinePasses, drawOutlines, findOutlined } from "../gl/outlines.js";
 import { PassTimer, type Pass } from "../gl/passTimer.js";
 import { SNAPSHOT_FORMATS, encodePicture, findMostPixels, readFrame, sizeSnapshot } from "../gl/snapshot.js";
-import { emitGpuParticles, initGpuParticleProgram, renderGpuParticles, hasActiveParticles } from "../gl/particleSystem.js";
+import { emitGpuParticles, initGpuParticleProgram, renderGpuParticles, hasActiveParticles, removeSpentBursts } from "../gl/particleSystem.js";
 import { updateTrails, renderTrails } from "../gl/trails.js";
 import { renderShadowPass } from "../gl/shadows.js";
 import { initSsao, renderSsaoPass } from "../gl/ssao.js";
@@ -1755,7 +1755,7 @@ export class GlNode extends Node {
     const emitter: GpuParticleEmitter = {
       id, maxParticles: maxP, lifetime: life,
       gravity: [grav[0] ?? 0, grav[1] ?? 0, grav[2] ?? 0],
-      head: 0, data, vbo,
+      head: 0, lastEmit: -Infinity, burst: !isCreate, data, vbo,
       x: 0, y: 0, z: 0,
       speed: Number(r["speed"] ?? 3),
       spread: Number(r["spread"] ?? Math.PI * 2),
@@ -1981,6 +1981,9 @@ export class GlNode extends Node {
       inst.rafId = null;
       const delta = inst.lastTime ? (time - inst.lastTime) / 1000 : 0;
       inst.lastTime = time;
+
+      // In 2D too, where particles aren't drawn
+      removeSpentBursts(inst);
 
       // Update tweens (animations are ticked inline during render)
       GlNode.tickTweensAndSchedule(inst, delta);
