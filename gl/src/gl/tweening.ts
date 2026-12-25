@@ -3,27 +3,30 @@
  * Extracted from GlNode.ts for modularity.
  */
 
-import { STRIDE } from "@jexs/physics";
+import { STRIDE, F_QW, F_TZ } from "@jexs/physics";
 import type { GlInstance, GlTween } from "./types.js";
 
 /**
- * Tick all active tweens, settling each one that finishes. Returns whether any
- * finished. Marks inst.dirty = true if any tweens were active.
+ * Tick all active tweens, settling each one that finishes or whose entity is
+ * gone. Returns whether any did. Marks inst.dirty = true if any tweens were active.
  */
 export function tickTweens(inst: GlInstance, dt: number): boolean {
   if (inst.tweens.length === 0) return false;
-  const d = inst.store.data;
+  const { store } = inst, d = store.data;
   let finished = false;
 
   for (let i = inst.tweens.length - 1; i >= 0; i--) {
-    const tw = inst.tweens[i];
+    const tw = inst.tweens[i], slot = store.slot(tw.id);
     tw.elapsed += dt;
-    const done = tw.elapsed >= tw.duration;
-    const t = done ? 1 : tw.easing(tw.elapsed / tw.duration);
-    const b = tw.slot * STRIDE;
-    for (let j = 0; j < tw.fields.length; j++) {
+    const over = tw.elapsed >= tw.duration, done = over || slot === -1;
+    const t = over ? 1 : tw.easing(tw.elapsed / tw.duration);
+    const b = slot * STRIDE;
+    for (let j = 0; slot !== -1 && j < tw.fields.length; j++) {
       d[b + tw.fields[j]] = tw.starts[j] + (tw.ends[j] - tw.starts[j]) * t;
     }
+    // Its place, size and rotation come first of all its fields
+    if (tw.fields.some(field => field <= F_QW)) store.invalidateWorldTransform(slot);
+    if (tw.fields.includes(F_TZ)) { store.zDirty = true; store.zDirtyCount++; }
     if (done) {
       inst.tweens[i] = inst.tweens[inst.tweens.length - 1]; inst.tweens.pop();
       tw.done();
@@ -43,10 +46,10 @@ export function settleTweens(tweens: GlTween[]): void {
 /**
  * Cancel existing tweens on the same fields for an entity (conflict resolution).
  */
-export function cancelConflictingTweens(tweens: GlTween[], slot: number, fields: number[]): void {
+export function cancelConflictingTweens(tweens: GlTween[], id: string, fields: number[]): void {
   for (let i = tweens.length - 1; i >= 0; i--) {
     const tw = tweens[i];
-    if (tw.slot !== slot) continue;
+    if (tw.id !== id) continue;
     const keptF: number[] = [], keptS: number[] = [], keptE: number[] = [];
     for (let j = 0; j < tw.fields.length; j++) {
       if (!fields.includes(tw.fields[j])) {

@@ -497,7 +497,7 @@ export interface GlTrail {
 }
 
 export interface GlTween {
-  slot: number;
+  id: string;
   fields: number[];        // F_X, F_Y, etc.
   starts: number[];        // start values
   ends: number[];          // target values

@@ -658,11 +658,11 @@ export class GlNode extends Node {
     glTween: {
       type: "string",
       output: "null",
-      markdownDescription: "Animates numeric entity properties over time. Pass entity id, target values (`x`, `y`, `w`, `h`, `angle`, `opacity`, `color`, etc.),\n`duration` (seconds), and `easing` (e.g. `\"easeOutQuad\"`, `\"linear\"`).\nThe step finishes when the tween does, so a step list waits for it; add `$then` to carry on without waiting and run steps once it finishes. It also finishes early when a newer tween takes over all of its properties, or the scene is destroyed.",
+      markdownDescription: "Animates numeric entity properties over time. Pass entity id, target values (`tx`, `sy`, `opacity`, `color` and others below),\n`duration` (seconds), and `easing` (e.g. `\"easeOutQuad\"`, `\"linear\"`).\nThe step finishes when the tween does, so a step list waits for it; add `$then` to carry on without waiting and run steps once it finishes. It also finishes early when a newer tween takes over all of its properties, its entity is removed, or the scene is destroyed.",
       outputDescription: "`null`, once the tween finishes.",
       examples: [
-        "{ \"$glTween\": \"player\", \"x\": 400, \"y\": 300, \"duration\": 0.5, \"easing\": \"easeInOutCubic\" }",
-        "{ \"$glTween\": \"door\", \"y\": 0, \"$then\": [{ \"$entityRemove\": \"door\" }] }",
+        "{ \"$glTween\": \"player\", \"tx\": 400, \"ty\": 300, \"duration\": 0.5, \"easing\": \"easeInOutCubic\" }",
+        "{ \"$glTween\": \"door\", \"sy\": 0, \"$then\": [{ \"$entityRemove\": \"door\" }] }",
       ],
       siblings: {
         store: STORE_SIBLING,
@@ -672,17 +672,24 @@ export class GlNode extends Node {
         },
         easing: {
           type: "string",
-          enum: [
-            "linear",
-            "easeOutQuad",
-            "easeInOutCubic",
-            "easeInOutQuad",
-            "easeOutBounce",
-            "easeOutElastic",
-          ],
+          enum: Object.keys(EASINGS),
           default: "easeOutQuad",
           description: "Easing function name.",
         },
+        tx: { type: "number", description: "The x of its `translation`." },
+        ty: { type: "number", description: "The y of its `translation`." },
+        tz: { type: "number", description: "The z of its `translation`. In 2D, what has a higher one is drawn over the rest." },
+        sx: { type: "number", description: "The width in its `scale`." },
+        sy: { type: "number", description: "The height in its `scale`." },
+        sz: { type: "number", description: "The depth in its `scale`." },
+        qx: { type: "number", description: "The x of its rotation as a quaternion. Each of the four goes straight to its value, so give all of them." },
+        qy: { type: "number", description: "The y of its rotation as a quaternion." },
+        qz: { type: "number", description: "The z of its rotation as a quaternion." },
+        qw: { type: "number", description: "The w of its rotation as a quaternion." },
+        vx: { type: "number", description: "The x of its `velocity`." },
+        vy: { type: "number", description: "The y of its `velocity`." },
+        opacity: { type: "number", description: "How solid it is, from 0 to 1." },
+        color: rgb("Its color, `[r, g, b]` or `[r, g, b, a]`, each 0 to 1."),
       },
     },
     glSsao: {
@@ -1666,18 +1673,21 @@ export class GlNode extends Node {
     if (r["color"] !== undefined) {
       const c = r["color"] as number[];
       const colorFields = [F_CR, F_CG, F_CB, F_CA];
-      for (let i = 0; i < 4; i++) {
+      for (let i = 0; i < Math.min(4, c.length); i++) {
         fields.push(colorFields[i]);
         starts.push(d[b + colorFields[i]]);
         ends.push(c[i]);
       }
     }
-    if (fields.length === 0) return null;
-    cancelConflictingTweens(inst.tweens, slot, fields);
+    if (fields.length === 0) {
+      console.error(`[GL] glTween '${id}': nothing to animate, it takes ${Object.keys(TWEENABLE_KEYS).join(", ")} and color`);
+      return null;
+    }
+    cancelConflictingTweens(inst.tweens, id, fields);
     // Settles when the tween does, which is what the resolver's global `$then`
     // waits on; without `$then`, a step list waits here.
     return new Promise<null>(done => {
-      inst.tweens.push({ slot, fields, starts, ends, duration, elapsed: 0, easing, done: () => done(null) });
+      inst.tweens.push({ id, fields, starts, ends, duration, elapsed: 0, easing, done: () => done(null) });
       inst.dirty = true;
       GlNode.scheduleRender(inst);
     });
