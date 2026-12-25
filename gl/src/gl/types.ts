@@ -331,6 +331,8 @@ export interface GlInstance {
   shadowTex: WebGLTexture | null;
   shadowProg: WebGLProgram | null;
   shadowLocs: { aPosition: number; aModel: number[]; uLightViewProj: WebGLUniformLocation } | null;
+  /** What to enable for the card to clamp depth, or undefined where it can't. */
+  shadowClamp?: number;
   /** Light view-projection matrix (computed per frame, used by both shadow pass and main pass). */
   shadowLightVP: Float32Array;
   // SSAO (half-resolution, depth-only, bilateral blur — engine-standard)

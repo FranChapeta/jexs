@@ -106,7 +106,7 @@ const ENTITY_FIELDS: Record<string, P> = {
   shader:       { type: "string", description: "Name of a custom shader registered with `glShader`." },
   blend:        { type: "string", enum: [...BLEND_MODES], description: "Blend mode (default `\"normal\"`)." },
   emissive:     { type: "boolean", description: "Draw at full color, unlit by the scene's lights." },
-  castShadow:   { type: ["boolean", "string"], enum: [true, false, "only"], description: "Cast a shadow in 3D, where the scene has `shadow` on (default `true`, or `false` for an `emissive` entity). `\"only\"` casts one without drawing the entity, such as a simple shape that stands in for a detailed one with this `false`." },
+  castShadow:   { type: ["boolean", "string"], enum: [true, false, "only"], description: "Cast a shadow in 3D, where the scene has `shadow` on (default `true`, or `false` for an `emissive` entity). `\"only\"` casts one without drawing the entity, such as a simple shape that stands in for a detailed one with this `false`. However high something is, it casts one, so set this to `false` on a sky or clouds drawn as a shape over the scene." },
   billboard:    { type: "boolean", description: "Keep the entity turned to face the camera." },
 
   // A `light` entity's own inputs, which `collectPointLights` reads per frame.

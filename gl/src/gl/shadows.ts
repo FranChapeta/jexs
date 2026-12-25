@@ -38,7 +38,9 @@ export function initShadow(inst: GlInstance, createProgram: CreateProgram): void
   inst.shadowFbo = fbo;
   inst.shadowTex = tex;
 
-  const sp = createProgram(gl, SHADOW_VERT_SRC, SHADOW_FRAG_SRC);
+  inst.shadowClamp = gl.getExtension("EXT_depth_clamp")?.DEPTH_CLAMP_EXT;
+  const define = inst.shadowClamp ? "#define DEPTH_CLAMP\n" : "";
+  const sp = createProgram(gl, define + SHADOW_VERT_SRC, define + SHADOW_FRAG_SRC);
   if (sp) {
     inst.shadowProg = sp;
     inst.shadowLocs = {
@@ -69,6 +71,7 @@ export function renderShadowPass(
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   gl.enable(gl.DEPTH_TEST);
   gl.disable(gl.BLEND); // depth is packed into all four channels, alpha included
+  if (inst.shadowClamp) gl.enable(inst.shadowClamp);
 
   const { spheres, store } = inst;
   /** Which cascades a slot may cast a shadow in that is seen, a bit each. */
@@ -91,6 +94,7 @@ export function renderShadowPass(
   }
 
   // Restore state
+  if (inst.shadowClamp) gl.disable(inst.shadowClamp);
   gl.enable(gl.BLEND);
   gl.bindFramebuffer(gl.FRAMEBUFFER, needsPost ? inst.fboA : null);
   gl.clearColor(clearColor[0], clearColor[1], clearColor[2], clearColor[3]);
@@ -172,10 +176,11 @@ export function computeShadowCascades(inst: GlInstance): Float32Array[] {
 
 /**
  * The planes around what may cast a shadow on a part of the view: those around what the light's
- * matrix shows, and those along the light around the part's outline as the light sees it, `margin` further out.
+ * matrix shows, but for the one nearest the light, as what is beyond it casts one too, and those
+ * along the light around the part's outline as the light sees it, `margin` further out.
  */
 function casterPlanes(lightVP: Float32Array, corners: number[], margin: number): Float32Array {
-  const box = viewPlanes(lightVP), planes = [...box];
+  const box = viewPlanes(lightVP), planes = [...box.subarray(0, 16), ...box.subarray(20)];
   // Two of the box's planes face right and up across the light
   const [rx, ry, rz] = box, [ux, uy, uz] = box.subarray(8);
   const points: [number, number][] = [];

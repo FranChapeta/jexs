@@ -536,7 +536,13 @@ void main() {
 /** The columns of an entity's model matrix, which every 3D shader that draws copies takes per instance. */
 export const MODEL_ATTRIBS = ["a_model0", "a_model1", "a_model2", "a_model3"];
 
-/** Vertex shader for shadow depth pass. Outputs light-space position. */
+/**
+ * Vertex shader for shadow depth pass. Outputs light-space position.
+ *
+ * What is nearer the light than the map goes back casts its shadow too, so it must not be cut off there.
+ * The card sees to that where it can (`DEPTH_CLAMP` defined). Elsewhere it is all drawn flat and
+ * each pixel writes its own depth, which is slower.
+ */
 export const SHADOW_VERT_SRC = `
 attribute vec3 a_position;
 attribute vec4 a_model0;
@@ -544,16 +550,26 @@ attribute vec4 a_model1;
 attribute vec4 a_model2;
 attribute vec4 a_model3;
 uniform mat4 u_lightViewProj;
+varying float v_depth;
 void main() {
   mat4 model = mat4(a_model0, a_model1, a_model2, a_model3);
   gl_Position = u_lightViewProj * model * vec4(a_position, 1.0);
+  v_depth = gl_Position.z * 0.5 + 0.5;
+#ifndef DEPTH_CLAMP
+  gl_Position.z = 0.0;
+#endif
 }`;
 
 /** Fragment shader for shadow depth pass. Writes depth to color. */
 export const SHADOW_FRAG_SRC = `
-precision mediump float;
+precision highp float;
+varying float v_depth;
 void main() {
-  float d = gl_FragCoord.z;
+  // Short of 1, which would pack as 0
+  float d = clamp(v_depth, 0.0, 0.99999);
+#ifndef DEPTH_CLAMP
+  gl_FragDepth = d;
+#endif
   // Pack depth into RGBA, for more precision than one 8-bit channel holds
   vec4 enc = vec4(1.0, 255.0, 65025.0, 16581375.0) * d;
   enc = fract(enc);

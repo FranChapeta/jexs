@@ -54,9 +54,9 @@ test("whatever stands between the light and a point that is seen casts a shadow 
       // Only what the map shows is read from it
       if (project(inst.shadowLightVP, cascade, moved).some(v => Math.abs(v) > 1)) continue;
 
-      const away = between(0, 100), radius = between(0.1, 5);
+      // Nearer the light than the map goes back too
+      const away = between(0, 500), radius = between(0.1, 5);
       const nearest = moved.map((v, k) => v - light[k] / steep * away) as Vec;
-      if (Math.abs(project(inst.shadowLightVP, cascade, nearest)[2]) > 1) continue;
       const aside = point(1), offset = between(0, radius) / Math.hypot(...aside);
       const sphere = new Float32Array([...nearest.map((v, k) => v + aside[k] * offset), radius]);
       assert.ok(inSight(sphere, 0, casters[cascade]), `view ${i}, point ${j}, cascade ${cascade}`);
