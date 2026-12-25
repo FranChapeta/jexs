@@ -157,7 +157,12 @@ function placeModel(inst: GlInstance, slot: number): void {
   let x = rp[p], y = rp[p + 1], z = rp[p + 2];
   let w = d[b + F_SX], h = d[b + F_SY], depth = d[b + F_SZ];
   let qx = rq[q], qy = rq[q + 1], qz = rq[q + 2], qw = rq[q + 3];
-  if (meta?.parent) [x, y, z, w, h, depth, qx, qy, qz, qw] = store.getWorldTransform(slot, true);
+  if (meta?.parent) {
+    const t = store.getWorldTransform(slot, true);
+    x = t[0]; y = t[1]; z = t[2];
+    w = t[3]; h = t[4]; depth = t[5];
+    qx = t[6]; qy = t[7]; qz = t[8]; qw = t[9];
+  }
   if (meta?.billboard) {
     // In ortho the camera is the same way from everything
     const [ex, ey, ez] = cam.ortho

@@ -1803,6 +1803,38 @@ test("what hasn't moved is drawn exactly where it is between two steps", () => {
   }
 });
 
+test("a child is drawn where its parent is in each frame", () => {
+  const store = new EntityStore();
+  for (const [id, x] of [["other", 500], ["boat", 0], ["raft", 100], ["mast", 10], ["flag", 1]] as const) {
+    store.add(id, "pivot", "", [], undefined, { translation: [x, 0, 0], scale: [1, 1, 1] });
+  }
+  store.setParent("mast", "boat");
+  store.setParent("flag", "mast");
+  const move = (id: string, x: number) => { store.data[store.slot(id) * STRIDE + F_TX] = x; };
+  const drawn = (id: string) => store.getWorldTransform(store.slot(id), true)[0];
+  const drawnNext = (alpha = 1) => { store.interpolationAlpha = alpha; store.computeRenderPositions(); return drawn("flag"); };
+  assert.equal(drawnNext(), 11);
+
+  // Written straight to the store, as a tween does
+  move("boat", 40);
+  assert.equal(drawnNext(), 51, "moved with what carries its parent");
+  assert.equal(drawnNext(0.25), 21, "a quarter of the way there");
+  assert.equal(drawnNext(0.75), 41, "and three quarters");
+
+  store.setParent("mast", "raft");
+  assert.equal(drawn("flag"), 111, "attached to another in the middle of a frame");
+  assert.equal(drawnNext(), 111);
+
+  // The last entity takes the slot of the one that goes
+  const slot = store.slot("flag");
+  store.remove("other");
+  assert.notEqual(store.slot("flag"), slot);
+  assert.equal(drawn("flag"), 111);
+  move("mast", 20);
+  assert.equal(drawnNext(), 121, "in another slot");
+  assert.equal(drawn("boat"), 40);
+});
+
 test("an entity is drawn while neither it nor one it is attached to is hidden", async () => {
   const r = physicsResolver();
   try {

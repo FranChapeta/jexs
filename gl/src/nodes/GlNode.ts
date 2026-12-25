@@ -2743,8 +2743,8 @@ export class GlNode extends Node {
       // model matrix (column-major, 16 floats)
       for (let i = 0; i < 16; i++) instData[instOffset++] = models[m + i];
       // color (4 floats)
-      instData.set(color, instOffset);
-      instOffset += 4;
+      instData[instOffset++] = color[0]; instData[instOffset++] = color[1];
+      instData[instOffset++] = color[2]; instData[instOffset++] = color[3];
       // uvRect (4 floats): the part of its picture a shape shows. A mesh has its own laid out
       instData[instOffset++] = mesh ? 0 : d[b + F_U]; instData[instOffset++] = mesh ? 0 : d[b + F_V];
       instData[instOffset++] = mesh ? 1 : d[b + F_UW]; instData[instOffset++] = mesh ? 1 : d[b + F_UH];

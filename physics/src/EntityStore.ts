@@ -147,6 +147,9 @@ export interface EntityMeta {
    * Null = needs recompute.
    */
   worldTransform: Float64Array | null;
+  /** The same as it is drawn, between two steps, and the store's `frame` it was worked out in. */
+  drawnTransform: Float64Array | null;
+  drawnFrame: number;
   custom: Record<string, unknown>;
   anim?: {
     frames: [number, number, number, number][];
@@ -281,6 +284,8 @@ export class EntityStore {
   renderRot: Float64Array;
   /** Interpolation alpha [0..1] for rendering between prev and current positions. */
   interpolationAlpha = 1;
+  /** Counts the times `computeRenderPositions` was called, once for each frame that is drawn. */
+  private frame = 0;
   /** Per-entity low-pass filtered motion value for sleep detection. */
   motion: Float64Array;
   /** Consecutive frames each entity's motion has been below sleep threshold. */
@@ -570,7 +575,7 @@ export class EntityStore {
 
     // With every field from the start, all are laid out alike, which makes them faster to read
     this.meta[slot] = {
-      id, type, group, mask, vertices, dirty: 0, children: [], worldTransform: null, custom: {},
+      id, type, group, mask, vertices, dirty: 0, children: [], worldTransform: null, drawnTransform: null, drawnFrame: -1, custom: {},
       parent: undefined, meshId: undefined, textureName: undefined, normalMap: undefined, normalScale: undefined, alphaCutoff: undefined,
       lineWidth: undefined, shader: undefined, blend: undefined, borderRadius: undefined, emissive: undefined,
       castShadow: undefined, billboard: undefined, depthTest: undefined, depthBias: undefined, outline: undefined, anim: undefined, text: undefined,
@@ -779,6 +784,7 @@ export class EntityStore {
     const meta = this.meta[slot];
     if (!meta) return;
     meta.worldTransform = null;
+    meta.drawnFrame = -1;
     meta.dirty |= DIRTY_WORLD;
     for (const childId of meta.children) {
       const cs = this.slot(childId);
@@ -795,15 +801,23 @@ export class EntityStore {
   /**
    * Get world transform for a slot: [wtx, wty, wtz, wsx, wsy, wsz, wqx, wqy, wqz, wqw].
    * As with a root's own fields, its rotation turns it from there about its center.
-   * Computes from parent chain if not cached. Caches the result.
+   * Computes from parent chain if not cached. Caches the result: the raw one until
+   * something changes it, and the `interpolated` one, as it is drawn, for the frame.
+   * The array of that one is written over in the next frame.
    */
   getWorldTransform(slot: number, interpolated = false): Float64Array {
     const meta = this.meta[slot];
     if (!meta) return _identityWT;
-    // Raw path caches into meta.worldTransform (invalidated on mutation). The
-    // interpolated path (render only) reads renderPos for translation and is NOT
-    // cached — alpha changes every frame — so it returns a fresh transform.
-    if (!interpolated && meta.worldTransform) return meta.worldTransform;
+    let wt: Float64Array;
+    if (interpolated) {
+      wt = meta.drawnTransform ??= new Float64Array(10);
+      if (meta.drawnFrame === this.frame) return wt;
+      meta.drawnFrame = this.frame;
+    } else {
+      if (meta.worldTransform) return meta.worldTransform;
+      wt = meta.worldTransform = new Float64Array(10);
+      meta.dirty &= ~DIRTY_WORLD;
+    }
 
     const b = slot * STRIDE, pb = slot * 3;
     // Local translation and rotation: interpolated, or from data (raw physics).
@@ -815,26 +829,11 @@ export class EntityStore {
     const q = interpolated ? this.renderRot : this.data, qb = interpolated ? slot * 4 : b + F_QX;
     const lqx = q[qb], lqy = q[qb + 1], lqz = q[qb + 2], lqw = q[qb + 3];
 
-    if (!meta.parent) {
-      const wt = new Float64Array(10);
-      wt[0]=lx; wt[1]=ly; wt[2]=lz;
-      wt[3]=lsx; wt[4]=lsy; wt[5]=lsz;
-      wt[6]=lqx; wt[7]=lqy; wt[8]=lqz; wt[9]=lqw;
-      if (interpolated) return wt;
-      meta.worldTransform = wt;
-      meta.dirty &= ~DIRTY_WORLD;
-      return wt;
-    }
-
-    const parentSlot = this.slot(meta.parent);
+    const parentSlot = meta.parent ? this.slot(meta.parent) : -1;
     if (parentSlot === -1) {
-      const wt = new Float64Array(10);
       wt[0]=lx; wt[1]=ly; wt[2]=lz;
       wt[3]=lsx; wt[4]=lsy; wt[5]=lsz;
       wt[6]=lqx; wt[7]=lqy; wt[8]=lqz; wt[9]=lqw;
-      if (interpolated) return wt;
-      meta.worldTransform = wt;
-      meta.dirty &= ~DIRTY_WORLD;
       return wt;
     }
 
@@ -867,13 +866,9 @@ export class EntityStore {
     const wqz = pqw*lqz + pqx*lqy - pqy*lqx + pqz*lqw;
     const wqw = pqw*lqw - pqx*lqx - pqy*lqy - pqz*lqz;
 
-    const wt = new Float64Array(10);
     wt[0]=wtx; wt[1]=wty; wt[2]=wtz;
     wt[3]=wsx; wt[4]=wsy; wt[5]=wsz;
     wt[6]=wqx; wt[7]=wqy; wt[8]=wqz; wt[9]=wqw;
-    if (interpolated) return wt;
-    meta.worldTransform = wt;
-    meta.dirty &= ~DIRTY_WORLD;
     return wt;
   }
 
@@ -949,6 +944,7 @@ export class EntityStore {
    * and entity use the same coordinate and don't jitter against each other.
    */
   computeRenderPositions(skipSlot = -1): void {
+    this.frame++;
     const d = this.data, p = this.prevPositions, r = this.renderPos;
     const from = this.prevRotations, turned = this.renderRot;
     const alpha = this.interpolationAlpha;
