@@ -101,7 +101,7 @@ function findLights(inst: GlInstance): NearLight[] {
     if (!inSight(_sphere, 0, planes)) continue;
 
     // What it lights looks smaller the farther it is, but not in ortho
-    const away = inst.ortho ? 1 : Math.max(Math.hypot(x - cam.x, y - cam.y, z - cam.z), 0.001);
+    const away = cam.ortho ? 1 : Math.max(Math.hypot(x - cam.x, y - cam.y, z - cam.z), 0.001);
     found.push({
       data: [x, y, z, radius, ...color, spot ? Math.cos(cone) : -2, dx, dy, dz, 0],
       sphere, gives: bright * (radius / away) ** 2,
@@ -138,7 +138,8 @@ export function collectLights(inst: GlInstance): void {
 const _reached = new Uint8Array(MOST_LIGHTS * CELLS_ALONG * 4);
 
 /** List the lights that reach each cell, by the spheres around what they reach. */
-function fillCells({ lights, camera, ortho }: GlInstance, spheres: NearLight["sphere"][]): void {
+function fillCells({ lights, camera }: GlInstance, spheres: NearLight["sphere"][]): void {
+  const { ortho } = camera;
   // As the camera sees them, with their distance along the view
   const seen = spheres.map(([x, y, z, radius]) => [
     _viewM[0] * x + _viewM[4] * y + _viewM[8] * z + _viewM[12],

@@ -19,7 +19,7 @@ test("an entity is cut out as it says, or else as its mesh's material does", () 
 /** As much of an instance as placing entities reads. */
 function createInstance(store: EntityStore, camera: { x: number; y: number }): GlInstance {
   return {
-    store, ortho: false, vpWidth: 800, vpHeight: 600,
+    store, vpWidth: 800, vpHeight: 600,
     camera: { ...camera, z: 60, shakeX: 0, shakeY: 0, fov: 60, near: 0.1, far: 1000, lookAt: [0, 0, 0], up: [0, 1, 0] },
     models: new Float32Array(0), spheres: new Float32Array(0), distances: new Float32Array(0),
     placed: new Float64Array(0), placedBounds: [],
@@ -114,7 +114,7 @@ test("in ortho a billboard faces the way the camera is turned, wherever it is", 
   assert.deepEqual(middle, [0, 0.707, 0.707]);
   assert.notDeepEqual(side, middle);
 
-  inst.ortho = true;
+  inst.camera.ortho = true;
   placeModels(inst);
   assert.deepEqual(facings(), [middle, middle]);
 });

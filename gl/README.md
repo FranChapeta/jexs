@@ -20,7 +20,7 @@ A single `GlNode` exposes the full renderer through JSON keys:
 |---|---|
 | `glInit` | Set up the WebGL2 context on a canvas selector, with a clear color, depth test and an `onFrame` loop |
 | `glDestroy` | Tear down the context |
-| `glCamera` | Move / orient / look-at the camera, follow an entity, shake |
+| `glCamera` `glCameraRemove` | Move / orient / look-at the camera, follow an entity, shake. With a name, a camera of its own whose picture is a texture |
 | `glRegisterMesh` | Upload an imported mesh (typically from `parseGLB`) to the GPU for instanced rendering |
 | `glTexture` `glAtlas` `glFont` | Load textures, sprite atlases and bitmap fonts. Images are smoothed; `"linear": false` keeps the hard pixels of pixel art |
 | `glFrame` | Set a static atlas frame on an entity |
@@ -85,6 +85,27 @@ In 3D, what is nearer hides what is behind it. Two fields of an entity change th
 |---|---|---|
 | `"depthTest": false` | Nothing else in the scene hides it | Markers, name tags, handles to drag |
 | `"depthBias": -1` | It is seen over another surface in the same place, where the two would flicker | Posters, road lines, shadows drawn as a picture |
+
+## Screens, mirrors and maps
+
+`$glCamera` with a name in place of `true` makes another camera. What has that name as its `texture` shows what the camera sees, live:
+
+```json
+[
+  { "$glCamera": "gate", "width": 512, "height": 288, "x": 0, "y": 6, "z": 10, "lookAt": [0, 1, 0] },
+  { "$entityAdd": "screen", "type": "quad", "texture": "gate", "emissive": true, "translation": [3, 1, 0], "scale": [1.6, 0.9, 0] }
+]
+```
+
+| For | How |
+|---|---|
+| A security screen | `"emissive": true` on what shows it, for the lights of the scene not to change its colors |
+| A rear-view mirror | A camera that looks back, on an entity with `"uv": [1, 0, -1, 1]`, which flips it as a mirror does |
+| A map in 3D | A camera high up that looks down, with `"ortho": true` |
+| A map in 2D | A camera with a `zoom` under 1, on an entity with `"pinned": true` |
+| A picture of one thing | A camera that nothing shows, and `$glSnapshot` with its name as `camera` |
+
+Each is about as much work as drawing the scene again at the size of its picture, but only while something in view shows it. The canvas's effects, such as bloom and SSAO, aren't in it.
 
 ## Lights
 

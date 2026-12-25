@@ -13,10 +13,10 @@ export function findMostPixels(gl: WebGL2RenderingContext): number {
   return Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE), gl.getParameter(gl.MAX_RENDERBUFFER_SIZE), ...gl.getParameter(gl.MAX_VIEWPORT_DIMS));
 }
 
-/** The width and height of a snapshot of a canvas: a side that isn't given follows from the other and the canvas's shape. */
-export function sizeSnapshot(canvas: { width: number; height: number }, width?: number, height?: number): [number, number] {
-  const shape = canvas.width / canvas.height;
-  const w = width ?? (height === undefined ? canvas.width : height * shape);
+/** The width and height of a snapshot of a view: a side that isn't given follows from the other and the view's shape. */
+export function sizeSnapshot([viewWidth, viewHeight]: [number, number], width?: number, height?: number): [number, number] {
+  const shape = viewWidth / viewHeight;
+  const w = width ?? (height === undefined ? viewWidth : height * shape);
   return [w, height ?? w / shape].map(side => Math.max(1, Math.round(side))) as [number, number];
 }
 

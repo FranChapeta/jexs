@@ -10,8 +10,8 @@ type Vec = [number, number, number];
 /** As much of an instance as collecting its lights reads. */
 function createInstance(store: EntityStore, eye: Vec = [0, 0, 0], lookAt: Vec = [0, 0, -1], ortho = false): GlInstance {
   return {
-    store, ortho, vpWidth: 1600, vpHeight: 900,
-    camera: { x: eye[0], y: eye[1], z: eye[2], shakeX: 0, shakeY: 0, fov: ortho ? 30 : 60, near: 0.1, far: 500, lookAt, up: [0, 1, 0] },
+    store, vpWidth: 1600, vpHeight: 900,
+    camera: { x: eye[0], y: eye[1], z: eye[2], shakeX: 0, shakeY: 0, ortho, fov: ortho ? 30 : 60, near: 0.1, far: 500, lookAt, up: [0, 1, 0] },
     lightsDirty: true, lightSlots: [], lights: createLights(),
   } as unknown as GlInstance;
 }

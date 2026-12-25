@@ -3,7 +3,7 @@
  * Extracted from GlNode.ts for modularity.
  */
 
-import type { CreateProgram, GlInstance } from "./types.js";
+import type { CreateProgram, GlInstance, SceneFBO } from "./types.js";
 import {
   POST_VERT_SRC, POST_FRAG_SRC, BLUR_FRAG_SRC, FXAA_FRAG_SRC,
   BLOOM_BRIGHT_FRAG_SRC, BLOOM_COMPOSITE_FRAG_SRC,
@@ -18,13 +18,36 @@ export function hasEffects(inst: GlInstance): boolean {
 /** Let go of the FBOs, which are made again when they are next needed. */
 export function deleteFBOs(inst: GlInstance): void {
   const { gl } = inst;
-  for (const fbo of [inst.fboScene, inst.fboA, inst.fboB, inst.fboC]) gl.deleteFramebuffer(fbo);
+  for (const fbo of [inst.fboA, inst.fboB, inst.fboC]) gl.deleteFramebuffer(fbo);
   for (const tex of [inst.fboTexA, inst.fboTexB, inst.fboTexC]) gl.deleteTexture(tex);
-  gl.deleteRenderbuffer(inst.sceneColor);
-  gl.deleteRenderbuffer(inst.sceneDepth);
+  if (inst.fboScene) deleteSceneFBO(gl, inst.fboScene);
   inst.fboScene = inst.fboA = inst.fboB = inst.fboC = null;
   inst.fboTexA = inst.fboTexB = inst.fboTexC = null;
-  inst.sceneColor = inst.sceneDepth = null;
+}
+
+/** A framebuffer to draw a scene into that is like the canvas, as smooth at its edges and with 24 bits of depth. */
+export function createSceneFBO(gl: WebGL2RenderingContext, width: number, height: number): SceneFBO | null {
+  const fbo = gl.createFramebuffer(), color = gl.createRenderbuffer(), depth = gl.createRenderbuffer();
+  if (!fbo || !color || !depth) return null;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  const samples = gl.getParameter(gl.SAMPLES);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  for (const [buffer, format, attachment] of [
+    [color, gl.RGBA8, gl.COLOR_ATTACHMENT0], [depth, gl.DEPTH_COMPONENT24, gl.DEPTH_ATTACHMENT],
+  ] as const) {
+    gl.bindRenderbuffer(gl.RENDERBUFFER, buffer);
+    gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, format, width, height);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, attachment, gl.RENDERBUFFER, buffer);
+  }
+  gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  return { fbo, color, depth };
+}
+
+export function deleteSceneFBO(gl: WebGL2RenderingContext, { fbo, color, depth }: SceneFBO): void {
+  gl.deleteFramebuffer(fbo);
+  gl.deleteRenderbuffer(color);
+  gl.deleteRenderbuffer(depth);
 }
 
 /** Rebuild the post-processing FBOs at the given size. Returns true if they are ready. */
@@ -40,23 +63,8 @@ function resizeFBOs(inst: GlInstance, w: number, h: number): boolean {
   inst.fboB = b.fbo; inst.fboTexB = b.tex;
   inst.fboWidth = w; inst.fboHeight = h;
 
-  // The scene is drawn into one like the canvas, as smooth at its edges and with 24 bits of
-  // depth, so turning an effect on brings neither jagged edges nor z-fighting
-  inst.fboScene = gl.createFramebuffer();
-  inst.sceneColor = gl.createRenderbuffer();
-  inst.sceneDepth = gl.createRenderbuffer();
-  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-  const samples = gl.getParameter(gl.SAMPLES);
-  gl.bindFramebuffer(gl.FRAMEBUFFER, inst.fboScene);
-  for (const [buffer, format, attachment] of [
-    [inst.sceneColor, gl.RGBA8, gl.COLOR_ATTACHMENT0], [inst.sceneDepth, gl.DEPTH_COMPONENT24, gl.DEPTH_ATTACHMENT],
-  ] as const) {
-    gl.bindRenderbuffer(gl.RENDERBUFFER, buffer);
-    gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, format, w, h);
-    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, attachment, gl.RENDERBUFFER, buffer);
-  }
-  gl.bindRenderbuffer(gl.RENDERBUFFER, null);
-  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  // Turning an effect on brings neither jagged edges nor z-fighting
+  inst.fboScene = createSceneFBO(gl, w, h);
 
   // Third FBO for bloom
   const c = createFBO(gl, w, h);
@@ -196,7 +204,7 @@ export function applyPostProcessing(inst: GlInstance, cw: number, ch: number): n
   let drawCalls = 0;
 
   // The samples of each pixel of the scene become one, in a texture the passes can read
-  gl.bindFramebuffer(gl.READ_FRAMEBUFFER, inst.fboScene);
+  gl.bindFramebuffer(gl.READ_FRAMEBUFFER, inst.drawnTo);
   gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, inst.fboA);
   gl.blitFramebuffer(0, 0, cw, ch, 0, 0, cw, ch, gl.COLOR_BUFFER_BIT, gl.NEAREST);
   gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, [gl.COLOR_ATTACHMENT0, gl.DEPTH_ATTACHMENT]);

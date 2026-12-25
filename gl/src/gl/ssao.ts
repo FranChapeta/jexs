@@ -19,10 +19,7 @@ import { drawSolids, gatherSolids } from "./entity3d.js";
  * Render the SSAO depth + sampling + blur passes (before main 3D render).
  * Writes blurred AO into ssaoBlurTex. Restores GL state afterward, but for the viewport.
  */
-export function renderSsaoPass(
-  inst: GlInstance, needsPost: boolean,
-  clearColor: readonly [number, number, number, number],
-): void {
+export function renderSsaoPass(inst: GlInstance, clearColor: readonly [number, number, number, number]): void {
   if (!inst.ssao || !inst.ssaoDepthPass) return;
   const w = inst.vpWidth, h = inst.vpHeight;
   if (inst.ssaoWidth !== w || inst.ssaoHeight !== h) resizeSsao(inst, w, h);
@@ -100,7 +97,7 @@ export function renderSsaoPass(
 
   // Restore state for main render
   gl.enable(gl.BLEND);
-  gl.bindFramebuffer(gl.FRAMEBUFFER, needsPost ? inst.fboScene : null);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, inst.drawnTo);
   gl.clearColor(clearColor[0], clearColor[1], clearColor[2], clearColor[3]);
   gl.enable(gl.DEPTH_TEST);
 }

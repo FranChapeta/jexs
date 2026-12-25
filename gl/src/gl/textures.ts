@@ -81,6 +81,12 @@ function makeTexture(gl: WebGL2RenderingContext): WebGLTexture | null {
   return tex;
 }
 
+/** Have the bound texture stay sharp along a surface that is seen at a slant. */
+export function smoothSlants(gl: WebGL2RenderingContext): void {
+  const slanted = gl.getExtension("EXT_texture_filter_anisotropic");
+  if (slanted) gl.texParameterf(gl.TEXTURE_2D, slanted.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(SLANTED, gl.getParameter(slanted.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+}
+
 /** Upload a picture as a texture of hard pixels, or a smooth one. */
 export function uploadPicture(gl: WebGL2RenderingContext, picture: Picture, smooth: boolean, createProgram: CreateProgram): WebGLTexture | null {
   const unit = gl.getParameter(gl.ACTIVE_TEXTURE);
@@ -132,8 +138,7 @@ function smoothTexture(
   gl.texStorage2D(gl.TEXTURE_2D, levels, gl.RGBA8, w, h);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-  const slanted = gl.getExtension("EXT_texture_filter_anisotropic");
-  if (slanted) gl.texParameterf(gl.TEXTURE_2D, slanted.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(SLANTED, gl.getParameter(slanted.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+  smoothSlants(gl);
 
   gl.useProgram(copier.program);
   gl.bindVertexArray(copier.vao);

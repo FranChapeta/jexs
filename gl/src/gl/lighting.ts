@@ -42,7 +42,7 @@ export function setSceneUniforms(
   gl.uniform3fv(locs.uSunDirs, inst.lights.sunDirs);
   gl.uniform3fv(locs.uSunColors, inst.lights.sunColors);
   gl.uniform3f(locs.uEyePos, eyeX, eyeY, eyeZ);
-  gl.uniform3fv(locs.uBackward, inst.ortho ? [_viewM[2], _viewM[6], _viewM[10]] : [0, 0, 0]);
+  gl.uniform3fv(locs.uBackward, inst.camera.ortho ? [_viewM[2], _viewM[6], _viewM[10]] : [0, 0, 0]);
   gl.uniform3fv(locs.uSurface, surfaceUniform(inst));
   gl.uniform1i(locs.uSurfaceMap, 5);
   const setLight = (at: WebGLUniformLocation, [r, g, b]: [number, number, number], strength = 1) =>
@@ -73,7 +73,7 @@ export function setSceneUniforms(
   gl.uniform1i(locs.uNormalMap, 2);
   gl.uniform1i(locs.uGlowMap, 4);
   // SSAO
-  if (inst.ssao && inst.ssaoBlurTex) {
+  if (inst.ssao && inst.ssaoBlurTex && inst.target.effects) {
     gl.uniform1f(locs.uSsaoEnabled, 1.0);
     gl.activeTexture(gl.TEXTURE3);
     gl.bindTexture(gl.TEXTURE_2D, inst.ssaoBlurTex);

@@ -8,10 +8,15 @@ import { mat4LookAt, mat4Ortho, mat4Perspective } from "./math.js";
 
 const DEG2RAD = Math.PI / 180;
 
+/** How wide and tall what the camera shows is in 2D, in the space entities are placed in. */
+export function viewSize({ camera, canvas, store }: GlInstance): [number, number] {
+  return camera.size ?? [store.virtualWidth || canvas.width, store.virtualHeight || canvas.height];
+}
+
 /** Set `_projM` and `_viewM` to what the 3D camera sees, shake included. */
 export function setCameraMatrices(inst: GlInstance): void {
   const cam = inst.camera, aspect = inst.vpWidth / inst.vpHeight;
-  if (inst.ortho) {
+  if (cam.ortho) {
     const halfH = cam.fov / 2, halfW = halfH * aspect;
     mat4Ortho(-halfW, halfW, -halfH, halfH, cam.near, cam.far);
   } else {
@@ -71,8 +76,7 @@ export function updateCameraFollow(inst: GlInstance): boolean {
       cam.z += dz;
     }
   } else {
-    const vw = inst.store.virtualWidth || inst.store.width;
-    const vh = inst.store.virtualHeight || inst.store.height;
+    const [vw, vh] = viewSize(inst);
     const [x, y, , w, h] = inst.store.getBox(slot);
     cam.x = x + w / 2 - vw / 2;
     cam.y = y + h / 2 - vh / 2;

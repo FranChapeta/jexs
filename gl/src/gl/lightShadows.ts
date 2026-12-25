@@ -61,7 +61,7 @@ export function bindLightShadows({ gl, lights: { shadows } }: GlInstance): void 
 }
 
 /** Draw what each light with a tile sees. It leaves the state as it was, but for the viewport. */
-export function renderLightShadows(inst: GlInstance, needsPost: boolean, createProgram: CreateProgram): void {
+export function renderLightShadows(inst: GlInstance, createProgram: CreateProgram): void {
   const { gl, spheres, store, lights: { shadows } } = inst;
   if (shadows.count === 0) return;
   const pass = shadows.pass ??= new DepthPass(gl, DEPTH_VERT_SRC, DEPTH_FRAG_SRC, ["u_viewProjection"], createProgram);
@@ -90,5 +90,5 @@ export function renderLightShadows(inst: GlInstance, needsPost: boolean, createP
       drawSolids(inst, solids, i, pass, at => gl.uniformMatrix4fv(at.u_viewProjection, false, views, tile * 16, 16));
     });
   }
-  gl.bindFramebuffer(gl.FRAMEBUFFER, needsPost ? inst.fboScene : null);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, inst.drawnTo);
 }

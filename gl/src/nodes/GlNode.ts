@@ -17,7 +17,8 @@ import type { GlInstance, GpuParticleEmitter } from "../gl/types.js";
 export type { GlCamera, GlInstance } from "../gl/types.js";
 import { EASINGS, TWEENABLE_KEYS } from "../gl/easing.js";
 import { tickTweens, cancelConflictingTweens, settleTweens } from "../gl/tweening.js";
-import { setCameraMatrices, updateCameraFollow, updateCameraShake } from "../gl/camera.js";
+import { setCameraMatrices, updateCameraFollow, updateCameraShake, viewSize } from "../gl/camera.js";
+import { PICTURE_SIZE, canvasTarget, createCamera, findPicture, findShown, finishPicture, lookThrough, removePicture } from "../gl/cameras.js";
 import { giveUpContext, takeBackContext } from "../gl/context.js";
 import { setSceneUniforms, surfaceUniform } from "../gl/lighting.js";
 import { collectLights, createLights, uploadLights } from "../gl/lightCells.js";
@@ -56,7 +57,7 @@ import {
 } from "../gl/math.js";
 import { initEquirectSky, drawEquirectSky } from "../gl/skybox.js";
 import { rayEntity, raycastStore, EntityNode, STORE_SIBLING, MESH_SIBLINGS, buildMeshEntry, type MeshMaterial } from "@jexs/physics";
-import type { CustomShader, FrameTarget, GpuMesh, TextureInfo } from "../gl/types.js";
+import type { CameraPicture, CustomShader, FrameTarget, GlCamera, GpuMesh, TextureInfo } from "../gl/types.js";
 import { SPACE_DIMS, toVec, type JexsNodeSchema, type JexsPropertySchema } from "@jexs/core";
 
 // ─── Module-level scratch buffers ────────────────────────────────────────────
@@ -236,24 +237,28 @@ export class GlNode extends Node {
       ],
       siblings: {
         store: STORE_SIBLING,
-        width: { type: "number", description: "Width of the picture in pixels. By default the canvas's, or what `height` makes it in the canvas's shape." },
-        height: { type: "number", description: "Height of the picture in pixels. By default the canvas's, or what `width` makes it in the canvas's shape." },
+        camera: { type: "string", description: "The name of the `$glCamera` to take it with, which needn't be on anything in the scene. By default the canvas's camera." },
+        width: { type: "number", description: "Width of the picture in pixels. By default the canvas's or the `camera`'s, or what `height` makes it in the same shape." },
+        height: { type: "number", description: "Height of the picture in pixels. By default the canvas's or the `camera`'s, or what `width` makes it in the same shape." },
         transparent: { type: "boolean", description: "Leave out what is behind the scene, its `clear` color and its sky, so only what is in it shows (default `false`). A JPEG can't be." },
         format: { type: "string", enum: [...SNAPSHOT_FORMATS], description: "The kind of file (default `\"png\"`). A browser that can't write WebP, as Safari, gives a PNG, as the blob's `type` says." },
         quality: { type: "number", description: "How close a JPEG or a WebP is to the scene, from 0 to 1: the higher, the bigger the file. By default as the browser has it." },
       },
     },
     glCamera: {
-      type: "boolean",
+      type: ["boolean", "string"],
       // `shake` and `trauma` select by being present, not by the value.
       variantBy: "sibling",
       output: "null",
-      markdownDescription: "Controls the camera, and changes the scene settings `glInit` took. In 2D: `x`, `y`, `zoom`, `rotation`, `follow` (entity id).\nShake: `shake` (intensity), `shakeDuration`, `shakeDecay`. Trauma: `trauma` (0–1 accumulated).\nIn 3D: `z`, `fov`, `near`, `far`, `lookAt` ([x,y,z]), `up` ([x,y,z]), and `followMode` for first or third person.",
+      markdownDescription: "Controls the camera, and changes the scene settings `glInit` took. In 2D: `x`, `y`, `zoom`, `rotation`, `follow` (entity id).\nShake: `shake` (intensity), `shakeDuration`, `shakeDecay`. Trauma: `trauma` (0–1 accumulated).\nIn 3D: `z`, `fov`, `near`, `far`, `lookAt` ([x,y,z]), `up` ([x,y,z]), and `followMode` for first or third person.\n\nA name in place of `true` makes another camera, or changes it. What has that name as its `texture` shows what the camera sees, live: a security screen, a rear-view mirror, a map. In 2D its picture shows `width` by `height` of the scene, more with a `zoom` under 1. It is drawn only while something in view shows it, without the canvas's effects, such as bloom and SSAO, or what is pinned to the screen. Each one is about as much work as drawing the scene again at its size.",
       examples: [
         "{ \"$glCamera\": true, \"follow\": \"player\", \"zoom\": 1.5 }",
+        "[{ \"$glCamera\": \"gate\", \"width\": 512, \"height\": 288, \"x\": 0, \"y\": 6, \"z\": 10, \"lookAt\": [0, 1, 0] }, { \"$entityAdd\": \"screen\", \"type\": \"quad\", \"texture\": \"gate\", \"emissive\": true, \"scale\": [1.6, 0.9, 0] }]",
       ],
       siblings: {
         store: STORE_SIBLING,
+        width:  { type: "number", description: "Width in pixels of the picture of a camera with a name (default 512)." },
+        height: { type: "number", description: "Height in pixels of the picture of a camera with a name (default 512)." },
         x: {
           type: "number",
           description: "Camera X position.",
@@ -314,6 +319,13 @@ export class GlNode extends Node {
           },
         },
       },
+    },
+    glCameraRemove: {
+      type: "string",
+      output: "null",
+      markdownDescription: "Removes a camera that `$glCamera` made, by its name. What showed its picture is left without a texture.",
+      examples: ["{ \"$glCameraRemove\": \"gate\" }"],
+      siblings: { store: STORE_SIBLING },
     },
     glTexture: {
       type: "string",
@@ -787,8 +799,10 @@ export class GlNode extends Node {
       vpWidth: canvas.width,
       vpHeight: canvas.height,
       canvasViewHeight: canvas.height,
-      target: { fbo: null, width: canvas.width, height: canvas.height, transparent: false },
-      camera: { x: 0, y: 0, zoom: 1, rotation: 0, follow: null, shake: 0, shakeDuration: 0.3, shakeDecay: 1, shakeElapsed: 0, shakeX: 0, shakeY: 0, shakeAngle: 0, trauma: 0, traumaDecay: 1, maxShake: 10, maxShakeAngle: 3, z: 0, fov: 60, near: 0.1, far: 1000, lookAt: [0, 0, 0], up: [0, 1, 0], pitch: 0, yaw: 0, followMode: null, followOffsetZ: 0, tpsDistance: 8, tpsHeight: 6 },
+      target: canvasTarget(canvas),
+      camera: createCamera(store.drawn3d),
+      cameras: new Map(),
+      pictures: new Map(),
       textures: new Map(),
       loading: new Set(),
       textCache: new Map(),
@@ -804,7 +818,7 @@ export class GlNode extends Node {
       metricsTime: 0,
       metricsFps: 0,
       metricsDrawCalls: 0,
-      fboScene: null, sceneColor: null, sceneDepth: null,
+      fboScene: null, drawnTo: null,
       fboA: null, fboTexA: null,
       fboB: null, fboTexB: null,
       fboWidth: 0, fboHeight: 0, snapshotProg: null,
@@ -829,7 +843,6 @@ export class GlNode extends Node {
       fogColor: [0.7, 0.75, 0.85],
       fogNear: 0,
       fogFar: 0,
-      ortho: false,
       fxaa: false,
       fxaaProg: null, fxaaLocs: null,
       bloom: null,
@@ -863,7 +876,7 @@ export class GlNode extends Node {
     if (inst.mode3d) {
       gl.enable(gl.DEPTH_TEST);
       init3dProgram(inst, GlNode.createProgram);
-      inst.camera.z = r["cameraZ"] !== undefined ? Number(r["cameraZ"]) : 5;
+      if (r["cameraZ"] !== undefined) inst.camera.z = Number(r["cameraZ"]);
       if (r["fov"] !== undefined) inst.camera.fov = Number(r["fov"]);
     }
 
@@ -876,7 +889,7 @@ export class GlNode extends Node {
     if (r["fogColor"] !== undefined) inst.fogColor = r["fogColor"] as [number, number, number];
     if (r["fogNear"] !== undefined) inst.fogNear = Number(r["fogNear"]);
     if (r["fogFar"] !== undefined) inst.fogFar = Number(r["fogFar"]);
-    if (r["ortho"] !== undefined) inst.ortho = !!r["ortho"];
+    if (r["ortho"] !== undefined) inst.camera.ortho = !!r["ortho"];
     if (r["fxaa"] !== undefined) inst.fxaa = !!r["fxaa"];
     if (r["bloom"] !== undefined) { const bloom = parseBloom(r["bloom"]); if (bloom) inst.bloom = bloom; }
 
@@ -1007,22 +1020,37 @@ export class GlNode extends Node {
     const format = SNAPSHOT_FORMATS.find(name => name === r.format) ?? "png";
     const transparent = r.transparent != null && toBooleanValue(r.transparent);
     if (transparent && format === "jpeg") throw new Error("$glSnapshot: a JPEG can't be transparent, but a PNG or a WebP can");
+    const camera = r.camera == null ? inst.camera : inst.cameras.get(String(r.camera));
+    if (!camera) throw new Error(`$glSnapshot: there is no camera "${r.camera}": $glCamera makes one`);
 
     const [width, height] = sizeSnapshot(
-      inst.canvas, r.width == null ? undefined : Number(r.width), r.height == null ? undefined : Number(r.height),
+      camera.size ?? [inst.canvas.width, inst.canvas.height], r.width == null ? undefined : Number(r.width), r.height == null ? undefined : Number(r.height),
     );
-    const most = findMostPixels(inst.gl);
-    if (!(width <= most && height <= most)) {
-      throw new Error(`$glSnapshot: a picture is up to ${most} pixels a side on this device, not ${width} by ${height}`);
-    }
-    return encodePicture(GlNode.drawSnapshot(inst, width, height, transparent), format, r.quality == null ? undefined : Number(r.quality));
+    GlNode.checkPicture("$glSnapshot", inst, width, height);
+    return encodePicture(GlNode.drawSnapshot(inst, camera, width, height, transparent), format, r.quality == null ? undefined : Number(r.quality));
+  }
+
+  /** Refuse to draw a picture that is bigger than the device can. */
+  private static checkPicture(op: string, { gl }: GlInstance, width: number, height: number): void {
+    const most = findMostPixels(gl);
+    if (width <= most && height <= most) return;
+    throw new Error(`${op}: a picture is up to ${most} pixels a side on this device, not ${width} by ${height}`);
   }
 
   // ── glCamera ───────────────────────────────────────────────────────────
+  // { "$glCamera": true, "follow": "player" }, or one with a picture: { "$glCamera": "gate", "width": 512, "height": 256 }
 
-  glCamera(_value: unknown, r: Readonly<Record<string, unknown>>, context: Context): unknown {
+  glCamera(which: unknown, r: Readonly<Record<string, unknown>>, context: Context): unknown {
     const inst = GlNode.getInstance(context, r.store);
-    const cam = inst.camera;
+    let cam = inst.camera;
+    if (typeof which === "string") {
+      cam = inst.cameras.get(which) ?? createCamera(inst.mode3d);
+      const old = cam.size ?? PICTURE_SIZE;
+      const [width, height] = [r.width ?? old[0], r.height ?? old[1]].map(side => Math.max(1, Math.round(Number(side))));
+      GlNode.checkPicture("$glCamera", inst, width, height);
+      cam.size = [width, height];
+      inst.cameras.set(which, cam);
+    }
     if (r["x"] !== undefined) cam.x = Number(r["x"]);
     if (r["y"] !== undefined) cam.y = Number(r["y"]);
     if (r["zoom"] !== undefined) cam.zoom = Number(r["zoom"]);
@@ -1065,10 +1093,20 @@ export class GlNode extends Node {
     if (r["fogColor"] !== undefined) inst.fogColor = r["fogColor"] as [number, number, number];
     if (r["fogNear"] !== undefined) inst.fogNear = Number(r["fogNear"]);
     if (r["fogFar"] !== undefined) inst.fogFar = Number(r["fogFar"]);
-    if (r["ortho"] !== undefined) inst.ortho = !!r["ortho"];
+    if (r["ortho"] !== undefined) cam.ortho = !!r["ortho"];
     if (r["fxaa"] !== undefined) inst.fxaa = !!r["fxaa"];
     if (r["bloom"] !== undefined) inst.bloom = parseBloom(r["bloom"]);
 
+    inst.dirty = true;
+    GlNode.scheduleRender(inst);
+    return null;
+  }
+
+  // { "$glCameraRemove": "gate" }
+  glCameraRemove(name: string, { store }: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const inst = GlNode.getInstance(context, store);
+    removePicture(inst, name);
+    inst.cameras.delete(name);
     inst.dirty = true;
     GlNode.scheduleRender(inst);
     return null;
@@ -1782,6 +1820,7 @@ export class GlNode extends Node {
     if (inst.rafId !== null) { cancelAnimationFrame(inst.rafId); inst.rafId = null; }
     if (inst.resizeObserver) inst.resizeObserver.disconnect();
     // Clean up textures
+    for (const name of [...inst.pictures.keys()]) removePicture(inst, name);
     for (const { tex } of inst.textures.values()) inst.gl.deleteTexture(tex);
     for (const { tex } of inst.textCache.values()) inst.gl.deleteTexture(tex);
     for (const { program } of inst.shaders.values()) inst.gl.deleteProgram(program);
@@ -1947,7 +1986,8 @@ export class GlNode extends Node {
 
       // Camera follow + shake
       if (updateCameraFollow(inst)) inst.dirty = true;
-      if (updateCameraShake(inst.camera, delta)) {
+      for (const camera of [inst.camera, ...inst.cameras.values()]) {
+        if (!updateCameraShake(camera, delta)) continue;
         inst.dirty = true;
         GlNode.scheduleRender(inst);
       }
@@ -1982,7 +2022,7 @@ export class GlNode extends Node {
       if (willRender) store.computeRenderPositions(followSlot);
 
       const _rt0 = performance.now();
-      if (willRender) GlNode.render(inst, delta);
+      if (willRender) GlNode.draw(inst, delta, inst.camera, canvasTarget(inst.canvas));
       const _rt1 = performance.now();
 
       if (inst.onFrame && inst.frameContext) {
@@ -2030,21 +2070,19 @@ export class GlNode extends Node {
     if (inst.tweens.length > 0 || finished) GlNode.scheduleRender(inst);
   }
 
-  /** Draw the scene as it is now, without any time going by, into a picture of its own. */
-  private static drawSnapshot(inst: GlInstance, width: number, height: number, transparent: boolean): ImageData {
-    const { gl, store, vpOffsetX, vpOffsetY, vpWidth, vpHeight } = inst;
+  /** Draw the scene as a camera sees it now, without any time going by, into a picture of its own. */
+  private static drawSnapshot(inst: GlInstance, camera: GlCamera, width: number, height: number, transparent: boolean): ImageData {
+    const { gl, store } = inst;
     const frame = createFBO(gl, width, height);
     if (!frame) throw new Error("$glSnapshot could not draw the picture");
     try {
       updateCameraFollow(inst);
       store.computeRenderPositions(inst.camera.follow ? store.slot(inst.camera.follow) : -1);
-      GlNode.render(inst, 0, { fbo: frame.fbo, width, height, transparent });
+      GlNode.draw(inst, 0, camera, { fbo: frame.fbo, width, height, transparent, effects: true });
       return readFrame(inst, frame.tex, width, height, GlNode.createProgram);
     } finally {
       gl.deleteFramebuffer(frame.fbo);
       gl.deleteTexture(frame.tex);
-      // `glHit` goes by where the view is on the canvas
-      Object.assign(inst, { vpOffsetX, vpOffsetY, vpWidth, vpHeight });
       if (!hasEffects(inst)) deleteFBOs(inst);
       // The next frame has the shadows and buffers fit the canvas again
       inst.dirty = true;
@@ -2052,40 +2090,61 @@ export class GlNode extends Node {
     }
   }
 
-  private static render(inst: GlInstance, delta: number, snapshot?: FrameTarget): void {
-    const { gl, canvas, program, positionBuf, store } = inst;
+  /** Draw what a camera sees, after the pictures of others that are on something in it. */
+  private static draw(inst: GlInstance, delta: number, camera: GlCamera, target: FrameTarget): void {
+    const main = inst.camera;
+    inst.metricsDrawCalls = 0;
+    try {
+      lookThrough(inst, camera, target);
+      if (inst.cameras.size > 0 && GlNode.drawPictures(inst)) lookThrough(inst, camera, target);
+      GlNode.render(inst, delta);
+    } finally {
+      // `glHit` goes by where the view is on the canvas
+      lookThrough(inst, main, canvasTarget(inst.canvas));
+    }
+  }
+
+  /** Draw the pictures that are in view, on something or in one another. Gives whether there are any. */
+  private static drawPictures(inst: GlInstance): boolean {
+    const { gl, cameras } = inst;
+    const views = new Map<string, FrameTarget & { camera: GlCamera; picture: CameraPicture }>();
+    // It goes on through those that are added along the way
+    const shown = new Set(findShown(inst));
+    for (const name of shown) {
+      const camera = cameras.get(name), picture = camera?.size && findPicture(inst, name, camera.size);
+      if (!camera || !picture) continue;
+      const { width, height, scene: { fbo } } = picture, view = { camera, picture, fbo, width, height, transparent: false, effects: false };
+      views.set(name, view);
+      lookThrough(inst, camera, view);
+      for (const other of findShown(inst)) shown.add(other);
+    }
+    // One in a picture was found after it, and is drawn before it
+    for (const view of [...views.values()].reverse()) {
+      lookThrough(inst, view.camera, view);
+      GlNode.render(inst, 0);
+      finishPicture(gl, view.picture);
+    }
+    return views.size > 0;
+  }
+
+  private static render(inst: GlInstance, delta: number): void {
+    const { gl, program, positionBuf, store, target } = inst;
     inst.dirty = false;
-    inst.target = snapshot ?? { fbo: null, width: canvas.width, height: canvas.height, transparent: false };
 
-    const { width: cw, height: ch, transparent } = inst.target;
-    const clearColor: GlInstance["clearColor"] = transparent ? [0, 0, 0, 0] : inst.clearColor;
-    const vw = store.virtualWidth || canvas.width;
-    const vh = store.virtualHeight || canvas.height;
+    const { width: cw, height: ch, transparent } = target;
+    const [red, green, blue, alpha] = inst.clearColor;
+    // Nothing is behind the picture of a camera to be seen through it
+    const clearColor: GlInstance["clearColor"] = transparent ? [0, 0, 0, 0] : [red, green, blue, target.effects ? alpha : 1];
+    const [vw, vh] = viewSize(inst);
 
-    const needsPost = (snapshot !== undefined || hasEffects(inst)) && ensureFBOs(inst, GlNode.createProgram);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, needsPost ? inst.fboScene : null);
+    const needsPost = target.effects && (target.fbo !== null || hasEffects(inst)) && ensureFBOs(inst, GlNode.createProgram);
+    inst.drawnTo = needsPost && inst.fboScene ? inst.fboScene.fbo : target.fbo;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, inst.drawnTo);
 
     // Clear entire canvas (or FBO)
     gl.viewport(0, 0, cw, ch);
     gl.clearColor(...clearColor);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-
-    // Compute viewport based on fit mode. A 3D scene without a size of its own fills any shape
-    let vpX = 0, vpY = 0, vpW = cw, vpH = ch;
-    if ((store.virtualWidth || !inst.mode3d) && inst.fit !== "stretch") {
-      const sx = cw / vw, sy = ch / vh;
-      const scale = inst.fit === "cover" ? Math.max(sx, sy) : Math.min(sx, sy);
-      vpW = Math.round(vw * scale);
-      vpH = Math.round(vh * scale);
-      vpX = Math.round((cw - vpW) / 2);
-      vpY = Math.round((ch - vpH) / 2);
-    }
-
-    inst.vpOffsetX = vpX;
-    inst.vpOffsetY = vpY;
-    inst.vpWidth = vpW;
-    inst.vpHeight = vpH;
-    if (!snapshot) inst.canvasViewHeight = vpH;
 
     // Sort by z if needed — delegates to EntityStore so slotToOrderIdx is rebuilt atomically
     if (store.zDirty) store.sortByZ();
@@ -2143,17 +2202,17 @@ export class GlNode extends Node {
     // ── Lights, and what each that casts shadows sees ──────────────────────
     if (inst.mode3d) {
       collectLights(inst);
-      renderShadowPass(inst, needsPost, clearColor, GlNode.createProgram);
-      renderLightShadows(inst, needsPost, GlNode.createProgram);
+      renderShadowPass(inst, clearColor, GlNode.createProgram);
+      renderLightShadows(inst, GlNode.createProgram);
     }
 
     // ── SSAO depth + sampling + blur passes (before main 3D render) ──────
-    if (inst.mode3d && inst.ssao) {
-      renderSsaoPass(inst, needsPost, clearColor);
+    if (inst.mode3d && inst.ssao && target.effects) {
+      renderSsaoPass(inst, clearColor);
     }
 
     // The passes above draw to viewports of their own.
-    gl.viewport(vpX, ch - vpY - vpH, vpW, vpH);
+    gl.viewport(inst.vpOffsetX, ch - inst.vpOffsetY - inst.vpHeight, inst.vpWidth, inst.vpHeight);
 
     // ── 3D mode setup ───────────────────────────────────────────────────────
     const is3d = inst.mode3d && inst.prog3d && inst.prog3dLocs && inst.progInst && inst.progInstLocs;
@@ -2217,7 +2276,7 @@ export class GlNode extends Node {
         gl.uniform3fv(sl.uSkyTop, inst.skyTop);
         gl.uniform3fv(sl.uSkyBottom, inst.skyBottom);
         gl.uniform2f(sl.uSunPos, sunNdcX, sunNdcY);
-        gl.uniform1f(sl.uAspect, vpW / vpH);
+        gl.uniform1f(sl.uAspect, inst.vpWidth / inst.vpHeight);
         gl.bindBuffer(gl.ARRAY_BUFFER, inst.skyboxBuf);
         gl.enableVertexAttribArray(sl.aPosition);
         gl.vertexAttribPointer(sl.aPosition, 2, gl.FLOAT, false, 0, 0);
@@ -2762,6 +2821,8 @@ export class GlNode extends Node {
       const meta = store.meta[slot];
       if (!meta || meta.type === "pivot") continue;
       const isPinned = !is3d && store.isPinned(slot);
+      // What is on the screen isn't in the scene that another camera sees
+      if (cam.size && (isPinned || (is3d && meta.text?.msdf))) continue;
 
       // New text has another size, which may bring it into view
       if (meta.dirty & DIRTY_TEXT && meta.text) {
@@ -2925,7 +2986,7 @@ export class GlNode extends Node {
       drawCalls += applyPostProcessing(inst, cw, ch);
     }
 
-    inst.metricsDrawCalls = drawCalls;
+    inst.metricsDrawCalls += drawCalls;
   }
 
   private static createProgram(

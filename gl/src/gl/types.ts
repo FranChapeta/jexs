@@ -46,6 +46,8 @@ export interface CustomShader {
 }
 
 export interface GlCamera {
+  /** The size of its picture in pixels, for a camera with a name. Null for the canvas's. */
+  size: [number, number] | null;
   x: number;
   y: number;
   zoom: number;
@@ -65,7 +67,8 @@ export interface GlCamera {
   maxShakeAngle: number;  // max rotational shake in degrees (default 3)
   // 3D camera fields
   z: number;
-  fov: number;        // degrees
+  ortho: boolean;
+  fov: number;        // degrees, or how tall the view is in ortho
   near: number;
   far: number;
   lookAt: [number, number, number];
@@ -132,7 +135,7 @@ export interface TextureInfo {
   cutoff?: number;
 }
 
-/** What a frame is drawn to: the canvas, or a snapshot. */
+/** What a frame is drawn to: the canvas, a snapshot or the picture of a camera. */
 export interface FrameTarget {
   /** Null for the canvas. */
   fbo: WebGLFramebuffer | null;
@@ -140,6 +143,24 @@ export interface FrameTarget {
   height: number;
   /** Whether there is nothing behind the scene, neither a color nor a sky. */
   transparent: boolean;
+  /** Whether it has the effects of the canvas. */
+  effects: boolean;
+}
+
+/** A framebuffer with several samples for each pixel, see `createSceneFBO`. */
+export interface SceneFBO {
+  fbo: WebGLFramebuffer;
+  color: WebGLRenderbuffer;
+  depth: WebGLRenderbuffer;
+}
+
+/** What a camera with a name draws into: the scene, that with one sample for each pixel, and that the right way up for entities to show. */
+export interface CameraPicture {
+  width: number;
+  height: number;
+  scene: SceneFBO;
+  flat: { fbo: WebGLFramebuffer; tex: WebGLTexture };
+  shown: { fbo: WebGLFramebuffer; tex: WebGLTexture };
 }
 
 export interface GlInstance {
@@ -181,7 +202,11 @@ export interface GlInstance {
   vpHeight: number;
   /** How tall the view on the canvas is. A blur has its size in the pixels of that, whatever is drawn to. */
   canvasViewHeight: number;
+  /** The camera the scene is drawn through: the canvas's, except while another draws. */
   camera: GlCamera;
+  /** The cameras with a name, and the pictures of those that were drawn. */
+  cameras: Map<string, GlCamera>;
+  pictures: Map<string, CameraPicture>;
   textures: Map<string, TextureInfo>;
   loading: Set<string>; // names of the mesh textures on their way
   textCache: Map<string, { tex: WebGLTexture; w: number; h: number }>;
@@ -211,9 +236,9 @@ export interface GlInstance {
   batch: FlatBatch;
   // Post-processing (lazily allocated)
   /** What the scene is drawn into when there are post effects, or for a snapshot, with as many samples for each pixel as the canvas has. */
-  fboScene: WebGLFramebuffer | null;
-  sceneColor: WebGLRenderbuffer | null;
-  sceneDepth: WebGLRenderbuffer | null;
+  fboScene: SceneFBO | null;
+  /** What the scene is being drawn into: that, or the target itself. */
+  drawnTo: WebGLFramebuffer | null;
   fboA: WebGLFramebuffer | null;
   fboTexA: WebGLTexture | null;
   fboB: WebGLFramebuffer | null;
@@ -367,8 +392,6 @@ export interface GlInstance {
   fogColor: [number, number, number];
   fogNear: number;
   fogFar: number;
-  // Orthographic camera
-  ortho: boolean;
   // FXAA
   fxaa: boolean;
   fxaaProg: WebGLProgram | null;

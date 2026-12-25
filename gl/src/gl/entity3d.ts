@@ -21,17 +21,21 @@ export function castsShadow(meta: EntityMeta | null | undefined): boolean {
   return !!(meta?.castShadow ?? !meta?.emissive);
 }
 
+/** Have room for where every entity is. */
+export function makeSlotRoom(inst: GlInstance): void {
+  const { count } = inst.store;
+  if (count <= inst.distances.length) return;
+  inst.models = new Float32Array(count * 32);
+  inst.spheres = new Float32Array(count * 8);
+  inst.distances = new Float32Array(count * 2);
+  inst.placed = new Float64Array(count * 2 * PLACED).fill(NaN);
+  inst.placedBounds = [];
+}
+
 /** Work out where every entity is this frame: its model matrix, whether it is in view and how far away. */
 export function placeModels(inst: GlInstance): void {
-  const { store } = inst;
-  if (store.count > inst.distances.length) {
-    inst.models = new Float32Array(store.count * 32);
-    inst.spheres = new Float32Array(store.count * 8);
-    inst.distances = new Float32Array(store.count * 2);
-    inst.placed = new Float64Array(store.count * 2 * PLACED).fill(NaN);
-    inst.placedBounds = [];
-  }
-  const { spheres, distances, placed } = inst;
+  makeSlotRoom(inst);
+  const { store, spheres, distances, placed } = inst;
   setCameraMatrices(inst);
   const planes = viewPlanes(mat4Multiply(_projM, _viewM));
   for (let slot = 0; slot < store.count; slot++) {
@@ -156,7 +160,7 @@ function placeModel(inst: GlInstance, slot: number): void {
   if (meta?.parent) [x, y, z, w, h, depth, qx, qy, qz, qw] = store.getWorldTransform(slot, true);
   if (meta?.billboard) {
     // In ortho the camera is the same way from everything
-    const [ex, ey, ez] = inst.ortho
+    const [ex, ey, ez] = cam.ortho
       ? [x + _viewM[2], y + _viewM[6], z + _viewM[10]]
       : [cam.x + cam.shakeX, cam.y + cam.shakeY, cam.z];
     mat4Billboard(models, at, x, y, z, w, h, depth || 0.01, ex, ey, ez, cam.up);

@@ -45,7 +45,7 @@ function initShadow(inst: GlInstance, createProgram: CreateProgram): DepthPass {
  * Writes depth into the shadow atlas FBO. Restores GL state afterward, but for the viewport.
  */
 export function renderShadowPass(
-  inst: GlInstance, needsPost: boolean,
+  inst: GlInstance,
   clearColor: readonly [number, number, number, number], createProgram: CreateProgram,
 ): void {
   if (!inst.shadow) return;
@@ -82,7 +82,7 @@ export function renderShadowPass(
   // Restore state
   if (inst.shadowClamp) gl.disable(inst.shadowClamp);
   gl.enable(gl.BLEND);
-  gl.bindFramebuffer(gl.FRAMEBUFFER, needsPost ? inst.fboScene : null);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, inst.drawnTo);
   gl.clearColor(clearColor[0], clearColor[1], clearColor[2], clearColor[3]);
 }
 
@@ -95,7 +95,7 @@ export function computeShadowCascades(inst: GlInstance): Float32Array[] {
   const far = Math.min(cam.far, inst.shadow.far);
   const aspect = inst.vpWidth / inst.vpHeight;
   // Half the height of the view, at any distance in ortho and at a distance of 1 in perspective.
-  const halfView = inst.ortho ? cam.fov / 2 : Math.tan(cam.fov * Math.PI / 360);
+  const halfView = cam.ortho ? cam.fov / 2 : Math.tan(cam.fov * Math.PI / 360);
   const ld = inst.lights.sunDirs;
 
   const ex = cam.x + cam.shakeX, ey = cam.y + cam.shakeY, ez = cam.z;
@@ -117,7 +117,7 @@ export function computeShadowCascades(inst: GlInstance): Float32Array[] {
 
   /** The corners of what is seen from one distance to another. */
   const findCorners = (from: number, to: number): number[] => [from, to].flatMap(z => {
-    const hh = inst.ortho ? halfView : z * halfView, hw = hh * aspect;
+    const hh = cam.ortho ? halfView : z * halfView, hw = hh * aspect;
     return [[-1, -1], [-1, 1], [1, -1], [1, 1]].flatMap(([sx, sy]) => [
       ex + fx * z + rx * hw * sx + ux * hh * sy,
       ey + fy * z + ry * hw * sx + uy * hh * sy,
