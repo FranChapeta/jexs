@@ -1,7 +1,7 @@
 /** Draws the entities of a 3D scene, those of one shape and look together. */
 
 import {
-  STRIDE, F_SZ, F_CA, F_U, F_V, F_UW, F_UH, F_OPACITY, type EntityMeta,
+  STRIDE, F_SZ, F_CR, F_CG, F_CB, F_CA, F_U, F_V, F_UW, F_UH, F_OPACITY, type EntityMeta,
 } from "@jexs/physics";
 import type { CustomShader, GlInstance, GpuMesh, TextureInfo } from "./types.js";
 import { setCameraMatrices } from "./camera.js";
@@ -18,25 +18,59 @@ import { keepCoverage } from "./textures.js";
 
 type Shape = Float32Array | GpuMesh;
 
+const WHITE = [1, 1, 1, 1];
+
 /** The vertices of an entity drawn on its own. It grows as needed. */
 let _corners = new Float32Array(120 * STRIDE_3D);
 
+/** What copies that are drawn together share. */
+interface Look {
+  shape: Shape;
+  shader: CustomShader | undefined;
+  picture: WebGLTexture | null;
+  /** None for `normal`. */
+  blend: string | undefined;
+  /** As the shader has it, under 0 for none. */
+  cutoff: number;
+  /** Whether it is cut out with smooth edges. */
+  smoothCut: boolean;
+  normalMap: WebGLTexture | null;
+  normalScale: number;
+  depthBias: number;
+  /** Whether anything had it in this frame. One that nothing did isn't kept. */
+  used: boolean;
+  /** The solids that have it, in the scene and in what nothing hides. */
+  slots: [number[], number[]];
+}
+
+/** What an entity looks like, before it is known whether there is a look like it. The next entity's is written over it. */
+const _look: Look = {
+  shape: CUBE_VERTS, shader: undefined, picture: null, blend: undefined, cutoff: -1, smoothCut: false,
+  normalMap: null, normalScale: 1, depthBias: 0, used: false, slots: [[], []],
+};
+
+function isSame(a: Look, b: Look): boolean {
+  return a.shape === b.shape && a.shader === b.shader && a.picture === b.picture && a.blend === b.blend && a.cutoff === b.cutoff
+    && a.smoothCut === b.smoothCut && a.normalMap === b.normalMap && a.normalScale === b.normalScale && a.depthBias === b.depthBias;
+}
+
 /** Entities to be drawn over one another as they are far from the camera. */
 class Layer {
-  /** Solid shapes and meshes. */
-  solids: number[] = [];
+  /** The looks of solid shapes and meshes. */
+  solids: Look[] = [];
   /**
    * What keeps its place in the order: flat shapes, outlines, and all that has a custom shader, which
    * may let what is behind it show. Solid copies with one shader and picture are drawn along with the first of them.
    */
   inOrder: number[][] = [];
-  shaded = new Map<Shape, { shader: CustomShader; picture?: string; slots: number[] }[]>();
   /** What can be seen through is drawn after the rest, the farthest first. */
   seeThrough: { slot: number; solid: boolean }[] = [];
 
+  /** `at` is which of the lists of a look are its own. */
+  constructor(readonly at: 0 | 1) {}
+
   clear(): void {
     this.solids.length = this.inOrder.length = this.seeThrough.length = 0;
-    this.shaded.clear();
   }
 
   isEmpty(): boolean {
@@ -46,24 +80,18 @@ class Layer {
 
 export class ScenePass {
   /** The scene, and what nothing in it hides. */
-  private readonly scene = new Layer();
-  private readonly over = new Layer();
+  private readonly scene = new Layer(0);
+  private readonly over = new Layer(1);
+  /** The looks there are, by shape, and the one each slot last had. */
+  private readonly looks = new Map<Shape, Look[]>();
+  private readonly lastLooks: (Look | undefined)[] = [];
   private vw = 0;
   private vh = 0;
   private texture: WebGLTexture | null = null;
   private bias = 0;
 
-  // ── What the copies to be drawn together share ──
-  private shape: Shape = CUBE_VERTS;
-  private shader: CustomShader | undefined;
-  private picture: WebGLTexture | null = null;
-  private blend: string | undefined;
-  private normalMap: WebGLTexture | null = null;
-  private normalScale = 1;
-  /** As the shader has it, under 0 for none. */
-  private cutoff = -1;
-  /** Whether it is cut out with smooth edges. */
-  private smoothCut = false;
+  /** The look of the copies to be drawn together, and how many there are. */
+  private look: Look | null = null;
   private copies = 0;
   /** What is told of each, and how much of that is written. */
   private data: Float32Array;
@@ -91,8 +119,10 @@ export class ScenePass {
     this.vh = vh;
     this.scene.clear();
     this.over.clear();
+    this.clearLooks();
     this.texture = null;
     this.bias = 0;
+    this.look = null;
     this.copies = this.written = 0;
     this.data = instanceRoom(inst);
 
@@ -110,9 +140,11 @@ export class ScenePass {
   /** Take in an entity, to be drawn with its layer. */
   add(slot: number, meta: EntityMeta): void {
     const { inst } = this, { store } = inst, d = store.data, b = slot * STRIDE;
-    const { solids, inOrder, shaded, seeThrough } = meta.depthTest === false ? this.over : this.scene;
+    const { at, solids, inOrder, seeThrough } = meta.depthTest === false ? this.over : this.scene;
+    const mesh = meshOf(store, meta);
+    if (meta.meshId && !mesh) return;
     // One that is see-through all over hides nothing, and a picture only where it is solid
-    const mesh = meshOf(store, meta), opacity = d[b + F_CA] * d[b + F_OPACITY] * (mesh?.color[3] ?? 1);
+    const opacity = d[b + F_CA] * d[b + F_OPACITY] * (mesh?.color[3] ?? 1);
     const solid = opacity >= 1 && (meta.blend ?? "normal") === "normal";
     if (!solid || (findCutoff(meta, mesh) === undefined && pictureOf(inst, meta, mesh)?.clear)) {
       seeThrough.push({ slot, solid });
@@ -123,23 +155,55 @@ export class ScenePass {
       inOrder.push([slot]);
       return;
     }
-    const shader = this.findShader(meta);
-    if (!shader) {
-      solids.push(slot);
-      return;
+    const look = this.findLook(slot, meta, mesh), slots = look.slots[at];
+    if (slots.length === 0) {
+      if (look.shader) inOrder.push(slots);
+      else solids.push(look);
     }
-    const shape = this.findShape(slot, meta);
-    if (!shape) return;
-    let looks = shaded.get(shape);
-    if (!looks) shaded.set(shape, looks = []);
-    const same = looks.find(look => look.shader === shader && look.picture === meta.textureName);
-    if (same) {
-      same.slots.push(slot);
-      return;
+    slots.push(slot);
+  }
+
+  /** Forget the slots of the looks, and those looks that nothing had. */
+  private clearLooks(): void {
+    for (const [shape, looks] of this.looks) {
+      if (!looks.every(({ used }) => used)) {
+        const kept = looks.filter(({ used }) => used);
+        if (kept.length > 0) this.looks.set(shape, kept);
+        else this.looks.delete(shape);
+      }
+      for (const look of looks) {
+        look.used = false;
+        look.slots[0].length = look.slots[1].length = 0;
+      }
     }
-    const slots = [slot];
-    looks.push({ shader, picture: meta.textureName, slots });
-    inOrder.push(slots);
+  }
+
+  /** How an entity that isn't drawn on its own looks. All that look the same are given the same one. */
+  private findLook(slot: number, meta: EntityMeta, mesh: GpuMesh | undefined): Look {
+    const { inst } = this, d = inst.store.data, b = slot * STRIDE;
+    const shader = this.findShader(meta), picture = pictureOf(inst, meta, mesh);
+    _look.shape = mesh ?? entityGeometry(meta, d[b + F_SZ]);
+    _look.shader = shader;
+    _look.picture = picture?.tex ?? null;
+    _look.blend = meta.blend === "normal" ? undefined : meta.blend;
+    // One without a picture isn't cut out
+    _look.cutoff = shader || !picture ? -1 : findCutoff(meta, mesh) ?? -1;
+    _look.smoothCut = this.isSmoothCut(meta, _look.cutoff, picture, d[b + F_CA] * d[b + F_OPACITY] * (mesh?.color[3] ?? 1));
+    // A custom shader isn't given a normal map
+    const normalName = shader ? undefined : meta.normalMap ?? mesh?.normalMap;
+    _look.normalMap = (normalName && inst.textures.get(normalName)?.tex) || null;
+    _look.normalScale = _look.normalMap ? meta.normalScale ?? mesh?.normalScale ?? 1 : 1;
+    _look.depthBias = meta.depthBias ?? 0;
+
+    const last = this.lastLooks[slot];
+    if (last?.used && isSame(last, _look)) return last;
+    let looks = this.looks.get(_look.shape);
+    if (!looks) this.looks.set(_look.shape, looks = []);
+    let look = looks.find(look => isSame(look, _look));
+    if (!look) looks.push(look = { ..._look, slots: [[], []] });
+    look.used = true;
+    this.lastLooks[slot] = look;
+    return look;
   }
 
   drawScene(): void {
@@ -164,24 +228,16 @@ export class ScenePass {
   }
 
   /** Draw the entities of a layer, those that are nearer over the others. */
-  private drawLayer({ solids, inOrder, seeThrough }: Layer): void {
+  private drawLayer({ at, solids, inOrder, seeThrough }: Layer): void {
     const { gl, distances } = this.inst;
     for (const slots of inOrder) for (const slot of slots) this.draw(slot);
 
     // The nearest solids first, for the pixels they cover not to be worked out for what is behind them,
-    // and the copies of a shape or mesh that show the same picture together
-    const copies = new Map<Shape, Map<string | undefined, number[]>>();
-    for (const slot of sortNearest(solids, distances)) {
-      const meta = this.inst.store.meta[slot], shape = meta && this.findShape(slot, meta);
-      if (!shape) continue;
-      let looks = copies.get(shape);
-      if (!looks) copies.set(shape, looks = new Map());
-      const slots = looks.get(meta.textureName);
-      if (slots) slots.push(slot);
-      else looks.set(meta.textureName, [slot]);
-    }
-    for (const looks of copies.values()) {
-      for (const slots of looks.values()) for (const slot of slots) this.draw(slot);
+    // and those that look the same together
+    for (const { slots } of solids) sortNearest(slots[at], distances);
+    for (const look of solids.sort((a, b) => distances[a.slots[at][0]] - distances[b.slots[at][0]])) {
+      this.useLook(look);
+      for (const slot of look.slots[at]) this.write(slot, look);
     }
 
     let writes = true;
@@ -196,12 +252,6 @@ export class ScenePass {
     this.flush();
     gl.depthMask(true);
     this.useDepthBias(0);
-  }
-
-  /** The mesh or built-in shape of an entity, or none while its mesh isn't there. */
-  private findShape(slot: number, meta: EntityMeta): Shape | undefined {
-    const { store } = this.inst;
-    return meta.meshId ? meshOf(store, meta) : entityGeometry(meta, store.data[slot * STRIDE + F_SZ]);
   }
 
   /** The shader an entity names, if there is one of that name. */
@@ -229,69 +279,67 @@ export class ScenePass {
 
   /** Draw an entity after those before it: on its own, or along with the ones that share its shape and look. */
   private draw(slot: number): void {
-    const { inst } = this, { store, models } = inst, d = store.data, b = slot * STRIDE, meta = store.meta[slot];
+    const { store } = this.inst, meta = store.meta[slot];
     if (!meta) return;
-    const mesh = meshOf(store, meta);
-    if (meta.meshId && !mesh) return;
-    this.useDepthBias(meta.depthBias ?? 0);
     if (this.isAlone(slot, meta)) {
       this.flush();
+      this.useDepthBias(meta.depthBias ?? 0);
       this.drawAlone(slot, meta);
       return;
     }
+    const look = this.findLook(slot, meta, meshOf(store, meta));
+    this.useLook(look);
+    this.write(slot, look);
+  }
 
-    const shape = mesh ?? entityGeometry(meta, d[b + F_SZ]);
-    const shader = this.findShader(meta);
-    const picture = pictureOf(inst, meta, mesh), tex = picture?.tex ?? null, color = entityColor(store, slot, mesh);
-    const cutoff = shader ? -1 : findCutoff(meta, mesh) ?? -1, smoothCut = this.isSmoothCut(meta, cutoff, picture, color[3]);
-    // A custom shader isn't given a normal map
-    const normalName = shader ? undefined : meta.normalMap ?? mesh?.normalMap;
-    const normalMap = (normalName && inst.textures.get(normalName)?.tex) || null;
-    const normalScale = normalMap ? meta.normalScale ?? mesh?.normalScale ?? 1 : 1;
+  /** Have what is taken in next look like this, once what is there is drawn unless it can be along with it. */
+  private useLook(look: Look): void {
+    const now = this.look;
+    if (look === now) return;
     // The default shader is told per copy whether to show the picture, a custom one per draw
-    if (shape !== this.shape || shader !== this.shader || ((tex || shader) && tex !== this.picture) || meta.blend !== this.blend
-      || (tex && (cutoff !== this.cutoff || smoothCut !== this.smoothCut)) || normalMap !== this.normalMap || normalScale !== this.normalScale) {
-      this.flush();
-    }
-    if (this.copies === 0) {
-      this.shape = shape;
-      this.shader = shader;
-      this.picture = tex;
-      this.blend = meta.blend;
-      this.normalMap = normalMap;
-      this.normalScale = normalScale;
-      this.cutoff = cutoff;
-      this.smoothCut = smoothCut;
-    }
+    if (now && !look.picture && !look.shader && look.shape === now.shape && !now.shader && look.blend === now.blend
+      && look.normalMap === now.normalMap && look.normalScale === now.normalScale && look.depthBias === now.depthBias) return;
+    this.flush();
+    this.useDepthBias(look.depthBias);
+    this.look = look;
+  }
 
+  /** Take in an entity with this look as a copy. */
+  private write(slot: number, { shape, picture }: Look): void {
+    const { store, models } = this.inst, d = store.data, b = slot * STRIDE, meta = store.meta[slot];
+    if (!meta) return;
+    const mesh = shape instanceof Float32Array ? undefined : shape, tint = mesh?.color ?? WHITE;
     const o = this.data, m = slot * 16;
     let at = this.written;
     for (let i = 0; i < 16; i++) o[at++] = models[m + i];
-    for (let i = 0; i < 4; i++) o[at++] = color[i];
+    o[at++] = d[b + F_CR] * tint[0]; o[at++] = d[b + F_CG] * tint[1]; o[at++] = d[b + F_CB] * tint[2];
+    o[at++] = d[b + F_CA] * tint[3] * d[b + F_OPACITY];
     // The part of its picture a shape shows. A mesh has its own laid out
     o[at++] = mesh ? 0 : d[b + F_U]; o[at++] = mesh ? 0 : d[b + F_V];
     o[at++] = mesh ? 1 : d[b + F_UW]; o[at++] = mesh ? 1 : d[b + F_UH];
     // One over its size along each axis squared, a parent's included, for its normals
     for (let col = m; col < m + 12; col += 4) o[at++] = 1 / (models[col] ** 2 + models[col + 1] ** 2 + models[col + 2] ** 2 || 1);
-    o[at++] = (tex ? 1 : 0) + (meta.emissive ? 2 : 0);
+    o[at++] = (picture ? 1 : 0) + (meta.emissive ? 2 : 0);
     this.written = at;
     this.copies++;
   }
 
   /** Draw the copies taken in so far. */
   private flush(): void {
-    if (this.copies === 0) return;
-    const { inst, shape, shader, locsInst: at } = this, { gl } = inst;
+    const { inst, look, locsInst: at } = this, { gl } = inst;
+    this.look = null;
+    if (!look || this.copies === 0) return;
+    const { shape, shader, picture, blend, smoothCut } = look;
     // Every program has what a vertex carries at the same places
     const mesh = shape instanceof Float32Array ? undefined : shape;
     if (shader) {
       this.useShader(shader);
       gl.disableVertexAttribArray(this.locs.aUseTex);
-      gl.vertexAttrib1f(this.locs.aUseTex, this.picture ? 1 : 0);
+      gl.vertexAttrib1f(this.locs.aUseTex, picture ? 1 : 0);
     } else {
       gl.useProgram(this.progInst);
-      gl.uniform1f(at.uAlphaCutoff, this.cutoff);
-      this.useMaps(mesh);
+      gl.uniform1f(at.uAlphaCutoff, look.cutoff);
+      this.useMaps(look, mesh);
     }
 
     gl.bindBuffer(gl.ARRAY_BUFFER, shape instanceof Float32Array ? shapeBuffer(inst, shape) : shape.vbo);
@@ -321,10 +369,10 @@ export class ScenePass {
       gl.vertexAttribDivisor(attr, 1);
     }
 
-    if (this.picture) this.texture = bindTex(gl, this.picture, this.texture);
-    this.openBlend(this.blend, this.smoothCut);
+    if (picture) this.texture = bindTex(gl, picture, this.texture);
+    this.openBlend(blend, smoothCut);
     drawCopies(gl, shape, gl.TRIANGLES, this.copies);
-    this.closeBlend(this.blend, this.smoothCut);
+    this.closeBlend(blend, smoothCut);
 
     for (const [attr] of attrs) gl.vertexAttribDivisor(attr, 0);
     this.copies = this.written = 0;
@@ -414,9 +462,9 @@ export class ScenePass {
   }
 
   /** Set the maps of the default look for the copies taken in. */
-  private useMaps(mesh: GpuMesh | undefined): void {
+  private useMaps({ normalMap, normalScale }: Look, mesh: GpuMesh | undefined): void {
     const { inst, locsInst: at } = this, { gl } = inst;
-    this.useNormalMap(at, this.normalMap, this.normalScale);
+    this.useNormalMap(at, normalMap, normalScale);
     // A mesh with a picture of its glow has none until that is loaded, or it would light up all over
     const glowTex = mesh?.glowMap ? inst.textures.get(mesh.glowMap)?.tex : null;
     const [r, g, b] = mesh?.glow && (glowTex || !mesh.glowMap) ? mesh.glow : [0, 0, 0];

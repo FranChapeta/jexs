@@ -241,6 +241,8 @@ export function shapeBuffer(inst: GlInstance, verts: Float32Array): WebGLBuffer 
   return buf;
 }
 
+let _keys = new BigUint64Array(0), _words = new Uint32Array(0), _floats = new Float32Array(0);
+
 /**
  * Put slots in the order of the distance each has, the nearest first.
  *
@@ -248,14 +250,19 @@ export function shapeBuffer(inst: GlInstance, verts: Float32Array): WebGLBuffer 
  * distance is put above its slot in a whole number, which sort without a function to compare them.
  */
 export function sortNearest(slots: number[], distances: Float32Array): number[] {
-  const keys = new BigUint64Array(slots.length);
-  const words = new Uint32Array(keys.buffer), floats = new Float32Array(keys.buffer);
-  for (let i = 0; i < slots.length; i++) {
-    words[i * 2] = slots[i];
-    floats[i * 2 + 1] = Math.max(0, distances[slots[i]]);
+  if (slots.length < 2) return slots;
+  if (slots.length > _keys.length) {
+    _keys = new BigUint64Array(slots.length * 2);
+    _words = new Uint32Array(_keys.buffer);
+    _floats = new Float32Array(_keys.buffer);
   }
-  keys.sort();
-  return slots.map((_, i) => words[i * 2]);
+  for (let i = 0; i < slots.length; i++) {
+    _words[i * 2] = slots[i];
+    _floats[i * 2 + 1] = Math.max(0, distances[slots[i]]);
+  }
+  _keys.subarray(0, slots.length).sort();
+  for (let i = 0; i < slots.length; i++) slots[i] = _words[i * 2];
+  return slots;
 }
 
 /** The array instances are written to, with room for every entity. */
