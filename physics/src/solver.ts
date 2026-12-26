@@ -284,32 +284,62 @@ function remember(store: EntityStore, dt: number): void {
  * Go through every point of a group once: hold it by friction, and part it at least as fast as
  * its goal. There and back in turn, as a pile that is always gone through the same way leans.
  * Returns the most it changed the speed of any.
+ *
+ * Most of a step is spent here, so `readSpeed` and `give` are written out, on speeds that are
+ * read from the bodies once and put back once: how fast A moves (a) and turns (u), and B (b, w).
  */
 function pushPoints({ points, sets }: Group, back: boolean): number {
-  const o = _rows;
+  const o = _rows, B = bodies;
   let most = 0;
   pushTogether(sets);
-  for (let i = 0; i < points.length; i++) {
-    const n = points[back ? points.length - 1 - i : i];
-    const a = _pairs[n * 2], b = _pairs[n * 2 + 1], r = n * ROW * 3, s = r + ROW, t = s + ROW;
+  for (let k = 0; k < points.length; k++) {
+    const n = points[back ? points.length - 1 - k : k];
+    const i = _pairs[n * 2] * BODY + B_V, j = _pairs[n * 2 + 1] * BODY + B_V, r = n * ROW * 3, s = r + ROW, t = s + ROW;
+    let ax = B[i], ay = B[i + 1], az = B[i + 2], ux = B[i + 3], uy = B[i + 4], uz = B[i + 5];
+    let bx = B[j], by = B[j + 1], bz = B[j + 2], wx = B[j + 3], wy = B[j + 4], wz = B[j + 5];
     const grip = o[s + R_BEFORE] * o[r + R_SUM];
     const wasS = o[s + R_SUM], wasT = o[t + R_SUM];
     if (grip > 0 || wasS !== 0 || wasT !== 0) {
-      const easyT = o[t + R_MASS];
-      let toS = wasS - readSpeed(s, a, b) * o[s + R_MASS], toT = easyT > 0 ? wasT - readSpeed(t, a, b) * easyT : 0;
+      const easyS = o[s + R_MASS], easyT = o[t + R_MASS];
+      let toS = wasS - (o[s] * (bx - ax) + o[s + 1] * (by - ay) + o[s + 2] * (bz - az)
+        + o[s + R_TB] * wx + o[s + R_TB + 1] * wy + o[s + R_TB + 2] * wz
+        - o[s + R_TA] * ux - o[s + R_TA + 1] * uy - o[s + R_TA + 2] * uz) * easyS;
+      let toT = easyT > 0 ? wasT - (o[t] * (bx - ax) + o[t + 1] * (by - ay) + o[t + 2] * (bz - az)
+        + o[t + R_TB] * wx + o[t + R_TB + 1] * wy + o[t + R_TB + 2] * wz
+        - o[t + R_TA] * ux - o[t + R_TA + 1] * uy - o[t + R_TA + 2] * uz) * easyT : 0;
       const size = Math.sqrt(toS * toS + toT * toT);
       if (size > grip) { toS *= grip / size; toT *= grip / size; }
-      give(s, a, b, toS - wasS);
-      most = Math.max(most, Math.abs(toS - wasS) / (o[s + R_MASS] || Infinity));
+      const giveS = toS - wasS;
+      o[s + R_SUM] += giveS;
+      ax -= o[s + R_VA] * giveS; ay -= o[s + R_VA + 1] * giveS; az -= o[s + R_VA + 2] * giveS;
+      ux -= o[s + R_WA] * giveS; uy -= o[s + R_WA + 1] * giveS; uz -= o[s + R_WA + 2] * giveS;
+      bx += o[s + R_VB] * giveS; by += o[s + R_VB + 1] * giveS; bz += o[s + R_VB + 2] * giveS;
+      wx += o[s + R_WB] * giveS; wy += o[s + R_WB + 1] * giveS; wz += o[s + R_WB + 2] * giveS;
+      most = Math.max(most, Math.abs(giveS) / (easyS || Infinity));
       if (easyT > 0) {
-        give(t, a, b, toT - wasT);
-        most = Math.max(most, Math.abs(toT - wasT) / easyT);
+        const giveT = toT - wasT;
+        o[t + R_SUM] += giveT;
+        ax -= o[t + R_VA] * giveT; ay -= o[t + R_VA + 1] * giveT; az -= o[t + R_VA + 2] * giveT;
+        ux -= o[t + R_WA] * giveT; uy -= o[t + R_WA + 1] * giveT; uz -= o[t + R_WA + 2] * giveT;
+        bx += o[t + R_VB] * giveT; by += o[t + R_VB + 1] * giveT; bz += o[t + R_VB + 2] * giveT;
+        wx += o[t + R_WB] * giveT; wy += o[t + R_WB + 1] * giveT; wz += o[t + R_WB + 2] * giveT;
+        most = Math.max(most, Math.abs(giveT) / easyT);
       }
     }
-    const by = Math.max(-o[r + R_SUM], (o[r + R_GOAL] - readSpeed(r, a, b)) * o[r + R_MASS]);
-    if (by === 0) continue;
-    give(r, a, b, by);
-    most = Math.max(most, Math.abs(by) / (o[r + R_MASS] || Infinity));
+    const easy = o[r + R_MASS];
+    const push = Math.max(-o[r + R_SUM], (o[r + R_GOAL] - (o[r] * (bx - ax) + o[r + 1] * (by - ay) + o[r + 2] * (bz - az)
+      + o[r + R_TB] * wx + o[r + R_TB + 1] * wy + o[r + R_TB + 2] * wz
+      - o[r + R_TA] * ux - o[r + R_TA + 1] * uy - o[r + R_TA + 2] * uz)) * easy);
+    if (push !== 0) {
+      o[r + R_SUM] += push;
+      ax -= o[r + R_VA] * push; ay -= o[r + R_VA + 1] * push; az -= o[r + R_VA + 2] * push;
+      ux -= o[r + R_WA] * push; uy -= o[r + R_WA + 1] * push; uz -= o[r + R_WA + 2] * push;
+      bx += o[r + R_VB] * push; by += o[r + R_VB + 1] * push; bz += o[r + R_VB + 2] * push;
+      wx += o[r + R_WB] * push; wy += o[r + R_WB + 1] * push; wz += o[r + R_WB + 2] * push;
+      most = Math.max(most, Math.abs(push) / (easy || Infinity));
+    }
+    B[i] = ax; B[i + 1] = ay; B[i + 2] = az; B[i + 3] = ux; B[i + 4] = uy; B[i + 5] = uz;
+    B[j] = bx; B[j + 1] = by; B[j + 2] = bz; B[j + 3] = wx; B[j + 4] = wy; B[j + 5] = wz;
   }
   return most;
 }
