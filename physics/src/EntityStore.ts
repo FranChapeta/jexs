@@ -507,6 +507,7 @@ export class EntityStore {
     },
     pooled = false,
   ): number {
+    this.renameRemoved(id);
     const reused = pooled ? this.pool.get(type)?.pop() : undefined;
     if (reused === undefined && this.count >= this.capacity) this.grow();
 
@@ -593,6 +594,15 @@ export class EntityStore {
     }
 
     return slot;
+  }
+
+  /** Give an entity that waits to be removed another id, so that a new one can have its own. */
+  private renameRemoved(id: string): void {
+    const at = this.deferredRemovals.indexOf(id), slot = this.slot(id), meta = this.meta[slot];
+    if (at === -1 || !meta) return;
+    meta.id = this.deferredRemovals[at] = `${id} (removed ${slot})`;
+    this.idToSlot.delete(id);
+    this.idToSlot.set(meta.id, slot);
   }
 
   /** Flush all deferred removals. Call after physics step completes. */

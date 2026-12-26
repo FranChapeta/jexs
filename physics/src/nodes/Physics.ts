@@ -65,18 +65,6 @@ interface CollisionHandler {
   id: string;
   groups: [string, string];
   do: unknown;
-  /**
-   * Where the `do` steps run when physics is threaded off the main thread:
-   * - "physics" (default): in the physics worker's resolver, against the
-   *   worker-local context. Safe only when `do` touches the EntityStore and
-   *   worker-local state — no DOM, no network, no client/server context the
-   *   owning thread also reads.
-   * - "main": the contact is posted to the owning thread (client RAF / server
-   *   request) and `do` runs there against the real context. Use this whenever
-   *   the handler mutates state the other thread reads.
-   * Ignored when physics runs on the main thread (everything is "main").
-   */
-  thread: "physics" | "main";
 }
 
 /** Fixed timestep (seconds). Physics always steps at this rate. */
@@ -110,6 +98,8 @@ interface PhysicsWorld {
   accumulator: number;
   context: Context;
   paused: boolean;
+  /** Whether collision handlers are still running for a batch of the worker. */
+  handling: boolean;
   /** Fixed tick interval in ms (1000/hz) when `hz` was set on physicsInit; null
    *  = use the default scheduler (RAF on client, ~16ms timer on server). Physics
    *  still steps at FIXED_DT internally — this is only how often the loop fires. */
@@ -125,11 +115,13 @@ interface PhysicsWorld {
  *  so a world started again soon (a restart, the next level) skips spawning it. */
 const WORKER_IDLE_MS = 10_000;
 
-/** Stop a world's step loop and its off-thread job. `idleMs` keeps the physics
+/** Stop a world's step loop and its off-thread job, and remove what waited for its steps. `idleMs` keeps the physics
  *  worker warm that long if this was its last world. */
 function stopWorld(w: PhysicsWorld, idleMs: number): void {
   if (w.loopId != null) cancelFrame(w.loopId, w.tickMs);
+  w.loopId = null;
   w.offload?.worker.stop(idleMs);
+  w.store.flushRemovals();
 }
 
 /** Enable verbose physics logging (timing + collision stats). */
@@ -785,6 +777,7 @@ export class PhysicsNode extends Node {
       accumulator: 0,
       context,
       paused: false,
+      handling: false,
       // Fixed tick rate (ms) when `hz` is given; null = default scheduler.
       tickMs: o.hz != null && Number(o.hz) > 0 ? 1000 / Number(o.hz) : null,
       // Off-thread stepping when the node has an env worker factory and the
@@ -891,7 +884,7 @@ export class CollisionNode extends Node {
         },
         thread: {
           enum: ["physics", "main"],
-          description: "Where `do` runs when physics is threaded. `physics` (default) runs it in the physics worker; use `main` when the steps mutate client/server context, DOM, or network state the owning thread reads.",
+          description: "Has no effect: `do` always runs on the thread the store was made on.",
         },
       },
     },
@@ -915,7 +908,7 @@ export class CollisionNode extends Node {
       ? [String(o.groups[0]), String(o.groups[1])]
       : ["", ""];
     const id = o.id != null ? String(o.id) : `h${w.handlers.length}`;
-    w.handlers.push({ id, groups, do: o.do, thread: o.thread === "main" ? "main" : "physics" });
+    w.handlers.push({ id, groups, do: o.do });
     return id;
   }
 
@@ -1082,18 +1075,15 @@ export class JointNode extends Node {
 
 // ─── Collision handler dispatch ──────────────────────────────────────────────
 
-function fireCollisionHandlers(world: PhysicsWorld, contacts: Contact[], onlyMain = false): void | Promise<void> {
+function fireCollisionHandlers(world: PhysicsWorld, contacts: Contact[]): void | Promise<void> {
   // Sync-fast-path: walk all contacts/handlers inline; only return a Promise chain
   // when a handler actually returns one. Sequential ordering is preserved on the
   // async path so `world.context.collisionX` is not clobbered between handlers.
-  // `onlyMain`: skip `thread:"physics"` handlers (they already ran on the worker)
-  // — used by the off-thread path, where `contacts` are only the marshaled ones.
   let chain: Promise<unknown> | null = null;
   for (const { slotA, slotB, nx, ny, nz } of contacts) {
     const ma = world.store.meta[slotA]!, mb = world.store.meta[slotB]!;
     for (const h of world.handlers) {
       if (Array.isArray(h.do) && h.do.length === 0) continue;
-      if (onlyMain && h.thread !== "main") continue;
       const [g1, g2] = h.groups;
       let ca: string, cb: string, cnx: number, cny: number, cnz: number;
       if (ma.group === g1 && mb.group === g2) {
@@ -1155,7 +1145,12 @@ function startLoop(world: PhysicsWorld): void {
       nextAt += world.tickMs;
     }
     world.loopId = scheduleFrame(tick, delay);
-    if (world.paused) { world.lastTime = 0; world.accumulator = 0; return; }
+    const off = world.offload, busy = off !== null && (world.handling || off.worker.isBusy());
+    if (world.paused) {
+      if (!busy) world.store.flushRemovals();
+      world.lastTime = 0; world.accumulator = 0;
+      return;
+    }
 
     const frameDt = world.lastTime
       ? Math.min((time - world.lastTime) / 1000, MAX_ACCUMULATOR)
@@ -1167,26 +1162,32 @@ function startLoop(world: PhysicsWorld): void {
     let contacts: Contact[] = [];
     let steps = 0;
 
-    // Off-thread path: batch all accumulated steps to the host's worker, then run
-    // only the `thread:"main"` handlers on the marshaled contacts (the worker
-    // already ran `thread:"physics"` ones). Constraints, parents and meshes aren't
-    // marshaled, so fall back to the main-thread loop while any exist.
-    if (world.offload && world.constraints.length === 0 && !needsMeta(world.store)) {
+    if (off && !busy) {
+      // The worker's last batch is done, and until the next one the store is this
+      // thread's: the slots of its contacts still hold what touched, as removing
+      // an entity, which moves another into its slot, waits for this.
+      contacts = readContacts(off.contactsView);
+      const fired = fireCollisionHandlers(world, contacts);
+      if (fired) {
+        world.handling = true;
+        try { await fired; } finally { world.handling = false; }
+      }
+      world.store.flushRemovals();
+      if (world.loopId === null) return; // a handler ended the world
+    }
+
+    if (busy) {
+      // Time a worker can't keep up with is let go of, as on this thread
+      world.accumulator = Math.min(world.accumulator, MAX_ACCUMULATOR);
+    } else if (off && world.constraints.length === 0 && !needsMeta(world.store)) {
+      // Constraints, parents and meshes aren't marshaled: with any, this thread steps
       const want = Math.floor(world.accumulator / FIXED_DT);
       if (want > 0) {
-        const off = world.offload;
         snapshotPlaces(world.store); // pre-batch snapshot for render interpolation
         world.store.deferringRemovals = true;
         Atomics.store(off.countView, 0, world.store.count); // sync live entity count
-        const { committed } = off.worker.step(want);
-        // committed>0 launched a fresh batch; the contacts buffer now holds the
-        // PREVIOUS batch's results (pipelined one behind) — read the main-thread ones.
-        if (committed > 0) contacts = readContacts(off.contactsView);
-        steps = committed;
-        const fired = fireCollisionHandlers(world, contacts, true);
-        if (fired) await fired;
-        world.accumulator -= steps * FIXED_DT; // only the steps actually committed
-        world.store.flushRemovals();
+        steps = off.worker.step(want).committed;
+        world.accumulator -= steps * FIXED_DT;
       }
     } else {
       // Fixed timestep: run as many FIXED_DT steps as accumulated time allows.

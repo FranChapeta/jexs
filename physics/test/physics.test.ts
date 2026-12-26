@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createResolver, coreNodes, childContext, type Context } from "@jexs/core";
+import { createResolver, coreNodes, childContext, runWorkerRuntime, type Context, type WorkerLike } from "@jexs/core";
 import { detectCollision } from "../src/collision.js";
 import { wakeAround } from "../src/sleep.js";
-import { EntityNode, PhysicsNode, CollisionNode, JointNode, MeshNode, EntityStore, STRIDE, F_TX, F_TY, F_TZ, F_SX, F_QX, F_VX, F_WX, F_WY, F_WZ, F_FLAGS, FLAG_SLEEPING, FLAG_VISIBLE, physicsStep, wakeBody, offloadWorld, buildMeshEntry, type PhysicsConfig, type Constraint } from "../src/index.js";
+import { EntityNode, PhysicsNode, CollisionNode, JointNode, MeshNode, EntityStore, STRIDE, F_TX, F_TY, F_TZ, F_SX, F_QX, F_VX, F_WX, F_WY, F_WZ, F_FLAGS, FLAG_SLEEPING, FLAG_VISIBLE, physicsStep, wakeBody, offloadWorld, physicsSetup, buildMeshEntry, type PhysicsConfig, type Constraint } from "../src/index.js";
 
 const physicsResolver = () =>
   createResolver([...coreNodes(), new EntityNode(), new PhysicsNode(), new CollisionNode(), new JointNode()]);
@@ -1124,6 +1124,115 @@ test("a threaded world started again reuses the physics worker", async (t) => {
 
   r.destroy();
   assert.equal(made[0].terminated, true);
+});
+
+/** A physics worker that runs on this thread, in between what else it does. */
+function makeLocalWorker(): WorkerLike {
+  let receive: WorkerLike["postMessage"] = () => {};
+  runWorkerRuntime(physicsSetup, (handler) => { receive = handler; });
+  return { postMessage: (msg) => receive(msg), terminate() {} };
+}
+
+/** Wait until `check` is true, for two seconds at most. */
+async function until(check: () => unknown, what: string): Promise<void> {
+  for (const end = Date.now() + 2000; !(await check());) {
+    assert.ok(Date.now() < end, what);
+    await new Promise(done => setTimeout(done, 5));
+  }
+}
+
+test("a threaded world runs its collision handlers, which can remove what they hit", async (t) => {
+  if (!new EntityStore(undefined, true).shared) return t.skip("growable SharedArrayBuffer is unavailable");
+  const r = createResolver([...coreNodes(), new EntityNode(), new PhysicsNode(makeLocalWorker), new CollisionNode()]);
+  try {
+    const context: Context = { hits: [] };
+    await r({ "$entityInit": "#game", shared: true }, context);
+    // Each bullet flies into a wall of its own, and the ones removed first move the others' slots
+    for (let i = 0; i < 6; i++) {
+      await r({ "$entityAdd": `bullet${i}`, group: "bullet", mask: ["wall"], physics: true, translation: [0, i * 100], scale: [10, 10], vx: 600 - i * 60 }, context);
+      await r({ "$entityAdd": `wall${i}`, group: "wall", mask: ["bullet"], physics: true, fixed: true, translation: [40, i * 100], scale: [10, 10] }, context);
+    }
+    await r({ "$physicsInit": true, gravity: [0, 0] }, context);
+    await r({ "$collisionOn": true, groups: ["bullet", "wall"], do: [
+      { "$push": [{ "$var": "hits" }, { "$concat": [{ "$var": "collisionA" }, " ", { "$var": "collisionB" }] }] },
+      { "$entityRemove": { "$var": "collisionA" } },
+      { "$entityRemove": { "$var": "collisionB" } },
+    ] }, context);
+    const store = EntityNode.getStore(context, undefined);
+    await until(() => store.count === 0, "every bullet and its wall are gone");
+    assert.deepEqual([...new Set(context.hits as string[])].sort(), [0, 1, 2, 3, 4, 5].map(i => `bullet${i} wall${i}`));
+  } finally {
+    r.destroy();
+  }
+});
+
+test("what is removed while a threaded world is paused or once it is destroyed is gone", async (t) => {
+  if (!new EntityStore(undefined, true).shared) return t.skip("growable SharedArrayBuffer is unavailable");
+  const r = createResolver([...coreNodes(), new EntityNode(), new PhysicsNode(makeLocalWorker)]);
+  try {
+    const context: Context = {};
+    await r({ "$entityInit": "#game", shared: true }, context);
+    for (const id of ["a", "b", "c"]) await r({ "$entityAdd": id, physics: true, mask: [] }, context);
+    const store = EntityNode.getStore(context, undefined);
+    await r({ "$physicsInit": true, gravity: [0, 100] }, context);
+    await until(() => store.data[F_TY] > 0, "the worker moves the bodies");
+    await r({ "$physicsPause": true }, context);
+    await r({ "$entityRemove": "a" }, context);
+    await until(() => store.slot("a") === -1, "removed while paused");
+    await r({ "$physicsResume": true }, context);
+    await until(() => store.deferringRemovals, "the worker is stepping again");
+    await r({ "$entityRemove": "b" }, context);
+    await r({ "$physicsDestroy": true }, context);
+    assert.equal(store.slot("b"), -1);
+    await r({ "$entityRemove": "c" }, context);
+    assert.equal(store.slot("c"), -1);
+  } finally {
+    r.destroy();
+  }
+});
+
+test("a collision handler that takes its time, or ends the world, leaves a threaded store whole", async (t) => {
+  if (!new EntityStore(undefined, true).shared) return t.skip("growable SharedArrayBuffer is unavailable");
+  const r = createResolver([...coreNodes(), new EntityNode(), new PhysicsNode(makeLocalWorker), new CollisionNode()]);
+  try {
+    const context: Context = { hits: 0 };
+    await r({ "$entityInit": "#game", shared: true }, context);
+    await r({ "$entityAdd": "wall", group: "wall", mask: ["ball"], physics: true, fixed: true, translation: [5, 0], scale: [10, 10] }, context);
+    await r({ "$entityAdd": "ball", group: "ball", mask: ["wall"], physics: true, trigger: true, scale: [10, 10] }, context);
+    await r({ "$physicsInit": true, gravity: [0, 0] }, context);
+    await r({ "$collisionOn": true, groups: ["ball", "wall"], do: [
+      { "$setVars": { hits: { "$add": [{ "$var": "hits" }, 1] } }, "$bubble": true },
+      { "$sleep": 60 },
+      { "$physicsDestroy": true },
+    ] }, context);
+    const store = EntityNode.getStore(context, undefined);
+    await until(() => context.hits, "they touch");
+    await r({ "$entityRemove": "ball" }, context);
+    await until(() => store.slot("ball") === -1, "removed once the handler is done");
+    await new Promise(done => setTimeout(done, 60));
+    assert.equal(context.hits, 1);
+    assert.equal(store.deferringRemovals, false);
+    assert.equal(store.count, 1);
+  } finally {
+    r.destroy();
+  }
+});
+
+test("an entity added again before its removal is carried out stays", () => {
+  const store = new EntityStore();
+  const add = (id: string, x: number) => store.add(id, "quad", "all", ["all"], undefined, { translation: [x, 0, 0] });
+  add("other", 1);
+  add("player", 2);
+  add("hat", 3);
+  store.setParent("hat", "player");
+  store.deferringRemovals = true;
+  store.remove("player");
+  add("player", 4);
+  store.flushRemovals();
+  assert.equal(store.count, 2);
+  assert.equal(store.slot("hat"), -1);
+  assert.equal(store.data[store.slot("player") * STRIDE + F_TX], 4);
+  assert.equal(store.data[store.slot("other") * STRIDE + F_TX], 1);
 });
 
 /** A world stepped by hand, with a fixed pin at the origin. Entities are moved by the physics, and don't collide, unless told otherwise. */

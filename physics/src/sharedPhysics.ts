@@ -8,7 +8,7 @@
  * The job's `bufs` payload is `PhysicsJobBufs`: the store's shared buffers plus
  * the count + contacts control buffers. `setup(bufs)` builds a `viewShared` store
  * once; the returned `step(count)` advances `physicsStep` `count` times over
- * shared memory and marshals `thread:"main"` contacts into the contacts buffer.
+ * shared memory and marshals the contacts into the contacts buffer.
  */
 import { EntityStore } from "./EntityStore.js";
 import { physicsStep, FIXED_DT, type PhysicsConfig, type Contact } from "./nodes/Physics.js";
@@ -22,7 +22,7 @@ const PHYSICS_WORKER_KEY = "physics";
 export const CONTACT_STRIDE = 7;
 
 /** Max contacts marshaled back per batch (extras dropped — physics still steps
- *  fully). Only `thread:"main"` handlers consume these. */
+ *  fully). The collision handlers run on these. */
 export const MAX_CONTACTS = 4096;
 
 /** The opaque `bufs` payload for the physics job (shared across the thread). */
@@ -40,7 +40,7 @@ export function makeContactsBuffer(maxContacts: number): { sab: SharedArrayBuffe
   return { sab, view: new Float64Array(sab) };
 }
 
-/** Read marshaled contacts from the shared buffer (host side, after a batch). */
+/** Take the marshaled contacts out of the shared buffer (host side, after a batch). */
 export function readContacts(view: Float64Array): Contact[] {
   const n = view[0];
   const out: Contact[] = [];
@@ -52,13 +52,10 @@ export function readContacts(view: Float64Array): Contact[] {
       depth: view[o + 5], trigger: view[o + 6] !== 0, points: [],
     });
   }
+  view[0] = 0;
   return out;
 }
 
-/**
- * Per-world stepper the physics loop drives. Wraps core's generic `WorkerStepper`
- * with the physics specifics (live entity count + reading marshaled contacts).
- */
 /**
  * Off-thread handle for one world: core's generic stepper plus the two
  * physics-owned shared views the tick reads/writes directly (live entity count
@@ -68,7 +65,7 @@ export function readContacts(view: Float64Array): Contact[] {
 export interface WorldOffload {
   worker: WorkerStepper;
   countView: Int32Array;   // host writes store.count; the worker re-reads it
-  contactsView: Float64Array; // worker writes thread:"main" contacts; host reads
+  contactsView: Float64Array; // worker writes a batch's contacts; host reads
 }
 
 /** Numbers each world's job on the shared worker. */
@@ -120,7 +117,7 @@ export const physicsSetup: WorkerSetup = (raw) => {
     let written = 0;
     for (let s = 0; s < count; s++) {
       const contacts = physicsStep(store, config, dt);
-      if (!contactsView) continue; // no main-thread handlers → skip marshaling
+      if (!contactsView) continue;
       for (let i = 0; i < contacts.length && written < maxContacts; i++, written++) {
         const c = contacts[i];
         const o = 1 + written * CONTACT_STRIDE;

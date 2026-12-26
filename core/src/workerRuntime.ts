@@ -89,6 +89,8 @@ export interface WorkerLike {
 
 /** Per-batch handle for one job; returned to the caller (the node drives it). */
 export interface WorkerStepper {
+  /** Whether the last batch is still running. */
+  isBusy(): boolean;
   /** Request up to `count` units; non-blocking. `committed` is `count` when the
    *  batch launched, 0 when the worker is still busy (caller keeps the work). */
   step(count: number): { committed: number };
@@ -122,15 +124,15 @@ export function runOnWorker(
   worker.postMessage({ type: "register", id, ctrlSab, bufs });
 
   let pendingGo = 0; // GO token of the in-flight batch; 0 = none in flight
+  const isBusy = (): boolean => pendingGo !== 0 && !isDone(ctrl, pendingGo);
 
   return {
+    isBusy,
     step(count: number): { committed: number } {
-      if (pendingGo === 0 || isDone(ctrl, pendingGo)) {
-        pendingGo = requestBatch(ctrl, count);
-        wake(wakeView); // bump the shared signal so the worker's poll loop scans
-        return { committed: count };
-      }
-      return { committed: 0 }; // worker still busy — caller keeps the work
+      if (isBusy()) return { committed: 0 }; // caller keeps the work
+      pendingGo = requestBatch(ctrl, count);
+      wake(wakeView); // bump the shared signal so the worker's poll loop scans
+      return { committed: count };
     },
     stop(idleMs = 0): void {
       Atomics.store(ctrl, IDX_QUIT, 1);

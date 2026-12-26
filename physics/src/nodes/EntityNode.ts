@@ -49,6 +49,12 @@ export const STORE_SIBLING: P = {
   description: "The entity store to act on, by the name `entityInit` gave it or the canvas selector `glInit` drew into. Needed when there are several; with one, that one is used.",
 };
 
+/** What makes a store shared, for the ops that make one. */
+export const SHARED_SIBLING: P = {
+  type: "boolean",
+  description: "Step the store's physics on a worker thread, so a heavy step doesn't hold up this one (default `false`). Collision handlers still run on this thread, just after the steps they are about. In a browser it takes a page that is cross-origin isolated. Without that, or with joints, or bodies that have a parent or a mesh, physics steps on this thread.",
+};
+
 /**
  * Every writable field on an entity, shared by `entityAdd` and `entityUpdate`.
  * Declared before the class because the static schema initializer reads it and a
@@ -265,10 +271,7 @@ export class EntityNode extends Node {
           type: "number",
           description: "World height in pixels (default `600`).",
         },
-        shared: {
-          type: "boolean",
-          description: "Back the store with SharedArrayBuffers so the host can step physics on a worker thread (off the main thread). Falls back to a normal store if growable SAB is unsupported. Default `false`.",
-        },
+        shared: SHARED_SIBLING,
       },
     },
     entityAdd: {

@@ -28,7 +28,7 @@ import { createProgram } from "../gl/program.js";
 import { readPerCopy, VERT_SRC, FRAG_SRC, GPU_PARTICLE_INST_STRIDE } from "../gl/shaders.js";
 import { FlatBatch, RECORD, writeTile } from "../gl/flatBatch.js";
 import { unprojectRay, toScreen, _projM, _viewM } from "../gl/math.js";
-import { rayEntity, raycastStore, EntityNode, STORE_SIBLING, MESH_SIBLINGS, buildMeshEntry, type MeshMaterial } from "@jexs/physics";
+import { rayEntity, raycastStore, EntityNode, STORE_SIBLING, SHARED_SIBLING, MESH_SIBLINGS, buildMeshEntry, type MeshMaterial } from "@jexs/physics";
 import type { CameraPicture, FrameTarget, GlCamera, GpuMesh } from "../gl/types.js";
 import { SPACE_DIMS, toVec, type JexsNodeSchema, type JexsPropertySchema } from "@jexs/core";
 
@@ -144,6 +144,7 @@ export class GlNode extends Node {
         metrics:     { type: "boolean", description: "Show the frames a second, the entities, the draw calls and how many milliseconds the graphics card takes for a frame and each of its passes, over the canvas. Chrome and Edge tell those times, but not every browser does." },
         resize:      { type: "boolean", default: true, description: "Resize the canvas backing store when its CSS size changes." },
         antialias:   { type: "boolean", default: true, description: "Smooth the edges of shapes. `false` takes less memory and time, for slow devices or hard pixel edges. A `<canvas>` of the page keeps what it was first given until the page is reloaded; one made in a container is new each time." },
+        shared: SHARED_SIBLING,
         ...SCENE_SIBLINGS,
       },
     },
@@ -706,7 +707,7 @@ export class GlNode extends Node {
     gl.enable(gl.BLEND);
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 
-    const store = new EntityStore();
+    const store = new EntityStore(undefined, r.shared === true);
     store.drawn3d = !!(r.perspective || r.mode3d);
     const vw = r["virtualWidth"] ? Number(r["virtualWidth"]) : 0;
     const vh = r["virtualHeight"] ? Number(r["virtualHeight"]) : 0;
