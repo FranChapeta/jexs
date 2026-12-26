@@ -1,91 +1,38 @@
 import { Node, Context, childContext } from "@jexs/core";
 import { getResolver, runSteps, toBooleanValue } from "@jexs/core";
-import {
-  EntityStore,
-  STRIDE,
-  F_SX, F_SY, F_SZ,
-  F_CR, F_CG, F_CB, F_CA,
-  F_FLAGS,
-  F_U, F_V, F_UW, F_UH, F_OPACITY,
-  FLAG_VISIBLE,
-  DIRTY_TEXT, DIRTY_VISUAL,
-  type EntityMeta,
-} from "@jexs/physics";
+import { EntityStore, STRIDE, F_SX, F_SY, F_CR, F_CG, F_CB, F_CA, F_FLAGS, F_U, F_V, F_UW, F_UH, FLAG_VISIBLE, DIRTY_VISUAL, type EntityMeta } from "@jexs/physics";
 
-// ─── Extracted GL modules ────────────────────────────────────────────────────
 import type { GlInstance, GpuParticleEmitter } from "../gl/types.js";
 export type { GlCamera, GlInstance } from "../gl/types.js";
 import { EASINGS, TWEENABLE_KEYS } from "../gl/easing.js";
 import { tickTweens, cancelConflictingTweens, settleTweens } from "../gl/tweening.js";
-import { setCameraMatrices, updateCameraFollow, updateCameraShake, viewSize } from "../gl/camera.js";
+import { setCameraMatrices, updateCameraFollow, updateCameraShake } from "../gl/camera.js";
 import { PICTURE_SIZE, canvasTarget, createCamera, findPicture, findShown, finishPicture, lookThrough, removePicture } from "../gl/cameras.js";
 import { giveUpContext, takeBackContext } from "../gl/context.js";
-import { setSceneUniforms, surfaceUniform } from "../gl/lighting.js";
-import { collectLights, createLights, uploadLights } from "../gl/lightCells.js";
+import { createLights } from "../gl/lightCells.js";
 import { Casters } from "../gl/depthMaps.js";
-import { renderLightShadows } from "../gl/lightShadows.js";
-import { parseBloom, hasEffects, createFBO, deleteFBOs, ensureFBOs, applyPostProcessing } from "../gl/postProcess.js";
-import { deleteOutlinePasses, drawOutlines, findOutlined } from "../gl/outlines.js";
-import { PassTimer, type Pass } from "../gl/passTimer.js";
+import { parseBloom, hasEffects, createFBO, deleteFBOs } from "../gl/postProcess.js";
+import { deleteOutlinePasses } from "../gl/outlines.js";
+import { PassTimer } from "../gl/passTimer.js";
 import { SNAPSHOT_FORMATS, encodePicture, findMostPixels, readFrame, sizeSnapshot } from "../gl/snapshot.js";
-import { emitGpuParticles, initGpuParticleProgram, renderGpuParticles, hasActiveParticles, removeSpentBursts } from "../gl/particleSystem.js";
-import { updateTrails, renderTrails } from "../gl/trails.js";
-import { renderShadowPass } from "../gl/shadows.js";
-import { initSsao, renderSsaoPass } from "../gl/ssao.js";
+import { emitGpuParticles, initGpuParticleProgram, hasActiveParticles, removeSpentBursts } from "../gl/particleSystem.js";
+import { updateTrails } from "../gl/trails.js";
+import { initSsao } from "../gl/ssao.js";
 import { renderTextTexture } from "../gl/textRendering.js";
-import { keepCoverage, smoothFrames, uploadPicture } from "../gl/textures.js";
+import { createTexture, smoothFrames } from "../gl/textures.js";
 import { parseMsdfFont, entityTextLayout } from "../gl/msdfText.js";
 import { decodeHdr } from "../gl/hdr.js";
 import { init3dProgram } from "../gl/setup3d.js";
-import {
-  upgradeVert, upgradeFrag, readPerCopy,
-  VERTEX_ATTRIBS, COPY_ATTRIBS,
-  VERT_SRC, FRAG_SRC,
-  STRIDE_3D, STRIDE_3D_BYTES,
-  INST_STRIDE_BYTES, MESH_STRIDE, MESH_STRIDE_BYTES,
-  GPU_PARTICLE_INST_STRIDE,
-} from "../gl/shaders.js";
-import {
-  QUAD_VERTS, TRI_VERTS, CIRCLE_VERTS, CUBE_VERTS, FLAT_SHAPES, flatShape,
-} from "../gl/geometry.js";
+import { drawFrame } from "../gl/frame.js";
+import { createProgram } from "../gl/program.js";
+import { readPerCopy, VERT_SRC, FRAG_SRC, GPU_PARTICLE_INST_STRIDE } from "../gl/shaders.js";
 import { FlatBatch, CORNER } from "../gl/flatBatch.js";
-import {
-  updateModel, placeModels, entityGeometry, entityDrawMode, isOutline,
-  instanceRoom, shapeBuffer, drawCopies, sortNearest, findCutoff,
-} from "../gl/entity3d.js";
-import {
-  mat4Multiply, mat4Invert, unprojectRay,
-  bindTex, toScreen,
-  _projM, _viewM,
-} from "../gl/math.js";
-import { initEquirectSky, drawEquirectSky } from "../gl/skybox.js";
+import { unprojectRay, toScreen, _projM, _viewM } from "../gl/math.js";
 import { rayEntity, raycastStore, EntityNode, STORE_SIBLING, MESH_SIBLINGS, buildMeshEntry, type MeshMaterial } from "@jexs/physics";
-import type { CameraPicture, CustomShader, FrameTarget, GlCamera, GpuMesh, TextureInfo } from "../gl/types.js";
+import type { CameraPicture, FrameTarget, GlCamera, GpuMesh } from "../gl/types.js";
 import { SPACE_DIMS, toVec, type JexsNodeSchema, type JexsPropertySchema } from "@jexs/core";
 
-// ─── Module-level scratch buffers ────────────────────────────────────────────
-
-const _color4 = new Float32Array(4);
-const _uv4 = new Float32Array(4);
 const WHITE: [number, number, number, number] = [1, 1, 1, 1];
-const _xform9 = new Float32Array(9);
-/** The geometry of each flat shape in 2D when it is drawn alone. */
-const FLAT_VERTS = { circle: CIRCLE_VERTS, triangle: TRI_VERTS, quad: QUAD_VERTS };
-const _projCam9 = new Float32Array(9);
-const _projBase9 = new Float32Array(9);
-// Scratch buffer for non-batchable 3D entity vertex data (grows as needed)
-let _singleBuf = new Float32Array(120 * STRIDE_3D); // 120 verts covers circles
-
-// Custom entity vertices (number[]) → Float32Array, keyed by array reference.
-// meta.vertices is only ever reassigned wholesale (never mutated in place), so
-// reference-keying is a correct invalidation strategy and dedupes shared
-// template arrays across entities.
-const _customVerts = new WeakMap<number[], Float32Array>();
-function customVerts(v: number[]): Float32Array {
-  let f = _customVerts.get(v);
-  if (!f) { f = new Float32Array(v); _customVerts.set(v, f); }
-  return f;
-}
 
 /** The canvases `glInit` made itself, for a selector that names a container. */
 const _madeCanvases = new WeakSet<HTMLCanvasElement>();
@@ -748,9 +695,9 @@ export class GlNode extends Node {
 
     const clearColor = (r["clear"] ?? [0, 0, 0, 1]) as [number, number, number, number];
 
-    const program = GlNode.createProgram(gl, VERT_SRC, FRAG_SRC);
+    const program = createProgram(gl, VERT_SRC, FRAG_SRC);
     if (!program) return null;
-    const batch = FlatBatch.create(gl, GlNode.createProgram);
+    const batch = FlatBatch.create(gl, createProgram);
     if (!batch) return null;
     if (r.depth) gl.enable(gl.DEPTH_TEST);
     gl.enable(gl.BLEND);
@@ -780,6 +727,8 @@ export class GlNode extends Node {
       uTexture: gl.getUniformLocation(program, "u_texture")!,
       aPosition: gl.getAttribLocation(program, "a_position"),
       batch,
+      flatPass: null,
+      scenePass: null,
       store,
       clearColor,
       rafId: null,
@@ -879,7 +828,7 @@ export class GlNode extends Node {
 
     if (inst.mode3d) {
       gl.enable(gl.DEPTH_TEST);
-      init3dProgram(inst, GlNode.createProgram);
+      init3dProgram(inst, createProgram);
       if (r["cameraZ"] !== undefined) inst.camera.z = Number(r["cameraZ"]);
       if (r["fov"] !== undefined) inst.camera.fov = Number(r["fov"]);
     }
@@ -1138,7 +1087,7 @@ export class GlNode extends Node {
     }
     return GlNode.loadTextureSource(src).then((source) => {
       if (!source) { console.error("[GL] Failed to load texture:", src); return null; }
-      const tex = GlNode.createTexture(inst.gl, source, linear == null || toBooleanValue(linear));
+      const tex = createTexture(inst.gl, source, linear == null || toBooleanValue(linear));
       if (tex) inst.textures.set(name, { tex, w: source.width, h: source.height, clear: !!inst.mode3d && hasClearPart(source) });
       if ("close" in source) source.close(); // free the ImageBitmap after upload
       inst.dirty = true;
@@ -1291,7 +1240,7 @@ export class GlNode extends Node {
     GlNode.loadTextureSource(picture, { colorSpaceConversion: "none" }).then((source) => {
       inst.loading.delete(name);
       if (!source) { console.error("[GL] Failed to load mesh texture:", name); return; }
-      const tex = GlNode.createTexture(gl, source, linear !== false);
+      const tex = createTexture(gl, source, linear !== false);
       if (tex) {
         const [across, down] = wrap ?? ["repeat", "repeat"];
         const wraps = { repeat: gl.REPEAT, clamp: gl.CLAMP_TO_EDGE, mirror: gl.MIRRORED_REPEAT };
@@ -1321,10 +1270,10 @@ export class GlNode extends Node {
     return new Promise<unknown>((res) => {
       img.onload = () => {
         const smooth = r["linear"] == null || toBooleanValue(r["linear"]), clear = !!inst.mode3d && hasClearPart(img);
-        const sheet = GlNode.createTexture(inst.gl, img, false);
-        const smoothed = sheet && smooth && cols * rows > 1 ? smoothFrames(inst.gl, sheet, img.width, img.height, cols, rows, GlNode.createProgram) : null;
+        const sheet = createTexture(inst.gl, img, false);
+        const smoothed = sheet && smooth && cols * rows > 1 ? smoothFrames(inst.gl, sheet, img.width, img.height, cols, rows, createProgram) : null;
         // The sheet itself is drawn by a `uv` of one's own
-        const tex = smooth ? GlNode.createTexture(inst.gl, img) : sheet;
+        const tex = smooth ? createTexture(inst.gl, img) : sheet;
         if (smooth && sheet) inst.gl.deleteTexture(sheet);
         if (tex) inst.textures.set(name, { tex, w: img.width, h: img.height, clear });
         if (smoothed) {
@@ -1578,7 +1527,7 @@ export class GlNode extends Node {
       if (msdfName) console.error(`[GL] glText '${id}': no MSDF font '${msdfName}' (register it with glFont)`);
       meta.text = { content: text, font, fill };
       meta.textureName = `__text_${id}`;
-      renderTextTexture(inst, id, meta, GlNode.createTexture);
+      renderTextTexture(inst, id, meta, createTexture);
       const texInfo = inst.textures.get(meta.textureName);
       if (texInfo) {
         d[b + F_SX] = r["w"] !== undefined ? Number(r["w"]) : texInfo.w;
@@ -1598,7 +1547,7 @@ export class GlNode extends Node {
     let vert = r["vert"] ? String(r["vert"]) : VERT_SRC;
     let frag = r["frag"] ? String(r["frag"]) : FRAG_SRC;
     if (inst.mode3d) ({ vert, frag } = readPerCopy(vert, frag));
-    const program = GlNode.createProgram(inst.gl, vert, frag);
+    const program = createProgram(inst.gl, vert, frag);
     if (!program) { console.error("[GL] Failed to compile shader:", name); return null; }
     const gl = inst.gl;
     const uniforms: Record<string, WebGLUniformLocation | null> = {
@@ -1697,7 +1646,7 @@ export class GlNode extends Node {
       bias: Number(r["bias"] ?? 0.025),
       intensity: Number(r["intensity"] ?? 1.5),
     };
-    if (!inst.ssaoProg) initSsao(inst, GlNode.createProgram);
+    if (!inst.ssaoProg) initSsao(inst, createProgram);
     inst.dirty = true;
     GlNode.scheduleRender(inst);
     return null;
@@ -1713,7 +1662,7 @@ export class GlNode extends Node {
   // Destroy: { "$glParticle": "destroy", "id": "fire" }
   glParticle(action: unknown, r: Readonly<Record<string, unknown>>, context: Context): unknown {
     const inst = GlNode.getInstance(context, r.store);
-    if (!inst.gpuParticleProg) initGpuParticleProgram(inst, GlNode.createProgram);
+    if (!inst.gpuParticleProg) initGpuParticleProgram(inst, createProgram);
     const gl = inst.gl;
     const actionStr = String(action);
 
@@ -1864,12 +1813,6 @@ export class GlNode extends Node {
     giveUpContext(inst.canvas, gl);
     // One made for a container goes, and the next `glInit` makes another
     if (_madeCanvases.has(inst.canvas)) inst.canvas.remove();
-  }
-
-  // ── Texture helpers ─────────────────────────────────────────────────────
-
-  private static createTexture(gl: WebGL2RenderingContext, source: ImageBitmap | HTMLImageElement | HTMLCanvasElement, linear = true): WebGLTexture | null {
-    return uploadPicture(gl, source, linear, GlNode.createProgram);
   }
 
   /** Parse a `skybox` setting: a texture name string, a `{texture, intensity,
@@ -2070,7 +2013,7 @@ export class GlNode extends Node {
       updateCameraFollow(inst);
       store.computeRenderPositions(inst.camera.follow ? store.slot(inst.camera.follow) : -1);
       GlNode.draw(inst, 0, camera, { fbo: frame.fbo, width, height, transparent, effects: true });
-      return readFrame(inst, frame.tex, width, height, GlNode.createProgram);
+      return readFrame(inst, frame.tex, width, height, createProgram);
     } finally {
       gl.deleteFramebuffer(frame.fbo);
       gl.deleteTexture(frame.tex);
@@ -2088,7 +2031,11 @@ export class GlNode extends Node {
     try {
       lookThrough(inst, camera, target);
       if (inst.cameras.size > 0 && GlNode.drawPictures(inst)) lookThrough(inst, camera, target);
-      GlNode.render(inst, delta);
+      drawFrame(inst, delta);
+      if (inst.mode3d && inst.prog3d && hasActiveParticles(inst)) {
+        inst.dirty = true;
+        GlNode.scheduleRender(inst);
+      }
     } finally {
       // `glHit` goes by where the view is on the canvas
       lookThrough(inst, main, canvasTarget(inst.canvas));
@@ -2112,933 +2059,9 @@ export class GlNode extends Node {
     // One in a picture was found after it, and is drawn before it
     for (const view of [...views.values()].reverse()) {
       lookThrough(inst, view.camera, view);
-      GlNode.render(inst, 0);
+      drawFrame(inst, 0);
       finishPicture(gl, view.picture);
     }
     return views.size > 0;
   }
-
-  private static render(inst: GlInstance, delta: number): void {
-    const { gl, program, positionBuf, store, target } = inst;
-    inst.dirty = false;
-
-    /** Have the time the card takes from here on count for a pass, when that is measured. */
-    const time = (pass: Pass) => inst.passTimer?.start(inst.camera.size ? "Cameras" : pass);
-    time("Scene");
-
-    const { width: cw, height: ch, transparent } = target;
-    const [red, green, blue, alpha] = inst.clearColor;
-    // Nothing is behind the picture of a camera to be seen through it
-    const clearColor: GlInstance["clearColor"] = transparent ? [0, 0, 0, 0] : [red, green, blue, target.effects ? alpha : 1];
-    const [vw, vh] = viewSize(inst);
-
-    const outlined = inst.mode3d && target.effects ? findOutlined(store) : [];
-    const needsPost = target.effects && (target.fbo !== null || hasEffects(inst) || outlined.length > 0) && ensureFBOs(inst, GlNode.createProgram);
-    inst.drawnTo = needsPost && inst.fboScene ? inst.fboScene.fbo : target.fbo;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, inst.drawnTo);
-
-    // Clear entire canvas (or FBO)
-    gl.viewport(0, 0, cw, ch);
-    gl.clearColor(...clearColor);
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-
-    // Sort by z if needed — delegates to EntityStore so slotToOrderIdx is rebuilt atomically
-    if (store.zDirty) store.sortByZ();
-
-    // Build camera matrix
-    const cam = inst.camera;
-    const totalRotation = cam.rotation + cam.shakeAngle;
-    const cosR = Math.cos(-totalRotation * Math.PI / 180);
-    const sinR = Math.sin(-totalRotation * Math.PI / 180);
-    const z = cam.zoom || 1;
-
-    // Projection: virtual coords → NDC, with camera transform
-    // Camera: translate(-cam.x, -cam.y) then scale(zoom) around center
-    const cx = vw / 2, cy = vh / 2;
-    // Combined: projection * cameraCenter * zoom * rotate * cameraUncenter * translate
-    // For simplicity, build as: T(cx,cy) * S(z) * R * T(-cx,-cy) * T(-camX,-camY) * projection
-    // But we can fold it all into one mat3:
-    const tx = -cam.x + cam.shakeX;
-    const ty = -cam.y + cam.shakeY;
-    // Step 1: translate by (-camX, -camY)
-    // Step 2: translate by (-cx, -cy) to center
-    // Step 3: scale by zoom, rotate
-    // Step 4: translate back by (cx, cy)
-    // Step 5: project to NDC
-    // Combined offset after step 1+2: (tx - cx, ty - cy)
-    const ox = tx - cx, oy = ty - cy;
-    // After rotate+scale: (ox*cosR*z - oy*sinR*z, ox*sinR*z + oy*cosR*z)
-    // After step 4: add (cx, cy)
-    const fx = z * cosR * ox - z * sinR * oy + cx;
-    const fy = z * sinR * ox + z * cosR * oy + cy;
-
-    // P * V in column-major order
-    // P = [2/vw, 0, -1; 0, -2/vh, 1; 0, 0, 1]
-    // V = T(cx,cy) * S(z) * R * T(-cx-camX, -cy-camY)
-    const projCam = _projCam9;
-    projCam[0] = 2 * z * cosR / vw; projCam[1] = -2 * z * sinR / vh; projCam[2] = 0;
-    projCam[3] = -2 * z * sinR / vw; projCam[4] = -2 * z * cosR / vh; projCam[5] = 0;
-    projCam[6] = 2 * fx / vw - 1; projCam[7] = -2 * fy / vh + 1; projCam[8] = 1;
-
-    // Base projection (no camera) for pinned entities
-    const projBase = _projBase9;
-    projBase[0] = 2 / vw; projBase[1] = 0; projBase[2] = 0;
-    projBase[3] = 0; projBase[4] = -2 / vh; projBase[5] = 0;
-    projBase[6] = -1; projBase[7] = 1; projBase[8] = 1;
-
-    const d = store.data;
-    const rp = store.renderPos; // interpolated render positions (3/slot: x,y,z)
-    const rq = store.renderRot; // and rotations (4/slot: a quaternion)
-    let drawCalls = 0;
-    let currentTexture: WebGLTexture | null = null;
-
-    if (inst.mode3d) placeModels(inst);
-    const { models, distances } = inst;
-
-    // ── Lights, and what each that casts shadows sees ──────────────────────
-    if (inst.mode3d) {
-      collectLights(inst);
-      inst.casters.known = undefined;
-      if (inst.shadow || inst.lights.shadows.used.length > 0) time("Shadows");
-      renderShadowPass(inst, GlNode.createProgram);
-      renderLightShadows(inst, GlNode.createProgram);
-    }
-
-    // ── SSAO depth + sampling + blur passes (before main 3D render) ──────
-    if (inst.mode3d && inst.ssao && target.effects) {
-      time("SSAO");
-      renderSsaoPass(inst, clearColor);
-    }
-    time("Scene");
-
-    // The passes above draw to viewports of their own.
-    gl.viewport(inst.vpOffsetX, ch - inst.vpOffsetY - inst.vpHeight, inst.vpWidth, inst.vpHeight);
-
-    // ── 3D mode setup ───────────────────────────────────────────────────────
-    const is3d = inst.mode3d && inst.prog3d && inst.prog3dLocs && inst.progInst && inst.progInstLocs;
-    if (is3d) {
-      gl.enable(gl.DEPTH_TEST);
-      uploadLights(inst);
-      const locs3d = inst.prog3dLocs!;
-      gl.useProgram(inst.prog3d);
-      setCameraMatrices(inst);
-      gl.uniformMatrix4fv(locs3d.uProjection, false, _projM);
-      gl.uniformMatrix4fv(locs3d.uView, false, _viewM);
-      setSceneUniforms(gl, inst, locs3d, cam.x + cam.shakeX, cam.y + cam.shakeY, cam.z);
-
-      // Set up instanced program uniforms (shared view/projection/light)
-      const il = inst.progInstLocs!;
-      gl.useProgram(inst.progInst);
-      gl.uniformMatrix4fv(il.uProjection, false, _projM);
-      gl.uniformMatrix4fv(il.uView, false, _viewM);
-      setSceneUniforms(gl, inst, il, cam.x + cam.shakeX, cam.y + cam.shakeY, cam.z);
-      gl.useProgram(inst.prog3d); // restore for non-batchable entities
-
-      // ── Equirect env skybox (LDR panorama / HDR) — takes priority over the
-      //    procedural gradient when an env texture is set ──────────────────────
-      const envSky = transparent ? null : inst.envSky;
-      const envTex = envSky ? inst.textures.get(envSky.texture) : undefined;
-      if (envSky && envTex) {
-        if (!inst.envSkyProg) inst.envSkyProg = initEquirectSky(gl, GlNode.createProgram);
-        const invVP = mat4Invert(mat4Multiply(_projM, _viewM));
-        if (inst.envSkyProg && invVP) {
-          drawEquirectSky(gl, inst.envSkyProg, envTex.tex, invVP, envSky.intensity, envSky.rotation, !!envTex.float);
-          drawCalls++;
-          gl.useProgram(inst.prog3d); // restore
-        }
-      } else if (!transparent && inst.skyTop && inst.skyBottom && inst.skyboxProg && inst.skyboxLocs && inst.skyboxBuf) {
-      // ── Procedural gradient skybox (fallback) ──────────────────────────────
-        // Where the sun is on the screen: project a point far toward the first directional light
-        const ld = inst.lights.sunDirs;
-        const sx = cam.x + cam.shakeX - ld[0] * 1000;
-        const sy = cam.y + cam.shakeY - ld[1] * 1000;
-        const sz = cam.z - ld[2] * 1000;
-        // Multiply by view matrix
-        const v = _viewM;
-        const vx = v[0] * sx + v[4] * sy + v[8] * sz + v[12];
-        const vy = v[1] * sx + v[5] * sy + v[9] * sz + v[13];
-        const vz = v[2] * sx + v[6] * sy + v[10] * sz + v[14];
-        const vw = v[3] * sx + v[7] * sy + v[11] * sz + v[15];
-        // Multiply by projection matrix
-        const p = _projM;
-        const cx2 = p[0] * vx + p[4] * vy + p[8] * vz + p[12] * vw;
-        const cy2 = p[1] * vx + p[5] * vy + p[9] * vz + p[13] * vw;
-        const cw2 = p[3] * vx + p[7] * vy + p[11] * vz + p[15] * vw;
-        // Far off the screen when it is behind the camera, or there is none
-        const ahead = inst.lights.suns > 0 && vz < 0;
-        const sunNdcX = ahead ? cx2 / cw2 : 100;
-        const sunNdcY = ahead ? cy2 / cw2 : 100;
-
-        gl.depthMask(false);
-        gl.disable(gl.DEPTH_TEST);
-        const sl = inst.skyboxLocs;
-        gl.useProgram(inst.skyboxProg);
-        gl.uniform3fv(sl.uSkyTop, inst.skyTop);
-        gl.uniform3fv(sl.uSkyBottom, inst.skyBottom);
-        gl.uniform2f(sl.uSunPos, sunNdcX, sunNdcY);
-        gl.uniform1f(sl.uAspect, inst.vpWidth / inst.vpHeight);
-        gl.bindBuffer(gl.ARRAY_BUFFER, inst.skyboxBuf);
-        gl.enableVertexAttribArray(sl.aPosition);
-        gl.vertexAttribPointer(sl.aPosition, 2, gl.FLOAT, false, 0, 0);
-        gl.drawArrays(gl.TRIANGLES, 0, 6);
-        gl.disableVertexAttribArray(sl.aPosition);
-        drawCalls++;
-        gl.enable(gl.DEPTH_TEST);
-        gl.depthMask(true);
-        gl.useProgram(inst.prog3d); // restore
-      }
-    }
-
-    // ── Culling bounds (2D only) ────────────────────────────────────────────
-    // What the camera sees in world coords, as the box around it when it is turned
-    const halfW = (vw * Math.abs(cosR) + vh * Math.abs(sinR)) / (2 * z);
-    const halfH = (vw * Math.abs(sinR) + vh * Math.abs(cosR)) / (2 * z);
-    const camCX = cx - tx, camCY = cy - ty;
-    const cullL = camCX - halfW, cullR = camCX + halfW;
-    const cullT = camCY - halfH, cullB = camCY + halfH;
-    // Pinned entities use virtual viewport bounds
-    const pinnedL = 0, pinnedR = vw, pinnedT = 0, pinnedB = vh;
-
-    // ── Batch state ──────────────────────────────────────────────────────────
-    const { batch } = inst;
-    batch.open();
-    let batchPinned = false;
-    let batchBlend: string | undefined;
-    /** Whether the program of entities drawn alone in 2D is in use. */
-    let single = false;
-
-    const applyBlendMode = (mode: string | undefined) => {
-      switch (mode) {
-        case "additive": gl.blendFunc(gl.SRC_ALPHA, gl.ONE); break;
-        case "multiply": gl.blendFunc(gl.DST_COLOR, gl.ONE_MINUS_SRC_ALPHA); break;
-        case "screen": gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_COLOR); break;
-        default: gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA); break;
-      }
-    };
-
-    // ── Helpers ──────────────────────────────────────────────────────────────
-
-    const switchToSingleProg = () => {
-      batch.release();
-      gl.useProgram(program);
-      gl.bindBuffer(gl.ARRAY_BUFFER, positionBuf);
-      gl.enableVertexAttribArray(inst.aPosition);
-      gl.vertexAttribPointer(inst.aPosition, 2, gl.FLOAT, false, 0, 0);
-      gl.uniform1i(inst.uTexture, 0);
-      single = true;
-    };
-
-    const flushBatch = () => {
-      applyBlendMode(batchBlend);
-      const draws = batch.flush(batchPinned ? projBase : projCam);
-      if (batchBlend) applyBlendMode(undefined); // restore normal
-      if (draws === 0) return;
-      drawCalls += draws;
-      single = false;
-      currentTexture = null; // the batch binds its own
-    };
-
-    /** Set `_xform9` to put an entity's geometry, made at `w` by `h` to the unit, where the entity is in 2D. */
-    const placeEntity = (slot: number, meta: EntityMeta, w: number, h: number) => {
-      const b = slot * STRIDE, wt = meta.parent ? store.getWorldTransform(slot, true) : null;
-      const qz = wt ? wt[8] : store.renderRot[slot * 4 + 2], qw = wt ? wt[9] : store.renderRot[slot * 4 + 3];
-      const cos = qw * qw - qz * qz, sin = 2 * qz * qw;
-      const ew = d[b + F_SX], eh = d[b + F_SY], inPlace = store.turnsInPlace(slot) ? 0.5 : 0;
-      _xform9[0] = w * cos; _xform9[1] = w * sin; _xform9[2] = 0;
-      _xform9[3] = -h * sin; _xform9[4] = h * cos; _xform9[5] = 0;
-      _xform9[6] = (wt ? wt[0] : rp[slot * 3]) + (ew - ew * cos + eh * sin) * inPlace;
-      _xform9[7] = (wt ? wt[1] : rp[slot * 3 + 1]) + (eh - ew * sin - eh * cos) * inPlace;
-      _xform9[8] = 1;
-    };
-
-    const drawSingleEntity = (slot: number) => {
-      if (!single) switchToSingleProg();
-
-      const b = slot * STRIDE;
-      const meta = store.meta[slot];
-      if (!meta) return;
-      const isPinned = store.isPinned(slot);
-      const activeProj = isPinned ? projBase : projCam;
-
-      // One shader lookup for the whole entity (reused for every uniform below).
-      const shaderInfo = meta.shader ? inst.shaders.get(meta.shader) : undefined;
-
-      // Handle custom shader or default program
-      let currentProg = program;
-      if (shaderInfo) {
-        currentProg = shaderInfo.program;
-        gl.useProgram(currentProg);
-        if (shaderInfo.uniforms.u_projection) gl.uniformMatrix3fv(shaderInfo.uniforms.u_projection, false, activeProj);
-        if (shaderInfo.uniforms.u_time) gl.uniform1f(shaderInfo.uniforms.u_time, inst.lastTime / 1000);
-        if (shaderInfo.uniforms.u_resolution) gl.uniform2f(shaderInfo.uniforms.u_resolution, vw, vh);
-        if (shaderInfo.uniforms.u_texture) gl.uniform1i(shaderInfo.uniforms.u_texture, 0);
-        gl.bindBuffer(gl.ARRAY_BUFFER, positionBuf);
-        gl.enableVertexAttribArray(shaderInfo.aPosition);
-        gl.vertexAttribPointer(shaderInfo.aPosition, 2, gl.FLOAT, false, 0, 0);
-      } else {
-        gl.uniformMatrix3fv(inst.uProjection, false, activeProj);
-      }
-
-      // Geometry
-      const verts = meta.vertices
-        ? customVerts(meta.vertices)
-        : FLAT_VERTS[flatShape(meta.type)];
-      gl.bufferData(gl.ARRAY_BUFFER, verts, gl.DYNAMIC_DRAW);
-
-      // Color
-      const colorLoc = shaderInfo ? shaderInfo.uniforms.u_color : inst.uColor;
-      const opacity = d[b + F_OPACITY];
-      _color4[0] = d[b + F_CR]; _color4[1] = d[b + F_CG]; _color4[2] = d[b + F_CB]; _color4[3] = d[b + F_CA] * opacity;
-      gl.uniform4fv(colorLoc, _color4);
-
-      // UV rect
-      const uvLoc = shaderInfo ? shaderInfo.uniforms.u_uvRect : inst.uUvRect;
-      _uv4[0] = d[b + F_U]; _uv4[1] = d[b + F_V]; _uv4[2] = d[b + F_UW]; _uv4[3] = d[b + F_UH];
-      gl.uniform4fv(uvLoc, _uv4);
-
-      // Texture
-      const texInfo = meta.textureName ? inst.textures.get(meta.textureName) : null;
-      const useTexLoc = shaderInfo ? shaderInfo.uniforms.u_useTexture : inst.uUseTexture;
-      if (texInfo) {
-        if (currentTexture !== texInfo.tex) {
-          currentTexture = bindTex(gl, texInfo.tex, currentTexture);
-        }
-        gl.uniform1i(useTexLoc, 1);
-      } else {
-        gl.uniform1i(useTexLoc, 0);
-      }
-
-      // Transform (with parent chain if parented)
-      const transformLoc = shaderInfo ? shaderInfo.uniforms.u_transform : inst.uTransform;
-      placeEntity(slot, meta, d[b + F_SX], d[b + F_SY]);
-      gl.uniformMatrix3fv(transformLoc, false, _xform9);
-
-      // Line width
-      if ((meta.type === "line" || meta.type === "line-strip") && meta.lineWidth) {
-        gl.lineWidth(meta.lineWidth);
-      }
-
-      const mode = meta.type === "points" ? gl.POINTS
-        : (meta.vertices ? meta.type : flatShape(meta.type)) === "circle" ? gl.TRIANGLE_FAN
-          : meta.type === "line" ? gl.LINES
-            : meta.type === "line-strip" ? gl.LINE_STRIP
-              : gl.TRIANGLES;
-      applyBlendMode(meta.blend);
-      gl.drawArrays(mode, 0, verts.length / 2);
-      drawCalls++;
-      if (meta.blend) applyBlendMode(undefined); // restore normal
-
-      // Restore the plain program's state after a custom shader
-      if (shaderInfo) {
-        gl.useProgram(program);
-        gl.bindBuffer(gl.ARRAY_BUFFER, positionBuf);
-        gl.enableVertexAttribArray(inst.aPosition);
-        gl.vertexAttribPointer(inst.aPosition, 2, gl.FLOAT, false, 0, 0);
-      }
-    };
-
-    // ── 3D batch state: entities of one shape and look, drawn together ───────
-    let b3dShape: Float32Array | GpuMesh = CUBE_VERTS;
-    let b3dShader: CustomShader | undefined;
-    let b3dTex: WebGLTexture | null = null;
-    let b3dBlend: string | undefined;
-    let b3dNormalTex: WebGLTexture | null = null;
-    let b3dNormalScale = 1.0;
-    let b3dCutoff = -1;        // as the shader has it, under 0 for none
-    let b3dSmoothCut = false;  // whether it is cut out with smooth edges
-    let instOffset = 0;        // write position in instance data (floats)
-    let instCount = 0;         // instances in current batch
-    let depthBias = 0;
-    const instData = is3d ? instanceRoom(inst) : inst.instanceData;
-
-    const setup3dAttribs = () => {
-      const locs3d = inst.prog3dLocs!;
-      gl.enableVertexAttribArray(locs3d.aPosition);
-      gl.vertexAttribPointer(locs3d.aPosition, 3, gl.FLOAT, false, STRIDE_3D_BYTES, 0);
-      gl.enableVertexAttribArray(locs3d.aNormal);
-      gl.vertexAttribPointer(locs3d.aNormal, 3, gl.FLOAT, false, STRIDE_3D_BYTES, 12);
-      gl.enableVertexAttribArray(locs3d.aColor);
-      gl.vertexAttribPointer(locs3d.aColor, 4, gl.FLOAT, false, STRIDE_3D_BYTES, 24);
-      gl.enableVertexAttribArray(locs3d.aUv);
-      gl.vertexAttribPointer(locs3d.aUv, 2, gl.FLOAT, false, STRIDE_3D_BYTES, 40);
-      gl.enableVertexAttribArray(locs3d.aUseTex);
-      gl.vertexAttribPointer(locs3d.aUseTex, 1, gl.FLOAT, false, STRIDE_3D_BYTES, 48);
-    };
-
-    /** The shader a 3D entity names, if there is one of that name. */
-    const findShader = (meta: EntityMeta) => meta.shader ? inst.shaders.get(meta.shader) : undefined;
-
-    /** Use a custom shader in 3D. A uniform it doesn't have is null, which these calls ignore. */
-    const useShader = ({ program, uniforms: u }: CustomShader) => {
-      gl.useProgram(program);
-      gl.uniformMatrix4fv(u.u_projection, false, _projM);
-      gl.uniformMatrix4fv(u.u_view, false, _viewM);
-      gl.uniform3fv(u.u_lightDir, inst.lights.sunDirs, 0, 3);
-      gl.uniform1f(u.u_ambient, inst.ambient);
-      gl.uniform1f(u.u_time, inst.lastTime / 1000);
-      gl.uniform2f(u.u_resolution, vw, vh);
-      gl.uniform1i(u.u_texture, 0);
-    };
-
-    /** Set the maps of the default look for what is batched. */
-    const useMaps = (mesh: GpuMesh | undefined) => {
-      const il = inst.progInstLocs!;
-      if (b3dNormalTex) {
-        gl.activeTexture(gl.TEXTURE2);
-        gl.bindTexture(gl.TEXTURE_2D, b3dNormalTex);
-        gl.uniform1f(il.uNormalMapEnabled, 1.0);
-        gl.uniform1f(il.uNormalScale, b3dNormalScale);
-        gl.activeTexture(gl.TEXTURE0);
-      } else {
-        gl.uniform1f(il.uNormalMapEnabled, 0.0);
-      }
-      // A mesh with a picture of its glow has none until that is loaded, or it would light up all over
-      const glowTex = mesh?.glowMap ? inst.textures.get(mesh.glowMap)?.tex : null;
-      const [r, g, b] = mesh?.glow && (glowTex || !mesh.glowMap) ? mesh.glow : [0, 0, 0];
-      gl.uniform3f(il.uGlow, r, g, b);
-      gl.uniform1f(il.uGlowMapEnabled, glowTex ? 1.0 : 0.0);
-      if (glowTex) {
-        gl.activeTexture(gl.TEXTURE4);
-        gl.bindTexture(gl.TEXTURE_2D, glowTex);
-        gl.activeTexture(gl.TEXTURE0);
-      }
-      // Nor is one metal until the picture of where is loaded
-      const surfaceTex = mesh?.surfaceMap ? inst.textures.get(mesh.surfaceMap)?.tex : null;
-      gl.uniform3fv(il.uSurface, surfaceUniform(inst, mesh?.roughness, mesh?.surfaceMap && !surfaceTex ? 0 : mesh?.metalness));
-      gl.uniform1f(il.uSurfaceMapEnabled, surfaceTex ? 1.0 : 0.0);
-      if (surfaceTex) {
-        gl.activeTexture(gl.TEXTURE5);
-        gl.bindTexture(gl.TEXTURE_2D, surfaceTex);
-        gl.activeTexture(gl.TEXTURE0);
-      }
-    };
-
-    /** Whether an entity is cut out by its picture with smooth edges. One that fades is blended instead. */
-    const isSmoothCut = (meta: EntityMeta, cutoff: number, picture: TextureInfo | undefined, alpha: number) => {
-      if (!picture || !(cutoff > 0)) return false;
-      keepCoverage(gl, picture, cutoff);
-      return inst.smoothCuts && alpha >= 1 && (meta.blend ?? "normal") === "normal";
-    };
-
-    /**
-     * Draw in a blend mode. A smooth cut has its edges cover as many of a pixel's samples as it is of the pixel, in its own
-     * color, so what is behind it shows through the others whether it was drawn before or not.
-     */
-    const drawBlended = (mode: string | undefined, smoothCut: boolean, draw: () => void) => {
-      applyBlendMode(mode);
-      if (smoothCut) {
-        gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE);
-        gl.blendFuncSeparate(gl.ONE, gl.ZERO, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-      }
-      draw();
-      drawCalls++;
-      if (smoothCut) gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
-      if (mode || smoothCut) applyBlendMode(undefined);
-    };
-
-    const flush3dBatch = () => {
-      if (instCount === 0) return;
-      // Every program has what a vertex carries at the same places
-      const il = inst.progInstLocs!;
-      const mesh = b3dShape instanceof Float32Array ? undefined : b3dShape;
-      if (b3dShader) {
-        useShader(b3dShader);
-        gl.disableVertexAttribArray(inst.prog3dLocs!.aUseTex);
-        gl.vertexAttrib1f(inst.prog3dLocs!.aUseTex, b3dTex ? 1.0 : 0.0);
-      } else {
-        gl.useProgram(inst.progInst);
-        gl.uniform1f(il.uAlphaCutoff, b3dCutoff);
-        useMaps(mesh);
-      }
-
-      gl.bindBuffer(gl.ARRAY_BUFFER, b3dShape instanceof Float32Array ? shapeBuffer(inst, b3dShape) : b3dShape.vbo);
-      gl.enableVertexAttribArray(il.aPosition);
-      gl.vertexAttribPointer(il.aPosition, 3, gl.FLOAT, false, MESH_STRIDE_BYTES, 0);
-      gl.enableVertexAttribArray(il.aNormal);
-      gl.vertexAttribPointer(il.aNormal, 3, gl.FLOAT, false, MESH_STRIDE_BYTES, 12);
-      if (!mesh || mesh.hasUvs) {
-        gl.enableVertexAttribArray(il.aUv);
-        gl.vertexAttribPointer(il.aUv, 2, gl.FLOAT, false, MESH_STRIDE_BYTES, 24);
-      } else {
-        gl.disableVertexAttribArray(il.aUv);
-        gl.vertexAttrib2f(il.aUv, 0, 0);
-      }
-
-      // Upload instance data
-      gl.bindBuffer(gl.ARRAY_BUFFER, inst.instanceBuf);
-      gl.bufferData(gl.ARRAY_BUFFER, instData.subarray(0, instOffset), gl.DYNAMIC_DRAW);
-
-      // Set up per-instance attributes (divisor = 1), each by where its 4 floats start in an instance
-      const { u_model: aModel, u_color: aColor } = COPY_ATTRIBS;
-      const attrs = b3dShader
-        ? [[aModel, 0], [aModel + 1, 4], [aModel + 2, 8], [aModel + 3, 12], [aColor, 16], [il.aColor, 16]]
-        : [[il.aModel0, 0], [il.aModel1, 4], [il.aModel2, 8], [il.aModel3, 12], [il.aColor, 16], [il.aUvRect, 20], [il.aExtra, 24]];
-      for (const [at, from] of attrs) {
-        gl.enableVertexAttribArray(at);
-        gl.vertexAttribPointer(at, 4, gl.FLOAT, false, INST_STRIDE_BYTES, from * 4);
-        gl.vertexAttribDivisor(at, 1);
-      }
-
-      if (b3dTex) currentTexture = bindTex(gl, b3dTex, currentTexture);
-      drawBlended(b3dBlend, b3dSmoothCut, () => drawCopies(gl, b3dShape, gl.TRIANGLES, instCount));
-
-      // Reset divisors
-      for (const [at] of attrs) gl.vertexAttribDivisor(at, 0);
-
-      instOffset = 0;
-      instCount = 0;
-    };
-
-    /**
-     * Whether a 3D entity is drawn on its own, once whatever is batched is flushed. A shape with a custom
-     * shader is when it shows part of its picture, since the shader is given where in the picture a corner is.
-     */
-    const drawnAlone = (slot: number, meta: EntityMeta) => {
-      if (meta.meshId) return false;
-      const b = slot * STRIDE;
-      return !!meta.vertices || isOutline(meta)
-        || (!!findShader(meta) && !(d[b + F_U] === 0 && d[b + F_V] === 0 && d[b + F_UW] === 1 && d[b + F_UH] === 1));
-    };
-
-    const meshOf = (meta: EntityMeta) => meta.meshId ? store.meshes.get(meta.meshId)?.gpu as GpuMesh | undefined : undefined;
-
-    /** The picture on an entity: its own, or else its mesh's. */
-    const pictureOf = (meta: EntityMeta, mesh: GpuMesh | undefined) => {
-      const name = meta.textureName ?? mesh?.texture;
-      return name ? inst.textures.get(name) : undefined;
-    };
-
-    /** An entity's color, over its mesh's own. The next call writes over it. */
-    const entityColor = (slot: number, meta: EntityMeta): Float32Array => {
-      const b = slot * STRIDE;
-      const own = meshOf(meta)?.color ?? WHITE;
-      for (let i = 0; i < 4; i++) _color4[i] = d[b + F_CR + i] * own[i];
-      _color4[3] *= d[b + F_OPACITY];
-      return _color4;
-    };
-
-    /** Use the shader a 3D entity drawn on its own names, or the default one. */
-    const useEntityProgram = (slot: number, meta: EntityMeta) => {
-      const shader = findShader(meta);
-      if (shader) {
-        useShader(shader);
-        const { u_model: aModel, u_color: aColor } = COPY_ATTRIBS;
-        for (let i = 0; i < 4; i++) {
-          gl.disableVertexAttribArray(aModel + i);
-          gl.vertexAttrib4fv(aModel + i, models.subarray((slot * 4 + i) * 4, (slot * 4 + i + 1) * 4));
-        }
-        gl.disableVertexAttribArray(aColor);
-        gl.vertexAttrib4fv(aColor, entityColor(slot, meta));
-        return;
-      }
-      const normalTex = meta.normalMap ? inst.textures.get(meta.normalMap)?.tex : null;
-      const locs3d = inst.prog3dLocs!;
-      gl.useProgram(inst.prog3d);
-      gl.uniformMatrix4fv(locs3d.uModel, false, models, slot * 16, 16);
-      gl.uniform1f(locs3d.uEmissive, meta.emissive ? 1.0 : 0.0);
-      if (normalTex) {
-        gl.activeTexture(gl.TEXTURE2);
-        gl.bindTexture(gl.TEXTURE_2D, normalTex);
-        gl.uniform1f(locs3d.uNormalMapEnabled, 1.0);
-        gl.uniform1f(locs3d.uNormalScale, meta.normalScale ?? 1.0);
-        gl.activeTexture(gl.TEXTURE0);
-      } else {
-        gl.uniform1f(locs3d.uNormalMapEnabled, 0.0);
-      }
-    };
-
-    /** Draw a 3D entity that has no mesh on its own. */
-    const drawShape = (slot: number, meta: EntityMeta) => {
-      const b = slot * STRIDE;
-      const verts = entityGeometry(meta, d[b + F_SZ]);
-      const vertCount = verts.length / MESH_STRIDE;
-      if (vertCount * STRIDE_3D > _singleBuf.length) _singleBuf = new Float32Array(vertCount * STRIDE_3D * 2);
-      const picture = meta.textureName ? inst.textures.get(meta.textureName) : undefined, tex = picture?.tex;
-      const color = entityColor(slot, meta), shader = findShader(meta);
-      const cutoff = shader ? -1 : meta.alphaCutoff ?? -1, smoothCut = isSmoothCut(meta, cutoff, picture, color[3]);
-      for (let i = 0; i < vertCount; i++) {
-        const from = i * MESH_STRIDE, to = i * STRIDE_3D;
-        for (let j = 0; j < 6; j++) _singleBuf[to + j] = verts[from + j]; // position and normal
-        _singleBuf.set(color, to + 6);
-        _singleBuf[to + 10] = d[b + F_U] + verts[from + 6] * d[b + F_UW];
-        _singleBuf[to + 11] = d[b + F_V] + verts[from + 7] * d[b + F_UH];
-        _singleBuf[to + 12] = tex ? 1.0 : 0.0;
-      }
-      useEntityProgram(slot, meta);
-      if (!shader) gl.uniform1f(inst.prog3dLocs!.uAlphaCutoff, cutoff);
-      gl.bindBuffer(gl.ARRAY_BUFFER, inst.prog3dBuf);
-      gl.bufferData(gl.ARRAY_BUFFER, _singleBuf.subarray(0, vertCount * STRIDE_3D), gl.DYNAMIC_DRAW);
-      setup3dAttribs();
-      if (tex) currentTexture = bindTex(gl, tex, currentTexture);
-      if (isOutline(meta) && meta.lineWidth) gl.lineWidth(meta.lineWidth);
-      drawBlended(meta.blend, smoothCut, () => gl.drawArrays(entityDrawMode(gl, meta), 0, vertCount));
-    };
-
-    /** Draw what follows as if it were this much farther from the camera, or nearer when it is under 0. */
-    const useDepthBias = (bias: number) => {
-      if (bias === depthBias) return;
-      flush3dBatch();
-      depthBias = bias;
-      if (bias === 0) gl.disable(gl.POLYGON_OFFSET_FILL);
-      else gl.enable(gl.POLYGON_OFFSET_FILL);
-      gl.polygonOffset(bias, bias);
-    };
-
-    /** Draw a 3D entity after those before it: on its own, or along with the ones that share its shape and look. */
-    const draw3d = (slot: number, meta: EntityMeta) => {
-      const b = slot * STRIDE;
-      const mesh = meshOf(meta);
-      if (meta.meshId && !mesh) return;
-      useDepthBias(meta.depthBias ?? 0);
-      if (drawnAlone(slot, meta)) {
-        flush3dBatch();
-        drawShape(slot, meta);
-        return;
-      }
-
-      const shape = mesh ?? entityGeometry(meta, d[b + F_SZ]);
-      const shader = findShader(meta);
-      const picture = pictureOf(meta, mesh), tex = picture?.tex ?? null, color = entityColor(slot, meta);
-      const cutoff = shader ? -1 : findCutoff(meta, mesh) ?? -1, smoothCut = isSmoothCut(meta, cutoff, picture, color[3]);
-      // A custom shader isn't given a normal map
-      const normalName = shader ? undefined : meta.normalMap ?? mesh?.normalMap;
-      const normalTex = (normalName && inst.textures.get(normalName)?.tex) || null;
-      const normalScale = normalTex ? meta.normalScale ?? mesh?.normalScale ?? 1.0 : 1.0;
-      // The default shader is told per copy whether to show the picture, a custom one per draw
-      if (shape !== b3dShape || shader !== b3dShader || ((tex || shader) && tex !== b3dTex) || meta.blend !== b3dBlend
-        || (tex && (cutoff !== b3dCutoff || smoothCut !== b3dSmoothCut)) || normalTex !== b3dNormalTex || normalScale !== b3dNormalScale) {
-        flush3dBatch();
-      }
-      if (instCount === 0) {
-        b3dShape = shape;
-        b3dShader = shader;
-        b3dTex = tex;
-        b3dBlend = meta.blend;
-        b3dNormalTex = normalTex;
-        b3dNormalScale = normalScale;
-        b3dCutoff = cutoff;
-        b3dSmoothCut = smoothCut;
-      }
-      // Inverse squared scale for normal matrix in shader: 1/w², 1/h², 1/d², a parent's scale included
-      const m = slot * 16;
-      const invSq = (col: number) => 1 / (models[m + col] ** 2 + models[m + col + 1] ** 2 + models[m + col + 2] ** 2 || 1);
-      // model matrix (column-major, 16 floats)
-      for (let i = 0; i < 16; i++) instData[instOffset++] = models[m + i];
-      // color (4 floats)
-      instData[instOffset++] = color[0]; instData[instOffset++] = color[1];
-      instData[instOffset++] = color[2]; instData[instOffset++] = color[3];
-      // uvRect (4 floats): the part of its picture a shape shows. A mesh has its own laid out
-      instData[instOffset++] = mesh ? 0 : d[b + F_U]; instData[instOffset++] = mesh ? 0 : d[b + F_V];
-      instData[instOffset++] = mesh ? 1 : d[b + F_UW]; instData[instOffset++] = mesh ? 1 : d[b + F_UH];
-      // extra (4 floats): invScale² for normal matrix + packed(useTex + emissive*2)
-      instData[instOffset++] = invSq(0); instData[instOffset++] = invSq(4);
-      instData[instOffset++] = invSq(8); instData[instOffset++] = (tex ? 1 : 0) + (meta.emissive ? 2 : 0);
-      instCount++;
-    };
-
-    const makeLayer = () => ({
-      // Solid shapes and meshes
-      solids: [] as number[],
-      // What keeps its place in the order: flat shapes, outlines, and all that has a custom shader, which
-      // may let what is behind it show. Solid copies with one shader and picture are drawn along with the first of them
-      inOrder: [] as number[][],
-      shaded: new Map<Float32Array | GpuMesh, { shader: CustomShader; picture?: string; slots: number[] }[]>(),
-      // What can be seen through is drawn after the rest, the farthest first
-      seeThrough: [] as { slot: number; solid: boolean }[],
-    });
-    // The scene in 3D, and what nothing in it hides
-    const scene = makeLayer(), over = makeLayer();
-    // MSDF text is over the whole scene
-    const texts: number[] = [];
-
-    /** Draw the entities of a layer, those that are nearer over the others. */
-    const drawLayer = ({ solids, inOrder, seeThrough }: ReturnType<typeof makeLayer>) => {
-      for (const slots of inOrder) for (const slot of slots) draw3d(slot, store.meta[slot]!);
-
-      // The nearest solids first, for the pixels they cover not to be worked out for what is behind them,
-      // and the copies of a shape or mesh that show the same picture together
-      const copies = new Map<Float32Array | GpuMesh, Map<string | undefined, number[]>>();
-      for (const slot of sortNearest(solids, distances)) {
-        const meta = store.meta[slot]!;
-        const shape = meta.meshId ? meshOf(meta) : entityGeometry(meta, d[slot * STRIDE + F_SZ]);
-        if (!shape) continue;
-        let looks = copies.get(shape);
-        if (!looks) copies.set(shape, looks = new Map());
-        const slots = looks.get(meta.textureName);
-        if (slots) slots.push(slot);
-        else looks.set(meta.textureName, [slot]);
-      }
-      for (const looks of copies.values()) {
-        for (const slots of looks.values()) for (const slot of slots) draw3d(slot, store.meta[slot]!);
-      }
-
-      let writes = true;
-      for (const { slot, solid } of seeThrough.sort((a, b) => distances[b.slot] - distances[a.slot])) {
-        if (solid !== writes) {
-          flush3dBatch();
-          gl.depthMask(solid);
-          writes = solid;
-        }
-        draw3d(slot, store.meta[slot]!);
-      }
-      flush3dBatch();
-      gl.depthMask(true);
-      useDepthBias(0);
-    };
-
-    /** Get the batch ready for an entity, by drawing what is in it first if the two can't be drawn together. */
-    const joinBatch = (pinned: boolean, mode: string | undefined, picture: WebGLTexture | null) => {
-      const blend = mode === "normal" ? undefined : mode;
-      if (pinned === batchPinned && blend === batchBlend && (!picture || batch.hasRoom(picture))) return;
-      flushBatch();
-      batchPinned = pinned;
-      batchBlend = blend;
-    };
-
-    const addText = (slot: number, meta: EntityMeta) => {
-      const msdf = meta.text?.msdf, font = msdf && inst.msdfFonts.get(msdf.font);
-      if (!meta.text || !font) return;
-      joinBatch(store.isPinned(slot), meta.blend, font.tex);
-      placeEntity(slot, meta, 1, 1);
-      batch.addText(entityTextLayout(meta.text, font.font, msdf.size), _xform9, entityColor(slot, meta), font.font, font.tex);
-    };
-
-    // ── Tilemap rendering (before entities, typically z < 0) ─────────────────
-    if (!is3d) {
-      for (const tm of inst.tilemaps.values()) {
-        if (tm.vertCount === 0) continue;
-        batch.drawBuffer(tm.vbo, tm.vertCount, inst.textures.get(tm.textureName)?.tex ?? null, projCam);
-        drawCalls++;
-      }
-      drawCalls += renderTrails(inst, projCam, projBase);
-    }
-
-    // ── Main pass over store.order ───────────────────────────────────────────
-
-    for (const slot of store.order) {
-      const b = slot * STRIDE;
-      if (is3d ? distances[slot] === Infinity : !(d[b + F_FLAGS] & FLAG_VISIBLE)) continue;
-      const meta = store.meta[slot];
-      if (!meta || meta.type === "pivot") continue;
-      const isPinned = !is3d && store.isPinned(slot);
-      // What is on the screen isn't in the scene that another camera sees
-      if (cam.size && (isPinned || (is3d && meta.text?.msdf))) continue;
-
-      // New text has another size, which may bring it into view
-      if (meta.dirty & DIRTY_TEXT && meta.text) {
-        const { msdf } = meta.text, font = msdf && inst.msdfFonts.get(msdf.font);
-        if (font) {
-          const { width, height } = entityTextLayout(meta.text, font.font, msdf.size);
-          d[b + F_SX] = width;
-          d[b + F_SY] = height;
-        } else {
-          renderTextTexture(inst, meta.id, meta, GlNode.createTexture);
-          const texInfo = inst.textures.get(meta.textureName!);
-          if (texInfo) {
-            d[b + F_SX] = texInfo.w;
-            d[b + F_SY] = texInfo.h;
-          }
-        }
-        meta.dirty &= ~DIRTY_TEXT;
-        store.invalidateWorldTransform(slot);
-        if (is3d) updateModel(inst, slot);
-      }
-
-      // Skip what is out of view in 2D. Vertices of its own can put an entity anywhere, so it is drawn
-      if (!is3d && !meta.vertices) {
-        const wt = meta.parent ? store.getWorldTransform(slot, true) : null;
-        const ew = d[b + F_SX], eh = d[b + F_SY];
-        // Turned, it reaches half its diagonal from its center
-        const midX = (wt ? wt[0] : rp[slot * 3]) + ew / 2, midY = (wt ? wt[1] : rp[slot * 3 + 1]) + eh / 2;
-        const turned = (wt ? wt[8] : rq[slot * 4 + 2]) !== 0 ? Math.hypot(ew, eh) / 2 : 0;
-        const reachX = turned || Math.abs(ew) / 2, reachY = turned || Math.abs(eh) / 2;
-        const [left, right, top, bottom] = isPinned ? [pinnedL, pinnedR, pinnedT, pinnedB] : [cullL, cullR, cullT, cullB];
-        if (midX + reachX < left || midX - reachX > right || midY + reachY < top || midY - reachY > bottom) continue;
-      }
-
-      // Light entities are data-only, not rendered as geometry
-      if (meta.type === "light") continue;
-
-      // Tick animation inline
-      if (meta.anim) {
-        const anim = meta.anim;
-        if (anim.frames.length > 0) {
-          anim.elapsed += delta;
-          const frameDur = 1 / anim.fps;
-          if (anim.elapsed >= frameDur) {
-            anim.elapsed -= frameDur;
-            anim.current++;
-            if (anim.current >= anim.frames.length) {
-              if (anim.loop) anim.current = 0;
-              else { anim.current = anim.frames.length - 1; meta.anim = undefined; }
-            }
-            if (meta.anim) {
-              const f = anim.frames[anim.current];
-              d[b + F_U] = f[0]; d[b + F_V] = f[1];
-              d[b + F_UW] = f[2]; d[b + F_UH] = f[3];
-            }
-          }
-        }
-      }
-
-      meta.dirty = 0;
-
-      if (meta.text?.msdf) {
-        if (is3d) texts.push(slot);
-        else addText(slot, meta);
-        continue;
-      }
-
-      // ── 3D path ─────────────────────────────────────────────────────────────
-      if (is3d) {
-        const { solids, inOrder, shaded, seeThrough } = meta.depthTest === false ? over : scene;
-        // One that is see-through all over hides nothing, and a picture only where it is solid
-        const mesh = meshOf(meta), opacity = d[b + F_CA] * d[b + F_OPACITY] * (mesh?.color[3] ?? 1);
-        const solid = opacity >= 1 && (meta.blend ?? "normal") === "normal";
-        if (!solid || (findCutoff(meta, mesh) === undefined && pictureOf(meta, mesh)?.clear)) {
-          seeThrough.push({ slot, solid });
-          continue;
-        }
-        // The first of the flat shapes in one plane is the one that is seen
-        if ((!meta.meshId && !(d[b + F_SZ] > 0)) || drawnAlone(slot, meta)) {
-          inOrder.push([slot]);
-          continue;
-        }
-        const shader = findShader(meta);
-        if (!shader) {
-          solids.push(slot);
-          continue;
-        }
-        const shape = meta.meshId ? meshOf(meta) : entityGeometry(meta, d[b + F_SZ]);
-        if (!shape) continue;
-        let looks = shaded.get(shape);
-        if (!looks) shaded.set(shape, looks = []);
-        const same = looks.find(look => look.shader === shader && look.picture === meta.textureName);
-        if (same) {
-          same.slots.push(slot);
-          continue;
-        }
-        const slots = [slot];
-        looks.push({ shader, picture: meta.textureName, slots });
-        inOrder.push(slots);
-        continue;
-      }
-
-      // ── 2D path (existing) ─────────────────────────────────────────────────
-
-      // Can this entity be batched?
-      const isBatchable = !meta.shader && !meta.vertices
-        && (meta.type === "quad" || meta.type === "triangle" || meta.type === "circle"
-          || meta.type === "sphere" || meta.type === "cylinder" || meta.type === "cone" || meta.type === "ramp" || !meta.type);
-
-      if (!isBatchable) {
-        flushBatch();
-        drawSingleEntity(slot);
-        continue;
-      }
-
-      const picture = (meta.textureName && inst.textures.get(meta.textureName)?.tex) || null;
-      joinBatch(isPinned, meta.blend, picture);
-      placeEntity(slot, meta, d[b + F_SX], d[b + F_SY]);
-      for (let i = 0; i < 4; i++) {
-        _color4[i] = d[b + F_CR + i];
-        _uv4[i] = d[b + F_U + i];
-      }
-      _color4[3] *= d[b + F_OPACITY];
-      batch.add(FLAT_SHAPES[flatShape(meta.type)], _xform9, _color4, _uv4, picture);
-    }
-
-    // Flush remaining batches
-    flushBatch();
-
-    if (is3d) {
-      drawLayer(scene);
-
-      // ── GPU Particles (instanced, stateless) ──────────────────────────────
-      if (inst.gpuParticles.size > 0) time("Particles");
-      drawCalls += renderGpuParticles(inst, gl, cam.x + cam.shakeX, cam.y + cam.shakeY, cam.z, delta);
-      if (hasActiveParticles(inst)) {
-        inst.dirty = true;
-        GlNode.scheduleRender(inst);
-      }
-      drawCalls += drawOutlines(inst, outlined.filter(({ over }) => !over), GlNode.createProgram);
-      currentTexture = null; // the lines are drawn from textures of their own
-      time("Scene");
-
-      // With no depth left, nothing drawn so far hides what is over it
-      if (over.solids.length + over.inOrder.length + over.seeThrough.length > 0) {
-        gl.clear(gl.DEPTH_BUFFER_BIT);
-        // The occlusion at a pixel is that of what is behind it
-        for (const [prog, locs] of [[inst.progInst, inst.progInstLocs], [inst.prog3d, inst.prog3dLocs]] as const) {
-          gl.useProgram(prog);
-          gl.uniform1f(locs!.uSsaoEnabled, 0.0);
-        }
-        drawLayer(over);
-        drawCalls += drawOutlines(inst, outlined.filter(({ over }) => over), GlNode.createProgram);
-        time("Scene");
-      }
-
-      gl.disable(gl.DEPTH_TEST);
-      for (const slot of texts) addText(slot, store.meta[slot]!);
-      flushBatch();
-      gl.enable(gl.DEPTH_TEST);
-    }
-
-    // ── Post-processing ─────────────────────────────────────────────────────
-    if (needsPost) {
-      time("Effects");
-      gl.viewport(0, 0, cw, ch);
-      gl.disable(gl.DEPTH_TEST);
-
-      drawCalls += applyPostProcessing(inst, cw, ch);
-    }
-
-    inst.metricsDrawCalls += drawCalls;
-  }
-
-  private static createProgram(
-    gl: WebGL2RenderingContext,
-    vertSrc: string,
-    fragSrc: string,
-  ): WebGLProgram | null {
-    const vs = vertSrc.includes("#version") ? vertSrc : upgradeVert(vertSrc);
-    const fs = fragSrc.includes("#version") ? fragSrc : upgradeFrag(fragSrc);
-    const vert = GlNode.compileShader(gl, gl.VERTEX_SHADER, vs);
-    const frag = GlNode.compileShader(gl, gl.FRAGMENT_SHADER, fs);
-    if (!vert || !frag) return null;
-
-    const prog = gl.createProgram()!;
-    gl.attachShader(prog, vert);
-    gl.attachShader(prog, frag);
-    VERTEX_ATTRIBS.forEach((name, location) => gl.bindAttribLocation(prog, location, name));
-    for (const [name, location] of Object.entries(COPY_ATTRIBS)) gl.bindAttribLocation(prog, location, name);
-    gl.linkProgram(prog);
-
-    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-      console.error("[GL] Program link error:", gl.getProgramInfoLog(prog));
-      return null;
-    }
-
-    gl.deleteShader(vert);
-    gl.deleteShader(frag);
-    return prog;
-  }
-
-  private static compileShader(
-    gl: WebGL2RenderingContext,
-    type: number,
-    src: string,
-  ): WebGLShader | null {
-    const shader = gl.createShader(type)!;
-    gl.shaderSource(shader, src);
-    gl.compileShader(shader);
-
-    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-      console.error("[GL] Shader compile error:", gl.getShaderInfoLog(shader));
-      gl.deleteShader(shader);
-      return null;
-    }
-    return shader;
-  }
-
 }

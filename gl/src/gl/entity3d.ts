@@ -1,7 +1,7 @@
 /** Where a 3D entity is drawn, and what shape it has. */
 
 import {
-  STRIDE, F_SX, F_SY, F_SZ, F_FLAGS, F_U, FLAG_VISIBLE, type EntityMeta,
+  STRIDE, F_SX, F_SY, F_SZ, F_CR, F_FLAGS, F_U, F_OPACITY, FLAG_VISIBLE, type EntityMeta, type EntityStore,
 } from "@jexs/physics";
 import type { GlInstance, GpuMesh, TextureInfo } from "./types.js";
 import type { DepthPass, DepthProgram } from "./depthPass.js";
@@ -196,6 +196,27 @@ export function entityGeometry(meta: EntityMeta, depth: number): Float32Array {
   return SHAPE_3D[meta.type] || CUBE_VERTS;
 }
 
+/** What of an entity's mesh is on the card, if it has one and it is there. */
+export function meshOf(store: EntityStore, meta: EntityMeta): GpuMesh | undefined {
+  return meta.meshId ? store.meshes.get(meta.meshId)?.gpu as GpuMesh | undefined : undefined;
+}
+
+/** The picture on an entity: its own, or else its mesh's. */
+export function pictureOf(inst: GlInstance, meta: EntityMeta, mesh: GpuMesh | undefined): TextureInfo | undefined {
+  const name = meta.textureName ?? mesh?.texture;
+  return name ? inst.textures.get(name) : undefined;
+}
+
+const _color = new Float32Array(4);
+
+/** An entity's color, over that of its mesh. The next call writes over it. */
+export function entityColor(store: EntityStore, slot: number, mesh?: GpuMesh): Float32Array {
+  const d = store.data, b = slot * STRIDE;
+  for (let i = 0; i < 4; i++) _color[i] = d[b + F_CR + i] * (mesh ? mesh.color[i] : 1);
+  _color[3] *= d[b + F_OPACITY];
+  return _color;
+}
+
 /** How `entityGeometry`'s vertices are joined. */
 export function entityDrawMode(gl: WebGL2RenderingContext, meta: EntityMeta): number {
   switch (meta.type) {
@@ -299,10 +320,10 @@ const _solid: Omit<Solids, "runs" | "starts"> = { shape: FLAT_QUAD_VERTS, own: f
 export function findSolid(inst: GlInstance, slot: number, clearCutoff = 0): typeof _solid | null {
   const { gl, store } = inst, meta = store.meta[slot];
   if (!meta || meta.text?.msdf) return null;
-  const mesh = meta.meshId ? store.meshes.get(meta.meshId)?.gpu as GpuMesh | undefined : undefined;
+  const mesh = meshOf(store, meta);
   if (!mesh && (meta.meshId || !SHAPE_3D[meta.type])) return null;
 
-  const shown = inst.textures.get(meta.textureName ?? mesh?.texture ?? ""), told = findCutoff(meta, mesh);
+  const shown = pictureOf(inst, meta, mesh), told = findCutoff(meta, mesh);
   _solid.shape = mesh ?? entityGeometry(meta, store.data[slot * STRIDE + F_SZ]);
   _solid.own = !mesh && !!meta.vertices;
   _solid.mode = _solid.own ? entityDrawMode(gl, meta) : gl.TRIANGLES;

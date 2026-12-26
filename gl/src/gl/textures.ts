@@ -5,6 +5,7 @@
  */
 
 import type { CreateProgram, TextureInfo } from "./types.js";
+import { createProgram } from "./program.js";
 import { CUT_EDGE } from "./shaders.js";
 
 type Picture = ImageBitmap | HTMLImageElement | HTMLCanvasElement;
@@ -99,6 +100,11 @@ export function uploadPicture(gl: WebGL2RenderingContext, picture: Picture, smoo
   const smoothed = smoothTexture(gl, tex, picture.width, picture.height, 1, 1, 0, createProgram);
   if (smoothed) gl.deleteTexture(tex);
   return smoothed ?? tex;
+}
+
+/** Make a texture of a picture, a smooth one unless told not to. */
+export function createTexture(gl: WebGL2RenderingContext, picture: Picture, smooth = true): WebGLTexture | null {
+  return uploadPicture(gl, picture, smooth, createProgram);
 }
 
 /** The frames of a sheet as a smooth texture that has margins between them, or they would run into each other, and where each is in it. */

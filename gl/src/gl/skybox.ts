@@ -2,14 +2,15 @@
  * Equirectangular env skybox — draws a registered texture (LDR panorama or float
  * HDR) as a backdrop sampled by the camera's view direction. Complements the
  * procedural `skyTop`/`skyBottom` gradient sky (shaders.ts): when `inst.envSky`
- * is set, this textured backdrop is drawn instead.
+ * is set, this textured backdrop is drawn instead. `drawSky` draws whichever there is.
  *
  * A fullscreen triangle is drawn at the far plane; each fragment reconstructs its
  * world-space view direction from the inverse view-projection, converts it to
  * equirectangular UV (atan2 longitude / asin latitude), and samples the env map.
  */
 
-import type { CreateProgram } from "./types.js";
+import type { CreateProgram, GlInstance } from "./types.js";
+import { _projM, _viewM, mat4Invert, mat4Multiply } from "./math.js";
 import { TO_SCREEN } from "./shaders.js";
 
 export interface EquirectSkyProgram {
@@ -107,4 +108,48 @@ export function drawEquirectSky(
   gl.bindSampler(0, null);
   gl.depthMask(true);
   gl.enable(gl.DEPTH_TEST);
+}
+
+/** Draw what is behind the scene, if it has anything: its panorama, or else its gradient. Gives how many draws it took. */
+export function drawSky(inst: GlInstance, createProgram: CreateProgram): number {
+  const { gl, envSky } = inst, picture = envSky ? inst.textures.get(envSky.texture) : undefined;
+  if (!envSky || !picture) return drawGradientSky(inst);
+  inst.envSkyProg ??= initEquirectSky(gl, createProgram);
+  const invViewProj = mat4Invert(mat4Multiply(_projM, _viewM));
+  if (!inst.envSkyProg || !invViewProj) return 0;
+  drawEquirectSky(gl, inst.envSkyProg, picture.tex, invViewProj, envSky.intensity, envSky.rotation, !!picture.float);
+  return 1;
+}
+
+function drawGradientSky(inst: GlInstance): number {
+  const { gl, camera: cam, skyTop, skyBottom, skyboxProg, skyboxLocs: at, skyboxBuf } = inst;
+  if (!skyTop || !skyBottom || !skyboxProg || !at || !skyboxBuf) return 0;
+  // Where the sun is on the screen: a point far toward the first directional light
+  const sun = inst.lights.sunDirs, v = _viewM, p = _projM;
+  const x = cam.x + cam.shakeX - sun[0] * 1000, y = cam.y + cam.shakeY - sun[1] * 1000, z = cam.z - sun[2] * 1000;
+  const vx = v[0] * x + v[4] * y + v[8] * z + v[12];
+  const vy = v[1] * x + v[5] * y + v[9] * z + v[13];
+  const vz = v[2] * x + v[6] * y + v[10] * z + v[14];
+  const vw = v[3] * x + v[7] * y + v[11] * z + v[15];
+  const w = p[3] * vx + p[7] * vy + p[11] * vz + p[15] * vw;
+  // Far off the screen when it is behind the camera, or there is none
+  const ahead = inst.lights.suns > 0 && vz < 0;
+  const sunX = ahead ? (p[0] * vx + p[4] * vy + p[8] * vz + p[12] * vw) / w : 100;
+  const sunY = ahead ? (p[1] * vx + p[5] * vy + p[9] * vz + p[13] * vw) / w : 100;
+
+  gl.depthMask(false);
+  gl.disable(gl.DEPTH_TEST);
+  gl.useProgram(skyboxProg);
+  gl.uniform3fv(at.uSkyTop, skyTop);
+  gl.uniform3fv(at.uSkyBottom, skyBottom);
+  gl.uniform2f(at.uSunPos, sunX, sunY);
+  gl.uniform1f(at.uAspect, inst.vpWidth / inst.vpHeight);
+  gl.bindBuffer(gl.ARRAY_BUFFER, skyboxBuf);
+  gl.enableVertexAttribArray(at.aPosition);
+  gl.vertexAttribPointer(at.aPosition, 2, gl.FLOAT, false, 0, 0);
+  gl.drawArrays(gl.TRIANGLES, 0, 6);
+  gl.disableVertexAttribArray(at.aPosition);
+  gl.enable(gl.DEPTH_TEST);
+  gl.depthMask(true);
+  return 1;
 }

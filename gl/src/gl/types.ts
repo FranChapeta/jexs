@@ -7,6 +7,8 @@ import { Context } from "@jexs/core";
 import type { MsdfFont } from "./msdfText.js";
 import type { EquirectSkyProgram } from "./skybox.js";
 import type { FlatBatch } from "./flatBatch.js";
+import type { FlatPass } from "./flatPass.js";
+import type { ScenePass } from "./scenePass.js";
 import type { DepthPass } from "./depthPass.js";
 import type { Casters, DrawnPart } from "./depthMaps.js";
 import type { PassTimer } from "./passTimer.js";
@@ -249,6 +251,9 @@ export interface GlInstance {
   passTimer: PassTimer | null;
   /** Draws flat entities, trails and tilemaps. */
   batch: FlatBatch;
+  /** Draw what is flat, and the entities of a scene in 3D. Each is made for the first frame it is in. */
+  flatPass: FlatPass | null;
+  scenePass: ScenePass | null;
   // Post-processing (lazily allocated)
   /** What the scene is drawn into when there are post effects, or for a snapshot, with as many samples for each pixel as the canvas has. */
   fboScene: SceneFBO | null;
