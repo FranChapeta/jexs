@@ -14,6 +14,7 @@ import type { Casters, DrawnPart } from "./depthMaps.js";
 import type { PassTimer } from "./passTimer.js";
 import type { SsaoPass } from "./ssao.js";
 import type { Eye } from "./levels.js";
+import type { Culling } from "./culling.js";
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -389,6 +390,8 @@ export interface GlInstance {
   /** How the occlusion looks, null without any, and what works it out, made when it is first asked for. */
   ssao: { radius: number; bias: number; intensity: number } | null;
   ssaoPass: SsaoPass | null;
+  /** Leaves out what is hidden in a scene in 3D, unless told not to. */
+  culling: Culling | null;
 }
 
 export interface GlTrail {

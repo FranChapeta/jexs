@@ -9,11 +9,14 @@ type Draw = Map<string, unknown[]>;
 /** What was written to buffers, by what they are bound as. */
 type Uploads = Map<unknown, Float32Array[]>;
 
+type Answers = Record<string, (...args: never[]) => unknown>;
+
 /**
  * A WebGL that does nothing but note the names of its calls, what each draw is given and with which shaders, and what
  * is uploaded. With `progress` it can tell whether a program is made, which each is from when that is `made`.
+ * `answers` are calls that do something else.
  */
-function createGl(calls: string[], draws: Draw[], shaders: string[], uploads: Uploads, progress?: { made: boolean }): object {
+function createGl(calls: string[], draws: Draw[], shaders: string[], uploads: Uploads, progress?: { made: boolean }, answers?: Answers): object {
   const uniforms = new Map<unknown, Draw>(), sources = new Map<unknown, string>();
   let program: unknown = null;
   const members: Record<string, unknown> = {
@@ -27,6 +30,7 @@ function createGl(calls: string[], draws: Draw[], shaders: string[], uploads: Up
     getUniformLocation: (_program: unknown, name: string) => ({ name }),
     useProgram: (next: unknown) => { program = next; },
     getAttribLocation: () => 0,
+    ...answers,
   };
   return new Proxy(members, {
     get: (_, key) => {
@@ -52,9 +56,9 @@ function createGl(calls: string[], draws: Draw[], shaders: string[], uploads: Up
 }
 
 /** A scene whose clock is moved by hand. `frame` runs the frame that was asked for, and gives whether the scene was drawn in it. */
-export async function createScene(t: TestContext, init: object = {}, progress?: { made: boolean }) {
+export async function createScene(t: TestContext, init: object = {}, progress?: { made: boolean }, answers?: Answers) {
   const calls: string[] = [], draws: Draw[] = [], shaders: string[] = [], uploads: Uploads = new Map();
-  const gl = createGl(calls, draws, shaders, uploads, progress);
+  const gl = createGl(calls, draws, shaders, uploads, progress, answers);
   let now = 1000, next: ((time: number) => void) | null = null;
   class HTMLCanvasElement {
     clientWidth = 100; clientHeight = 100; width = 100; height = 100;
@@ -66,7 +70,7 @@ export async function createScene(t: TestContext, init: object = {}, progress?: 
   const stubs: Record<string, unknown> = {
     HTMLCanvasElement,
     document: { querySelector: () => canvas, getElementById: () => canvas },
-    window: { devicePixelRatio: 1 },
+    window: { devicePixelRatio: 1 }, devicePixelRatio: 1,
     ResizeObserver: class { observe() {} disconnect() {} },
     requestAnimationFrame: (run: (time: number) => void) => { next = run; return 1; },
     cancelAnimationFrame: () => { next = null; },

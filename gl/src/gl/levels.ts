@@ -60,7 +60,7 @@ export function pickLevel({ eyes, levels, spheres, models }: GlInstance, slot: n
   return versions.picked++ === 0;
 }
 
-const countTriangles = ({ ibo, indexCount, vertCount }: GpuMesh): number => (ibo ? indexCount : vertCount) / 3;
+export const countTriangles = ({ ibo, indexCount, vertCount }: GpuMesh): number => (ibo ? indexCount : vertCount) / 3;
 
 /** Settle what is drawn for each version, once one is picked for every entity: those too few to be worth it go along with a finer one that is drawn. */
 export function settleVersions(versions: MeshVersions): void {

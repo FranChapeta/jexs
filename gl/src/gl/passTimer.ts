@@ -1,7 +1,7 @@
 /** How long the graphics card takes for each pass of a frame. */
 
 /** The passes, in the order they are shown in. What cameras with a name see counts as one. */
-const PASSES = ["Cameras", "Shadows", "SSAO", "Scene", "Particles", "Outlines", "Effects"] as const;
+const PASSES = ["Cameras", "Culling", "Shadows", "SSAO", "Scene", "Particles", "Outlines", "Effects"] as const;
 
 export type Pass = (typeof PASSES)[number];
 

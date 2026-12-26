@@ -46,6 +46,12 @@ export function drawFrame(inst: GlInstance, delta: number): void {
 
   if (mode3d) {
     placeModels(inst);
+    // The picture of a camera has too few pixels to be worth it, and a snapshot is of this very moment
+    if (inst.culling && !cam.size && !target.fbo) {
+      time("Culling");
+      if (inst.culling.run(new Set(outlined.flatMap(({ slots }) => [...slots])))) gl.bindFramebuffer(gl.FRAMEBUFFER, inst.drawnTo);
+      time("Scene");
+    }
     collectLights(inst);
     inst.casters.known = undefined;
     if (inst.shadow || inst.lights.shadows.used.length > 0) time("Shadows");

@@ -92,6 +92,17 @@ In 3D, what is nearer hides what is behind it. Two fields of an entity change th
 | `"depthTest": false` | Nothing else in the scene hides it | Markers, name tags, handles to drag |
 | `"depthBias": -1` | It is seen over another surface in the same place, where the two would flicker | Posters, road lines, shadows drawn as a picture |
 
+### What isn't drawn at all
+
+Where there is a lot in view, what is hidden behind something else isn't drawn, such as what is in the other rooms of a house. This happens by itself: the big and simple things in view, such as walls, are drawn into a picture of how far they are, and what is behind them in it is left out. What is hidden still casts its shadow.
+
+- An entity is left out as a whole, or drawn as a whole. A house that is one mesh is always drawn, one that is a mesh for each room isn't.
+- Something hides others if it is solid, has no more than 20,000 triangles and stays where it is. What moves, such as a door, hides nothing until it has been still for a moment.
+- The picture is a frame or two old. When the camera moves fast, the edge of what comes into view from behind something may be missing for a frame.
+- What is in the pictures of cameras with a name and in snapshots is always drawn.
+
+`"occlusionCulling": false` on `$glInit` draws all that is in view.
+
 ## Outlines
 
 `outline` draws a line around an entity in a 3D scene, to show what is selected or can be picked up:
@@ -155,6 +166,7 @@ Entities: 304
 Draw calls: 26
 GPU: 0.89 ms
   Cameras: 0.26
+  Culling: 0.02
   Shadows: 0.07
   SSAO: 0.09
   Scene: 0.19
@@ -168,6 +180,7 @@ A frame has 16.7 ms at 60 frames a second. When it is slow but the card takes fa
 | Pass | What it is | What it goes by |
 |---|---|---|
 | Cameras | The pictures of the cameras with a name | Their number and size |
+| Culling | Finding what is hidden behind something else | The size of the canvas. Where little is hidden, it is only looked for now and then |
 | Shadows | What the sun and the spot lights see | The lights with `castShadow`, their `resolution`, and the shapes near them. A spot light's are drawn again only when it or a shape in it changes, the sun's also when the camera moves |
 | SSAO | `$glSsao` | The size of the canvas |
 | Scene | All that is drawn, and in 2D the only one | The size of the canvas, the shapes, and what is see-through |

@@ -23,6 +23,7 @@ import { renderTextTexture } from "../gl/textRendering.js";
 import { createTexture, setTexture, smoothDistances, smoothFrames } from "../gl/textures.js";
 import { parseMsdfFont, entityTextLayout } from "../gl/msdfText.js";
 import { decodeHdr } from "../gl/hdr.js";
+import { Culling } from "../gl/culling.js";
 import { eyeOf, makeVersions, simplify } from "../gl/levels.js";
 import { init3dProgram } from "../gl/setup3d.js";
 import { drawFrame } from "../gl/frame.js";
@@ -148,6 +149,7 @@ export class GlNode extends Node {
         metrics:     { type: "boolean", description: "Show the frames a second, the entities, the draw calls and how many milliseconds the graphics card takes for a frame and each of its passes, over the canvas. Chrome and Edge tell those times, but not every browser does." },
         resize:      { type: "boolean", default: true, description: "Resize the canvas backing store when its CSS size changes." },
         antialias:   { type: "boolean", default: true, description: "Smooth the edges of shapes. `false` takes less memory and time, for slow devices or hard pixel edges. A `<canvas>` of the page keeps what it was first given until the page is reloaded; one made in a container is new each time." },
+        occlusionCulling: { type: "boolean", default: true, description: "In 3D, don't draw what is hidden behind something else, such as what is outside of a room. It is found by itself, where there is enough to draw for it to be worth it, and what is hidden still casts its shadow. `false` draws all that is in view." },
         shared: SHARED_SIBLING,
         ...SCENE_SIBLINGS,
       },
@@ -830,12 +832,13 @@ export class GlNode extends Node {
       shadowFbo: null, shadowTex: null, shadowSize: 0, shadowDrawn: [], casters: new Casters(),
       shadowPass: null,
       shadowLightVP: new Float32Array(48),
-      ssao: null, ssaoPass: null,
+      ssao: null, ssaoPass: null, culling: null,
     };
 
     if (inst.mode3d) {
       gl.enable(gl.DEPTH_TEST);
       init3dProgram(inst, createProgram);
+      if (r["occlusionCulling"] !== false) inst.culling = new Culling(inst);
       if (r["cameraZ"] !== undefined) inst.camera.z = Number(r["cameraZ"]);
       if (r["fov"] !== undefined) inst.camera.fov = Number(r["fov"]);
     }
@@ -1818,6 +1821,7 @@ export class GlNode extends Node {
     if (inst.shadowTex) gl.deleteTexture(inst.shadowTex);
     inst.shadowPass?.delete();
     inst.ssaoPass?.delete();
+    inst.culling?.delete();
     // 3D cleanup
     inst.scenePass?.delete();
     if (inst.prog3dBuf) gl.deleteBuffer(inst.prog3dBuf);
