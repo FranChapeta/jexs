@@ -195,7 +195,7 @@ export class FlatPass {
         gl.uniform1f(own.u_time, inst.lastTime / 1000);
         inst.playing = true;
       }
-      if (own.u_resolution) gl.uniform2f(own.u_resolution, this.width, this.height);
+      if (own.u_resolution) gl.uniform2f(own.u_resolution, inst.vpWidth, inst.vpHeight);
       if (own.u_texture) gl.uniform1i(own.u_texture, 0);
       gl.bindBuffer(gl.ARRAY_BUFFER, inst.positionBuf);
       gl.enableVertexAttribArray(shader.aPosition);
@@ -213,6 +213,7 @@ export class FlatPass {
     const picture = meta.textureName ? inst.textures.get(meta.textureName) : undefined;
     if (picture) this.texture = bindTex(gl, picture.tex, this.texture);
     gl.uniform1i(own ? own.u_useTexture : inst.uUseTexture, picture ? 1 : 0);
+    if (meta.type === "points") gl.uniform1f(own ? own.u_pointSize : inst.uPointSize, 4 * inst.vpHeight / inst.canvasViewHeight);
     this.place(slot, meta, d[b + F_SX], d[b + F_SY]);
     gl.uniformMatrix3fv(own ? own.u_transform : inst.uTransform, false, _place);
 

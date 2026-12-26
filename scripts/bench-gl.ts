@@ -123,10 +123,10 @@ const scenes: Record<string, () => Step[]> = {
   circles: () => flat("circle"),
   solids: () => [...init3d, ...solids()],
   shadows: () => [...init3d, sun, ...solids()],
-  occlusion: () => [...init3d, { $glSsao: true }, ...solids()],
+  occlusion: () => [...init3d, { $glSettings: true, ssao: true }, ...solids()],
   meshes: () => [...init3d, ...meshes()],
   // In the depth of the sun's shadows and of the occlusion too
-  meshShadows: () => [...init3d, sun, { $glSsao: true }, ...meshes()],
+  meshShadows: () => [...init3d, sun, { $glSettings: true, ssao: true }, ...meshes()],
 };
 
 // ─── The runs ───────────────────────────────────────────────────────────────

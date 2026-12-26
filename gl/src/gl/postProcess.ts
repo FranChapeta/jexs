@@ -141,17 +141,6 @@ export function ensureFBOs(inst: GlInstance, createProgramFn: CreateProgram): bo
   return true;
 }
 
-export function parseBloom(raw: unknown): { threshold: number; intensity: number; radius: number } | null {
-  if (raw && typeof raw === "object") {
-    return {
-      threshold: Number((raw as Record<string, unknown>)["threshold"] ?? 0.8),
-      intensity: Number((raw as Record<string, unknown>)["intensity"] ?? 0.5),
-      radius: Number((raw as Record<string, unknown>)["radius"] ?? 4),
-    };
-  }
-  return raw ? { threshold: 0.8, intensity: 0.5, radius: 4 } : null;
-}
-
 /** A framebuffer drawing into a texture, for the fullscreen passes. It has no depth. */
 export function createFBO(gl: WebGL2RenderingContext, w: number, h: number): { fbo: WebGLFramebuffer; tex: WebGLTexture } | null {
   const fbo = gl.createFramebuffer();
@@ -205,7 +194,7 @@ export function findBlurReads(radius: number, reach: number): Float32Array {
 export function applyPostProcessing(inst: GlInstance, cw: number, ch: number): number {
   const gl = inst.gl;
   const output = inst.target.fbo;
-  // A pixel of the canvas in what is drawn to, as far as the blurs go
+  // A pixel of the page in what is drawn to, as far as the blurs go
   const pixel = inst.vpHeight / inst.canvasViewHeight, pixelX = pixel / cw, pixelY = pixel / ch;
   let drawCalls = 0;
 
@@ -222,7 +211,7 @@ export function applyPostProcessing(inst: GlInstance, cw: number, ch: number): n
   /** What the frame is in so far, and what the next pass draws it into: a texture can't be read while it is drawn into. */
   let shown: Picture = { fbo: inst.fboA!, tex: inst.fboTexA! }, next: Picture = { fbo: inst.fboB!, tex: inst.fboTexB! };
 
-  /** Blur `from` along both directions, by way of `over` and back into it. A step is as many pixels of the canvas. */
+  /** Blur `from` along both directions, by way of `over` and back into it. A step is as many pixels of the page. */
   const blur = (from: Picture, over: Picture, radius: number, reach: number, step: number) => {
     const bl = inst.blurLocs!;
     gl.useProgram(inst.blurProg);
@@ -258,7 +247,7 @@ export function applyPostProcessing(inst: GlInstance, cw: number, ch: number): n
     drawFullscreenQuad(inst, inst.bloomBrightProg, bbl.aPosition);
     drawCalls++;
 
-    // 2. Blur them, as far as `glBlur` does
+    // 2. Blur them, as far as `blur` does
     blur(glow, over, bloom.radius / 2, 4, 2);
     gl.viewport(0, 0, cw, ch);
 

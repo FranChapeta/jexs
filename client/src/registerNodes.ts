@@ -147,8 +147,8 @@ export const lazyGroups: readonly LazyGroup[] = [
     }),
   },
   {
-    ops: ["glInit", "glDestroy", "glHit", "glCamera", "glCameraRemove", "glTexture", "glAnimate",
-      "glText", "glFont", "glShader", "glBlur", "glTransition", "glTween", "glSsao",
+    ops: ["glInit", "glDestroy", "glHit", "glCamera", "glCameraRemove", "glSettings", "glTexture", "glAnimate",
+      "glText", "glFont", "glShader", "glTransition", "glTween",
       "glRegisterMesh", "glAtlas", "glFrame", "glTilemap", "glTilemapSet",
       "glTrail", "glTrailRemove", "glRaycast", "glParticle", "glSnapshot"],
     modules: ["@jexs/gl", ...PHYSICS_MODULES],

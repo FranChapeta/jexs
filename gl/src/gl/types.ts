@@ -219,6 +219,7 @@ export interface GlInstance {
   uColor: WebGLUniformLocation;
   uUvRect: WebGLUniformLocation;
   uUseTexture: WebGLUniformLocation;
+  uPointSize: WebGLUniformLocation;
   uTexture: WebGLUniformLocation;
   aPosition: number;
   resizeObserver: ResizeObserver | null;
@@ -238,7 +239,13 @@ export interface GlInstance {
   vpOffsetY: number;
   vpWidth: number;
   vpHeight: number;
-  /** How tall the view on the canvas is. A blur has its size in the pixels of that, whatever is drawn to. */
+  /** The size of the canvas on the page, in pixels of the screen. */
+  pageWidth: number;
+  pageHeight: number;
+  /** The most lines to draw, or 0 for as many as the page has, and the share of them that is drawn. */
+  resolution: number;
+  renderScale: number;
+  /** How tall the view on the canvas is on the page. Blurs and lines have their size in the pixels of that, whatever is drawn to. */
   canvasViewHeight: number;
   /** The camera the scene is drawn through: the canvas's, except while another draws. */
   camera: GlCamera;

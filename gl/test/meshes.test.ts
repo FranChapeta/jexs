@@ -74,10 +74,11 @@ test("a picture that only a replaced mesh had is freed, and not one that others 
   const picture = (...bytes: number[]) => new Blob([new Uint8Array(bytes)], { type: "image/png" });
   const looks = (normalUri: Blob) => ({ uvs: [0, 0, 1, 0, 0, 1], material: { normalUri } });
   const freed = () => calls.filter(call => call === "deleteTexture").length;
+  const made = () => calls.filter(call => call === "createTexture").length, before = made();
   const first = picture(1), second = picture(1, 2);
   await run(mesh(1, looks(first)));
   await run({ ...mesh(1, looks(second)), $glRegisterMesh: "other" });
-  await settle();
+  while (made() < before + 2) await settle();
 
   calls.length = 0;
   await run(mesh(1, looks(picture(1))));

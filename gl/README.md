@@ -21,6 +21,7 @@ A single `GlNode` exposes the full renderer through JSON keys:
 | `glInit` | Set up the WebGL2 context on a canvas selector, with a clear color, depth test and an `onFrame` loop |
 | `glDestroy` | Tear down the context |
 | `glCamera` `glCameraRemove` | Move / orient / look-at the camera, follow an entity, shake. With a name, a camera of its own whose picture is a texture |
+| `glSettings` | Change how the scene is drawn while it runs: resolution, ambient light, sky, fog, bloom, blur, FXAA and SSAO |
 | `glRegisterMesh` | Upload an imported mesh (typically from `parseGLB`) to the GPU for instanced rendering, in place of the one with the same id. `$meshRemove` frees it again |
 | `glTexture` `glAtlas` `glFont` | Load textures, sprite atlases and bitmap fonts. Images are smoothed; `"linear": false` keeps the hard pixels of pixel art, and `"wrap": ["repeat", "repeat"]` has a texture go on past its edges |
 | `glFrame` | Set a static atlas frame on an entity |
@@ -31,8 +32,6 @@ A single `GlNode` exposes the full renderer through JSON keys:
 | `glTrail` `glTrailRemove` | Attach a motion trail to an entity |
 | `glParticle` | Emit a particle burst |
 | `glTransition` | Cross-fade post-process effects |
-| `glBlur` | Apply a separable Gaussian blur |
-| `glSsao` | Toggle screen-space ambient occlusion |
 | `glHit` `glRaycast` | Pick an entity under the cursor, or cast a ray into the scene |
 | `glSnapshot` | Take a picture of the scene as a file, of any size and without its background if you want |
 
@@ -145,6 +144,39 @@ Each different `outline` in view takes a few more passes over the picture, howev
 
 Each is about as much work as drawing the scene again at the size of its picture, but only while something in view shows it. The canvas's effects, such as bloom and SSAO, and outlines aren't in it.
 
+## Resolution
+
+A scene is drawn with as many pixels as the screen has where the canvas is. Two settings change that, on `$glInit` or at any time on `$glSettings`:
+
+| Setting | What it does |
+|---|---|
+| `resolution` | The most lines to draw, such as `1080` or `720`. `0`, the default, is as many as the screen has there, which is also the most it can be |
+| `renderScale` | The share of those to draw on each side, from `0.1` to `2`. At `0.5` a quarter of the pixels are drawn; over `1` it is smoother than the screen, and slower |
+
+The picture is stretched over the canvas, so where things are, how wide outlines and blurs look and what `$glHit` finds stay the same. HTML over the canvas stays sharp, and a `$glSnapshot` has its full size.
+
+As a select and a slider in the settings of a game:
+
+```json
+[
+  {
+    "$tag": "select",
+    "events": { "change": { "do": { "$glSettings": true, "resolution": { "$var": "value" } } } },
+    "content": [
+      { "$tag": "option", "value": "0", "content": "Full" },
+      { "$tag": "option", "value": "1080", "content": "1080p" },
+      { "$tag": "option", "value": "720", "content": "720p" }
+    ]
+  },
+  {
+    "$tag": "input", "type": "range", "min": 50, "max": 100, "value": 100,
+    "events": { "input": { "do": { "$glSettings": true, "renderScale": { "$divide": [{ "$var": "value" }, 100] } } } }
+  }
+]
+```
+
+It helps where the graphics card is what is slow, as [the metrics](#finding-what-is-slow) tell. For hard pixels in place of smooth ones, give the canvas `image-rendering: pixelated` in CSS.
+
 ## Lights
 
 A 3D scene has only its `ambient` light until you add others. Each is an entity of `type: "light"`, so it can be moved, tweened, hidden or attached to something like any other:
@@ -161,10 +193,11 @@ Both sides of a surface are lit, each by the lights it faces. Which is the front
 
 ## Finding what is slow
 
-`"metrics": true` on `$glInit` shows the frames a second, the entities, the draw calls and how many milliseconds the graphics card takes, over the canvas:
+`"metrics": true` on `$glInit` shows the frames a second, the pixels that are drawn, the entities, the draw calls and how many milliseconds the graphics card takes, over the canvas:
 
 ```
 FPS: 60
+Resolution: 1920 x 1080
 Entities: 304
 Draw calls: 26
 GPU: 0.89 ms
@@ -185,7 +218,7 @@ A frame has 16.7 ms at 60 frames a second. When it is slow but the card takes fa
 | Cameras | The pictures of the cameras with a name | Their number and size |
 | Culling | Finding what is hidden behind something else | The size of the canvas. Where little is hidden, it is only looked for now and then |
 | Shadows | What the sun and the spot lights see | The lights with `castShadow`, their `resolution`, and the shapes near them. A spot light's are drawn again only when it or a shape in it changes, the sun's also when the camera moves |
-| SSAO | `$glSsao` | The size of the canvas |
+| SSAO | `ssao` | The size of the canvas |
 | Scene | All that is drawn, and in 2D the only one | The size of the canvas, the shapes, and what is see-through |
 | Particles | `$glParticle` | How many there are and how big on the screen |
 | Outlines | `outline` | How many different ones there are, and their width |

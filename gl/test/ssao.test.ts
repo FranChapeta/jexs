@@ -5,7 +5,7 @@ import { createScene } from "./scene.js";
 test("the depth passes lay out a shape's vertices once, and go on from there while everything moves", async t => {
   const { run, frame, calls, draws } = await createScene(t, { perspective: true });
   for (const step of [
-    { $glSsao: true, radius: 0.7 },
+    { $glSettings: true, ssao: { radius: 0.7 } },
     { $glCamera: true, x: 0, y: 5, z: 20, lookAt: [0, 0, 0] },
     { $entityAdd: "sun", type: "light", directional: true, dirX: -0.4, dirY: -1, dirZ: -0.3, castShadow: true },
     ...["quad", "sphere", "cone"].map((type, i) => ({ $entityAdd: type, type, translation: [i * 2 - 2, 0, 0], scale: [1, 1, 1] })),
@@ -23,7 +23,7 @@ test("the depth passes lay out a shape's vertices once, and go on from there whi
     assert.equal(draws.length, length);
     assert.ok(!calls.includes("vertexAttribDivisor") && !calls.includes("createTexture"));
   }
-  await run({ $glSsao: false });
+  await run({ $glSettings: true, ssao: false });
   frame();
   assert.ok(!draws.some(given => given.has("u_step")));
 });

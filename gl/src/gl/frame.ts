@@ -68,7 +68,7 @@ export function drawFrame(inst: GlInstance, delta: number): void {
   gl.viewport(inst.vpOffsetX, height - inst.vpOffsetY - inst.vpHeight, inst.vpWidth, inst.vpHeight);
   const flat = inst.flatPass ??= new FlatPass(inst), scene = inst.scenePass;
   if (scene) {
-    scene.open(vw, vh);
+    scene.open();
     if (!transparent) inst.metricsDrawCalls += drawSky(inst, createProgram);
   }
   flat.open(vw, vh);

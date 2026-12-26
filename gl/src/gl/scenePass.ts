@@ -112,8 +112,6 @@ export class ScenePass {
   /** The looks there are, by shape, and the one each slot last had. */
   private readonly looks = new Map<Shape, Look[]>();
   private readonly lastLooks: (Look | undefined)[] = [];
-  private vw = 0;
-  private vh = 0;
   private texture: WebGLTexture | null = null;
   /** The program of copies that is in use, with the buffer of what is told of them bound. */
   private using: EntityProgram | null = null;
@@ -199,11 +197,9 @@ export class ScenePass {
     }
   }
 
-  /** Start a frame of `vw` by `vh`, whose lights and shadows are known. */
-  open(vw: number, vh: number): void {
+  /** Start a frame, whose lights and shadows are known. */
+  open(): void {
     const { inst } = this, { gl } = inst;
-    this.vw = vw;
-    this.vh = vh;
     this.scene.clear();
     this.over.clear();
     this.clearLooks();
@@ -534,7 +530,7 @@ export class ScenePass {
     gl.uniform1f(u.u_ambient, inst.ambient);
     gl.uniform1f(u.u_time, inst.lastTime / 1000);
     if (u.u_time) inst.playing = true;
-    gl.uniform2f(u.u_resolution, this.vw, this.vh);
+    gl.uniform2f(u.u_resolution, this.inst.vpWidth, this.inst.vpHeight);
     gl.uniform1i(u.u_texture, 0);
   }
 

@@ -7,7 +7,7 @@ import type { GlCamera, GlInstance } from "../src/gl/types.js";
 /** As much of an instance as looking through a camera reads, with a canvas of 800 by 600. */
 function createInstance(store: EntityStore, mode3d: boolean, more: Partial<GlInstance> = {}): GlInstance {
   return {
-    store, mode3d, fit: "contain", canvas: { width: 800, height: 600 }, cameras: new Map(),
+    store, mode3d, fit: "contain", pageWidth: 800, pageHeight: 600, cameras: new Map(),
     models: new Float32Array(0), spheres: new Float32Array(0), distances: new Float32Array(0),
     placed: new Float64Array(0), placedBounds: [], ...more,
   } as unknown as GlInstance;

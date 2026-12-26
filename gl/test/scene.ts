@@ -59,9 +59,9 @@ function createGl(calls: string[], draws: Draw[], shaders: string[], uploads: Up
 export async function createScene(t: TestContext, init: object = {}, progress?: { made: boolean }, answers?: Answers) {
   const calls: string[] = [], draws: Draw[] = [], shaders: string[] = [], uploads: Uploads = new Map();
   const gl = createGl(calls, draws, shaders, uploads, progress, answers);
-  let now = 1000, next: ((time: number) => void) | null = null;
+  let now = 1000, next: ((time: number) => void) | null = null, resized = () => {};
   class HTMLCanvasElement {
-    clientWidth = 100; clientHeight = 100; width = 100; height = 100;
+    clientWidth = 100; clientHeight = 100; width = 100; height = 100; style = {};
     getContext() { return gl; }
     addEventListener() {}
     removeEventListener() {}
@@ -71,7 +71,7 @@ export async function createScene(t: TestContext, init: object = {}, progress?: 
     HTMLCanvasElement,
     document: { querySelector: () => canvas, getElementById: () => canvas },
     window: { devicePixelRatio: 1 }, devicePixelRatio: 1,
-    ResizeObserver: class { observe() {} disconnect() {} },
+    ResizeObserver: class { constructor(run: () => void) { resized = run; } observe() {} disconnect() {} },
     requestAnimationFrame: (run: (time: number) => void) => { next = run; return 1; },
     cancelAnimationFrame: () => { next = null; },
   };
@@ -91,6 +91,12 @@ export async function createScene(t: TestContext, init: object = {}, progress?: 
   const store = EntityNode.getStore(context, undefined);
   return {
     store,
+    canvas,
+    /** Give the canvas another size on the page. */
+    resize: (width: number, height: number) => {
+      Object.assign(canvas, { clientWidth: width, clientHeight: height });
+      resized();
+    },
     /** The calls of the last frame, what it drew and with which shaders, and what it uploaded. */
     calls,
     draws,

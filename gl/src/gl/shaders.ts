@@ -79,12 +79,13 @@ attribute vec2 a_position;
 uniform mat3 u_transform;
 uniform mat3 u_projection;
 uniform vec4 u_uvRect;
+uniform float u_pointSize;
 varying vec2 v_uv;
 void main() {
   v_uv = u_uvRect.xy + a_position * u_uvRect.zw;
   vec3 pos = u_projection * u_transform * vec3(a_position, 1.0);
   gl_Position = vec4(pos.xy, 0.0, 1.0);
-  gl_PointSize = 4.0;
+  gl_PointSize = u_pointSize;
 }`;
 
 export const FRAG_SRC = `

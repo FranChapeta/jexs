@@ -46,7 +46,7 @@ export function lookThrough(inst: GlInstance, camera: GlCamera, target: FrameTar
   inst.vpOffsetY = Math.round((height - h) / 2);
   inst.vpWidth = w;
   inst.vpHeight = h;
-  if (!target.fbo) inst.canvasViewHeight = h;
+  if (!target.fbo) inst.canvasViewHeight = h * inst.pageHeight / height;
 }
 
 /** Follow an entity where it is drawn, which between two steps of the physics isn't where it is. */

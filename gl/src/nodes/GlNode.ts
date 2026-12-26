@@ -12,13 +12,12 @@ import { giveUpContext, takeBackContext } from "../gl/context.js";
 import { createLights } from "../gl/lightCells.js";
 import { bindScene } from "../gl/lighting.js";
 import { Casters } from "../gl/depthMaps.js";
-import { parseBloom, hasEffects, createFBO, deleteFBOs } from "../gl/postProcess.js";
+import { hasEffects, createFBO, deleteFBOs } from "../gl/postProcess.js";
 import { deleteOutlinePasses } from "../gl/outlines.js";
 import { PassTimer } from "../gl/passTimer.js";
 import { SNAPSHOT_FORMATS, encodePicture, findMostPixels, readFrame, sizeSnapshot } from "../gl/snapshot.js";
 import { emitGpuParticles, initGpuParticleProgram, hasActiveParticles, removeSpentBursts } from "../gl/particleSystem.js";
 import { updateTrails } from "../gl/trails.js";
-import { SsaoPass } from "../gl/ssao.js";
 import { renderTextTexture } from "../gl/textRendering.js";
 import { createTexture, keepCoverage, setTexture, setWrap, smoothDistances, smoothFrames } from "../gl/textures.js";
 import { parseMsdfFont, entityTextLayout } from "../gl/msdfText.js";
@@ -29,6 +28,8 @@ import { Culling } from "../gl/culling.js";
 import { eyeOf, makeVersions, simplify } from "../gl/levels.js";
 import { init3dProgram } from "../gl/setup3d.js";
 import { drawFrame } from "../gl/frame.js";
+import { fitCanvas } from "../gl/resolution.js";
+import { readSettings } from "../gl/settings.js";
 import { createProgram } from "../gl/program.js";
 import { readPerCopy, readScene, VERT_SRC, FRAG_SRC, GPU_PARTICLE_INST_STRIDE } from "../gl/shaders.js";
 import { FlatBatch, RECORD, writeTile } from "../gl/flatBatch.js";
@@ -84,7 +85,10 @@ function vec3(v: unknown): [number, number, number] {
 }
 
 /** Ambient light, sky, fog and post-processing: set by `glInit` and changed later by `glCamera`. */
-const SCENE_SIBLINGS: Record<string, P> = {
+const ORTHO_SIBLING: P = { type: "boolean", description: "Use an orthographic projection instead of a perspective one." };
+
+/** What `$glInit` and `$glSettings` take. With a `default`, one that isn't named would be set back to it. */
+const SETTING_SIBLINGS: Record<string, P> = {
   ambient:      { type: "number", description: "How bright a white surface looks where no other light reaches, from 0 to 1 (default 0.3)." },
   ambientColor: rgb("Ambient light color `[r, g, b]`, each 0 to 1."),
   shininess:    { type: "number", description: "How small and bright the highlights of lit surfaces are (default 32), or 0 for none. An imported model's material says how rough it is instead." },
@@ -97,12 +101,18 @@ const SCENE_SIBLINGS: Record<string, P> = {
   fogColor: rgb("Fog color `[r, g, b]`, each 0 to 1."),
   fogNear:  { type: "number", description: "Distance where fog starts." },
   fogFar:   { type: "number", description: "Distance where fog is total." },
-  ortho:    { type: "boolean", description: "Use an orthographic projection instead of a perspective one." },
   fxaa:     { type: "boolean", description: "Apply FXAA, which smooths what is jagged inside surfaces, such as a texture's details, and softens the picture a little. The edges of shapes are smooth without it." },
   bloom: {
     type: ["boolean", "object"],
     description: "Bloom post-processing: `true` for the defaults, or `{ threshold, intensity, radius }` (defaults 0.8, 0.5, 4).",
   },
+  blur: { type: "number", description: "Blur the whole picture by this many pixels, or `0` for none." },
+  ssao: {
+    type: ["boolean", "object"],
+    description: "Darken creases and where things meet in 3D: `true` for the defaults, or `{ radius, bias, intensity }`: how far it looks, in world units (0.5), how much nearer than a surface something has to be to darken it (0.025), and how dark it gets (1.5).",
+  },
+  resolution:  { type: "number", description: "The most lines to draw the scene with, such as 1080 or 720, which are then stretched over the canvas. `0`, the default, is as many as the screen has there, which is also the most it can be. Where things are and how big they look stays the same." },
+  renderScale: { type: "number", description: "The share of the `resolution` to draw the scene with on each side, from 0.1 to 2 (default 1). Under 1 it is faster and less sharp, and over 1 it is smoother and slower." },
 };
 
 
@@ -148,12 +158,13 @@ export class GlNode extends Node {
         cameraZ:     { type: "number", description: "Initial camera Z in 3D (default 5)." },
         fov:         { type: "number", description: "Initial field of view in degrees in 3D (default 60)." },
         budget:      { type: "number", description: "Milliseconds `onFrame` may take; after a frame that ran over, the next run is deferred past rendering and input (default 8)." },
-        metrics:     { type: "boolean", description: "Show the frames a second, the entities, the draw calls and how many milliseconds the graphics card takes for a frame and each of its passes, over the canvas. Chrome and Edge tell those times, but not every browser does." },
+        metrics:     { type: "boolean", description: "Show the frames a second, the pixels that are drawn, the entities, the draw calls and how many milliseconds the graphics card takes for a frame and each of its passes, over the canvas. Chrome and Edge tell those times, but not every browser does." },
         resize:      { type: "boolean", default: true, description: "Resize the canvas backing store when its CSS size changes." },
         antialias:   { type: "boolean", default: true, description: "Smooth the edges of shapes. `false` takes less memory and time, for slow devices or hard pixel edges. A `<canvas>` of the page keeps what it was first given until the page is reloaded; one made in a container is new each time." },
         occlusionCulling: { type: "boolean", default: true, description: "In 3D, don't draw what is hidden behind something else, such as what is outside of a room. It is found by itself, where there is enough to draw for it to be worth it, and what is hidden still casts its shadow. `false` draws all that is in view." },
         shared: SHARED_SIBLING,
-        ...SCENE_SIBLINGS,
+        ortho: ORTHO_SIBLING,
+        ...SETTING_SIBLINGS,
       },
     },
     glDestroy: {
@@ -193,8 +204,8 @@ export class GlNode extends Node {
       siblings: {
         store: STORE_SIBLING,
         camera: { type: "string", description: "The name of the `$glCamera` to take it with, which needn't be on anything in the scene. By default the canvas's camera." },
-        width: { type: "number", description: "Width of the picture in pixels. By default the canvas's or the `camera`'s, or what `height` makes it in the same shape." },
-        height: { type: "number", description: "Height of the picture in pixels. By default the canvas's or the `camera`'s, or what `width` makes it in the same shape." },
+        width: { type: "number", description: "Width of the picture in pixels. By default the canvas's, whatever its `resolution`, or the `camera`'s, or what `height` makes it in the same shape." },
+        height: { type: "number", description: "Height of the picture in pixels. By default the canvas's, whatever its `resolution`, or the `camera`'s, or what `width` makes it in the same shape." },
         transparent: { type: "boolean", description: "Leave out what is behind the scene, its `clear` color and its sky, so only what is in it shows (default `false`). A JPEG can't be." },
         format: { type: "string", enum: [...SNAPSHOT_FORMATS], description: "The kind of file (default `\"png\"`). A browser that can't write WebP, as Safari, gives a PNG, as the blob's `type` says." },
         quality: { type: "number", description: "How close a JPEG or a WebP is to the scene, from 0 to 1: the higher, the bigger the file. By default as the browser has it." },
@@ -205,7 +216,7 @@ export class GlNode extends Node {
       // `shake` and `trauma` select by being present, not by the value.
       variantBy: "sibling",
       output: "null",
-      markdownDescription: "Controls the camera, and changes the scene settings `glInit` took. In 2D: `x`, `y`, `zoom`, `rotation`, `follow` (entity id).\nShake: `shake` (intensity), `shakeDuration`, `shakeDecay`. Trauma: `trauma` (0–1 accumulated).\nIn 3D: `z`, `fov`, `near`, `far`, `lookAt` ([x,y,z]), `up` ([x,y,z]), and `followMode` for first or third person.\n\nA name in place of `true` makes another camera, or changes it. What has that name as its `texture` shows what the camera sees, live: a security screen, a rear-view mirror, a map. In 2D its picture shows `width` by `height` of the scene, more with a `zoom` under 1. It is drawn only while something in view shows it, without the canvas's effects, such as bloom and SSAO, or what is pinned to the screen. Each one is about as much work as drawing the scene again at its size.",
+      markdownDescription: "Controls the camera, and leaves what isn't given as it is. In 2D: `x`, `y`, `zoom`, `rotation`, `follow` (entity id).\nShake: `shake` (intensity), `shakeDuration`, `shakeDecay`. Trauma: `trauma` (0–1 accumulated).\nIn 3D: `z`, `fov`, `near`, `far`, `lookAt` ([x,y,z]), `up` ([x,y,z]), and `followMode` for first or third person.\n\nA name in place of `true` makes another camera, or changes it. What has that name as its `texture` shows what the camera sees, live: a security screen, a rear-view mirror, a map. In 2D its picture shows `width` by `height` of the scene, more with a `zoom` under 1. It is drawn only while something in view shows it, without the canvas's effects, such as bloom and SSAO, or what is pinned to the screen. Each one is about as much work as drawing the scene again at its size.",
       examples: [
         "{ \"$glCamera\": true, \"follow\": \"player\", \"zoom\": 1.5 }",
         "[{ \"$glCamera\": \"gate\", \"width\": 512, \"height\": 288, \"x\": 0, \"y\": 6, \"z\": 10, \"lookAt\": [0, 1, 0] }, { \"$entityAdd\": \"screen\", \"type\": \"quad\", \"texture\": \"gate\", \"emissive\": true, \"scale\": [1.6, 0.9, 0] }]",
@@ -253,7 +264,7 @@ export class GlNode extends Node {
             },
           },
         },
-        ...SCENE_SIBLINGS,
+        ortho: ORTHO_SIBLING,
       },
       variants: {
         shake: {
@@ -274,6 +285,16 @@ export class GlNode extends Node {
           },
         },
       },
+    },
+    glSettings: {
+      type: "boolean",
+      output: "null",
+      markdownDescription: "Changes how the scene is drawn while it runs: its resolution, ambient light, sky, fog and effects. `$glInit` takes the same settings to start with. What isn't given stays as it is, and it is the same for all cameras.",
+      examples: [
+        "{ \"$glSettings\": true, \"renderScale\": 0.75, \"bloom\": false }",
+        "{ \"$glSettings\": true, \"fogColor\": [0.5, 0.5, 0.6], \"fogNear\": 20, \"fogFar\": 80, \"ssao\": { \"radius\": 0.7 } }",
+      ],
+      siblings: { store: STORE_SIBLING, ...SETTING_SIBLINGS },
     },
     glCameraRemove: {
       type: "string",
@@ -595,15 +616,6 @@ export class GlNode extends Node {
         },
       },
     },
-    glBlur: {
-      type: "number",
-      output: "null",
-      markdownDescription: "Applies a full-screen Gaussian blur post-process effect. Pass the blur radius in pixels; `0` disables it.",
-      examples: [
-        "{ \"$glBlur\": 4 }",
-      ],
-      siblings: { store: STORE_SIBLING },
-    },
     glTransition: {
       type: "boolean",
       output: "null",
@@ -661,20 +673,6 @@ export class GlNode extends Node {
         color: rgb("Its color, `[r, g, b]` or `[r, g, b, a]`, each 0 to 1."),
       },
     },
-    glSsao: {
-      output: "null",
-      markdownDescription: "Enables screen-space ambient occlusion (SSAO) for 3D scenes. Pass `radius`, `bias`, and `intensity`.\nSet `glSsao: false` to disable.",
-      examples: [
-        "{ \"$glSsao\": true, \"radius\": 0.5, \"bias\": 0.025, \"intensity\": 1.5 }",
-      ],
-      type: "boolean",
-      siblings: {
-        store: STORE_SIBLING,
-        radius:    { type: "number", description: "Sampling radius in world units (default 0.5)." },
-        bias:      { type: "number", description: "Depth bias against self-occlusion (default 0.025)." },
-        intensity: { type: "number", description: "Darkening strength (default 1.5)." },
-      },
-    },
     glParticle: {
       output: "null",
       markdownDescription: "GPU-accelerated particle system. Pass `true` for a one-shot burst, or use operations:\n- `\"create\"` — register a named emitter (`id`, `max`, `life`, `speed`, `continuous`, `rate`)\n- `\"emit\"` — burst from a named emitter (`id`, `x`, `y`, `z`, `count`)\n- `\"destroy\"` — remove a named emitter\nAll modes support `color`, `colorEnd`, `size`, `sizeEnd`, `life`, `speed`.",
@@ -716,8 +714,8 @@ export class GlNode extends Node {
     if (back) return back.then(() => this.glInit(selector, r, context));
 
     const dpr = window.devicePixelRatio || 1;
-    canvas.width = r["width"] !== undefined ? Number(r["width"]) * dpr : (canvas.clientWidth || 300) * dpr;
-    canvas.height = r["height"] !== undefined ? Number(r["height"]) * dpr : (canvas.clientHeight || 150) * dpr;
+    const pageWidth = Math.round((r["width"] !== undefined ? Number(r["width"]) : canvas.clientWidth || 300) * dpr);
+    const pageHeight = Math.round((r["height"] !== undefined ? Number(r["height"]) : canvas.clientHeight || 150) * dpr);
 
     const gl = canvas.getContext("webgl2", { antialias: r["antialias"] == null || toBooleanValue(r["antialias"]) });
     if (!gl) { console.error("[GL] WebGL2 is required, and this browser can't provide it"); return null; }
@@ -737,8 +735,8 @@ export class GlNode extends Node {
     store.drawn3d = !!(r.perspective || r.mode3d);
     const vw = r["virtualWidth"] ? Number(r["virtualWidth"]) : 0;
     const vh = r["virtualHeight"] ? Number(r["virtualHeight"]) : 0;
-    store.width = vw || canvas.width;
-    store.height = vh || canvas.height;
+    store.width = vw || pageWidth;
+    store.height = vh || pageHeight;
     store.virtualWidth = vw;
     store.virtualHeight = vh;
 
@@ -754,6 +752,7 @@ export class GlNode extends Node {
       uColor: gl.getUniformLocation(program, "u_color")!,
       uUvRect: gl.getUniformLocation(program, "u_uvRect")!,
       uUseTexture: gl.getUniformLocation(program, "u_useTexture")!,
+      uPointSize: gl.getUniformLocation(program, "u_pointSize")!,
       uTexture: gl.getUniformLocation(program, "u_texture")!,
       aPosition: gl.getAttribLocation(program, "a_position"),
       batch,
@@ -781,9 +780,13 @@ export class GlNode extends Node {
       fit,
       vpOffsetX: 0,
       vpOffsetY: 0,
-      vpWidth: canvas.width,
-      vpHeight: canvas.height,
-      canvasViewHeight: canvas.height,
+      vpWidth: pageWidth,
+      vpHeight: pageHeight,
+      pageWidth,
+      pageHeight,
+      resolution: 0,
+      renderScale: 1,
+      canvasViewHeight: pageHeight,
       target: canvasTarget(canvas),
       camera: createCamera(store.drawn3d),
       cameras: new Map(),
@@ -856,32 +859,22 @@ export class GlNode extends Node {
       if (r["fov"] !== undefined) inst.camera.fov = Number(r["fov"]);
     }
 
-    if (r["ambient"] !== undefined) inst.ambient = Number(r["ambient"]);
-    if (r["shininess"] !== undefined) inst.shininess = Number(r["shininess"]);
-    if (r["ambientColor"] !== undefined) inst.ambientColor = r["ambientColor"] as [number, number, number];
-    if (r["skyTop"] !== undefined) inst.skyTop = r["skyTop"] as [number, number, number];
-    if (r["skyBottom"] !== undefined) inst.skyBottom = r["skyBottom"] as [number, number, number];
-    if (r["skybox"] !== undefined) inst.envSky = GlNode.parseSkybox(r);
-    if (r["fogColor"] !== undefined) inst.fogColor = r["fogColor"] as [number, number, number];
-    if (r["fogNear"] !== undefined) inst.fogNear = Number(r["fogNear"]);
-    if (r["fogFar"] !== undefined) inst.fogFar = Number(r["fogFar"]);
     if (r["ortho"] !== undefined) inst.camera.ortho = !!r["ortho"];
-    if (r["fxaa"] !== undefined) inst.fxaa = !!r["fxaa"];
-    if (r["bloom"] !== undefined) { const bloom = parseBloom(r["bloom"]); if (bloom) inst.bloom = bloom; }
+    readSettings(inst, r);
+    fitCanvas(inst);
+    lookThrough(inst, inst.camera, canvasTarget(canvas));
 
     if (r.resize !== false) {
       const ro = new ResizeObserver(() => {
+        // One that isn't shown has no size, and keeps the one it had
+        if (!canvas.clientWidth || !canvas.clientHeight) return;
         const d = window.devicePixelRatio || 1;
-        const pw = Math.round(canvas.clientWidth * d);
-        const ph = Math.round(canvas.clientHeight * d);
-        if (pw !== canvas.width || ph !== canvas.height) {
-          canvas.width = pw;
-          canvas.height = ph;
-          store.width = vw || pw;
-          store.height = vh || ph;
-          inst.dirty = true;
-          GlNode.scheduleRender(inst);
-        }
+        inst.pageWidth = Math.round(canvas.clientWidth * d);
+        inst.pageHeight = Math.round(canvas.clientHeight * d);
+        store.width = vw || inst.pageWidth;
+        store.height = vh || inst.pageHeight;
+        inst.dirty = true;
+        GlNode.scheduleRender(inst);
       });
       ro.observe(canvas);
       inst.resizeObserver = ro;
@@ -1005,7 +998,7 @@ export class GlNode extends Node {
     if (!camera) throw new Error(`$glSnapshot: there is no camera "${r.camera}": $glCamera makes one`);
 
     const [width, height] = sizeSnapshot(
-      camera.size ?? [inst.canvas.width, inst.canvas.height], r.width == null ? undefined : Number(r.width), r.height == null ? undefined : Number(r.height),
+      camera.size ?? [inst.pageWidth, inst.pageHeight], r.width == null ? undefined : Number(r.width), r.height == null ? undefined : Number(r.height),
     );
     GlNode.checkPicture("$glSnapshot", inst, width, height);
     return encodePicture(GlNode.drawSnapshot(inst, camera, width, height, transparent), format, r.quality == null ? undefined : Number(r.quality));
@@ -1065,19 +1058,18 @@ export class GlNode extends Node {
     if (r["tpsDistance"] !== undefined) cam.tpsDistance = Number(r["tpsDistance"]);
     if (r["tpsHeight"] !== undefined) cam.tpsHeight = Number(r["tpsHeight"]);
 
-    if (r["ambient"] !== undefined) inst.ambient = Number(r["ambient"]);
-    if (r["shininess"] !== undefined) inst.shininess = Number(r["shininess"]);
-    if (r["ambientColor"] !== undefined) inst.ambientColor = r["ambientColor"] as [number, number, number];
-    if (r["skyTop"] !== undefined) inst.skyTop = r["skyTop"] as [number, number, number];
-    if (r["skyBottom"] !== undefined) inst.skyBottom = r["skyBottom"] as [number, number, number];
-    if (r["skybox"] !== undefined) inst.envSky = GlNode.parseSkybox(r);
-    if (r["fogColor"] !== undefined) inst.fogColor = r["fogColor"] as [number, number, number];
-    if (r["fogNear"] !== undefined) inst.fogNear = Number(r["fogNear"]);
-    if (r["fogFar"] !== undefined) inst.fogFar = Number(r["fogFar"]);
     if (r["ortho"] !== undefined) cam.ortho = !!r["ortho"];
-    if (r["fxaa"] !== undefined) inst.fxaa = !!r["fxaa"];
-    if (r["bloom"] !== undefined) inst.bloom = parseBloom(r["bloom"]);
 
+    inst.dirty = true;
+    GlNode.scheduleRender(inst);
+    return null;
+  }
+
+  // ── glSettings ─────────────────────────────────────────────────────────
+
+  glSettings(_value: unknown, r: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const inst = GlNode.getInstance(context, r.store);
+    readSettings(inst, r);
     inst.dirty = true;
     GlNode.scheduleRender(inst);
     return null;
@@ -1591,6 +1583,7 @@ export class GlNode extends Node {
       u_color: gl.getUniformLocation(program, "u_color"),
       u_uvRect: gl.getUniformLocation(program, "u_uvRect"),
       u_useTexture: gl.getUniformLocation(program, "u_useTexture"),
+      u_pointSize: gl.getUniformLocation(program, "u_pointSize"),
       u_texture: gl.getUniformLocation(program, "u_texture"),
       u_time: gl.getUniformLocation(program, "u_time"),
       u_resolution: gl.getUniformLocation(program, "u_resolution"),
@@ -1604,16 +1597,6 @@ export class GlNode extends Node {
     const old = inst.shaders.get(name);
     inst.shaders.set(name, { program, uniforms, aPosition });
     if (old) gl.deleteProgram(old.program);
-    return null;
-  }
-
-  // ── glBlur ─────────────────────────────────────────────────────────────
-
-  glBlur(radius: number, { store }: Readonly<Record<string, unknown>>, context: Context): unknown {
-    const inst = GlNode.getInstance(context, store);
-    inst.blur = radius > 0 ? { radius } : null;
-    inst.dirty = true;
-    GlNode.scheduleRender(inst);
     return null;
   }
 
@@ -1681,23 +1664,6 @@ export class GlNode extends Node {
       inst.dirty = true;
       GlNode.scheduleRender(inst);
     });
-  }
-
-  // ── glSsao (screen-space ambient occlusion) ────────────────────────────
-  // Usage: { "$glSsao": true, "radius": 0.5, "bias": 0.025, "intensity": 1.5 }
-  //        { "$glSsao": false } to disable
-  glSsao(enabled: unknown, r: Readonly<Record<string, unknown>>, context: Context): unknown {
-    const inst = GlNode.getInstance(context, r.store);
-    if (!enabled || enabled === "false") { inst.ssao = null; return null; }
-    inst.ssao = {
-      radius: Number(r["radius"] ?? 0.5),
-      bias: Number(r["bias"] ?? 0.025),
-      intensity: Number(r["intensity"] ?? 1.5),
-    };
-    inst.ssaoPass ??= SsaoPass.create(inst, createProgram);
-    inst.dirty = true;
-    GlNode.scheduleRender(inst);
-    return null;
   }
 
   // ── glParticle (GPU-accelerated stateless particle emitter) ─────────────
@@ -1862,24 +1828,6 @@ export class GlNode extends Node {
     if (_madeCanvases.has(inst.canvas)) inst.canvas.remove();
   }
 
-  /** Parse a `skybox` setting: a texture name string, a `{texture, intensity,
-   *  rotation}` object, or false/null to disable. The named texture (LDR or HDR)
-   *  is drawn as an equirectangular backdrop. */
-  private static parseSkybox(r: Record<string, unknown>): GlInstance["envSky"] {
-    const v = r["skybox"];
-    if (v == null || v === false) return null;
-    if (typeof v === "string") return { texture: v, intensity: 1, rotation: 0 };
-    if (typeof v === "object") {
-      const o = v as Record<string, unknown>;
-      return {
-        texture: String(o.texture ?? ""),
-        intensity: o.intensity !== undefined ? Number(o.intensity) : 1,
-        rotation: o.rotation !== undefined ? Number(o.rotation) : 0,
-      };
-    }
-    return null;
-  }
-
   /** Upload RGB float pixels (e.g. a decoded HDR equirect) as a texture. Its three
    *  channels share an exponent, as an .hdr file's do, a format WebGL2 can filter;
    *  it can't filter 32-bit floats without an extension, and samples them as black. */
@@ -2024,6 +1972,7 @@ export class GlNode extends Node {
       const willRender = inst.dirty;
 
       if (willRender) {
+        fitCanvas(inst);
         const draw = () => GlNode.draw(inst, delta, inst.camera, canvasTarget(inst.canvas));
         if (inst.passTimer) inst.passTimer.measure(draw);
         else draw();
@@ -2045,6 +1994,7 @@ export class GlNode extends Node {
           inst.metricsTime = 0;
           inst.metricsEl.textContent =
             `FPS: ${inst.metricsFps}\n` +
+            `Resolution: ${inst.canvas.width} x ${inst.canvas.height}\n` +
             `Entities: ${inst.store.count}\n` +
             `Draw calls: ${inst.metricsDrawCalls}\n` +
             (inst.passTimer?.describe() ?? "");

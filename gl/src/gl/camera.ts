@@ -8,8 +8,8 @@ import { mat4LookAt, mat4Ortho, mat4Perspective } from "./math.js";
 const DEG2RAD = Math.PI / 180;
 
 /** How wide and tall what the camera shows is in 2D, in the space entities are placed in. */
-export function viewSize({ camera, canvas, store }: GlInstance): [number, number] {
-  return camera.size ?? [store.virtualWidth || canvas.width, store.virtualHeight || canvas.height];
+export function viewSize({ camera, pageWidth, pageHeight, store }: GlInstance): [number, number] {
+  return camera.size ?? [store.virtualWidth || pageWidth, store.virtualHeight || pageHeight];
 }
 
 /** Set `_projM` and `_viewM` to what the 3D camera sees, shake included. */

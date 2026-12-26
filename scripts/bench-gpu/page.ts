@@ -41,7 +41,7 @@ const scenes: Record<string, () => Step[]> = {
   shadows: () => [...init(), sun, ...solids()],
   // The same, but everything moves, so the shadows are drawn again every frame
   moving: () => [...init(), sun, ...solids()],
-  ssao: () => [...init(), sun, ...solids(), { $glSsao: true }],
+  ssao: () => [...init(), sun, ...solids(), { $glSettings: true, ssao: true }],
   effects: () => [...init({ bloom: true, fxaa: true }), sun, ...solids()],
   particles: () => [...init(), { $glParticle: "create", id: "p", max: 100000, life: 2, speed: 8, size: 0.1, continuous: true, rate: 50000 }],
 };
