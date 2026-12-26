@@ -84,6 +84,22 @@ test("what rests on an entity or a mesh that is replaced falls to the new one", 
   for (const [i, y] of heights().entries()) assert.ok(Math.abs(y - before[i] - 40) < 1.5, `${y} after ${before[i]}`);
 });
 
+test("what rests on a mesh that is removed falls through where it was", async t => {
+  const { run, store, step } = await createWorld(t, [0, 980]);
+  await run({ $meshRegister: "slab", positions: [-100, 0, -100, 100, 0, -100, 100, 0, 100, -100, 0, 100, -100, 60, -100, 100, 60, -100, 100, 60, 100, -100, 60, 100], indices: [0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6] });
+  await run(body("ground", { type: "mesh", mesh: "slab", fixed: true, scale: [1, 1, 1], translation: [0, 0, 0] }));
+  await run(body("crate", { translation: [-50, -11, -5], scale: [10, 10, 10] }));
+  await step(200);
+  assert.ok(asleep(store, "crate"));
+  assert.equal(await run({ $meshRemove: "slab" }), null);
+  assert.equal(await run({ $meshRemove: "slab" }), null);
+  assert.equal(store.meshes.size, 0);
+  assert.ok(!asleep(store, "crate"));
+  await step(30);
+  assert.ok(store.data[store.slot("crate") * STRIDE + F_TY] > 20);
+  assert.equal(store.meta[store.slot("ground")]?.meshId, "slab", "for a mesh that comes under the id later");
+});
+
 test("a handler replaces the one with its id for the same groups only", async t => {
   const { run, context, step } = await createWorld(t);
   for (const [i, group] of ["a", "b", "c"].entries()) await run(body(group, { group, mask: ["a", "b", "c"], trigger: true, translation: [i, 0] }));

@@ -251,8 +251,8 @@ export class EntityStore {
   onChange: (() => void) | null = null;
   /** Called after physics steps the store, whether that moves anything or not. Set by renderer (e.g. GlNode). */
   onStep: (() => void) | null = null;
-  /** Called when a mesh takes the place of another in `meshes`. */
-  onMeshReplaced: ((entry: MeshEntry, old: MeshEntry) => void) | null = null;
+  /** Called when a mesh in `meshes` goes, with the one that takes its place if any does. */
+  onMeshReplaced: ((entry: MeshEntry | null, old: MeshEntry) => void) | null = null;
   /** Set by a renderer that draws the store in 3D, where a child is scaled by a flat parent too. */
   drawn3d = false;
   /** Set true by EntityNode when z changes. Renderer resets after sorting. */

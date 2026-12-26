@@ -9,6 +9,8 @@
  * - { "$meshRegister": <MeshData> }
  *     Puts a MeshData in the active EntityStore's `meshes` map, in place of the
  *     one with its id if there is any. The GL package uploads it.
+ * - { "$meshRemove": <id> }
+ *     Takes a mesh out of it again.
  *
  * The parser is env-agnostic — it does no I/O. Callers pre-load bytes via
  * FileNode (server) or FetchNode (core).
@@ -137,6 +139,10 @@ function resolveBuffer(
   glbBin: Uint8Array | null,
 ): Uint8Array {
   const uri = bufDef.uri as string | undefined;
+
+  // What stands in for compressed data, for loaders that can't read that, is never read here. A file may leave it out
+  const { EXT_meshopt_compression: meshopt } = isObject(bufDef.extensions) ? bufDef.extensions : {};
+  if (isObject(meshopt) && meshopt.fallback === true) return new Uint8Array(0);
 
   // GLB embedded BIN chunk: glTF spec says the first buffer has no `uri`.
   if (!uri && glbBin && index === 0) return glbBin;
@@ -763,6 +769,15 @@ export class MeshNode extends Node {
       ],
       siblings: MESH_SIBLINGS,
     },
+    meshRemove: {
+      type: "string",
+      output: "null",
+      markdownDescription: "Removes a mesh by its id, and frees its geometry and the pictures only it had on the GPU. Entities that still have it stay, but nothing is drawn for them until a mesh is registered under the id again.",
+      examples: [
+        "{ \"$meshRemove\": \"rock\" }",
+      ],
+      siblings: { store: STORE_SIBLING },
+    },
   };
 
   async parseGLB(buf: unknown, { name }: Readonly<Record<string, unknown>>): Promise<unknown> {
@@ -782,6 +797,12 @@ export class MeshNode extends Node {
   meshRegister(id: string, r: Readonly<Record<string, unknown>>, context: Context): unknown {
     registerMesh(EntityNode.getStore(context, r.store), id, r);
     return id;
+  }
+
+  meshRemove(id: string, { store }: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const from = EntityNode.getStore(context, store), known = from.meshes.get(id);
+    if (known) changeMesh(from, id, known, null);
+    return null;
   }
 }
 
@@ -822,14 +843,20 @@ export function registerMesh(store: EntityStore, id: string, r: Record<string, u
   const { bounds, positions, normals, uvs, indices, material, lod } = known;
   if (isSame({ bounds, positions, normals, uvs, indices, material, lod }, entry)) return known;
 
+  changeMesh(store, id, known, entry);
+  return entry;
+}
+
+/** Have a mesh of a store be another, or none. */
+function changeMesh(store: EntityStore, id: string, old: MeshEntry, entry: MeshEntry | null): void {
   // What rests against it may have nothing under it anymore, or be inside it
   const wake = () => store.meta.forEach((meta, slot) => { if (slot < store.count && meta?.meshId === id) wakeAround(store, slot); });
   wake();
-  store.meshes.set(id, entry);
+  if (entry) store.meshes.set(id, entry);
+  else store.meshes.delete(id);
   wake();
-  store.onMeshReplaced?.(entry, known);
+  store.onMeshReplaced?.(entry, old);
   store.onChange?.();
-  return entry;
 }
 
 /**

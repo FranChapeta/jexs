@@ -102,7 +102,7 @@ const ENTITY_FIELDS: Record<string, P> = {
   ccd:     { type: "boolean", description: "Continuous collision detection, for a body fast enough to tunnel through a wall in one step." },
 
   color:        { $ref: "#/$defs/_color", description: "RGBA `[r, g, b, a]`, each 0 to 1, alpha 1 if left out (default `[1, 1, 1, 1]`)." },
-  uv:           vec("Texture sub-rect `[u, v, w, h]`, for drawing one frame out of an atlas."),
+  uv:           vec("Texture sub-rect `[u, v, w, h]`, for drawing one frame out of an atlas. A `w` of 4 has a texture that repeats (`wrap` on `glTexture`) go across four times."),
   opacity:      { type: "number", description: "Opacity from 0 to 1." },
   texture:      { type: ["string", "null"], description: "Name of a texture loaded with `glTexture`. Pass `null` to take it off, which gives an imported mesh its own back. A box shows the whole of it on every side. A sphere, a cylinder or a cone has it wrapped around, its middle at the front and its top at the top: that of a cylinder or a cone, which run along z, once turned up with `rx: -90`." },
   normalMap:    { type: ["string", "null"], description: "Name of a texture to light the surface with as a normal map, its green pointing up (the OpenGL kind). An imported mesh has its own by default, which `null` gives it back." },
@@ -175,7 +175,7 @@ function quatFromVelocity(vx: number, vy: number, vz: number): [number, number, 
 }
 
 /** Resolve rotation from a resolved param object: "rotation" array, or "angle"/"rx"/"ry"/"rotation-velocity" convenience. */
-function resolveRotation(r: Record<string, unknown>): [number, number, number, number] | undefined {
+export function resolveRotation(r: Record<string, unknown>): [number, number, number, number] | undefined {
   if (r["rotation"] !== undefined) return r["rotation"] as [number, number, number, number];
   if (r["rotation-velocity"] !== undefined) {
     const v = r["rotation-velocity"] as number[];

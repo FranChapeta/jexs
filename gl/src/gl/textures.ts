@@ -4,6 +4,7 @@
  * skips most of them, and others each time it moves, which shimmers.
  */
 
+import type { TextureWrap } from "@jexs/physics";
 import type { CreateProgram, GlInstance, TextureInfo } from "./types.js";
 import { createProgram } from "./program.js";
 import { CUT_EDGE } from "./shaders.js";
@@ -86,6 +87,15 @@ function makeTexture(gl: WebGL2RenderingContext): WebGLTexture | null {
 export function smoothSlants(gl: WebGL2RenderingContext): void {
   const slanted = gl.getExtension("EXT_texture_filter_anisotropic");
   if (slanted) gl.texParameterf(gl.TEXTURE_2D, slanted.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(SLANTED, gl.getParameter(slanted.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+}
+
+/** Have a texture go on past its edges, across and down. */
+export function setWrap(gl: WebGL2RenderingContext, tex: WebGLTexture, [across, down]: TextureWrap[]): void {
+  const wraps = { repeat: gl.REPEAT, clamp: gl.CLAMP_TO_EDGE, mirror: gl.MIRRORED_REPEAT };
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wraps[across]);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wraps[down]);
+  gl.bindTexture(gl.TEXTURE_2D, null);
 }
 
 /** Upload a picture as a texture of hard pixels, or a smooth one. */

@@ -529,7 +529,11 @@ void main() {
 #ifdef HOLES
 #ifdef SMOOTH_CUTS
     // The edge is a pixel wide, however large or small the picture is
-    else if (u_alphaCutoff > 0.0) picture.a = clamp((picture.a - u_alphaCutoff) / max(fwidth(picture.a), ${CUT_EDGE}) + 0.5, 0.0, 1.0);
+    else if (u_alphaCutoff > 0.0) {
+      picture.a = clamp((picture.a - u_alphaCutoff) / max(fwidth(picture.a), ${CUT_EDGE}) + 0.5, 0.0, 1.0);
+      // One over 1 would make the edge hard again
+      base.a = min(base.a, 1.0);
+    }
 #else
     else if (u_alphaCutoff > 0.0) picture.a = step(u_alphaCutoff, picture.a);
 #endif

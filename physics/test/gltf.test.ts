@@ -145,3 +145,10 @@ test("a glTF material without a factor doesn't glow, though it has a texture for
   assert.deepEqual((await readMaterial({ ...images, materials: [{ emissiveTexture: { index: 0 } }] }))?.emissiveFactor, [0, 0, 0]);
   assert.equal((await readMaterial({ materials: [{}] }))?.emissiveFactor, undefined);
 });
+
+test("the buffer that stands in for compressed data needn't be there, and any other does", async () => {
+  const fallback = { byteLength: 36, extensions: { EXT_meshopt_compression: { fallback: true } } };
+  const material = await readMaterial({ ...textured, textures: [{ source: 0 }], buffers: [{ byteLength: 36 }, fallback] });
+  assert.equal(material?.baseColorUri, "https://example.com/a.png");
+  await assert.rejects(readMaterial({ buffers: [{ byteLength: 36 }, { byteLength: 36 }] }), /missing buffer \[1\]/);
+});

@@ -39,6 +39,32 @@ test("a mesh replaces the one with its id, and what that had on the card is free
   assert.equal(draws.length, 1);
 });
 
+test("a mesh that is removed is freed on the card, and what still has it says so once", async t => {
+  const { run, frame, calls, draws } = await createScene(t, { perspective: true });
+  const warned = t.mock.method(console, "warn", () => {});
+  await run({ $glCamera: true, x: 0, y: 0, z: 20, lookAt: [0, 0, 0] });
+  await run(mesh(1));
+  for (const id of ["a", "b"]) await run({ $entityAdd: id, type: "mesh", mesh: "rock", translation: [0, 0, 0], scale: [1, 1, 1] });
+  frame();
+  assert.equal(draws.length, 1);
+
+  calls.length = 0;
+  await run({ $meshRemove: "rock" });
+  assert.equal(calls.filter(call => call === "deleteBuffer").length, 2);
+  assert.ok(!calls.includes("createBuffer"));
+  for (let i = 0; i < 3; i++) {
+    await run({ $entityUpdate: "a", opacity: 1 - i / 10 });
+    assert.ok(frame());
+    assert.equal(draws.length, 0);
+  }
+  assert.deepEqual(warned.mock.calls.map(call => call.arguments), [["[GL] 'a' isn't drawn: no mesh 'rock' (register it with $glRegisterMesh)"]]);
+
+  await run(mesh(1));
+  await run({ $entityUpdate: "a", opacity: 1 });
+  frame();
+  assert.equal(draws.length, 1);
+});
+
 test("a picture that only a replaced mesh had is freed, and not one that others have or that was parsed again", async t => {
   const { run, calls } = await createScene(t, { perspective: true });
   t.mock.method(globalThis, "fetch", async () => { throw new Error("no pictures are fetched"); });

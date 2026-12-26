@@ -234,8 +234,8 @@ export class Culling {
       const cost = this.countCost(slot, meta);
       load += cost;
       if (!map || margin === null || spheres[slot * 4 + 3] === Infinity || meta.depthTest === false || kept.has(slot)) continue;
-      // Drawn where a shader puts it, over what is nearer, wider than it is, or of another size once its text is measured
-      if (meta.shader || meta.depthBias || isOutline(meta) || (meta.text && meta.dirty & DIRTY_TEXT)) continue;
+      // Drawn over what is nearer, wider than it is, or of another size once its text is measured
+      if (meta.depthBias || isOutline(meta) || (meta.text && meta.dirty & DIRTY_TEXT)) continue;
       const bounds = meta.meshId ? store.meshes.get(meta.meshId)?.bounds : undefined;
       if (!map.hides(models, slot * 16, bounds?.min ?? CUBE_LOW, bounds?.max ?? CUBE_HIGH, shift, margin)) continue;
       distances[slot] = Infinity;

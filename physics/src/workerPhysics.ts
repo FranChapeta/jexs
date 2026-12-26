@@ -74,8 +74,8 @@ function copyRun(from: Slots[keyof Slots], a: number, to: Slots[keyof Slots], b:
 interface Batch {
   buffer: ArrayBuffer;
   links: number[];
-  /** The meshes the worker doesn't have yet, by the `meshIndex` of what uses them. */
-  meshes: [number, MeshEntry][];
+  /** The meshes the worker doesn't have yet, by the `meshIndex` of what uses them, and null for those that are gone. */
+  meshes: [number, MeshEntry | null][];
   /** The joints, when they aren't those of the batch before, and what each holds. */
   joints: Constraint[] | null;
   holds: Float64Array<ArrayBuffer>;
@@ -183,8 +183,8 @@ export class WorkerWorld {
   private places = new Int32Array(0);
   /** The joints the worker has. */
   private joints: Constraint[] = [];
-  /** The meshes it has, by their `meshIndex`, and whether that is with their triangles. */
-  private readonly meshes = new Map<number, { entry: MeshEntry; whole: boolean }>();
+  /** The meshes it has, by their `meshIndex`, with their ids and whether that is with their triangles. */
+  private readonly meshes = new Map<number, { id: string; entry: MeshEntry; whole: boolean }>();
   /** The buffer that goes back and forth, while it is here. */
   private spare = new ArrayBuffer(0);
   private readonly job;
@@ -264,15 +264,20 @@ export class WorkerWorld {
     }
   }
 
-  /** What the worker is to be given of the meshes in `links`: the box of each, and its triangles if a body collides as them. */
-  private readMeshes(links: number[]): [number, MeshEntry][] {
-    const { store } = this, meshes: [number, MeshEntry][] = [];
+  /** What the worker is to be given of the meshes in `links`: the box of each, and its triangles if a body collides as them. And which it has that are gone. */
+  private readMeshes(links: number[]): Batch["meshes"] {
+    const { store } = this, meshes: Batch["meshes"] = [];
+    for (const [index, { id }] of this.meshes) {
+      if (store.meshes.has(id)) continue;
+      this.meshes.delete(index);
+      meshes.push([index, null]);
+    }
     for (let at = 0; at < links.length; at += LINK) {
-      const slot = links[at], index = store.meshIndex[slot], entry = store.meshes.get(store.meta[slot]?.meshId ?? "");
+      const slot = links[at], index = store.meshIndex[slot], id = store.meta[slot]?.meshId ?? "", entry = store.meshes.get(id);
       if (!entry) continue;
       const whole = store.shapeType[slot] === SHAPE_MESH && isMeshBody(store, slot), had = this.meshes.get(index);
       if (had?.entry === entry && (had.whole || !whole)) continue;
-      this.meshes.set(index, { entry, whole });
+      this.meshes.set(index, { id, entry, whole });
       // Copied on their own, as they may be a part of a whole file, which would all be sent
       const positions = whole ? entry.positions.slice() : new Float32Array(0);
       meshes.push([index, { bounds: entry.bounds, positions, indices: whole ? entry.indices?.slice() : undefined }]);
@@ -393,7 +398,10 @@ export const physicsJob: JobSetup = (data) => {
     const { buffer, links, meshes, joints: changed, holds, steps, ...rest } = raw as Batch;
     Object.assign(store, viewSlots(buffer), rest, { capacity: buffer.byteLength / SLOT_BYTES });
     attach(store, links);
-    for (const [index, entry] of meshes) store.meshes.set(String(index), entry);
+    for (const [index, entry] of meshes) {
+      if (entry) store.meshes.set(String(index), entry);
+      else store.meshes.delete(String(index));
+    }
     joints = changed ?? joints;
     joints.forEach((joint, i) => {
       joint.entityA = String(holds[i * HOLD]);

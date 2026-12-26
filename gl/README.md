@@ -21,8 +21,8 @@ A single `GlNode` exposes the full renderer through JSON keys:
 | `glInit` | Set up the WebGL2 context on a canvas selector, with a clear color, depth test and an `onFrame` loop |
 | `glDestroy` | Tear down the context |
 | `glCamera` `glCameraRemove` | Move / orient / look-at the camera, follow an entity, shake. With a name, a camera of its own whose picture is a texture |
-| `glRegisterMesh` | Upload an imported mesh (typically from `parseGLB`) to the GPU for instanced rendering, in place of the one with the same id |
-| `glTexture` `glAtlas` `glFont` | Load textures, sprite atlases and bitmap fonts. Images are smoothed; `"linear": false` keeps the hard pixels of pixel art |
+| `glRegisterMesh` | Upload an imported mesh (typically from `parseGLB`) to the GPU for instanced rendering, in place of the one with the same id. `$meshRemove` frees it again |
+| `glTexture` `glAtlas` `glFont` | Load textures, sprite atlases and bitmap fonts. Images are smoothed; `"linear": false` keeps the hard pixels of pixel art, and `"wrap": ["repeat", "repeat"]` has a texture go on past its edges |
 | `glFrame` | Set a static atlas frame on an entity |
 | `glText` | Render bitmap text |
 | `glShader` | Bind a custom shader. In 3D, `"scene": true` has it read the lights and the fog of the scene |
@@ -97,6 +97,7 @@ In 3D, what is nearer hides what is behind it. Two fields of an entity change th
 Where there is a lot in view, what is hidden behind something else isn't drawn, such as what is in the other rooms of a house. This happens by itself: the big and simple things in view, such as walls, are drawn into a picture of how far they are, and what is behind them in it is left out. What is hidden still casts its shadow.
 
 - An entity is left out as a whole, or drawn as a whole. A house that is one mesh is always drawn, one that is a mesh for each room isn't.
+- What has a custom shader is left out as well, going by where the entity is, not by where the shader moves it. It doesn't hide others.
 - Something hides others if it is solid, has no more than 20,000 triangles and stays where it is. What moves, such as a door, hides nothing until it has been still for a moment.
 - The picture is a frame or two old. When the camera moves fast, the edge of what comes into view from behind something may be missing for a frame.
 - What is in the pictures of cameras with a name and in snapshots is always drawn.

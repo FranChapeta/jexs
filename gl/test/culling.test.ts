@@ -221,6 +221,16 @@ test("what is outlined or seen through anything is drawn behind a wall", async t
   assert.equal(isDrawn(), true);
 });
 
+test("what has a custom shader is hidden by a wall, and hides nothing", async t => {
+  const { run, isDrawn } = await createWall(t);
+  await run({ $glShader: "sway", vert: "void main() {}", frag: "void main() {}" });
+  await run({ $entityUpdate: "big", shader: "sway" });
+  isDrawn();
+  assert.equal(isDrawn(), false);
+  await run({ $entityUpdate: "wall", shader: "sway" });
+  for (let i = 0; i < 80; i++) assert.equal(isDrawn(), true);
+});
+
 test("nothing is left out of a scene that is told to draw all", async t => {
   const all = await createWall(t, { occlusionCulling: false });
   assert.deepEqual([all.isDrawn(), all.isDrawn(), all.isDrawn()], [true, true, true]);

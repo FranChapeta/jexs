@@ -2,7 +2,7 @@
  * Tween system for animating entity properties over time.
  */
 
-import { STRIDE, F_QW, F_TZ } from "@jexs/physics";
+import { STRIDE, F_QX, F_QW, F_TZ } from "@jexs/physics";
 import type { GlInstance, GlTween } from "./types.js";
 
 /**
@@ -20,8 +20,13 @@ export function tickTweens(inst: GlInstance, dt: number): boolean {
     const over = tw.elapsed >= tw.duration, done = over || slot === -1;
     const t = over ? 1 : tw.easing(tw.elapsed / tw.duration);
     const b = slot * STRIDE;
+    // Too small an angle has nothing to divide by, and is as good as straight
+    const angle = tw.turn && tw.turn > 1e-4 ? tw.turn : 0;
     for (let j = 0; slot !== -1 && j < tw.fields.length; j++) {
-      d[b + tw.fields[j]] = tw.starts[j] + (tw.ends[j] - tw.starts[j]) * t;
+      const field = tw.fields[j], start = tw.starts[j], end = tw.ends[j];
+      d[b + field] = angle && field >= F_QX && field <= F_QW
+        ? (start * Math.sin((1 - t) * angle) + end * Math.sin(t * angle)) / Math.sin(angle)
+        : start + (end - start) * t;
     }
     // Its place, size and rotation come first of all its fields
     if (tw.fields.some(field => field <= F_QW)) store.invalidateWorldTransform(slot);

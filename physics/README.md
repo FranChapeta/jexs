@@ -24,7 +24,7 @@ npm install @jexs/physics @jexs/core
 | `PhysicsNode` | `physicsInit`, `physicsStep`, `physicsPause`, `physicsResume`, `physicsApply`, `physicsRaycast`, `physicsDestroy` | Fixed-timestep simulation |
 | `CollisionNode` | `collisionOn`, `collisionOff` | Register collision handlers |
 | `JointNode` | `jointAdd`, `jointRemove` | Constraints between entities |
-| `MeshNode` | `parseGLB`, `parseGLTF`, `meshRegister` | Load 3D meshes; auto-builds a BVH |
+| `MeshNode` | `parseGLB`, `parseGLTF`, `meshRegister`, `meshRemove` | Load 3D meshes; auto-builds a BVH |
 
 Adding something under an id in use replaces it: an entity (with its children), a mesh, a joint, or a collision handler for the same groups.
 

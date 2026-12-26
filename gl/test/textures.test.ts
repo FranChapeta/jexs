@@ -5,7 +5,8 @@ import type { GlInstance } from "../src/gl/types.js";
 import { createScene } from "./scene.js";
 
 test("a picture is freed when another is loaded under its name", async t => {
-  const { run, calls } = await createScene(t);
+  const answers: Record<string, (...args: unknown[]) => void> = { texParameteri: () => {} };
+  const { run, calls } = await createScene(t, {}, undefined, { texParameteri: (...args: unknown[]) => answers.texParameteri(...args) });
   const picture = { width: 8, height: 8, close: () => {} };
   const stubs = {
     fetch: async () => ({ ok: true, blob: async () => ({}) }),
@@ -27,6 +28,13 @@ test("a picture is freed when another is loaded under its name", async t => {
   assert.equal(await added({ $glTexture: "wood", src: "a.png" }), 1);
   assert.equal(await added({ $glTexture: "wood", src: "b.png" }), 0);
   assert.equal(await added({ $glTexture: "stone", src: "a.png" }), 1);
+
+  const wraps: unknown[] = [];
+  answers.texParameteri = (_, what, how) => { if (String(what).startsWith("TEXTURE_WRAP")) wraps.push(how); };
+  assert.equal(await added({ $glTexture: "wood", src: "a.png", wrap: ["repeat", "mirror"] }), 0);
+  assert.deepEqual(wraps.slice(-2), ["REPEAT", "MIRRORED_REPEAT"]);
+  await added({ $glTexture: "wood", src: "a.png" });
+  assert.deepEqual(wraps.slice(-2), ["CLAMP_TO_EDGE", "CLAMP_TO_EDGE"]);
 
   const sheet = { $glAtlas: "tiles", src: "a.png", cols: 2, rows: 2 };
   assert.equal(await added(sheet), 2, "the sheet, and its frames with margins");

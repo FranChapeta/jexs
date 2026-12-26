@@ -1,6 +1,6 @@
 import type { TestContext } from "node:test";
 import { coreNodes, createResolver } from "@jexs/core";
-import { EntityNode } from "@jexs/physics";
+import { EntityNode, MeshNode } from "@jexs/physics";
 import { GlNode } from "../src/nodes/GlNode.js";
 
 /** What a draw was given: the uniforms of its program, by name. */
@@ -78,7 +78,7 @@ export async function createScene(t: TestContext, init: object = {}, progress?: 
   for (const [name, value] of Object.entries(stubs)) Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
   t.mock.method(performance, "now", () => now);
 
-  const resolve = createResolver([...coreNodes(), new EntityNode(), new GlNode()]), context = {};
+  const resolve = createResolver([...coreNodes(), new EntityNode(), new MeshNode(), new GlNode()]), context = {};
   await resolve({ $glInit: "#canvas", ...init }, context);
   t.after(async () => {
     await resolve({ $glDestroy: true }, context);

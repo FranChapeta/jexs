@@ -1309,6 +1309,14 @@ test("a threaded world collides with meshes as one on this thread does, and is s
   await tick(); await tick();
   const last = gate.sent.flatMap(message => (message as { data?: { meshes?: unknown[] } }).data?.meshes ?? []);
   assert.equal(last.length, 5, "and the one that came late");
+
+  for (const from of [store, other]) from.meshes.delete("ground");
+  // Where the ground was modeled there is a box of its scale now, which this one isn't over
+  await add("last", 4, 4, 1.5);
+  for (let i = 0; i < 90; i++) await tick();
+  for (const from of [store, other]) assert.ok(from.data[from.slot("last") * STRIDE + F_TZ] < -3, "nothing is there anymore");
+  const gone = gate.sent.flatMap(message => (message as { data?: { meshes?: [number, unknown][] } }).data?.meshes ?? []).slice(5);
+  assert.deepEqual(gone, [[store.meshIndex[store.slot("ground")], null]], "that it is gone, once");
 });
 
 test("a threaded world sends only what physics needs, and does what one on this thread does", async (t) => {

@@ -130,6 +130,8 @@ export class ScenePass {
   /** What the uniforms that differ between looks were last given. */
   private readonly told = new Map<WebGLUniformLocation | null, number[]>();
   private bias = 0;
+  /** The meshes that were told to be missing. */
+  private readonly missing = new Set<string>();
 
   /** The look of the copies to be drawn together, and how many there are. */
   private look: Look | null = null;
@@ -219,12 +221,22 @@ export class ScenePass {
     this.block.upload(inst);
   }
 
+  /** Say once that a mesh isn't there. */
+  private tellMissing(id: string, mesh: string): void {
+    if (this.missing.has(mesh)) return;
+    this.missing.add(mesh);
+    console.warn(`[GL] '${id}' isn't drawn: no mesh '${mesh}' (register it with $glRegisterMesh)`);
+  }
+
   /** Take in an entity, to be drawn with its layer. */
   add(slot: number, meta: EntityMeta): void {
     const { inst } = this, { store } = inst, d = store.data, b = slot * STRIDE;
     const { at, solids, inOrder, seeThrough } = meta.depthTest === false ? this.over : this.scene;
     const mesh = meshOf(inst, slot);
-    if (meta.meshId && !mesh) return;
+    if (meta.meshId && !mesh) {
+      this.tellMissing(meta.id, meta.meshId);
+      return;
+    }
     // One that is see-through all over hides nothing, and a picture only where it is solid
     const opacity = d[b + F_CA] * d[b + F_OPACITY] * (mesh?.color[3] ?? 1);
     const solid = opacity >= 1 && (meta.blend ?? "normal") === "normal";

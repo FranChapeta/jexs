@@ -83,7 +83,7 @@ export const lazyGroups: readonly LazyGroup[] = [
       "physicsRaycast",
       "collisionOn", "collisionOff",
       "jointAdd", "jointRemove",
-      "parseGLB", "parseGLTF", "meshRegister"],
+      "parseGLB", "parseGLTF", "meshRegister", "meshRemove"],
     modules: PHYSICS_MODULES,
     load: loadPhysics,
     worker: true,

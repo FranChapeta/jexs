@@ -409,6 +409,8 @@ export interface GlTween {
   fields: number[];        // F_X, F_Y, etc.
   starts: number[];        // start values
   ends: number[];          // target values
+  /** For one that turns, half the angle in radians between its rotations, which go around at an even speed. Without it each field goes straight to its value. */
+  turn?: number;
   duration: number;
   elapsed: number;
   easing: (t: number) => number;

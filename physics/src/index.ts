@@ -20,12 +20,12 @@ export {
 } from "./EntityStore.js";
 
 // ── Entity Node ──
-export { EntityNode, STORE_SIBLING, SHARED_SIBLING } from "./nodes/EntityNode.js";
+export { EntityNode, STORE_SIBLING, SHARED_SIBLING, resolveRotation } from "./nodes/EntityNode.js";
 
 // ── Mesh Import (GLB / GLTF) ──
 export { MeshNode, MESH_SIBLINGS, buildMeshEntry, registerMesh, setMeshoptLoader, type MeshoptDecoder } from "./nodes/MeshNode.js";
 export type {
-  Bounds, MeshMaterial, MeshData, NodeData, Scene, MeshEntry, BVH,
+  Bounds, TextureWrap, MeshMaterial, MeshData, NodeData, Scene, MeshEntry, BVH,
 } from "./Mesh.js";
 export {
   buildBvh, queryAabb, raycastBvh, rayTriangle, readTriangle, computeBounds,

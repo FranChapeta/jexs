@@ -1,6 +1,6 @@
 import { Node, Context, childContext } from "@jexs/core";
 import { getResolver, runSteps, toBooleanValue } from "@jexs/core";
-import { EntityStore, STRIDE, F_SX, F_SY, F_CR, F_CG, F_CB, F_CA, F_FLAGS, F_U, F_V, F_UW, F_UH, FLAG_VISIBLE, DIRTY_VISUAL, type EntityMeta } from "@jexs/physics";
+import { EntityStore, STRIDE, F_SX, F_SY, F_QX, F_CR, F_CG, F_CB, F_CA, F_FLAGS, F_U, F_V, F_UW, F_UH, FLAG_VISIBLE, DIRTY_VISUAL, type EntityMeta } from "@jexs/physics";
 
 import type { GlInstance, GpuParticleEmitter } from "../gl/types.js";
 export type { GlCamera, GlInstance } from "../gl/types.js";
@@ -20,7 +20,7 @@ import { emitGpuParticles, initGpuParticleProgram, hasActiveParticles, removeSpe
 import { updateTrails } from "../gl/trails.js";
 import { SsaoPass } from "../gl/ssao.js";
 import { renderTextTexture } from "../gl/textRendering.js";
-import { createTexture, setTexture, smoothDistances, smoothFrames } from "../gl/textures.js";
+import { createTexture, setTexture, setWrap, smoothDistances, smoothFrames } from "../gl/textures.js";
 import { parseMsdfFont, entityTextLayout } from "../gl/msdfText.js";
 import { decodeHdr } from "../gl/hdr.js";
 import { Culling } from "../gl/culling.js";
@@ -31,8 +31,8 @@ import { createProgram } from "../gl/program.js";
 import { readPerCopy, readScene, VERT_SRC, FRAG_SRC, GPU_PARTICLE_INST_STRIDE } from "../gl/shaders.js";
 import { FlatBatch, RECORD, writeTile } from "../gl/flatBatch.js";
 import { unprojectRay, toScreen, _projM, _viewM } from "../gl/math.js";
-import { rayEntity, raycastStore, EntityNode, STORE_SIBLING, SHARED_SIBLING, MESH_SIBLINGS, registerMesh, type MeshEntry, type MeshMaterial } from "@jexs/physics";
-import type { CameraPicture, FrameTarget, GlCamera, GpuMesh } from "../gl/types.js";
+import { rayEntity, raycastStore, EntityNode, STORE_SIBLING, SHARED_SIBLING, MESH_SIBLINGS, registerMesh, resolveRotation, type MeshEntry, type MeshMaterial, type TextureWrap } from "@jexs/physics";
+import type { CameraPicture, FrameTarget, GlCamera, GpuMesh, TextureInfo } from "../gl/types.js";
 import { SPACE_DIMS, toVec, type JexsNodeSchema, type JexsPropertySchema } from "@jexs/core";
 
 /** How long without a frame has a scene count as at rest, in ms. */
@@ -296,6 +296,12 @@ export class GlNode extends Node {
         linear: {
           type: "boolean",
           description: "Blend the image between its pixels, so it stays smooth larger, smaller or at a slant (default `true`). `false` draws its pixels hard-edged, as for pixel art.",
+        },
+        wrap: {
+          type: "array",
+          items: { type: "string", enum: ["repeat", "clamp", "mirror"] },
+          tuple: 2,
+          description: "How the image goes on past its edges, across and down: `clamp` to its last pixel (the default), `repeat` or `mirror`. For an entity whose `uv` is larger than the image, or a shader that reads past it.",
         },
         hdr: {
           type: "boolean",
@@ -574,7 +580,7 @@ export class GlNode extends Node {
         store: STORE_SIBLING,
         vert: {
           type: "string",
-          description: "GLSL vertex shader source.",
+          description: "GLSL vertex shader source. In 3D it should keep the vertices about where the entity is: one that is out of view or hidden there isn't drawn, wherever the shader would put it.",
         },
         frag: {
           type: "string",
@@ -614,10 +620,11 @@ export class GlNode extends Node {
     glTween: {
       type: "string",
       output: "null",
-      markdownDescription: "Animates numeric entity properties over time. Pass entity id, target values (`tx`, `sy`, `opacity`, `color` and others below),\n`duration` (seconds), and `easing` (e.g. `\"easeOutQuad\"`, `\"linear\"`).\nThe step finishes when the tween does, so a step list waits for it; add `$then` to carry on without waiting and run steps once it finishes. It also finishes early when a newer tween takes over all of its properties, its entity is removed, or the scene is destroyed.",
+      markdownDescription: "Animates numeric entity properties over time. Pass entity id, target values (`tx`, `sy`, `ry`, `opacity`, `color` and others below),\n`duration` (seconds), and `easing` (e.g. `\"easeOutQuad\"`, `\"linear\"`).\nThe step finishes when the tween does, so a step list waits for it; add `$then` to carry on without waiting and run steps once it finishes. It also finishes early when a newer tween takes over all of its properties, its entity is removed, or the scene is destroyed.",
       outputDescription: "`null`, once the tween finishes.",
       examples: [
         "{ \"$glTween\": \"player\", \"tx\": 400, \"ty\": 300, \"duration\": 0.5, \"easing\": \"easeInOutCubic\" }",
+        "{ \"$glTween\": \"door\", \"ry\": 90, \"duration\": 0.8 }",
         "{ \"$glTween\": \"door\", \"sy\": 0, \"$then\": [{ \"$entityRemove\": \"door\" }] }",
       ],
       siblings: {
@@ -638,7 +645,11 @@ export class GlNode extends Node {
         sx: { type: "number", description: "The width in its `scale`." },
         sy: { type: "number", description: "The height in its `scale`." },
         sz: { type: "number", description: "The depth in its `scale`." },
-        qx: { type: "number", description: "The x of its rotation as a quaternion. Each of the four goes straight to its value, so give all of them." },
+        rotation: { type: "array", items: { type: "number" }, tuple: 4, description: "Its rotation as a quaternion, `[qx, qy, qz, qw]`. It turns there the short way, at an even speed but for the `easing`. For more than half a turn, tween it in parts." },
+        angle: { type: "number", description: "Its rotation as degrees around z, in place of `rotation`." },
+        rx: { type: "number", description: "Its rotation as degrees around x, in place of `rotation`." },
+        ry: { type: "number", description: "Its rotation as degrees around y, in place of `rotation`, as for a door." },
+        qx: { type: "number", description: "The x of its rotation as a quaternion. Each of the four goes straight to its value, which is uneven for a wide turn: `rotation` isn't." },
         qy: { type: "number", description: "The y of its rotation as a quaternion." },
         qz: { type: "number", description: "The z of its rotation as a quaternion." },
         qw: { type: "number", description: "The w of its rotation as a quaternion." },
@@ -895,7 +906,7 @@ export class GlNode extends Node {
     };
     store.onMeshReplaced = (entry, old) => {
       if (!old.gpu) return;
-      GlNode.uploadMesh(inst, entry);
+      if (entry) GlNode.uploadMesh(inst, entry);
       GlNode.freeMesh(inst, old.gpu as GpuMesh);
     };
     store.onStep = () => {
@@ -1082,9 +1093,13 @@ export class GlNode extends Node {
 
   // ── glTexture ──────────────────────────────────────────────────────────
 
-  glTexture(name: string, { src: srcV, linear, hdr, store }: Readonly<Record<string, unknown>>, context: Context): unknown {
+  glTexture(name: string, { src: srcV, linear, hdr, wrap, store }: Readonly<Record<string, unknown>>, context: Context): unknown {
     const inst = GlNode.getInstance(context, store);
     const src = String(srcV);
+    const put = (info: TextureInfo) => {
+      if (wrap) setWrap(inst.gl, info.tex, wrap as TextureWrap[]);
+      setTexture(inst, name, info);
+    };
     // HDR path: fetch bytes, decode Radiance .hdr to float pixels, upload an
     // equirect texture whose values can exceed 1.0. Else the LDR image path.
     if (hdr === true) {
@@ -1093,7 +1108,7 @@ export class GlNode extends Node {
         .then((buf) => {
           const img = decodeHdr(new Uint8Array(buf));
           const tex = GlNode.createFloatTexture(inst.gl, img.width, img.height, img.data);
-          if (tex) setTexture(inst, name, { tex, w: img.width, h: img.height, float: true });
+          if (tex) put({ tex, w: img.width, h: img.height, float: true });
           inst.dirty = true;
           GlNode.scheduleRender(inst);
           return null;
@@ -1103,7 +1118,7 @@ export class GlNode extends Node {
     return GlNode.loadTextureSource(src).then((source) => {
       if (!source) { console.error("[GL] Failed to load texture:", src); return null; }
       const tex = createTexture(inst.gl, source, linear == null || toBooleanValue(linear));
-      if (tex) setTexture(inst, name, { tex, w: source.width, h: source.height, clear: !!inst.mode3d && hasClearPart(source) });
+      if (tex) put({ tex, w: source.width, h: source.height, clear: !!inst.mode3d && hasClearPart(source) });
       if ("close" in source) source.close(); // free the ImageBitmap after upload
       inst.dirty = true;
       GlNode.scheduleRender(inst);
@@ -1291,12 +1306,7 @@ export class GlNode extends Node {
       if (!source) { console.error("[GL] Failed to load mesh texture:", name); return; }
       const tex = createTexture(gl, source, linear !== false);
       if (tex) {
-        const [across, down] = wrap ?? ["repeat", "repeat"];
-        const wraps = { repeat: gl.REPEAT, clamp: gl.CLAMP_TO_EDGE, mirror: gl.MIRRORED_REPEAT };
-        gl.bindTexture(gl.TEXTURE_2D, tex);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wraps[across]);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wraps[down]);
-        gl.bindTexture(gl.TEXTURE_2D, null);
+        setWrap(gl, tex, wrap ?? ["repeat", "repeat"]);
         inst.textures.set(name, { tex, w: source.width, h: source.height, clear: blended && hasClearPart(source) });
       }
       if ("close" in source) source.close(); // free the ImageBitmap after upload
@@ -1624,6 +1634,7 @@ export class GlNode extends Node {
     const fields: number[] = [];
     const starts: number[] = [];
     const ends: number[] = [];
+    let turn: number | undefined;
     for (const [key, offset] of Object.entries(TWEENABLE_KEYS)) {
       if (r[key] !== undefined) {
         fields.push(offset);
@@ -1640,15 +1651,25 @@ export class GlNode extends Node {
         ends.push(c[i]);
       }
     }
+    const to = resolveRotation(r);
+    if (to) {
+      const from = [...d.subarray(b + F_QX, b + F_QX + 4)], size = Math.hypot(...to) || 1, cos = from.reduce((sum, x, i) => sum + x * to[i], 0) / size;
+      // A quaternion and its opposite are the same rotation: the nearer of the two
+      const by = (cos < 0 ? -1 : 1) / size;
+      turn = Math.acos(Math.min(1, Math.abs(cos)));
+      fields.push(...from.map((_, i) => F_QX + i));
+      starts.push(...from);
+      ends.push(...to.map(x => x * by));
+    }
     if (fields.length === 0) {
-      console.error(`[GL] glTween '${id}': nothing to animate, it takes ${Object.keys(TWEENABLE_KEYS).join(", ")} and color`);
+      console.error(`[GL] glTween '${id}': nothing to animate, it takes ${Object.keys(TWEENABLE_KEYS).join(", ")}, rotation, angle, rx, ry and color`);
       return null;
     }
     cancelConflictingTweens(inst.tweens, id, fields);
     // Settles when the tween does, which is what the resolver's global `$then`
     // waits on; without `$then`, a step list waits here.
     return new Promise<null>(done => {
-      inst.tweens.push({ id, fields, starts, ends, duration, elapsed: 0, easing, done: () => done(null) });
+      inst.tweens.push({ id, fields, starts, ends, turn, duration, elapsed: 0, easing, done: () => done(null) });
       inst.dirty = true;
       GlNode.scheduleRender(inst);
     });
