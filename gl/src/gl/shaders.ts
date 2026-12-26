@@ -304,6 +304,22 @@ const SCENE_BLOCK = `layout(std140) uniform Scene {
 ${Object.entries(SCENE_FIELDS).map(([name, type]) => `  ${type} ${name};`).join("\n")}
 };`;
 
+/**
+ * Have a custom 3D shader read the scene as the built-in ones do. Both of its sources get the block, after any
+ * `#version` and `#extension`, and what they declare of it themselves is left out. The two have to read it in the
+ * same precision, so that is the highest, whatever they ask for.
+ */
+export function readScene(vert: string, frag: string): { vert: string; frag: string } {
+  const [vs, fs] = [vert, frag].map(src => src
+    .replace(/\bprecision\s+\w+\s+(?:float|int)\s*;/g, "")
+    .replace(/\buniform\s+((?:(?:lowp|mediump|highp)\s+)?\w+)\s+([^;{]+);/g, (whole, type: string, list: string) => {
+      const names = list.split(",").map(name => name.trim()), rest = names.filter(name => !(name.replace(/\s*\[.*/, "") in SCENE_FIELDS));
+      return rest.length === names.length ? whole : rest.length > 0 ? `uniform ${type} ${rest.join(", ")};` : "";
+    })
+    .replace(/^(?:\s*#(?:version|extension)\b.*(?:\n|$))*/, first => `${first}precision highp float;\nprecision highp int;\n${SCENE_BLOCK}\n`));
+  return { vert: vs, frag: fs };
+}
+
 export const VERT_3D_SRC = `
 ${SCENE_BLOCK}
 attribute vec3 a_position;

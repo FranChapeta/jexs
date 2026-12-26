@@ -10,6 +10,7 @@ import { setCameraMatrices, updateCameraFollow, updateCameraShake } from "../gl/
 import { PICTURE_SIZE, canvasTarget, createCamera, findPicture, findShown, finishPicture, lookThrough, removePicture } from "../gl/cameras.js";
 import { giveUpContext, takeBackContext } from "../gl/context.js";
 import { createLights } from "../gl/lightCells.js";
+import { bindScene } from "../gl/lighting.js";
 import { Casters } from "../gl/depthMaps.js";
 import { parseBloom, hasEffects, createFBO, deleteFBOs } from "../gl/postProcess.js";
 import { deleteOutlinePasses } from "../gl/outlines.js";
@@ -25,7 +26,7 @@ import { decodeHdr } from "../gl/hdr.js";
 import { init3dProgram } from "../gl/setup3d.js";
 import { drawFrame } from "../gl/frame.js";
 import { createProgram } from "../gl/program.js";
-import { readPerCopy, VERT_SRC, FRAG_SRC, GPU_PARTICLE_INST_STRIDE } from "../gl/shaders.js";
+import { readPerCopy, readScene, VERT_SRC, FRAG_SRC, GPU_PARTICLE_INST_STRIDE } from "../gl/shaders.js";
 import { FlatBatch, RECORD, writeTile } from "../gl/flatBatch.js";
 import { unprojectRay, toScreen, _projM, _viewM } from "../gl/math.js";
 import { rayEntity, raycastStore, EntityNode, STORE_SIBLING, SHARED_SIBLING, MESH_SIBLINGS, buildMeshEntry, type MeshMaterial } from "@jexs/physics";
@@ -559,9 +560,10 @@ export class GlNode extends Node {
     glShader: {
       type: "string",
       output: "null",
-      markdownDescription: "Compiles and registers a custom GLSL shader program. Pass `name`, `vert` (vertex source), and `frag` (fragment source).\nAssign to entities with `shader: \"name\"`. Standard uniforms (`u_transform`, `u_texture`, `u_time`, etc.) are auto-bound.\nIn 2D a vertex has `a_position` (vec2), placed by `u_projection` and `u_transform` (mat3). In 3D it has `a_position` (vec3), `a_normal` (vec3), `a_color` (vec4), `a_uv` (vec2) and `a_useTexture` (float), placed by `u_projection`, `u_view` and `u_model` (mat4); declare the ones the shader reads, in any order. Its entity's color is `u_color` (vec4). In 3D, solid entities that share a mesh or shape, a texture and a shader are drawn together.",
+      markdownDescription: "Compiles and registers a custom GLSL shader program. Pass `name`, `vert` (vertex source), and `frag` (fragment source).\nAssign to entities with `shader: \"name\"`. Standard uniforms (`u_transform`, `u_texture`, `u_time`, etc.) are auto-bound.\nIn 2D a vertex has `a_position` (vec2), placed by `u_projection` and `u_transform` (mat3). In 3D it has `a_position` (vec3), `a_normal` (vec3), `a_color` (vec4), `a_uv` (vec2) and `a_useTexture` (float), placed by `u_projection`, `u_view` and `u_model` (mat4); declare the ones the shader reads, in any order. Its entity's color is `u_color` (vec4). In 3D, solid entities that share a mesh or shape, a texture and a shader are drawn together.\nWith `scene: true` a 3D shader also reads the lights and the fog of the scene, as the built-in one does.",
       examples: [
         "{ \"$glShader\": \"glow\", \"vert\": \"...\", \"frag\": \"...\" }",
+        "{ \"$glShader\": \"leaf\", \"scene\": true, \"vert\": \"...\", \"frag\": \"...\" }",
       ],
       siblings: {
         store: STORE_SIBLING,
@@ -572,6 +574,11 @@ export class GlNode extends Node {
         frag: {
           type: "string",
           description: "GLSL fragment shader source.",
+        },
+        scene: {
+          type: "boolean",
+          default: false,
+          markdownDescription: "Give both sources of a 3D shader what the built-in one reads of the scene, without declaring it: `u_projection` and `u_view` (mat4), `u_eyePos` (vec3), `u_suns` (int, how many directional lights are on), `u_sunDirs` and `u_sunColors` (vec3[8], the way each shines and its color, the one that casts shadows first), `u_ambientColor` and `u_fogColor` (vec3), `u_fogNear` and `u_fogFar` (float, 0 without fog). The colors are in linear light. The shadows, and point and spot lights, are not among it.",
         },
       },
     },
@@ -1505,10 +1512,14 @@ export class GlNode extends Node {
     const inst = GlNode.getInstance(context, r.store);
     let vert = r["vert"] ? String(r["vert"]) : VERT_SRC;
     let frag = r["frag"] ? String(r["frag"]) : FRAG_SRC;
-    if (inst.mode3d) ({ vert, frag } = readPerCopy(vert, frag));
+    if (inst.mode3d) {
+      ({ vert, frag } = readPerCopy(vert, frag));
+      if (r["scene"] === true) ({ vert, frag } = readScene(vert, frag));
+    }
     const program = createProgram(inst.gl, vert, frag);
     if (!program) { console.error("[GL] Failed to compile shader:", name); return null; }
     const gl = inst.gl;
+    if (r["scene"] === true && inst.mode3d) bindScene(gl, program);
     const uniforms: Record<string, WebGLUniformLocation | null> = {
       u_transform: gl.getUniformLocation(program, "u_transform"),
       u_projection: gl.getUniformLocation(program, "u_projection"),

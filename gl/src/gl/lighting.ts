@@ -34,6 +34,12 @@ export function surfaceUniform({ shininess }: GlInstance, roughness?: number, me
     : [(2 / (shininess + 2)) ** 0.25, metalness, shininess > 0 ? REFLECTANCE : 0];
 }
 
+/** Have a program read the block of the scene, if it has it. */
+export function bindScene(gl: WebGL2RenderingContext, program: WebGLProgram): void {
+  const block = gl.getUniformBlockIndex(program, "Scene");
+  if (block !== gl.INVALID_INDEX) gl.uniformBlockBinding(program, block, 0);
+}
+
 /** The buffer of what the 3D programs read alike, uploaded once for them all. What differs between entities isn't in it: `ScenePass` sets that. */
 export class SceneBlock {
   private readonly data = new Float32Array(SCENE_LAYOUT.size);
@@ -45,7 +51,7 @@ export class SceneBlock {
     this.buffer = gl.createBuffer();
     for (const program of programs) {
       gl.useProgram(program);
-      gl.uniformBlockBinding(program, gl.getUniformBlockIndex(program, "Scene"), 0);
+      bindScene(gl, program);
       for (const [name, unit] of Object.entries(PICTURE_UNITS)) gl.uniform1i(gl.getUniformLocation(program, name), unit);
     }
   }

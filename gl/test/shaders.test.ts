@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createScene } from "./scene.js";
 import {
-  cutOut, readPerCopy, CLAMPED_DEPTH_FRAG_SRC, CLAMPED_DEPTH_VERT_SRC, DEPTH_FRAG_SRC, DEPTH_VERT_SRC, MARK_FRAG_SRC, SAME_DEPTH_VERT_SRC,
+  cutOut, readPerCopy, readScene, CLAMPED_DEPTH_FRAG_SRC, CLAMPED_DEPTH_VERT_SRC, DEPTH_FRAG_SRC, DEPTH_VERT_SRC, MARK_FRAG_SRC, SAME_DEPTH_VERT_SRC,
 } from "../src/gl/shaders.js";
 
 test("every depth pass can leave out what isn't there of a picture", () => {
@@ -36,4 +37,26 @@ test("a uniform in a comment is left out", () => {
   const { vert } = readPerCopy("// uniform mat4 u_model\n/* uniform\n vec4 u_color; */\nvoid main() {}", "void main() {}");
   assert.doesNotMatch(vert, /u_model|u_color/);
   assert.equal(vert.split("\n").length, 4);
+});
+
+test("a custom shader that reads the scene gets its block in both sources, in one precision", () => {
+  const { vert, frag } = readScene(
+    "#version 300 es\nuniform mat4 u_projection, u_view;\nuniform float u_time, u_fogFar;\nvoid main() {}",
+    "precision mediump float;\nuniform highp vec3 u_sunColors[8];\nuniform vec3 u_fogColors;\nvoid main() {}",
+  );
+  const head = /^(#version 300 es\n)?precision highp float;\nprecision highp int;\nlayout\(std140\) uniform Scene \{[^}]*\};\n/;
+  assert.match(vert, head);
+  assert.match(frag, head);
+  assert.equal(vert.replace(head, ""), "\nuniform float u_time;\nvoid main() {}");
+  assert.equal(frag.replace(head, ""), "\n\nuniform vec3 u_fogColors;\nvoid main() {}");
+});
+
+test("only a shader that asks for the scene is bound to its block", async t => {
+  const scene = await createScene(t, { mode3d: true });
+  const shader = { $glShader: "leaf", vert: "void main() {}", frag: "void main() {}" };
+  scene.calls.length = 0;
+  await scene.run(shader);
+  assert.ok(!scene.calls.includes("uniformBlockBinding"));
+  await scene.run({ ...shader, scene: true });
+  assert.ok(scene.calls.includes("uniformBlockBinding"));
 });

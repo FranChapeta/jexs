@@ -25,7 +25,7 @@ A single `GlNode` exposes the full renderer through JSON keys:
 | `glTexture` `glAtlas` `glFont` | Load textures, sprite atlases and bitmap fonts. Images are smoothed; `"linear": false` keeps the hard pixels of pixel art |
 | `glFrame` | Set a static atlas frame on an entity |
 | `glText` | Render bitmap text |
-| `glShader` | Bind a custom shader |
+| `glShader` | Bind a custom shader. In 3D, `"scene": true` has it read the lights and the fog of the scene |
 | `glAnimate` `glTween` | Drive a per-entity animation, or tween a value with an easing function |
 | `glTilemap` `glTilemapSet` | Build and edit a tilemap layer |
 | `glTrail` `glTrailRemove` | Attach a motion trail to an entity |
