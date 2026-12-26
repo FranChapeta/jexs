@@ -1167,7 +1167,7 @@ async function threadedWorld(t: TestContext, init: object, entities: object[]) {
     await settle();
   };
   const store = EntityNode.getStore(threaded.context, undefined);
-  return { threaded, tick, gate, store, other: EntityNode.getStore(alone.context, undefined) };
+  return { threaded, both, tick, gate, store, other: EntityNode.getStore(alone.context, undefined) };
 }
 
 /** Wait until `check` is true, for two seconds at most. */
@@ -1256,6 +1256,62 @@ test("a threaded world carries what is attached as one on this thread does", asy
   }
 });
 
+test("a threaded world holds joints as one on this thread does", async (t) => {
+  const joint = (id: string, type: string, a: string, b: string, more: object = {}) => ({ "$jointAdd": id, type, a, b, ...more });
+  const still = (id: string, x: number) => box(id, { fixed: true, mask: [], translation: [x, 0], scale: [10, 10] });
+  const free = (id: string, x: number, y: number, more: object = {}) => box(id, { mask: [], translation: [x, y], scale: [20, 20], ...more });
+  const { tick, both, store, other } = await threadedWorld(t, { gravity: [0, 980], damping: 0.02 }, [
+    still("a", 0), ...[1, 2, 3].map(i => free(`link${i}`, i * 25, 0)),
+    still("b", 200), free("weight", 200, 80), still("c", 300), free("door", 330, 0),
+    still("d", 500), free("cart", 480, 40), free("hook", 1, 0, { parent: "cart", fixed: true, scale: [0.2, 0.2] }), free("load", 520, 60),
+  ]);
+  for (const j of [
+    joint("r1", "distance", "a", "link1"), joint("r2", "ball", "link1", "link2"), joint("r3", "distance", "link2", "link3", { restLength: 30 }),
+    joint("s", "spring", "b", "weight", { restLength: 40 }), joint("h", "hinge", "c", "door", { anchorA: [5, 5], anchorB: [-10, 10], minAngle: -20, maxAngle: 40 }),
+    joint("t", "distance", "d", "cart"), joint("u", "ball", "hook", "load"),
+  ]) await both(j);
+  await tick();
+  for (let i = 0; i < 120; i++) {
+    await tick();
+    for (const id of other.idToSlot.keys()) assert.deepEqual(readBody(store, id), readBody(other, id), `${id} after ${i + 2} steps`);
+  }
+  assert.notEqual(store.disturbed, null, "a worker steps it");
+});
+
+test("what falls asleep on a joint that is removed meanwhile falls", async (t) => {
+  const { tick, both, threaded: { r, context }, gate, store } = await threadedWorld(t, { gravity: [0, 980] }, [
+    box("hook", { fixed: true, mask: [] }), box("weight", { mask: [], translation: [0, 100] }), box("tail", { mask: [], translation: [0, 200] }),
+  ]);
+  await both({ "$jointAdd": "rope", type: "distance", a: "hook", b: "weight" });
+  await both({ "$jointAdd": "end", type: "distance", a: "weight", b: "tail" });
+  const asleep = (from: EntityStore) => (from.data[from.slot("weight") * STRIDE + F_FLAGS] & FLAG_SLEEPING) !== 0;
+  let left = 0;
+  while (!asleep(store)) { assert.ok(left++ < 400, "it comes to rest"); await tick(); }
+  await r({ "$entityUpdate": "weight", vy: 0 }, context);
+  left = 0;
+  while (!asleep(store)) { assert.ok(left++ < 400); await tick(); }
+  await r({ "$entityUpdate": "weight", vy: 0 }, context);
+  for (let i = 0; i < left - 2; i++) await tick();
+  assert.equal(asleep(store), false);
+  gate.shut = true;
+  for (let i = 0; i < 3; i++) await tick();
+  await r({ "$jointRemove": "rope" }, context);
+  gate.shut = false;
+  for (const answer of gate.held.splice(0)) answer();
+  const at = readBody(store, "weight")[1];
+  for (let i = 0; i < 30; i++) await tick();
+  assert.ok(readBody(store, "weight")[1] > at + 50, "it falls");
+  const gap = () => readBody(store, "tail")[1] - readBody(store, "weight")[1];
+  about(gap(), 100, 1, "the other one still holds");
+  await r({ "$entityUpdate": "tail", vy: 200 }, context);
+  await r({ "$entityRemove": "weight" }, context);
+  await tick(); await tick();
+  await r({ "$entityAdd": "weight", physics: true, mask: [] }, context);
+  const from = readBody(store, "tail")[1];
+  for (let i = 0; i < 10; i++) await tick();
+  assert.ok(readBody(store, "tail")[1] > from + 20, "it went with what it held, whatever has that id now");
+});
+
 test("what is changed while a worker steps stands, and the rest goes on", async (t) => {
   const { tick, threaded: { r, context }, gate, store } = await threadedWorld(t, { gravity: [0, 600] }, [
     box("a", { mask: [], translation: [0, 0] }), box("b", { mask: [], translation: [100, 0] }),
@@ -1322,7 +1378,6 @@ test("a threaded world waits for a late worker, and goes on without one that fai
   const late = x();
   for (let i = 0; i < 100; i++) await tick();
   assert.ok(x() > late + 104 && x() < late + 108, "it makes up for a tenth of a second, bit by bit");
-  // Joints are this thread's to step, so the worker is left once it is done
   await r(box("pin", { fixed: true, mask: [] }), context);
   await r({ "$jointAdd": "rope", type: "distance", a: "pin", b: "a", restLength: 5 }, context);
   for (let i = 0; i < 60; i++) await tick();

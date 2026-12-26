@@ -158,6 +158,14 @@ export function openJoints(store: EntityStore, constraints: Constraint[]): Held[
   return held;
 }
 
+/** Wake the bodies of a joint that has gone, for what it held them from. */
+export function wakeJoined(store: EntityStore, { entityA, entityB }: Constraint): void {
+  for (const entity of [entityA, entityB]) {
+    const slot = store.slot(entity);
+    if (slot !== -1) wakeBody(store, findBody(store, slot));
+  }
+}
+
 let _held: Held[] = [];
 
 /** What an angular impulse along `v` turns body `i` by. */

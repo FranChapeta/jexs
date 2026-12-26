@@ -30,7 +30,7 @@ import { solveStep } from "../solver.js";
 import { wakeBody } from "../sleep.js";
 import { makeSolid, readSolid } from "../shapes.js";
 import { findBody, findParent, isFamily, toOwn, toWorld } from "../family.js";
-import { openJoints, readGap, turnAxis, type Constraint, type ConstraintType } from "../constraints.js";
+import { openJoints, readGap, turnAxis, wakeJoined, type Constraint, type ConstraintType } from "../constraints.js";
 import { openNeighbors, readPair, type Neighbors } from "../neighbors.js";
 import type { JexsNodeSchema, JexsPropertySchema } from "@jexs/core";
 
@@ -1056,10 +1056,7 @@ export class JointNode extends Node {
     const gone = w.constraints.find(c => c.id === String(id));
     if (!gone) return null;
     w.constraints = w.constraints.filter(c => c !== gone);
-    for (const entity of [gone.entityA, gone.entityB]) {
-      const slot = w.store.slot(entity);
-      if (slot !== -1) wakeBody(w.store, findBody(w.store, slot));
-    }
+    wakeJoined(w.store, gone);
     return null;
   }
 }
@@ -1165,7 +1162,7 @@ function startLoop(world: PhysicsWorld): void {
       } else if (world.accumulator >= time) {
         world.accumulator -= time;
         steps = off.steps;
-        contacts = off.take();
+        contacts = off.take(world.constraints);
         world.store.deferringRemovals = true;
         const fired = fireCollisionHandlers(world, contacts);
         if (fired) void fired.finally(() => world.store.flushRemovals());
@@ -1175,10 +1172,10 @@ function startLoop(world: PhysicsWorld): void {
 
     if (world.loopId === null || (off && off.steps > 0)) {
       // A handler ended the world, or the worker's steps aren't due
-    } else if (off && world.constraints.length === 0 && !hasMeshBody(world.store)) {
-      // The worker has neither joints nor meshes: with any, this thread steps. It is given the
+    } else if (off && !hasMeshBody(world.store)) {
+      // The worker has no meshes: with any, this thread steps. It is given the
       // steps of the next frame now, to have them done by then.
-      off.give(Math.max(1, Math.floor((world.accumulator + frameDt) / FIXED_DT)));
+      off.give(Math.max(1, Math.floor((world.accumulator + frameDt) / FIXED_DT)), world.constraints);
     } else {
       // Fixed timestep: run as many FIXED_DT steps as accumulated time allows.
       // Skip the microtask hop when collision handlers ran sync — await on undefined

@@ -12,6 +12,7 @@ import {
   FLAG_PHYSICS, FLAG_SLEEPING, type EntityMeta,
 } from "./EntityStore.js";
 import { physicsStep, snapshotPlaces, FIXED_DT, type PhysicsConfig, type Contact } from "./nodes/Physics.js";
+import { wakeJoined, type Constraint } from "./constraints.js";
 import { findParent } from "./family.js";
 import { wakeIslands, wakeNear } from "./sleep.js";
 import { startJob, type TaskWorkerLike, type JobSetup } from "@jexs/core";
@@ -56,42 +57,80 @@ function copySlots({ count, ...store }: Slots & { count: number }, to: Slots): v
 }
 
 /** What the worker is given for a batch of steps. */
-interface Batch { buffer: ArrayBuffer; links: number[]; steps: number; count: number; width: number; height: number; drawn3d: boolean }
-/** What it gives back: the same buffer, and the contacts of all the steps. */
-interface Stepped { buffer: ArrayBuffer; contacts: Float64Array<ArrayBuffer> }
+interface Batch {
+  buffer: ArrayBuffer;
+  links: number[];
+  /** The joints, when they aren't those of the batch before, and what each holds. */
+  joints: Constraint[] | null;
+  holds: Float64Array<ArrayBuffer>;
+  steps: number; count: number; width: number; height: number; drawn3d: boolean;
+}
+/** What it gives back: the same buffer, what the joints hold now, and the contacts of all the steps. */
+interface Stepped { buffer: ArrayBuffer; holds: Float64Array<ArrayBuffer>; contacts: Float64Array<ArrayBuffer> }
 
 /** Numbers a contact goes across as: slotA, slotB, nx, ny, nz, depth, trigger. */
 const CONTACT = 7;
 
-/** Numbers a link goes across as: the slots of an entity and its parent, and whether each turns in place. */
-const LINK = 4;
+/** Numbers a link goes across as: the slots of an entity and its parent, or -1, and whether it turns in place. */
+const LINK = 3;
 
-/** Who is attached to whom in a store. */
-function readLinks(store: EntityStore): number[] {
+/** Who is attached to whom in a store, with the entities of its joints, as the worker has to know where all of these are. */
+function readLinks(store: EntityStore, joints: Constraint[]): number[] {
   const links: number[] = [];
+  const add = (slot: number, parent: number): void => { links.push(slot, parent, Number(store.turnsInPlace(slot))); };
   for (let slot = 0; slot < store.count; slot++) {
     const parent = findParent(store, slot);
-    if (parent !== -1) links.push(slot, parent, Number(store.turnsInPlace(slot)), Number(store.turnsInPlace(parent)));
+    if (parent === -1) continue;
+    add(slot, parent);
+    if (findParent(store, parent) === -1) add(parent, -1);
+  }
+  for (const { entityA, entityB } of joints) {
+    for (const slot of [store.slot(entityA), store.slot(entityB)]) if (findParent(store, slot) === -1) add(slot, -1);
   }
   return links;
 }
 
-/** Attach the entities of the worker's store, which has a `meta` only for those that are attached or have some attached. */
+/** Attach the entities of the worker's store, which has a `meta` only for those in `links`. */
 function attach(store: EntityStore, links: number[]): void {
   store.meta = links.length > 0 ? new Array(store.count).fill(null) : [];
-  const read = (slot: number, inPlace: number): EntityMeta => {
-    const id = String(slot);
+  for (let at = 0; at < links.length; at += LINK) {
+    const slot = links[at], id = String(slot);
     store.idToSlot.set(id, slot);
-    return store.meta[slot] ??= {
-      id, type: inPlace ? "quad" : "pivot", group: "", mask: [], dirty: 0, parent: undefined, children: [],
+    store.meta[slot] ??= {
+      id, type: links[at + 2] ? "quad" : "pivot", group: "", mask: [], dirty: 0, parent: undefined, children: [],
       worldTransform: null, drawnTransform: null, drawnFrame: -1, custom: {},
     };
-  };
+  }
   for (let at = 0; at < links.length; at += LINK) {
-    const child = read(links[at], links[at + 2]), parent = read(links[at + 1], links[at + 3]);
+    const child = store.meta[links[at]], parent = store.meta[links[at + 1]];
+    if (!child || !parent) continue;
     child.parent = parent.id;
     parent.children.push(child.id);
   }
+}
+
+/** Numbers what a joint holds goes across as: the slots of its entities, its last pull and twist, NaN for none, and how far apart it was. */
+const HOLD = 9;
+
+function readHolds(joints: Constraint[], slotOf: (id: string) => number): Float64Array<ArrayBuffer> {
+  const holds = new Float64Array(joints.length * HOLD).fill(NaN);
+  joints.forEach(({ entityA, entityB, pull, twist, seen }, i) => {
+    const at = i * HOLD;
+    holds[at] = slotOf(entityA);
+    holds[at + 1] = slotOf(entityB);
+    if (pull) holds.set(pull, at + 2);
+    if (twist) holds.set(twist, at + 5);
+    if (seen !== undefined) holds[at + 8] = seen;
+  });
+  return holds;
+}
+
+/** Take what a joint holds, but for the slots. */
+function takeHold(joint: Constraint, holds: Float64Array, i: number): void {
+  const at = i * HOLD, seen = holds[at + 8];
+  joint.pull = Number.isNaN(holds[at + 2]) ? undefined : [...holds.subarray(at + 2, at + 5)];
+  joint.twist = Number.isNaN(holds[at + 5]) ? undefined : [...holds.subarray(at + 5, at + 8)];
+  joint.seen = Number.isNaN(seen) ? undefined : seen;
 }
 
 /** What a step changes of a body in its own fields, but for its rotation, which is one: all four numbers of it. */
@@ -110,6 +149,8 @@ export class WorkerWorld {
   /** The entities by the slot they had when the worker was given them, and what they were then. */
   private entities: (EntityMeta | null)[] = [];
   private given = new Float64Array(0);
+  /** The joints the worker has. */
+  private joints: Constraint[] = [];
   /** The buffer that goes back and forth, while it is here. */
   private spare = new ArrayBuffer(0);
   private readonly job;
@@ -132,8 +173,8 @@ export class WorkerWorld {
     return this.stepped !== null;
   }
 
-  /** Give the worker the bodies as they are now, to step. */
-  give(steps: number): void {
+  /** Give the worker the bodies and joints as they are now, to step. A joint whose entity is gone is dropped from `joints`. */
+  give(steps: number, joints: Constraint[]): void {
     const { store } = this, { count, width, height, drawn3d } = store;
     const bytes = store.capacity * SLOT_BYTES;
     const buffer = this.spare.byteLength === bytes ? this.spare : new ArrayBuffer(bytes);
@@ -143,12 +184,18 @@ export class WorkerWorld {
     this.entities = store.meta.slice(0, count);
     this.steps = steps;
     store.disturbed = [];
-    const batch: Batch = { buffer, links: readLinks(store), steps, count, width, height, drawn3d };
-    this.job.run(batch, [buffer]);
+    for (let i = joints.length - 1; i >= 0; i--) {
+      if (store.slot(joints[i].entityA) === -1 || store.slot(joints[i].entityB) === -1) joints.splice(i, 1);
+    }
+    const isSame = joints.length === this.joints.length && joints.every((joint, i) => joint === this.joints[i]);
+    if (!isSame) this.joints = joints.slice();
+    const holds = readHolds(joints, id => store.slot(id));
+    const batch: Batch = { buffer, links: readLinks(store, joints), joints: isSame ? null : joints, holds, steps, count, width, height, drawn3d };
+    this.job.run(batch, [buffer, holds.buffer]);
   }
 
-  /** Put what the worker made of the bodies in the store, and give their contacts. */
-  take(): Contact[] {
+  /** Put what the worker made of the bodies in the store, and of the `joints` in those, and give the contacts. */
+  take(joints: Constraint[]): Contact[] {
     const { store, stepped, entities } = this;
     if (!stepped) return [];
     const was = this.given, now = viewSlots(stepped.buffer);
@@ -166,6 +213,12 @@ export class WorkerWorld {
     restless.delete(0);
     if (restless.size > 0) wakeIslands(store, restless);
     for (const box of store.disturbed ?? []) wakeNear(store, box);
+    const left = new Set(joints);
+    this.joints.forEach((joint, i) => {
+      takeHold(joint, stepped.holds, i);
+      // What fell asleep held by a joint that has since gone isn't at rest
+      if (!left.has(joint)) wakeJoined(store, joint);
+    });
 
     const contacts: Contact[] = [], c = stepped.contacts;
     for (let at = 0; at < c.length; at += CONTACT) {
@@ -249,18 +302,25 @@ function takeBody(store: EntityStore, slot: number, was: Float64Array, now: Slot
 /** What the physics worker does for each world: keep a store for it, and step it over each buffer it is given. */
 export const physicsJob: JobSetup = (data) => {
   const config = data as PhysicsConfig, store = new EntityStore(1);
+  let joints: Constraint[] = [];
   return (raw) => {
-    const { buffer, links, steps, ...rest } = raw as Batch;
+    const { buffer, links, joints: changed, holds, steps, ...rest } = raw as Batch;
     Object.assign(store, viewSlots(buffer), rest, { capacity: buffer.byteLength / SLOT_BYTES });
     attach(store, links);
+    joints = changed ?? joints;
+    joints.forEach((joint, i) => {
+      joint.entityA = String(holds[i * HOLD]);
+      joint.entityB = String(holds[i * HOLD + 1]);
+      takeHold(joint, holds, i);
+    });
     const contacts: number[] = [];
     for (let step = 0; step < steps; step++) {
       snapshotPlaces(store);
-      for (const { slotA, slotB, nx, ny, nz, depth, trigger } of physicsStep(store, config, FIXED_DT)) {
+      for (const { slotA, slotB, nx, ny, nz, depth, trigger } of physicsStep(store, config, FIXED_DT, joints)) {
         contacts.push(slotA, slotB, nx, ny, nz, depth, trigger ? 1 : 0);
       }
     }
-    const stepped: Stepped = { buffer, contacts: new Float64Array(contacts) };
-    return { data: stepped, transfer: [buffer, stepped.contacts.buffer] };
+    const stepped: Stepped = { buffer, holds: readHolds(joints, Number), contacts: new Float64Array(contacts) };
+    return { data: stepped, transfer: [buffer, stepped.holds.buffer, stepped.contacts.buffer] };
   };
 };
