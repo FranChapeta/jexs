@@ -707,7 +707,8 @@ export class GlNode extends Node {
     gl.enable(gl.BLEND);
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 
-    const store = new EntityStore(undefined, r.shared === true);
+    const store = new EntityStore();
+    store.threaded = r.shared === true;
     store.drawn3d = !!(r.perspective || r.mode3d);
     const vw = r["virtualWidth"] ? Number(r["virtualWidth"]) : 0;
     const vh = r["virtualHeight"] ? Number(r["virtualHeight"]) : 0;

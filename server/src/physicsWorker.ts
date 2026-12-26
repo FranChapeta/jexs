@@ -3,12 +3,12 @@
  *
  *  - `makePhysicsWorker`: the env worker constructor the Server hands to
  *    `new PhysicsNode(makePhysicsWorker)`. Spawns a worker_threads worker that
- *    re-enters this file. Core's `runOnWorker` lazily creates ONE such worker and
- *    multiplexes all physics worlds onto it.
+ *    re-enters this file. Core's `startJob` lazily creates ONE such worker, and
+ *    all physics worlds share it.
  *
  *  - The worker-thread entry (`!isMainThread`): wires `parentPort` messages
- *    straight into core's `runWorkerRuntime`. All the SAB/handshake/poll/queue
- *    machinery lives in @jexs/core.
+ *    straight into core's `runJobs`, and those of a host that shares memory with
+ *    it (`offloadWorld`) into `runWorkerRuntime`: neither heeds the other's.
  *
  * `@jexs/physics` is an OPTIONAL peer, so it is imported DYNAMICALLY and only on
  * the worker thread — a server that routes requests and queries a database
@@ -17,14 +17,14 @@
  * load the package for anyone who so much as imports the barrel, since
  * `index.ts` re-exports this module.
  */
-import { Worker, isMainThread, parentPort } from "node:worker_threads";
-import { fileURLToPath } from "node:url";
-import { runWorkerRuntime, type WorkerLike } from "@jexs/core";
+import { isMainThread, parentPort, type TransferListItem } from "node:worker_threads";
+import { runJobs, runWorkerRuntime, type TaskWorkerLike, type WorkerMsg } from "@jexs/core";
+import { makeThreadWorker } from "./makeWorker.js";
 
 /** Env worker constructor passed to `new PhysicsNode(...)`. */
-export function makePhysicsWorker(): WorkerLike {
-  const worker = new Worker(fileURLToPath(import.meta.url));
-  worker.on("error", (e) => console.error("[physics]", e));
+export function makePhysicsWorker(): TaskWorkerLike {
+  const worker = makeThreadWorker(import.meta.url)();
+  worker.onerror = (e) => console.error("[physics]", e);
   return worker;
 }
 
@@ -40,7 +40,12 @@ if (!isMainThread && parentPort) {
         { cause: err },
       );
     })
-    .then(({ physicsSetup }) => {
-      runWorkerRuntime(physicsSetup, (h) => port.on("message", h));
+    .then(({ physicsJob, physicsSetup }) => {
+      runWorkerRuntime(physicsSetup, (receive: (message: WorkerMsg) => void) => port.on("message", receive));
+      runJobs(
+        physicsJob,
+        (receive) => port.on("message", receive),
+        (reply, transfer) => port.postMessage(reply, transfer as unknown as readonly TransferListItem[]),
+      );
     });
 }

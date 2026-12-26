@@ -3,8 +3,8 @@ import type { WorkerLike, TaskWorkerLike } from "@jexs/core";
 /**
  * The one env-specific seam for spawning a leaf worker bundle in the browser: a
  * module Web Worker at `url`. The browser `Worker` already satisfies both worker
- * shapes core needs — `WorkerLike` (SAB physics, `runOnWorker`) and
- * `TaskWorkerLike` (the `thread` node) — so one factory serves both; the call
+ * shapes core needs — `WorkerLike` (`runOnWorker`, over shared memory) and
+ * `TaskWorkerLike` (physics and the `thread` node) — so one factory serves both; the call
  * site supplies the module's URL, which the module exports.
  * It is only started when the worker is first spawned.
  */

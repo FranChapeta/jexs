@@ -110,11 +110,31 @@ export function wakeBody(store: EntityStore, slot: number): void {
   if (d[b + F_ISLAND] !== 0) wakeIslands(store, new Set([d[b + F_ISLAND]]));
 }
 
-function wakeIslands(store: EntityStore, islands: Set<number>): void {
+/** Wake the bodies that fell asleep in these groups. */
+export function wakeIslands(store: EntityStore, islands: Set<number>): void {
   const d = store.data;
   for (let i = 0; i < store.count; i++) {
     if (d[i * STRIDE + F_FLAGS] & FLAG_SLEEPING && islands.has(d[i * STRIDE + F_ISLAND])) rouse(store, i);
   }
+}
+
+/** Wake the bodies that rest against a box, and those they fell asleep with. */
+export function wakeNear(store: EntityStore, near: Float64Array): void {
+  const d = store.data, islands = new Set<number>();
+  for (let i = 0; i < store.count; i++) {
+    const island = d[i * STRIDE + F_ISLAND];
+    if (!(d[i * STRIDE + F_FLAGS] & FLAG_SLEEPING) || islands.has(island)) continue;
+    const flat = readBounds(store, i, _body) && near[5] - near[2] <= _body[5] - _body[2];
+    let apart = false;
+    for (let k = 0; k < (flat ? 2 : 3) && !apart; k++) {
+      const slack = 0.02 * (_body[k + 3] - _body[k]);
+      apart = _body[k] - slack > near[k + 3] || _body[k + 3] + slack < near[k];
+    }
+    if (apart) continue;
+    rouse(store, i);
+    if (island !== 0) islands.add(island);
+  }
+  if (islands.size > 0) wakeIslands(store, islands);
 }
 
 /** Wake an entity that is about to change or go, with its children, and the bodies that rest against them. */
@@ -123,21 +143,8 @@ export function wakeAround(store: EntityStore, slot: number): void {
   wakeBody(store, slot);
   if (d[slot * STRIDE + F_FLAGS] & FLAG_PHYSICS && d[findBody(store, slot) * STRIDE + F_INV_MASS] === 0) {
     readBounds(store, slot, _near);
-    const islands = new Set<number>();
-    for (let i = 0; i < store.count; i++) {
-      const island = d[i * STRIDE + F_ISLAND];
-      if (!(d[i * STRIDE + F_FLAGS] & FLAG_SLEEPING) || islands.has(island)) continue;
-      const flat = readBounds(store, i, _body) && _near[5] - _near[2] <= _body[5] - _body[2];
-      let apart = false;
-      for (let k = 0; k < (flat ? 2 : 3) && !apart; k++) {
-        const slack = 0.02 * (_body[k + 3] - _body[k]);
-        apart = _body[k] - slack > _near[k + 3] || _body[k + 3] + slack < _near[k];
-      }
-      if (apart) continue;
-      rouse(store, i);
-      if (island !== 0) islands.add(island);
-    }
-    if (islands.size > 0) wakeIslands(store, islands);
+    store.disturbed?.push(_near.slice());
+    wakeNear(store, _near);
   }
   for (const id of store.meta[slot]?.children ?? []) {
     const child = store.slot(id);

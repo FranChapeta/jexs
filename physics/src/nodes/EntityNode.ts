@@ -52,7 +52,7 @@ export const STORE_SIBLING: P = {
 /** What makes a store shared, for the ops that make one. */
 export const SHARED_SIBLING: P = {
   type: "boolean",
-  description: "Step the store's physics on a worker thread, so a heavy step doesn't hold up this one (default `false`). Collision handlers still run on this thread, just after the steps they are about. In a browser it takes a page that is cross-origin isolated. Without that, or with joints, or bodies that have a parent or a mesh, physics steps on this thread.",
+  description: "Step the store's physics on a worker thread, so a heavy step doesn't hold up this one (default `false`). A step is worked out ahead of when it is due, so what is changed meanwhile, as a velocity, counts from the one after. Collision handlers still run on this thread. With joints, or bodies that have a parent or a mesh, physics steps on this thread.",
 };
 
 /**
@@ -454,10 +454,8 @@ export class EntityNode extends Node {
 
   entityInit(value: string, r: Readonly<Record<string, unknown>>, context: Context): unknown {
     const id = value;
-    // `shared:true` backs the store with growable SharedArrayBuffers so the host
-    // (Server worker_threads / Client Web Worker) can step physics off-thread.
-    // The store quietly stays non-shared if growable SAB is unsupported.
-    const store = new EntityStore(undefined, r["shared"] === true);
+    const store = new EntityStore();
+    store.threaded = r["shared"] === true;
     store.width  = r["width"]  !== undefined ? Number(r["width"])  : 800;
     store.height = r["height"] !== undefined ? Number(r["height"]) : 600;
     store.virtualWidth  = store.width;

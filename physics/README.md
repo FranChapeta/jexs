@@ -50,6 +50,12 @@ npm install @jexs/physics @jexs/core
 ]
 ```
 
+## On a worker
+
+With `"shared": true` on `$entityInit`, or on `$glInit`, a world steps on a worker thread, so a heavy step doesn't hold up the page or the server. It needs no headers and no setup, and collision handlers run on your thread as always. A step is worked out ahead of when it is due, so a velocity you set counts from the step after.
+
+A world with joints, or with bodies that have a parent or a mesh, steps on your thread for as long as it has them.
+
 ## Bodies
 
 A body moves and turns as a real one of its shape and `mass` would: it tips off an edge, rolls down a slope, and spins when it is hit off its center. Bodies that lie on each other fall asleep together once they rest, and cost nothing until something wakes them.

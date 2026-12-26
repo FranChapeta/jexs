@@ -1,8 +1,9 @@
 /**
  * Shared worker-bucket layer — lazily create ONE worker per key and reuse it,
- * with a refcount so it's torn down when its last consumer leaves. Both worker
+ * with a refcount so it's torn down when its last consumer leaves. All worker
  * users build on this:
  *   - `runOnWorker` (SAB continuous loop) attaches a wake signal + job count.
+ *   - `startJob` (batches over postMessage) attaches what listens to each job.
  *   - `WorkerNode` (one-shot postMessage) attaches a pending-promise map.
  * The transport choice stays explicit (their return contracts differ — a stepper
  * vs a promise); only the keyed worker lifecycle is shared here.

@@ -119,6 +119,9 @@ export {
   type WorkerLike, type WorkerStepper, type WorkerSetup, type WorkerMsg, type Subscribe,
 } from "./workerRuntime.js";
 
+// ── Jobs a worker runs a batch at a time, over messages (one worker, many jobs) ──
+export { startJob, runJobs, type WorkerJob, type WorkerListener, type JobSetup } from "./workerJobs.js";
+
 // ── Worker pool + the `thread` node (run resolver steps on another thread) ──
 // The pool itself (lazy-per-key + idle reaping) is internal: runOnWorker and
 // WorkerNode ride on it, and nothing outside core drives it directly. Only the

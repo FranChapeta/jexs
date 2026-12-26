@@ -1,9 +1,9 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { createResolver, coreNodes, childContext, runWorkerRuntime, type Context, type WorkerLike } from "@jexs/core";
+import { createResolver, coreNodes, childContext, runJobs, type Context, type WorkerLike, type TaskWorkerLike } from "@jexs/core";
 import { detectCollision } from "../src/collision.js";
 import { wakeAround } from "../src/sleep.js";
-import { EntityNode, PhysicsNode, CollisionNode, JointNode, MeshNode, EntityStore, STRIDE, F_TX, F_TY, F_TZ, F_SX, F_QX, F_VX, F_WX, F_WY, F_WZ, F_FLAGS, FLAG_SLEEPING, FLAG_VISIBLE, physicsStep, wakeBody, offloadWorld, physicsSetup, buildMeshEntry, type PhysicsConfig, type Constraint } from "../src/index.js";
+import { EntityNode, PhysicsNode, CollisionNode, JointNode, MeshNode, EntityStore, STRIDE, F_TX, F_TY, F_TZ, F_SX, F_QX, F_VX, F_WX, F_WY, F_WZ, F_FLAGS, FLAG_SLEEPING, FLAG_VISIBLE, physicsStep, wakeBody, offloadWorld, physicsJob, buildMeshEntry, type PhysicsConfig, type Constraint } from "../src/index.js";
 
 const physicsResolver = () =>
   createResolver([...coreNodes(), new EntityNode(), new PhysicsNode(), new CollisionNode(), new JointNode()]);
@@ -1104,10 +1104,9 @@ test("two offloaded worlds on one selector get separate jobs on the shared worke
 // Restarting or destroying a world keeps the shared worker warm for the next
 // one; destroying the resolver lets it go.
 test("a threaded world started again reuses the physics worker", async (t) => {
-  if (!new EntityStore(undefined, true).getSharedBuffers()) return t.skip("growable SharedArrayBuffer is unavailable");
   const made: Array<{ terminated: boolean }> = [];
   const makeWorker = () => {
-    const w = { terminated: false, postMessage() {}, terminate() { w.terminated = true; } };
+    const w = { terminated: false, onmessage: null, postMessage() {}, terminate() { w.terminated = true; } };
     made.push(w);
     return w;
   };
@@ -1126,11 +1125,49 @@ test("a threaded world started again reuses the physics worker", async (t) => {
   assert.equal(made[0].terminated, true);
 });
 
-/** A physics worker that runs on this thread, in between what else it does. */
-function makeLocalWorker(): WorkerLike {
-  let receive: WorkerLike["postMessage"] = () => {};
-  runWorkerRuntime(physicsSetup, (handler) => { receive = handler; });
-  return { postMessage: (msg) => receive(msg), terminate() {} };
+/** A physics worker that runs on this thread, in between what else it does. While `gate.shut` its answers wait. */
+function makeLocalWorker(gate: { shut: boolean; held: (() => void)[] } = { shut: false, held: [] }): TaskWorkerLike {
+  let receive: (message: unknown) => void = () => {};
+  const worker: TaskWorkerLike = {
+    onmessage: null,
+    postMessage: (message, transfer) => { const data = structuredClone(message, { transfer }); setImmediate(() => receive(data)); },
+    terminate() {},
+  };
+  runJobs(physicsJob, (handler) => { receive = handler; }, (reply, transfer) => {
+    const answer = (): void => worker.onmessage?.({ data: structuredClone(reply, { transfer }) });
+    if (gate.shut) gate.held.push(answer);
+    else answer();
+  });
+  return worker;
+}
+
+/** A world a worker steps, whose clock goes on by hand, a step at a `tick`, and the same one without a worker, `other`. */
+async function threadedWorld(t: TestContext, init: object, entities: object[]) {
+  const gate = { shut: false, held: [] as (() => void)[] };
+  const threaded = { r: createResolver([...coreNodes(), new EntityNode(), new PhysicsNode(() => makeLocalWorker(gate)), new CollisionNode(), new JointNode()]), context: {} as Context };
+  const alone = { r: physicsResolver(), context: {} as Context };
+  let now = 1000;
+  const ticks = new Map<number, (time: number) => void>();
+  let ids = 0;
+  t.mock.method(globalThis, "setTimeout", (run: (time: number) => void) => { ticks.set(++ids, run); return ids; });
+  t.mock.method(globalThis, "clearTimeout", (id: number) => { ticks.delete(id); });
+  t.mock.method(Date, "now", () => now);
+  const settle = async () => { for (let i = 0; i < 3; i++) await new Promise(done => setImmediate(done)); };
+  const both = async (step: object) => { for (const { r, context } of [threaded, alone]) await r(step, context); };
+  t.after(() => { threaded.r.destroy(); alone.r.destroy(); });
+  for (const { r, context } of [threaded, alone]) await r({ "$entityInit": "#game", shared: r === threaded.r }, context);
+  for (const e of entities) await both(e);
+  await both({ "$physicsInit": true, ...init });
+  /** Go on by a step's time. */
+  const tick = async () => {
+    now += 1000 / 60 + 1e-6;
+    const due = [...ticks.values()];
+    ticks.clear();
+    for (const run of due) run(now);
+    await settle();
+  };
+  const store = EntityNode.getStore(threaded.context, undefined);
+  return { threaded, tick, gate, store, other: EntityNode.getStore(alone.context, undefined) };
 }
 
 /** Wait until `check` is true, for two seconds at most. */
@@ -1142,8 +1179,7 @@ async function until(check: () => unknown, what: string): Promise<void> {
 }
 
 test("a threaded world runs its collision handlers, which can remove what they hit", async (t) => {
-  if (!new EntityStore(undefined, true).shared) return t.skip("growable SharedArrayBuffer is unavailable");
-  const r = createResolver([...coreNodes(), new EntityNode(), new PhysicsNode(makeLocalWorker), new CollisionNode()]);
+  const r = createResolver([...coreNodes(), new EntityNode(), new PhysicsNode(() => makeLocalWorker()), new CollisionNode()]);
   try {
     const context: Context = { hits: [] };
     await r({ "$entityInit": "#game", shared: true }, context);
@@ -1166,53 +1202,118 @@ test("a threaded world runs its collision handlers, which can remove what they h
   }
 });
 
-test("what is removed while a threaded world is paused or once it is destroyed is gone", async (t) => {
-  if (!new EntityStore(undefined, true).shared) return t.skip("growable SharedArrayBuffer is unavailable");
-  const r = createResolver([...coreNodes(), new EntityNode(), new PhysicsNode(makeLocalWorker)]);
-  try {
-    const context: Context = {};
-    await r({ "$entityInit": "#game", shared: true }, context);
-    for (const id of ["a", "b", "c"]) await r({ "$entityAdd": id, physics: true, mask: [] }, context);
-    const store = EntityNode.getStore(context, undefined);
-    await r({ "$physicsInit": true, gravity: [0, 100] }, context);
-    await until(() => store.data[F_TY] > 0, "the worker moves the bodies");
-    await r({ "$physicsPause": true }, context);
-    await r({ "$entityRemove": "a" }, context);
-    await until(() => store.slot("a") === -1, "removed while paused");
-    await r({ "$physicsResume": true }, context);
-    await until(() => store.deferringRemovals, "the worker is stepping again");
-    await r({ "$entityRemove": "b" }, context);
-    await r({ "$physicsDestroy": true }, context);
-    assert.equal(store.slot("b"), -1);
-    await r({ "$entityRemove": "c" }, context);
-    assert.equal(store.slot("c"), -1);
-  } finally {
-    r.destroy();
+/** What a store has of a body that a step changes. */
+const readBody = (store: EntityStore, id: string): number[] => {
+  const b = store.slot(id) * STRIDE;
+  return [F_TX, F_TY, F_QX + 2, F_VX, F_VX + 1, F_WZ, F_FLAGS].map(field => store.data[b + field]);
+};
+
+const box = (id: string, more: object = {}) => ({ "$entityAdd": id, physics: true, scale: [40, 40], friction: 0.5, ...more });
+const ground = box("ground", { fixed: true, translation: [-500, 100], scale: [1000, 40] });
+
+test("a threaded world does what one on this thread does, when it does", async (t) => {
+  const { tick, store, other } = await threadedWorld(t, { gravity: [0, 980] }, [
+    ground, ...[0, 1, 2, 3].map(i => box(`box${i}`, { translation: [i * 15, 40 - i * 60], spinZ: 90 * i })),
+  ]);
+  const ids = ["box0", "box1", "box2", "box3"], read = (from: EntityStore) => ids.map(id => readBody(from, id));
+  await tick();
+  for (let i = 0; i < 150; i++) {
+    await tick();
+    assert.deepEqual(read(store), read(other), `after ${i + 2} steps`);
   }
 });
 
-test("a collision handler that takes its time, or ends the world, leaves a threaded store whole", async (t) => {
-  if (!new EntityStore(undefined, true).shared) return t.skip("growable SharedArrayBuffer is unavailable");
-  const r = createResolver([...coreNodes(), new EntityNode(), new PhysicsNode(makeLocalWorker), new CollisionNode()]);
+test("what is changed while a worker steps stands, and the rest goes on", async (t) => {
+  const { tick, threaded: { r, context }, gate, store } = await threadedWorld(t, { gravity: [0, 600] }, [
+    box("a", { mask: [], translation: [0, 0] }), box("b", { mask: [], translation: [100, 0] }),
+    box("c", { mask: [], translation: [200, 0] }), box("d", { mask: [], translation: [300, 0] }),
+  ]);
+  for (let i = 0; i < 5; i++) await tick();
+  gate.shut = true;
+  await tick();
+  await tick();
+  assert.equal(gate.held.length, 1);
+  const fell = readBody(store, "d")[1];
+  await r({ "$entityMove": "a", translation: [50, 7] }, context);
+  await r({ "$entityUpdate": "b", vx: 60 }, context);
+  await r({ "$entityRemove": "c" }, context);
+  await r({ "$entityAdd": "c", physics: true, translation: [900, 0] }, context);
+  assert.equal(store.count, 4, "it goes at once, as no step is run on this store");
+  gate.shut = false;
+  for (const answer of gate.held.splice(0)) answer();
+  await tick();
+  assert.deepEqual(readBody(store, "a").slice(0, 2), [50, 7]);
+  assert.ok(readBody(store, "a")[4] > 0, "it falls as fast as it did");
+  assert.equal(readBody(store, "b")[3], 60);
+  assert.ok(readBody(store, "b")[1] > fell && readBody(store, "d")[1] > fell, "the others fell on");
+  assert.deepEqual(readBody(store, "c").slice(0, 2), [900, 0], "the new one isn't what was removed");
+  assert.equal(readBody(store, "d")[0], 300);
+  await tick();
+  about(readBody(store, "b")[0], 102, 1e-3, "it goes on at the speed it was given, for a step and the one the worker was late with");
+});
+
+test("a pile that falls asleep on what is removed meanwhile wakes and falls", async (t) => {
+  const { tick, threaded: { r, context }, gate, store } = await threadedWorld(t, { gravity: [0, 980] }, [ground, box("low", { translation: [0, 60] }), box("high", { translation: [0, 20] })]);
+  const asleep = () => (store.data[store.slot("high") * STRIDE + F_FLAGS] & FLAG_SLEEPING) !== 0;
+  // The step they fall asleep in, found on a world of their own
+  let steps = 0;
+  while (!asleep()) { assert.ok(steps++ < 400, "they come to rest"); await tick(); }
+  await r({ "$entityUpdate": "low", vx: 0 }, context);
+  assert.equal(asleep(), false, "touching one wakes the other");
+  let left = 0;
+  while (!asleep()) { assert.ok(left++ < 400); await tick(); }
+  await r({ "$entityUpdate": "low", vx: 0 }, context);
+  for (let i = 0; i < left - 2; i++) await tick();
+  assert.equal(asleep(), false);
+  gate.shut = true;
+  await tick(); await tick(); await tick();
+  await r({ "$entityRemove": "ground" }, context);
+  gate.shut = false;
+  for (const answer of gate.held.splice(0)) answer();
+  const at = readBody(store, "high")[1];
+  for (let i = 0; i < 30; i++) await tick();
+  assert.ok(readBody(store, "high")[1] > at + 50, "it isn't left hanging");
+});
+
+test("a threaded world waits for a late worker, and goes on without one that fails", async (t) => {
+  const { tick, threaded: { r, context }, gate, store } = await threadedWorld(t, { gravity: [0, 0] }, [box("a", { mask: [], vx: 60 })]);
+  for (let i = 0; i < 5; i++) await tick();
+  const x = () => readBody(store, "a")[0], from = x();
+  gate.shut = true;
+  for (let i = 0; i < 20; i++) await tick();
+  assert.ok(x() <= from + 1.001);
+  gate.shut = false;
+  for (const answer of gate.held.splice(0)) answer();
+  await tick();
+  assert.ok(x() < from + 3.001, "it doesn't jump to where it would be");
+  const late = x();
+  for (let i = 0; i < 100; i++) await tick();
+  assert.ok(x() > late + 104 && x() < late + 108, "it makes up for a tenth of a second, bit by bit");
+  // Joints are this thread's to step, so the worker is left once it is done
+  await r(box("pin", { fixed: true, mask: [] }), context);
+  await r({ "$jointAdd": "rope", type: "distance", a: "pin", b: "a", restLength: 5 }, context);
+  for (let i = 0; i < 60; i++) await tick();
+  assert.ok(Math.hypot(...readBody(store, "a").slice(0, 2)) < 6, "the joint holds it");
+});
+
+test("physics steps on this thread once its worker can't run", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const made: TaskWorkerLike[] = [];
+  const r = createResolver([...coreNodes(), new EntityNode(), new PhysicsNode(() => {
+    const w: TaskWorkerLike = { onmessage: null, postMessage() {}, terminate() {} };
+    made.push(w);
+    return w;
+  })]);
   try {
-    const context: Context = { hits: 0 };
+    const context: Context = {};
     await r({ "$entityInit": "#game", shared: true }, context);
-    await r({ "$entityAdd": "wall", group: "wall", mask: ["ball"], physics: true, fixed: true, translation: [5, 0], scale: [10, 10] }, context);
-    await r({ "$entityAdd": "ball", group: "ball", mask: ["wall"], physics: true, trigger: true, scale: [10, 10] }, context);
+    await r({ "$entityAdd": "a", physics: true, vx: 100 }, context);
     await r({ "$physicsInit": true, gravity: [0, 0] }, context);
-    await r({ "$collisionOn": true, groups: ["ball", "wall"], do: [
-      { "$setVars": { hits: { "$add": [{ "$var": "hits" }, 1] } }, "$bubble": true },
-      { "$sleep": 60 },
-      { "$physicsDestroy": true },
-    ] }, context);
     const store = EntityNode.getStore(context, undefined);
-    await until(() => context.hits, "they touch");
-    await r({ "$entityRemove": "ball" }, context);
-    await until(() => store.slot("ball") === -1, "removed once the handler is done");
     await new Promise(done => setTimeout(done, 60));
-    assert.equal(context.hits, 1);
-    assert.equal(store.deferringRemovals, false);
-    assert.equal(store.count, 1);
+    assert.equal(store.data[F_TX], 0);
+    made[0].onerror?.(new Error("blocked"));
+    await until(() => store.data[F_TX] > 0, "it moves");
   } finally {
     r.destroy();
   }

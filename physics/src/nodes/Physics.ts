@@ -21,8 +21,8 @@ import {
 import { raycastStore } from "../Raycast.js";
 import { SPACE_DIMS, toVec } from "@jexs/core";
 import { EntityNode, STORE_SIBLING } from "./EntityNode.js";
-import { offloadWorld, readContacts, type WorldOffload } from "../sharedPhysics.js";
-import type { WorkerLike } from "@jexs/core";
+import { WorkerWorld } from "../workerPhysics.js";
+import type { TaskWorkerLike } from "@jexs/core";
 import { detectCollision, usesMeshCollision } from "../collision.js";
 import { pairKey, spinOn, strike } from "../bodies.js";
 import type { ContactPoint } from "../manifold.js";
@@ -71,6 +71,8 @@ interface CollisionHandler {
 export const FIXED_DT = 1 / 60;
 /** Maximum accumulated time before we start dropping frames (prevents spiral of death). */
 const MAX_ACCUMULATOR = 0.1;
+/** How much faster a world goes until it is no longer behind: too little to be seen. */
+const CATCH_UP = 0.1;
 
 // ─── CCD thresholds ─────────────────────────────────────────────────────────
 /** CCD activates when displacement exceeds this fraction of the entity's smallest dimension. */
@@ -96,18 +98,16 @@ interface PhysicsWorld {
   loopId: number | null;
   lastTime: number;
   accumulator: number;
+  /** How far the world is behind, in seconds, for having waited for its worker. */
+  behind: number;
   context: Context;
   paused: boolean;
-  /** Whether collision handlers are still running for a batch of the worker. */
-  handling: boolean;
   /** Fixed tick interval in ms (1000/hz) when `hz` was set on physicsInit; null
    *  = use the default scheduler (RAF on client, ~16ms timer on server). Physics
    *  still steps at FIXED_DT internally — this is only how often the loop fires. */
   tickMs: number | null;
-  /** Off-thread handle when the world steps on the shared worker; null = main
-   *  thread. Holds core's stepper + the two physics-owned shared views (live
-   *  entity count + marshaled contacts) the tick reads/writes directly. */
-  offload: WorldOffload | null;
+  /** What steps the world on a worker, or null when this thread does. */
+  offload: WorkerWorld | null;
 }
 
 
@@ -115,13 +115,12 @@ interface PhysicsWorld {
  *  so a world started again soon (a restart, the next level) skips spawning it. */
 const WORKER_IDLE_MS = 10_000;
 
-/** Stop a world's step loop and its off-thread job, and remove what waited for its steps. `idleMs` keeps the physics
+/** Stop a world's step loop and its off-thread job. `idleMs` keeps the physics
  *  worker warm that long if this was its last world. */
 function stopWorld(w: PhysicsWorld, idleMs: number): void {
   if (w.loopId != null) cancelFrame(w.loopId, w.tickMs);
   w.loopId = null;
-  w.offload?.worker.stop(idleMs);
-  w.store.flushRemovals();
+  w.offload?.stop(idleMs);
 }
 
 /** Enable verbose physics logging (timing + collision stats). */
@@ -598,13 +597,13 @@ export class PhysicsNode extends Node {
    * store's `physicsInit` registers its world as a job on the (lazily created,
    * shared) physics worker and steps off-thread; otherwise it steps main-thread.
    */
-  private readonly makeWorker: (() => WorkerLike) | null;
+  private readonly makeWorker: (() => TaskWorkerLike) | null;
 
   /** This resolver's worlds, by the store each simulates. An instance field, so
    *  another resolver's world never replaces them; `dispose` stops their loops. */
   private readonly worlds = new Map<EntityStore, PhysicsWorld>();
 
-  constructor(makeWorker: (() => WorkerLike) | null = null) {
+  constructor(makeWorker: (() => TaskWorkerLike) | null = null) {
     super();
     this.makeWorker = makeWorker;
   }
@@ -754,8 +753,6 @@ export class PhysicsNode extends Node {
 
 
   physicsInit(_value: unknown, o: Readonly<Record<string, unknown>>, context: Context): unknown {
-    // Off-thread when the node has an env worker factory AND the store is shared;
-    // else null and the world steps on this thread.
     const makeWorker = this.makeWorker;
     const store = EntityNode.getStore(context, o.store);
     const prev = this.worlds.get(store);
@@ -775,15 +772,14 @@ export class PhysicsNode extends Node {
       loopId: null,
       lastTime: 0,
       accumulator: 0,
+      behind: 0,
       context,
       paused: false,
-      handling: false,
       // Fixed tick rate (ms) when `hz` is given; null = default scheduler.
       tickMs: o.hz != null && Number(o.hz) > 0 ? 1000 / Number(o.hz) : null,
-      // Off-thread stepping when the node has an env worker factory and the
-      // store is shared; registers this world as a job. Else main-thread.
-      offload: makeWorker && store.shared ? offloadWorld(makeWorker, store.name, store, config) : null,
+      offload: null,
     };
+    if (makeWorker && store.threaded) world.offload = new WorkerWorld(makeWorker, store, config, () => { world.offload = null; });
 
     this.worlds.set(store, world);
     // `start: false` creates the world without the auto-loop, so the author
@@ -881,10 +877,6 @@ export class CollisionNode extends Node {
           steps: true,
           required: true,
           description: "Steps to run on collision. An array runs as a sequence; a single expression is run on its own.",
-        },
-        thread: {
-          enum: ["physics", "main"],
-          description: "Has no effect: `do` always runs on the thread the store was made on.",
         },
       },
     },
@@ -1121,14 +1113,18 @@ let _perfAccum = { integrate: 0, collide: 0, resolve: 0, handlers: 0, onStep: 0,
 let _perfLastLog = 0;
 
 /** Snapshot where every entity is and how it is turned, for interpolation. */
-function snapshotPlaces(store: EntityStore): void {
+export function snapshotPlaces(store: EntityStore): void {
   const d = store.data, p = store.prevPositions, r = store.prevRotations;
   for (let i = 0; i < store.count; i++) {
     const b = i * STRIDE, pb = i * 3;
     p[pb]     = d[b + F_TX];
     p[pb + 1] = d[b + F_TY];
     p[pb + 2] = d[b + F_TZ];
-    for (let k = 0; k < 4; k++) r[i * 4 + k] = d[b + F_QX + k];
+    const q = i * 4;
+    r[q]     = d[b + F_QX];
+    r[q + 1] = d[b + F_QX + 1];
+    r[q + 2] = d[b + F_QX + 2];
+    r[q + 3] = d[b + F_QX + 3];
   }
 }
 
@@ -1145,12 +1141,7 @@ function startLoop(world: PhysicsWorld): void {
       nextAt += world.tickMs;
     }
     world.loopId = scheduleFrame(tick, delay);
-    const off = world.offload, busy = off !== null && (world.handling || off.worker.isBusy());
-    if (world.paused) {
-      if (!busy) world.store.flushRemovals();
-      world.lastTime = 0; world.accumulator = 0;
-      return;
-    }
+    if (world.paused) { world.lastTime = world.accumulator = world.behind = 0; return; }
 
     const frameDt = world.lastTime
       ? Math.min((time - world.lastTime) / 1000, MAX_ACCUMULATOR)
@@ -1162,33 +1153,33 @@ function startLoop(world: PhysicsWorld): void {
     let contacts: Contact[] = [];
     let steps = 0;
 
-    if (off && !busy) {
-      // The worker's last batch is done, and until the next one the store is this
-      // thread's: the slots of its contacts still hold what touched, as removing
-      // an entity, which moves another into its slot, waits for this.
-      contacts = readContacts(off.contactsView);
-      const fired = fireCollisionHandlers(world, contacts);
-      if (fired) {
-        world.handling = true;
-        try { await fired; } finally { world.handling = false; }
+    const off = world.offload;
+    if (off && off.steps > 0) {
+      const time = off.steps * FIXED_DT, sooner = Math.min(world.behind, frameDt * CATCH_UP);
+      world.accumulator += sooner;
+      world.behind -= sooner;
+      if (!off.isDone()) {
+        // The world waits for a worker that is late, and makes up for it bit by bit
+        const late = Math.max(0, world.accumulator - time);
+        world.accumulator -= late;
+        world.behind = Math.min(world.behind + late, MAX_ACCUMULATOR);
+      } else if (world.accumulator >= time) {
+        world.accumulator -= time;
+        steps = off.steps;
+        contacts = off.take();
+        world.store.deferringRemovals = true;
+        const fired = fireCollisionHandlers(world, contacts);
+        if (fired) void fired.finally(() => world.store.flushRemovals());
+        else world.store.flushRemovals();
       }
-      world.store.flushRemovals();
-      if (world.loopId === null) return; // a handler ended the world
     }
 
-    if (busy) {
-      // Time a worker can't keep up with is let go of, as on this thread
-      world.accumulator = Math.min(world.accumulator, MAX_ACCUMULATOR);
+    if (world.loopId === null || (off && off.steps > 0)) {
+      // A handler ended the world, or the worker's steps aren't due
     } else if (off && world.constraints.length === 0 && !needsMeta(world.store)) {
-      // Constraints, parents and meshes aren't marshaled: with any, this thread steps
-      const want = Math.floor(world.accumulator / FIXED_DT);
-      if (want > 0) {
-        snapshotPlaces(world.store); // pre-batch snapshot for render interpolation
-        world.store.deferringRemovals = true;
-        Atomics.store(off.countView, 0, world.store.count); // sync live entity count
-        steps = off.worker.step(want).committed;
-        world.accumulator -= steps * FIXED_DT;
-      }
+      // The worker has none of these: with any, this thread steps. It is given the
+      // steps of the next frame now, to have them done by then.
+      off.give(Math.max(1, Math.floor((world.accumulator + frameDt) / FIXED_DT)));
     } else {
       // Fixed timestep: run as many FIXED_DT steps as accumulated time allows.
       // Skip the microtask hop when collision handlers ran sync — await on undefined
@@ -1206,7 +1197,7 @@ function startLoop(world: PhysicsWorld): void {
     }
 
     // Interpolation alpha: how far into the next fixed step we are
-    world.store.interpolationAlpha = world.accumulator / FIXED_DT;
+    world.store.interpolationAlpha = Math.min(world.accumulator / FIXED_DT, 1);
 
     const t1 = performance.now();
     world.store.onStep?.();

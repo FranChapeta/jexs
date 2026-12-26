@@ -298,6 +298,10 @@ export class EntityStore {
   /** True when the numeric buffers are backed by growable SharedArrayBuffers
    *  (cross-thread sharing). Falls back to plain Float64Array when unavailable. */
   readonly shared: boolean;
+  /** Whether a `PhysicsNode` steps it on a worker. */
+  threaded = false;
+  /** The boxes of what has changed, or gone, since a worker was given the bodies to step. None are kept while it has none. */
+  disturbed: Float64Array[] | null = null;
   /** Bumped whenever the numeric views are re-created (a `grow()`). Consumers
    *  that cache a view of `data` re-acquire it when this changes. */
   bufferGeneration = 0;
@@ -328,7 +332,7 @@ export class EntityStore {
 
   constructor(capacity = INITIAL_CAPACITY, shared = false) {
     this.capacity = capacity;
-    this.shared = shared && supportsGrowableSAB();
+    this.shared = this.threaded = shared && supportsGrowableSAB();
     if (this.shared) {
       // Growable SABs, captured once here as the single source of truth for both
       // grow() and getSharedBuffers() — no per-call re-derivation from .buffer.

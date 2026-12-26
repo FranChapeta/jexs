@@ -1,0 +1,234 @@
+/**
+ * Physics on a worker thread. The store stays this thread's: the worker is given a
+ * copy of its bodies, steps that, and hands it back. It is one buffer that goes back
+ * and forth, so nothing is copied on the way and no memory is shared.
+ *
+ * What is changed here while the worker steps stands, over what the worker made of
+ * it. `WorkerWorld` is this thread's side, and `physicsJob` the worker's, which
+ * `runJobs` of `@jexs/core` runs.
+ */
+import {
+  EntityStore, STRIDE, F_TX, F_TY, F_TZ, F_QX, F_VX, F_VY, F_VZ, F_WX, F_WY, F_WZ, F_FLAGS, F_ISLAND, F_INV_MASS,
+  FLAG_PHYSICS, FLAG_SLEEPING, type EntityMeta,
+} from "./EntityStore.js";
+import { physicsStep, snapshotPlaces, FIXED_DT, type PhysicsConfig, type Contact } from "./nodes/Physics.js";
+import { wakeIslands, wakeNear } from "./sleep.js";
+import { startJob, type TaskWorkerLike, type JobSetup } from "@jexs/core";
+
+/** All physics worlds share one worker. */
+const PHYSICS_WORKER_KEY = "physics";
+
+/** The arrays of a store that go to the worker, side by side in one buffer. */
+type Slots = Pick<EntityStore,
+  "data" | "prevPositions" | "prevRotations" | "motion" | "groupId" | "maskBits" | "meshIndex" | "sleepFrames" | "shapeType">;
+
+/** How many bytes all of them have for a slot. */
+const SLOT_BYTES = (STRIDE + 3 + 4 + 1) * 8 + 3 * 4 + 2 + 1;
+
+function viewSlots(buffer: ArrayBuffer): Slots {
+  const capacity = buffer.byteLength / SLOT_BYTES;
+  let end = 0;
+  // Those of larger numbers come first, so each begins where its numbers may
+  const take = (bytes: number): number => (end += capacity * bytes) - capacity * bytes;
+  return {
+    data: new Float64Array(buffer, take(STRIDE * 8), capacity * STRIDE),
+    prevPositions: new Float64Array(buffer, take(3 * 8), capacity * 3),
+    prevRotations: new Float64Array(buffer, take(4 * 8), capacity * 4),
+    motion: new Float64Array(buffer, take(8), capacity),
+    groupId: new Int32Array(buffer, take(4), capacity),
+    maskBits: new Int32Array(buffer, take(4), capacity),
+    meshIndex: new Int32Array(buffer, take(4), capacity),
+    sleepFrames: new Uint16Array(buffer, take(2), capacity),
+    shapeType: new Uint8Array(buffer, take(1), capacity),
+  };
+}
+
+/** Copy what a step reads of a store. */
+function copySlots({ count, ...store }: Slots & { count: number }, to: Slots): void {
+  to.data.set(store.data.subarray(0, count * STRIDE));
+  to.motion.set(store.motion.subarray(0, count));
+  to.groupId.set(store.groupId.subarray(0, count));
+  to.maskBits.set(store.maskBits.subarray(0, count));
+  to.meshIndex.set(store.meshIndex.subarray(0, count));
+  to.sleepFrames.set(store.sleepFrames.subarray(0, count));
+  to.shapeType.set(store.shapeType.subarray(0, count));
+}
+
+/** What the worker is given for a batch of steps. */
+interface Batch { buffer: ArrayBuffer; count: number; steps: number; width: number; height: number }
+/** What it gives back: the same buffer, and the contacts of all the steps. */
+interface Stepped { buffer: ArrayBuffer; contacts: Float64Array<ArrayBuffer> }
+
+/** Numbers a contact goes across as: slotA, slotB, nx, ny, nz, depth, trigger. */
+const CONTACT = 7;
+
+/** What a step changes of a body that stands on its own, but for its rotation, which is one: all four numbers of it. */
+const STEPPED = [F_TX, F_TY, F_TZ, F_VX, F_VY, F_VZ, F_WX, F_WY, F_WZ];
+/** Numbers kept of what the worker was given for a slot: those fields, the rotation, the flags and how long it was at rest. */
+const KEPT = STEPPED.length + 6, K_Q = STEPPED.length, K_FLAGS = K_Q + 4, K_REST = K_Q + 5;
+
+/** Numbers each world's job on the shared worker. */
+let nextJob = 0;
+
+/** A world the worker steps. */
+export class WorkerWorld {
+  /** How many steps the worker was given and `take` hasn't been called for, or 0. */
+  steps = 0;
+  private stepped: Stepped | null = null;
+  /** The entities by the slot they had when the worker was given them, and what they were then. */
+  private entities: (EntityMeta | null)[] = [];
+  private given = new Float64Array(0);
+  /** The buffer that goes back and forth, while it is here. */
+  private spare = new ArrayBuffer(0);
+  private readonly job;
+
+  constructor(makeWorker: () => TaskWorkerLike, private readonly store: EntityStore, config: PhysicsConfig, onFail: () => void) {
+    // Every world in the realm shares the worker, whichever resolver it is of, so its
+    // name isn't enough: two on one selector never replace or end each other's job
+    this.job = startJob(makeWorker, PHYSICS_WORKER_KEY, `${store.name}#${++nextJob}`, config, {
+      done: (data) => { this.stepped = data as Stepped; },
+      failed: (why) => {
+        console.error("[physics] The worker failed, so physics steps on this thread:", why);
+        this.stop(0);
+        onFail();
+      },
+    });
+  }
+
+  /** Whether the steps it was given are done. */
+  isDone(): boolean {
+    return this.stepped !== null;
+  }
+
+  /** Give the worker the bodies as they are now, to step. */
+  give(steps: number): void {
+    const { store } = this, { count, width, height } = store;
+    const bytes = store.capacity * SLOT_BYTES;
+    const buffer = this.spare.byteLength === bytes ? this.spare : new ArrayBuffer(bytes);
+    copySlots(store, viewSlots(buffer));
+    if (this.given.length < count * KEPT) this.given = new Float64Array(store.capacity * KEPT);
+    keepSlots(store, this.given);
+    this.entities = store.meta.slice(0, count);
+    this.steps = steps;
+    store.disturbed = [];
+    const batch: Batch = { buffer, count, steps, width, height };
+    this.job.run(batch, [buffer]);
+  }
+
+  /** Put what the worker made of the bodies in the store, and give their contacts. */
+  take(): Contact[] {
+    const { store, stepped, entities } = this;
+    if (!stepped) return [];
+    const was = this.given, now = viewSlots(stepped.buffer);
+    const slots = entities.map((meta, slot) => meta ? findEntity(store, meta, slot) : -1);
+    snapshotPlaces(store);
+    /** The groups that fell asleep with one that was changed or removed since, so they are not at rest. */
+    const restless = new Set<number>();
+    for (let i = 0; i < slots.length; i++) {
+      const from = i * STRIDE, slot = slots[i], before = was[i * KEPT + K_FLAGS], asleep = now.data[from + F_FLAGS] & FLAG_SLEEPING;
+      // A step does nothing to one that is fixed, or that slept through it
+      if (!(before & FLAG_PHYSICS) || now.data[from + F_INV_MASS] === 0 || (asleep && before & FLAG_SLEEPING)) continue;
+      const stands = slot !== -1 && (store.data[slot * STRIDE + F_FLAGS] & FLAG_PHYSICS) !== 0 && takeBody(store, slot, was, now, i);
+      if (!stands && asleep) restless.add(now.data[from + F_ISLAND]);
+    }
+    restless.delete(0);
+    if (restless.size > 0) wakeIslands(store, restless);
+    for (const box of store.disturbed ?? []) wakeNear(store, box);
+
+    const contacts: Contact[] = [], c = stepped.contacts;
+    for (let at = 0; at < c.length; at += CONTACT) {
+      const slotA = slots[c[at]], slotB = slots[c[at + 1]];
+      if (slotA === -1 || slotB === -1) continue;
+      contacts.push({ slotA, slotB, nx: c[at + 2], ny: c[at + 3], nz: c[at + 4], depth: c[at + 5], trigger: c[at + 6] !== 0, points: [] });
+    }
+    this.spare = stepped.buffer;
+    this.stepped = store.disturbed = null;
+    this.entities = [];
+    this.steps = 0;
+    return contacts;
+  }
+
+  stop(idleMs: number): void {
+    this.store.disturbed = null;
+    this.job.stop(idleMs);
+  }
+}
+
+/** Keep what `takeBody` compares. */
+function keepSlots(store: EntityStore, given: Float64Array): void {
+  const d = store.data;
+  for (let i = 0; i < store.count; i++) {
+    const b = i * STRIDE, k = i * KEPT;
+    if (!(d[b + F_FLAGS] & FLAG_PHYSICS)) { given[k + K_FLAGS] = 0; continue; }
+    for (let f = 0; f < STEPPED.length; f++) given[k + f] = d[b + STEPPED[f]];
+    for (let q = 0; q < 4; q++) given[k + K_Q + q] = d[b + F_QX + q];
+    given[k + K_FLAGS] = d[b + F_FLAGS];
+    given[k + K_REST] = store.sleepFrames[i];
+  }
+}
+
+/** The slot an entity has now that had `slot`, or -1 if it is gone. */
+function findEntity(store: EntityStore, meta: EntityMeta, slot: number): number {
+  if (slot < store.count && store.meta[slot] === meta) return slot;
+  const moved = store.slot(meta.id);
+  return moved !== -1 && store.meta[moved] === meta ? moved : -1;
+}
+
+/**
+ * Take what the steps made of the body that had slot `i`, but for what has been changed here since the worker
+ * was given it. Gives whether nothing has.
+ */
+function takeBody(store: EntityStore, slot: number, was: Float64Array, now: Slots, i: number): boolean {
+  const d = store.data, b = slot * STRIDE, from = i * STRIDE, kept = i * KEPT;
+  let stands = true, moved = false;
+  for (let f = 0; f < STEPPED.length; f++) {
+    const field = STEPPED[f], value = now.data[from + field];
+    if (d[b + field] !== was[kept + f]) { stands = false; continue; }
+    if (field <= F_TZ) {
+      moved ||= d[b + field] !== value;
+      store.prevPositions[slot * 3 + field] = now.prevPositions[i * 3 + field];
+    }
+    d[b + field] = value;
+  }
+
+  let turned = false;
+  for (let k = 0; k < 4; k++) turned ||= d[b + F_QX + k] !== was[kept + K_Q + k];
+  if (turned) stands = false;
+  for (let k = 0; k < 4 && !turned; k++) {
+    moved ||= d[b + F_QX + k] !== now.data[from + F_QX + k];
+    d[b + F_QX + k] = now.data[from + F_QX + k];
+    store.prevRotations[slot * 4 + k] = now.prevRotations[i * 4 + k];
+  }
+
+  // One that was woken here stays awake, and one that was changed only sleeps on if it did
+  const flags = d[b + F_FLAGS], asleep = now.data[from + F_FLAGS] & FLAG_SLEEPING;
+  if ((flags ^ was[kept + K_FLAGS]) & FLAG_SLEEPING || store.sleepFrames[slot] !== was[kept + K_REST]) stands = false;
+  if (stands) {
+    store.motion[slot] = now.motion[i];
+    store.sleepFrames[slot] = now.sleepFrames[i];
+  }
+  d[b + F_FLAGS] = asleep && (stands || flags & FLAG_SLEEPING) ? flags | FLAG_SLEEPING : flags & ~FLAG_SLEEPING;
+  d[b + F_ISLAND] = now.data[from + F_ISLAND];
+  const meta = store.meta[slot];
+  if (moved && meta && (meta.worldTransform || meta.children.length > 0)) store.invalidateWorldTransform(slot);
+  return stands;
+}
+
+/** What the physics worker does for each world: keep a store for it, and step it over each buffer it is given. */
+export const physicsJob: JobSetup = (data) => {
+  const config = data as PhysicsConfig, store = new EntityStore(1);
+  store.meta = [];
+  return (raw) => {
+    const { buffer, steps, ...size } = raw as Batch;
+    Object.assign(store, viewSlots(buffer), size, { capacity: buffer.byteLength / SLOT_BYTES });
+    const contacts: number[] = [];
+    for (let step = 0; step < steps; step++) {
+      snapshotPlaces(store);
+      for (const { slotA, slotB, nx, ny, nz, depth, trigger } of physicsStep(store, config, FIXED_DT)) {
+        contacts.push(slotA, slotB, nx, ny, nz, depth, trigger ? 1 : 0);
+      }
+    }
+    const stepped: Stepped = { buffer, contacts: new Float64Array(contacts) };
+    return { data: stepped, transfer: [buffer, stepped.contacts.buffer] };
+  };
+};

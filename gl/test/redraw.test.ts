@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { EntityStore, STRIDE, F_TX, F_U } from "@jexs/physics";
+import { STRIDE, F_TX, F_U } from "@jexs/physics";
 import { createScene } from "./scene.js";
 
 const box = { $entityAdd: "box", type: "quad", translation: [10, 10, 0], scale: [10, 10] };
@@ -77,10 +77,7 @@ test("a tween and a burst of particles start when they are asked for in a scene 
   for (let i = 0; i < 4; i++) assert.equal(frame(), true);
 });
 
-test("a scene made shared keeps its entities where the physics worker reaches them", async t => {
-  const { store, run, frame } = await createScene(t, { shared: true });
-  if (!new EntityStore(undefined, true).shared) return t.skip("growable SharedArrayBuffer is unavailable");
-  assert.equal(store.shared, true);
-  await run(box);
-  assert.equal(frame(), true);
+test("a scene made shared steps its physics on a worker", async t => {
+  const { store } = await createScene(t, { shared: true });
+  assert.equal(store.threaded, true);
 });
