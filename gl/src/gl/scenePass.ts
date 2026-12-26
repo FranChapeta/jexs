@@ -88,6 +88,12 @@ export class ScenePass {
   private vw = 0;
   private vh = 0;
   private texture: WebGLTexture | null = null;
+  /** Whether the program of copies is in use and the buffer of what is told of them bound. */
+  private ready = false;
+  /** How copies of each shape are read: by the default program, and by custom ones, which have all at the same places. */
+  private readonly layouts = new WeakMap<Shape, [WebGLVertexArrayObject?, WebGLVertexArrayObject?]>();
+  /** What the uniforms that differ between looks were last given. */
+  private readonly told = new Map<WebGLUniformLocation, number[]>();
   private bias = 0;
 
   /** The look of the copies to be drawn together, and how many there are. */
@@ -230,6 +236,8 @@ export class ScenePass {
   /** Draw the entities of a layer, those that are nearer over the others. */
   private drawLayer({ at, solids, inOrder, seeThrough }: Layer): void {
     const { gl, distances } = this.inst;
+    this.ready = false;
+    setBlendMode(gl, undefined);
     for (const slots of inOrder) for (const slot of slots) this.draw(slot);
 
     // The nearest solids first, for the pixels they cover not to be worked out for what is behind them,
@@ -250,6 +258,7 @@ export class ScenePass {
       this.draw(slot);
     }
     this.flush();
+    gl.bindVertexArray(null);
     gl.depthMask(true);
     this.useDepthBias(0);
   }
@@ -326,56 +335,66 @@ export class ScenePass {
 
   /** Draw the copies taken in so far. */
   private flush(): void {
-    const { inst, look, locsInst: at } = this, { gl } = inst;
+    const { inst, look } = this, { gl } = inst;
     this.look = null;
     if (!look || this.copies === 0) return;
     const { shape, shader, picture, blend, smoothCut } = look;
-    // Every program has what a vertex carries at the same places
-    const mesh = shape instanceof Float32Array ? undefined : shape;
     if (shader) {
       this.useShader(shader);
-      gl.disableVertexAttribArray(this.locs.aUseTex);
       gl.vertexAttrib1f(this.locs.aUseTex, picture ? 1 : 0);
     } else {
-      gl.useProgram(this.progInst);
-      gl.uniform1f(at.uAlphaCutoff, look.cutoff);
-      this.useMaps(look, mesh);
+      if (!this.ready) gl.useProgram(this.progInst);
+      this.useMaps(look);
     }
-
-    gl.bindBuffer(gl.ARRAY_BUFFER, shape instanceof Float32Array ? shapeBuffer(inst, shape) : shape.vbo);
-    gl.enableVertexAttribArray(at.aPosition);
-    gl.vertexAttribPointer(at.aPosition, 3, gl.FLOAT, false, MESH_STRIDE_BYTES, 0);
-    gl.enableVertexAttribArray(at.aNormal);
-    gl.vertexAttribPointer(at.aNormal, 3, gl.FLOAT, false, MESH_STRIDE_BYTES, 12);
-    if (!mesh || mesh.hasUvs) {
-      gl.enableVertexAttribArray(at.aUv);
-      gl.vertexAttribPointer(at.aUv, 2, gl.FLOAT, false, MESH_STRIDE_BYTES, 24);
-    } else {
-      gl.disableVertexAttribArray(at.aUv);
-      gl.vertexAttrib2f(at.aUv, 0, 0);
-    }
-
-    gl.bindBuffer(gl.ARRAY_BUFFER, inst.instanceBuf);
+    if (!this.ready) gl.bindBuffer(gl.ARRAY_BUFFER, inst.instanceBuf);
+    this.ready = !shader;
+    this.useLayout(shape, shader ? 1 : 0);
     gl.bufferData(gl.ARRAY_BUFFER, this.data.subarray(0, this.written), gl.DYNAMIC_DRAW);
-
-    // What is told of each copy, by where its 4 numbers start
-    const { u_model: aModel, u_color: aColor } = COPY_ATTRIBS;
-    const attrs = shader
-      ? [[aModel, 0], [aModel + 1, 4], [aModel + 2, 8], [aModel + 3, 12], [aColor, 16], [at.aColor, 16]]
-      : [[at.aModel0, 0], [at.aModel1, 4], [at.aModel2, 8], [at.aModel3, 12], [at.aColor, 16], [at.aUvRect, 20], [at.aExtra, 24]];
-    for (const [attr, from] of attrs) {
-      gl.enableVertexAttribArray(attr);
-      gl.vertexAttribPointer(attr, 4, gl.FLOAT, false, INST_STRIDE_BYTES, from * 4);
-      gl.vertexAttribDivisor(attr, 1);
-    }
 
     if (picture) this.texture = bindTex(gl, picture, this.texture);
     this.openBlend(blend, smoothCut);
     drawCopies(gl, shape, gl.TRIANGLES, this.copies);
     this.closeBlend(blend, smoothCut);
-
-    for (const [attr] of attrs) gl.vertexAttribDivisor(attr, 0);
     this.copies = this.written = 0;
+  }
+
+  /** Have copies of a shape read from its buffers and that of what is told of them, which is left bound. */
+  private useLayout(shape: Shape, custom: 0 | 1): void {
+    const { inst, locsInst: at } = this, { gl } = inst;
+    let layouts = this.layouts.get(shape);
+    if (!layouts) this.layouts.set(shape, layouts = []);
+    const known = layouts[custom];
+    gl.bindVertexArray(known ?? (layouts[custom] = gl.createVertexArray()));
+    if (known) return;
+
+    // Every program has what a vertex carries at the same places
+    gl.bindBuffer(gl.ARRAY_BUFFER, shape instanceof Float32Array ? shapeBuffer(inst, shape) : shape.vbo);
+    if (!(shape instanceof Float32Array)) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, shape.ibo);
+    for (const [attr, size, from] of [[at.aPosition, 3, 0], [at.aNormal, 3, 3], [at.aUv, 2, 6]]) {
+      gl.enableVertexAttribArray(attr);
+      gl.vertexAttribPointer(attr, size, gl.FLOAT, false, MESH_STRIDE_BYTES, from * 4);
+    }
+
+    // What is told of each copy, by where its 4 numbers start
+    const { u_model: aModel, u_color: aColor } = COPY_ATTRIBS;
+    const attrs = custom
+      ? [[aModel, 0], [aModel + 1, 4], [aModel + 2, 8], [aModel + 3, 12], [aColor, 16], [at.aColor, 16]]
+      : [[at.aModel0, 0], [at.aModel1, 4], [at.aModel2, 8], [at.aModel3, 12], [at.aColor, 16], [at.aUvRect, 20], [at.aExtra, 24]];
+    gl.bindBuffer(gl.ARRAY_BUFFER, inst.instanceBuf);
+    for (const [attr, from] of attrs) {
+      gl.enableVertexAttribArray(attr);
+      gl.vertexAttribPointer(attr, 4, gl.FLOAT, false, INST_STRIDE_BYTES, from * 4);
+      gl.vertexAttribDivisor(attr, 1);
+    }
+  }
+
+  /** Give a uniform of the program in use one number or three, unless it has them. */
+  private tell(at: WebGLUniformLocation, x: number, y?: number, z?: number): void {
+    const last = this.told.get(at), { gl } = this.inst;
+    if (last && last[0] === x && last[1] === y && last[2] === z) return;
+    if (y === undefined || z === undefined) gl.uniform1f(at, x);
+    else gl.uniform3f(at, x, y, z);
+    this.told.set(at, y === undefined || z === undefined ? [x] : [x, y, z]);
   }
 
   /** Draw an entity that has no mesh on its own. */
@@ -395,6 +414,8 @@ export class ScenePass {
       _corners[to + 12] = tex ? 1 : 0;
     }
 
+    gl.bindVertexArray(null);
+    this.ready = false;
     if (shader) this.useShaderAlone(shader, slot, color);
     else this.useProgramAlone(slot, meta, cutoff);
     gl.bindBuffer(gl.ARRAY_BUFFER, inst.prog3dBuf);
@@ -441,17 +462,17 @@ export class ScenePass {
     const { inst, locs } = this, { gl } = inst;
     gl.useProgram(this.prog);
     gl.uniformMatrix4fv(locs.uModel, false, inst.models, slot * 16, 16);
-    gl.uniform1f(locs.uEmissive, meta.emissive ? 1 : 0);
-    gl.uniform1f(locs.uAlphaCutoff, cutoff);
+    this.tell(locs.uEmissive, meta.emissive ? 1 : 0);
+    this.tell(locs.uAlphaCutoff, cutoff);
+    this.tell(locs.uSurface, ...surfaceUniform(inst));
     this.useNormalMap(locs, (meta.normalMap && inst.textures.get(meta.normalMap)?.tex) || null, meta.normalScale ?? 1);
   }
 
   private useNormalMap(locs: Pick<NonNullable<GlInstance["prog3dLocs"]>, "uNormalMapEnabled" | "uNormalScale">, map: WebGLTexture | null, scale: number): void {
-    const { gl } = this.inst;
-    gl.uniform1f(locs.uNormalMapEnabled, map ? 1 : 0);
+    this.tell(locs.uNormalMapEnabled, map ? 1 : 0);
     if (!map) return;
-    gl.uniform1f(locs.uNormalScale, scale);
-    this.bindMap(gl.TEXTURE2, map);
+    this.tell(locs.uNormalScale, scale);
+    this.bindMap(this.inst.gl.TEXTURE2, map);
   }
 
   private bindMap(unit: number, map: WebGLTexture): void {
@@ -461,20 +482,21 @@ export class ScenePass {
     gl.activeTexture(gl.TEXTURE0);
   }
 
-  /** Set the maps of the default look for the copies taken in. */
-  private useMaps({ normalMap, normalScale }: Look, mesh: GpuMesh | undefined): void {
-    const { inst, locsInst: at } = this, { gl } = inst;
+  /** Give the default program what it doesn't read per copy. */
+  private useMaps({ shape, cutoff, normalMap, normalScale }: Look): void {
+    const { inst, locsInst: at } = this, { gl } = inst, mesh = shape instanceof Float32Array ? undefined : shape;
+    this.tell(at.uAlphaCutoff, cutoff);
     this.useNormalMap(at, normalMap, normalScale);
     // A mesh with a picture of its glow has none until that is loaded, or it would light up all over
     const glowTex = mesh?.glowMap ? inst.textures.get(mesh.glowMap)?.tex : null;
     const [r, g, b] = mesh?.glow && (glowTex || !mesh.glowMap) ? mesh.glow : [0, 0, 0];
-    gl.uniform3f(at.uGlow, r, g, b);
-    gl.uniform1f(at.uGlowMapEnabled, glowTex ? 1 : 0);
+    this.tell(at.uGlow, r, g, b);
+    this.tell(at.uGlowMapEnabled, glowTex ? 1 : 0);
     if (glowTex) this.bindMap(gl.TEXTURE4, glowTex);
     // Nor is one metal until the picture of where is loaded
     const surfaceTex = mesh?.surfaceMap ? inst.textures.get(mesh.surfaceMap)?.tex : null;
-    gl.uniform3fv(at.uSurface, surfaceUniform(inst, mesh?.roughness, mesh?.surfaceMap && !surfaceTex ? 0 : mesh?.metalness));
-    gl.uniform1f(at.uSurfaceMapEnabled, surfaceTex ? 1 : 0);
+    this.tell(at.uSurface, ...surfaceUniform(inst, mesh?.roughness, mesh?.surfaceMap && !surfaceTex ? 0 : mesh?.metalness));
+    this.tell(at.uSurfaceMapEnabled, surfaceTex ? 1 : 0);
     if (surfaceTex) this.bindMap(gl.TEXTURE5, surfaceTex);
   }
 
@@ -484,7 +506,7 @@ export class ScenePass {
    */
   private openBlend(mode: string | undefined, smoothCut: boolean): void {
     const { gl } = this.inst;
-    setBlendMode(gl, mode);
+    if (mode) setBlendMode(gl, mode);
     if (!smoothCut) return;
     gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE);
     gl.blendFuncSeparate(gl.ONE, gl.ZERO, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);

@@ -272,12 +272,11 @@ export function instanceRoom(inst: GlInstance): Float32Array {
   return inst.instanceData;
 }
 
-/** Draw `copies` of a shape whose attributes are set. */
+/** Draw `copies` of a shape whose attributes and indices are set. */
 export function drawCopies(gl: WebGL2RenderingContext, shape: Float32Array | GpuMesh, mode: number, copies: number): void {
   if (shape instanceof Float32Array) {
     gl.drawArraysInstanced(mode, 0, shape.length / MESH_STRIDE, copies);
   } else if (shape.ibo) {
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, shape.ibo);
     gl.drawElementsInstanced(mode, shape.indexCount, shape.indexType, 0, copies);
   } else {
     gl.drawArraysInstanced(mode, 0, shape.vertCount, copies);
@@ -415,6 +414,7 @@ function drawWith(inst: GlInstance, solids: Solids[], view: number, { aPosition,
 
     if (!(shape instanceof Float32Array)) {
       gl.bindBuffer(gl.ARRAY_BUFFER, shape.vbo);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, shape.ibo);
     } else {
       // An entity's own vertices may be new every frame, so no buffer is kept for them
       gl.bindBuffer(gl.ARRAY_BUFFER, own ? inst.prog3dBuf : shapeBuffer(inst, shape));

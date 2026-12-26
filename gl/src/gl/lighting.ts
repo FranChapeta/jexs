@@ -6,7 +6,7 @@ import { toLinear, _viewM } from "./math.js";
 export interface SceneUniformLocs {
   uSuns: WebGLUniformLocation; uSunDirs: WebGLUniformLocation; uSunColors: WebGLUniformLocation;
   uEyePos: WebGLUniformLocation; uBackward: WebGLUniformLocation;
-  uSurface: WebGLUniformLocation; uSurfaceMap: WebGLUniformLocation;
+  uSurfaceMap: WebGLUniformLocation;
   uAmbientColor: WebGLUniformLocation;
   uTexture: WebGLUniformLocation;
   uFogColor: WebGLUniformLocation; uFogNear: WebGLUniformLocation; uFogFar: WebGLUniformLocation;
@@ -14,8 +14,7 @@ export interface SceneUniformLocs {
   uCascadeSplits: WebGLUniformLocation;
   uShadowEnabled: WebGLUniformLocation; uShadowBias: WebGLUniformLocation;
   uShadowTexelSize: WebGLUniformLocation; uShadowSoftness: WebGLUniformLocation;
-  uNormalMap: WebGLUniformLocation; uNormalMapEnabled: WebGLUniformLocation;
-  uNormalScale: WebGLUniformLocation;
+  uNormalMap: WebGLUniformLocation;
   uGlowMap: WebGLUniformLocation;
   uSsaoMap: WebGLUniformLocation; uSsaoEnabled: WebGLUniformLocation;
   uViewRect: WebGLUniformLocation;
@@ -33,7 +32,10 @@ export function surfaceUniform({ shininess }: GlInstance, roughness?: number, me
     : [(2 / (shininess + 2)) ** 0.25, metalness, shininess > 0 ? REFLECTANCE : 0];
 }
 
-/** Upload shared scene uniforms (lighting, fog, shadow, texture unit) to a 3D program, once `_viewM` is the camera's. */
+/**
+ * Upload shared scene uniforms (lighting, fog, shadow, texture unit) to a 3D program, once `_viewM` is the camera's.
+ * What differs between entities isn't among them: `ScenePass` sets that, and only when it changes.
+ */
 export function setSceneUniforms(
   gl: WebGL2RenderingContext, inst: GlInstance, locs: SceneUniformLocs,
   eyeX: number, eyeY: number, eyeZ: number,
@@ -43,7 +45,6 @@ export function setSceneUniforms(
   gl.uniform3fv(locs.uSunColors, inst.lights.sunColors);
   gl.uniform3f(locs.uEyePos, eyeX, eyeY, eyeZ);
   gl.uniform3fv(locs.uBackward, inst.camera.ortho ? [_viewM[2], _viewM[6], _viewM[10]] : [0, 0, 0]);
-  gl.uniform3fv(locs.uSurface, surfaceUniform(inst));
   gl.uniform1i(locs.uSurfaceMap, 5);
   const setLight = (at: WebGLUniformLocation, [r, g, b]: [number, number, number], strength = 1) =>
     gl.uniform3f(at, toLinear(r * strength), toLinear(g * strength), toLinear(b * strength));
@@ -69,9 +70,6 @@ export function setSceneUniforms(
     // Nothing is read from it, but a program only draws with a picture of depth there: that of the other lights
     gl.uniform1i(locs.uShadowMap, 6);
   }
-  // Normal map defaults
-  gl.uniform1f(locs.uNormalMapEnabled, 0.0);
-  gl.uniform1f(locs.uNormalScale, 1.0);
   gl.uniform1i(locs.uNormalMap, 2);
   gl.uniform1i(locs.uGlowMap, 4);
   // SSAO

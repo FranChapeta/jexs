@@ -1,0 +1,91 @@
+import type { TestContext } from "node:test";
+import { coreNodes, createResolver } from "@jexs/core";
+import { EntityNode } from "@jexs/physics";
+import { GlNode } from "../src/nodes/GlNode.js";
+
+/** What a draw was given: the uniforms of its program, by name. */
+type Draw = Map<string, unknown[]>;
+
+/** A WebGL that does nothing but note the names of its calls, and what each draw is given. */
+function createGl(calls: string[], draws: Draw[]): object {
+  const uniforms = new Map<unknown, Draw>();
+  let program: unknown = null;
+  const members: Record<string, unknown> = {
+    getProgramParameter: (_program: unknown, name: unknown) => name === "LINK_STATUS" ? true : 0,
+    getShaderParameter: () => true,
+    getExtension: () => null,
+    getParameter: () => 16,
+    checkFramebufferStatus: () => "FRAMEBUFFER_COMPLETE",
+    getUniformLocation: (_program: unknown, name: string) => ({ name }),
+    useProgram: (next: unknown) => { program = next; },
+    getAttribLocation: () => 0,
+  };
+  return new Proxy(members, {
+    get: (_, key) => {
+      if (typeof key !== "string" || /^[A-Z]/.test(key)) return key;
+      return (...args: unknown[]) => {
+        calls.push(key);
+        const given = uniforms.get(program) ?? new Map<string, unknown[]>();
+        uniforms.set(program, given);
+        if (key.startsWith("uniform")) {
+          const [at, ...values] = args;
+          if (typeof at === "object" && at && "name" in at) given.set(String(at.name), values.flat());
+        }
+        if (key.startsWith("draw") && key !== "drawBuffers") draws.push(new Map(given));
+        const answer = members[key];
+        return typeof answer === "function" ? answer(...args) : key.startsWith("create") ? {} : undefined;
+      };
+    },
+  });
+}
+
+/** A scene whose clock is moved by hand. `frame` runs the frame that was asked for, and gives whether the scene was drawn in it. */
+export async function createScene(t: TestContext, init: object = {}) {
+  const calls: string[] = [], draws: Draw[] = [], gl = createGl(calls, draws);
+  let now = 1000, next: ((time: number) => void) | null = null;
+  class HTMLCanvasElement {
+    clientWidth = 100; clientHeight = 100; width = 100; height = 100;
+    getContext() { return gl; }
+    addEventListener() {}
+    removeEventListener() {}
+  }
+  const canvas = new HTMLCanvasElement(), before = { ...Object.getOwnPropertyDescriptors(globalThis) };
+  const stubs: Record<string, unknown> = {
+    HTMLCanvasElement,
+    document: { querySelector: () => canvas, getElementById: () => canvas },
+    window: { devicePixelRatio: 1 },
+    ResizeObserver: class { observe() {} disconnect() {} },
+    requestAnimationFrame: (run: (time: number) => void) => { next = run; return 1; },
+    cancelAnimationFrame: () => { next = null; },
+  };
+  for (const [name, value] of Object.entries(stubs)) Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+  t.mock.method(performance, "now", () => now);
+
+  const resolve = createResolver([...coreNodes(), new EntityNode(), new GlNode()]), context = {};
+  await resolve({ $glInit: "#canvas", ...init }, context);
+  t.after(async () => {
+    await resolve({ $glDestroy: true }, context);
+    resolve.destroy();
+    for (const name of Object.keys(stubs)) {
+      if (before[name]) Object.defineProperty(globalThis, name, before[name]);
+      else Reflect.deleteProperty(globalThis, name);
+    }
+  });
+  const store = EntityNode.getStore(context, undefined);
+  return {
+    store,
+    /** The calls of the last frame, and what it drew. */
+    calls,
+    draws,
+    run: (step: object) => resolve(step, context),
+    wait: (ms: number) => { now += ms; },
+    isAsked: () => next !== null,
+    frame: () => {
+      const run = next;
+      next = null;
+      calls.length = draws.length = 0;
+      run?.(now += 16);
+      return calls.includes("clear");
+    },
+  };
+}

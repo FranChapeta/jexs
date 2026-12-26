@@ -28,7 +28,6 @@ export interface GpuMesh {
   vertCount: number;       // for drawArrays
   indexCount: number;      // for drawElements
   indexType: number;       // gl.UNSIGNED_SHORT or gl.UNSIGNED_INT
-  hasUvs: boolean;
   texture?: string;        // name of the material's own texture
   normalMap?: string;      // and of its normal map
   normalScale?: number;

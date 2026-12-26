@@ -1216,7 +1216,7 @@ export class GlNode extends Node {
       roughnessFactor = metallicRoughnessUri ? 1 : undefined, metallicFactor = metallicRoughnessUri ? 1 : 0,
     } = entry.material ?? {};
     const gpu: GpuMesh = {
-      vbo, ibo, vertCount: vertexCount, indexCount, indexType, hasUvs, color: [toScreen(cr), toScreen(cg), toScreen(cb), ca],
+      vbo, ibo, vertCount: vertexCount, indexCount, indexType, color: [toScreen(cr), toScreen(cg), toScreen(cb), ca],
       roughness: roughnessFactor, metalness: metallicFactor, alphaCutoff,
     };
     entry.gpu = gpu;
