@@ -27,6 +27,8 @@ const STILL = 2 ** 41;
 const ACTIVE = 1, RESTING = 2;
 /** Numbers of how spread out a list is: how many boxes it has along x, y and z, the sum of their middles and that of those squared, and whether any is flat. */
 const SPREAD = 10;
+/** Numbers kept of each body in a list, in its order: where its box begins and ends along the axis, and then along the second one. */
+const SPAN = 4;
 
 const _worlds = new WeakMap<EntityStore, Neighbors>();
 
@@ -60,6 +62,11 @@ export class Neighbors {
   private newResting = false;
   private restingSpread: Float64Array = new Float64Array(SPREAD);
   private axis = 0;
+  /** The axis most of those that meet along the first are told apart by. */
+  private second = 1;
+  /** The spans of each list, side by side as they are gone through. */
+  private activeSpans: Float64Array = new Float64Array(0);
+  private restingSpans: Float64Array = new Float64Array(0);
 
   constructor(private readonly store: EntityStore) {}
 
@@ -198,7 +205,24 @@ export class Neighbors {
     const begin = (a: number, b: number) => reach[a * 6 + widest] - reach[b * 6 + widest] || a - b;
     active.sort(begin);
     if (restingChanged || widest !== this.axis) resting.sort(begin);
+    let second = widest === 0 ? 1 : 0;
+    if (dims === 3 && spread[3 - widest - second] > spread[second]) second = 3 - widest - second;
+    this.activeSpans = this.readSpans(active, this.activeSpans, widest, second);
+    if (restingChanged || widest !== this.axis || second !== this.second) this.restingSpans = this.readSpans(resting, this.restingSpans, widest, second);
     this.axis = widest;
+    this.second = second;
+  }
+
+  /** Read the spans of a list into `out`, or into a longer one if they don't fit. */
+  private readSpans(slots: number[], out: Float64Array, axis: number, second: number): Float64Array {
+    const { reach } = this;
+    if (out.length < slots.length * SPAN) out = new Float64Array(slots.length * SPAN * 2);
+    for (let i = 0, o = 0; i < slots.length; i++, o += SPAN) {
+      const b = slots[i] * 6;
+      out[o] = reach[b + axis]; out[o + 1] = reach[b + axis + 3];
+      out[o + 2] = reach[b + second]; out[o + 3] = reach[b + second + 3];
+    }
+    return out;
   }
 
   /**
@@ -208,37 +232,40 @@ export class Neighbors {
    */
   findPairs(moves: Uint8Array): Float64Array {
     this.sortBodies();
-    const { store, reach, active, resting, flat, axis } = this, keys: number[] = [];
-
-    const compare = (sa: number, sb: number): void => {
-      if (!moves[sa] && !moves[sb]) return;
-      const a = sa * 6, b = sb * 6, dims = flat[sa] && flat[sb] ? 2 : 3;
-      for (let k = 0; k < dims; k++) if (reach[a + k] > reach[b + k + 3] || reach[b + k] > reach[a + k + 3]) return;
-      if (!maskAllows(store, sa, sb)) return;
-      if (moves[sa] && moves[sb]) keys.push(pairKey(Math.min(sa, sb), Math.max(sa, sb)));
-      else keys.push(STILL + (moves[sa] ? pairKey(sa, sb) : pairKey(sb, sa)));
-    };
-    /** Compare each of `slots` with those of `others` that begin within it, or right where it does if `ties`. */
-    const sweep = (slots: number[], others: number[], ties: boolean): void => {
-      let from = 0;
-      for (const slot of slots) {
-        const low = reach[slot * 6 + axis], high = reach[slot * 6 + axis + 3];
-        for (; from < others.length; from++) {
-          const begin = reach[others[from] * 6 + axis];
-          if (begin > low || (ties && begin === low)) break;
-        }
-        for (let i = from; i < others.length && reach[others[i] * 6 + axis] <= high; i++) compare(slot, others[i]);
-      }
-    };
+    const { active, resting, activeSpans: spans } = this, keys: number[] = [];
     for (let i = 0; i < active.length; i++) {
-      const high = reach[active[i] * 6 + axis + 3];
-      for (let j = i + 1; j < active.length && reach[active[j] * 6 + axis] <= high; j++) compare(active[i], active[j]);
+      const o = i * SPAN, end = spans[o + 1], low = spans[o + 2], high = spans[o + 3];
+      for (let j = i + 1, p = o + SPAN; j < active.length && spans[p] <= end; j++, p += SPAN) {
+        if (spans[p + 2] <= high && spans[p + 3] >= low) this.addPair(active[i], active[j], moves, keys);
+      }
     }
     if (active.length > 0) {
-      sweep(active, resting, true);
-      sweep(resting, active, false);
+      this.sweep(active, spans, resting, this.restingSpans, true, moves, keys);
+      this.sweep(resting, this.restingSpans, active, spans, false, moves, keys);
     }
     return Float64Array.from(keys).sort();
+  }
+
+  /** Compare each of `slots` with those of `others` that begin within it, or right where it does if `ties`. */
+  private sweep(slots: number[], spans: Float64Array, others: number[], otherSpans: Float64Array, ties: boolean, moves: Uint8Array, keys: number[]): void {
+    let from = 0;
+    for (let i = 0; i < slots.length; i++) {
+      const o = i * SPAN, begin = spans[o], end = spans[o + 1], low = spans[o + 2], high = spans[o + 3];
+      while (from < others.length && (otherSpans[from * SPAN] < begin || (!ties && otherSpans[from * SPAN] === begin))) from++;
+      for (let j = from, p = from * SPAN; j < others.length && otherSpans[p] <= end; j++, p += SPAN) {
+        if (otherSpans[p + 2] <= high && otherSpans[p + 3] >= low) this.addPair(slots[i], others[j], moves, keys);
+      }
+    }
+  }
+
+  /** Add the key of two bodies to `keys` if their boxes meet, and they may touch. */
+  private addPair(sa: number, sb: number, moves: Uint8Array, keys: number[]): void {
+    if (!moves[sa] && !moves[sb]) return;
+    const { store, reach, flat } = this, a = sa * 6, b = sb * 6, dims = flat[sa] && flat[sb] ? 2 : 3;
+    for (let k = 0; k < dims; k++) if (reach[a + k] > reach[b + k + 3] || reach[b + k] > reach[a + k + 3]) return;
+    if (!maskAllows(store, sa, sb)) return;
+    if (moves[sa] && moves[sb]) keys.push(pairKey(Math.min(sa, sb), Math.max(sa, sb)));
+    else keys.push(STILL + (moves[sa] ? pairKey(sa, sb) : pairKey(sb, sa)));
   }
 }
 
