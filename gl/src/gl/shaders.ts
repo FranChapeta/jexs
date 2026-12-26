@@ -259,14 +259,58 @@ void main() {
 export const STRIDE_3D = 13;
 export const STRIDE_3D_BYTES = STRIDE_3D * 4;
 
+/** How many of the point and spot lights have shadows at once, each in a tile of a picture this many pixels wide. */
+export const MOST_TILES = 16, TILES_SIZE = 2048;
+/** How many directional lights are on at once. */
+export const MOST_SUNS = 8;
+
+/**
+ * What the 3D programs read alike in a frame, uploaded once for all of them, and the type of each.
+ * One number follows what has three, as they share the room of four. See `SceneBlock` for what writes it.
+ */
+export const SCENE_FIELDS = {
+  u_projection: "mat4",
+  u_view: "mat4",
+  // The shadows of the first directional light, in 3 cascades: what each shows, and how far along the view the first two reach
+  u_lightViewProj: "mat4[3]",
+  u_cascadeSplits: "vec3",
+  u_shadowEnabled: "float",
+  // Directional lights: the way each shines and its color, and how many are on. The first is the one with shadows
+  u_sunDirs: `vec3[${MOST_SUNS}]`,
+  u_sunColors: `vec3[${MOST_SUNS}]`,
+  u_ambientColor: "vec3",
+  u_suns: "int",
+  // For each tile with the shadows of another light what it shows, and its corner and size in the picture and how wide a pixel of it is 1 away
+  u_tileViews: `mat4[${MOST_TILES}]`,
+  u_tiles: `vec4[${MOST_TILES}]`,
+  // The 3D view: its corner, and 1 over its size, in pixels
+  u_viewRect: "vec4",
+  u_eyePos: "vec3",
+  u_shadowBias: "float",
+  // Which way the camera is from everything in ortho, 0 in perspective
+  u_backward: "vec3",
+  u_shadowTexelSize: "float",
+  // What gives the slice of cells a distance along the view is in, once multiplied and added, of its logarithm unless in ortho
+  u_cellSlices: "vec3",
+  u_shadowSoftness: "float",
+  u_fogColor: "vec3",
+  u_fogNear: "float",
+  u_fogFar: "float",
+  u_ssaoEnabled: "float",
+};
+export type SceneField = keyof typeof SCENE_FIELDS;
+
+const SCENE_BLOCK = `layout(std140) uniform Scene {
+${Object.entries(SCENE_FIELDS).map(([name, type]) => `  ${type} ${name};`).join("\n")}
+};`;
+
 export const VERT_3D_SRC = `
+${SCENE_BLOCK}
 attribute vec3 a_position;
 attribute vec3 a_normal;
 attribute vec4 a_color;
 attribute vec2 a_uv;
 attribute float a_useTexture;
-uniform mat4 u_projection;
-uniform mat4 u_view;
 uniform mat4 u_model;
 uniform float u_emissive;
 varying vec2 v_uv;
@@ -306,10 +350,6 @@ export const CELL_COUNT = CELLS_ACROSS * CELLS_UP * CELLS_ALONG;
 export const CELL_ROW = 1024;
 /** How many numbers a point or spot light has, 4 in each of its texels. */
 export const LIGHT_STRIDE = 12;
-/** How many of those lights have shadows at once, each in a tile of a picture this many pixels wide. */
-export const MOST_TILES = 16, TILES_SIZE = 2048;
-/** How many directional lights are on at once. */
-export const MOST_SUNS = 8;
 /** How much a picture's alpha changes over the edge of what is cut out by it, at the least: it is all there half of this over the cutoff. */
 export const CUT_EDGE = 1 / 16;
 
@@ -318,45 +358,23 @@ export const CUT_EDGE = 1 / 16;
 export const FRAG_3D_SRC = `
 precision highp float;
 precision highp int;
+${SCENE_BLOCK}
 uniform sampler2D u_texture;
 // What of the picture is less solid than this isn't there and the rest is solid, all of it at 0. Under 0, it is as see-through as it is
 uniform float u_alphaCutoff;
-// Directional lights: how many are on, the way each shines and its color. The first is the one with shadows
-uniform int u_suns;
-uniform vec3 u_sunDirs[${MOST_SUNS}];
-uniform vec3 u_sunColors[${MOST_SUNS}];
-uniform vec3 u_eyePos;
-// Which way the camera is from everything in ortho, 0 in perspective
-uniform vec3 u_backward;
 // How rough and how metallic the surface is, how much it reflects seen head-on, and the picture of the first two
 uniform vec3 u_surface;
 uniform sampler2D u_surfaceMap;
 uniform float u_surfaceMapEnabled;
-uniform vec3 u_ambientColor;
 // Point and spot lights, a row each: where it is and how far it reaches, its color and the cosine of
 // its cone (under -1 without one), and which way it points and 1 more than the tile its shadows are in
 uniform highp sampler2D u_lights;
-// The shadows of those lights. For each tile what it shows, and its corner and size in the picture and how wide a pixel of it is 1 away
+// The tiles with the shadows of those lights
 uniform highp sampler2DShadow u_lightShadows;
-uniform mat4 u_tileViews[${MOST_TILES}];
-uniform vec4 u_tiles[${MOST_TILES}];
 // For each cell of the view, where its lights start in the lists times 512, plus how many it has. The lists follow, a byte for each light
 uniform highp usampler2D u_lightCells;
-// What gives the slice of cells a distance along the view is in, once multiplied and added, of its logarithm unless in ortho
-uniform vec3 u_cellSlices;
-uniform vec4 u_viewRect; // the 3D view: its corner, and 1 over its size, in pixels
-// Fog
-uniform vec3 u_fogColor;
-uniform float u_fogNear;
-uniform float u_fogFar;
-// Shadow mapping (cascaded, 3 cascades)
+// The cascades of the first directional light, side by side
 uniform highp sampler2DShadow u_shadowMap;
-uniform mat4 u_lightViewProj[3];
-uniform vec3 u_cascadeSplits;
-uniform float u_shadowEnabled;
-uniform float u_shadowBias;
-uniform float u_shadowTexelSize;
-uniform float u_shadowSoftness;
 // Normal mapping
 uniform sampler2D u_normalMap;
 uniform float u_normalMapEnabled;
@@ -367,7 +385,6 @@ uniform sampler2D u_glowMap;
 uniform float u_glowMapEnabled;
 // SSAO (sampled in screen space, multiplied into ambient)
 uniform sampler2D u_ssaoMap;
-uniform float u_ssaoEnabled;
 varying vec2 v_uv;
 varying vec4 v_color;
 varying float v_useTexture;
@@ -586,6 +603,7 @@ void main() {
 
 // ─── Instanced 3D vertex shader (model matrix as per-instance attribute) ────
 export const VERT_3D_INST_SRC = `
+${SCENE_BLOCK}
 attribute vec3 a_position;
 attribute vec3 a_normal;
 attribute vec2 a_uv;
@@ -596,8 +614,6 @@ attribute vec4 a_model3;
 attribute vec4 a_color;
 attribute vec4 a_uvRect;
 attribute vec4 a_extra;
-uniform mat4 u_projection;
-uniform mat4 u_view;
 varying vec2 v_uv;
 varying vec4 v_color;
 varying float v_useTexture;

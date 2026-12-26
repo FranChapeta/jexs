@@ -785,9 +785,7 @@ export class GlNode extends Node {
       blur: null, transition: null,
       tweens: [],
       mode3d: !!(r.perspective || r.mode3d),
-      prog3d: null, prog3dLocs: null, prog3dBuf: null,
-      progInst: null, progInstLocs: null, smoothCuts: false,
-      geoVBOs: new Map(), instanceBuf: null,
+      prog3dBuf: null, geoVBOs: new Map(), instanceBuf: null,
       instanceData: new Float32Array(0),
       models: new Float32Array(0), spheres: new Float32Array(0), distances: new Float32Array(0),
       placed: new Float64Array(0), placedBounds: [],
@@ -928,7 +926,7 @@ export class GlNode extends Node {
       && !(type === "points" && inst.mode3d);
 
     // ── 3D ray-cast hit testing ──────────────────────────────────────────
-    if (inst.mode3d && inst.prog3dLocs) {
+    if (inst.scenePass) {
       setCameraMatrices(inst);
       const ray = unprojectRay(px, py, store.width, store.height, _projM, _viewM);
       if (!ray) return null;
@@ -1770,9 +1768,8 @@ export class GlNode extends Node {
     inst.shadowPass?.delete();
     inst.ssaoDepthPass?.delete();
     // 3D cleanup
-    if (inst.prog3d) gl.deleteProgram(inst.prog3d);
+    inst.scenePass?.delete();
     if (inst.prog3dBuf) gl.deleteBuffer(inst.prog3dBuf);
-    if (inst.progInst) gl.deleteProgram(inst.progInst);
     if (inst.instanceBuf) gl.deleteBuffer(inst.instanceBuf);
     for (const buf of inst.geoVBOs.values()) gl.deleteBuffer(buf);
     if (inst.metricsEl) inst.metricsEl.remove();
@@ -2004,7 +2001,7 @@ export class GlNode extends Node {
       lookThrough(inst, camera, target);
       if (inst.cameras.size > 0 && GlNode.drawPictures(inst)) lookThrough(inst, camera, target);
       drawFrame(inst, delta);
-      if (inst.playing || (inst.mode3d && inst.prog3d && hasActiveParticles(inst))) {
+      if (inst.playing || (inst.scenePass && hasActiveParticles(inst))) {
         inst.dirty = true;
         GlNode.scheduleRender(inst);
       }

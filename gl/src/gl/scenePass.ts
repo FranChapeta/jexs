@@ -3,20 +3,42 @@
 import {
   STRIDE, F_SZ, F_CR, F_CG, F_CB, F_CA, F_U, F_V, F_UW, F_UH, F_OPACITY, type EntityMeta,
 } from "@jexs/physics";
-import type { CustomShader, GlInstance, GpuMesh, TextureInfo } from "./types.js";
+import type { CreateProgram, CustomShader, GlInstance, GpuMesh, TextureInfo } from "./types.js";
 import { setCameraMatrices } from "./camera.js";
 import {
   drawCopies, entityColor, entityDrawMode, entityGeometry, findCutoff, instanceRoom, isOutline, meshOf, pictureOf, shapeBuffer, sortNearest,
 } from "./entity3d.js";
 import { CUBE_VERTS } from "./geometry.js";
 import { uploadLights } from "./lightCells.js";
-import { setSceneUniforms, surfaceUniform } from "./lighting.js";
+import { PICTURE_UNITS, SceneBlock, surfaceUniform } from "./lighting.js";
 import { _projM, _viewM, bindTex } from "./math.js";
 import { setBlendMode } from "./program.js";
-import { COPY_ATTRIBS, INST_STRIDE_BYTES, MESH_STRIDE, MESH_STRIDE_BYTES, STRIDE_3D, STRIDE_3D_BYTES } from "./shaders.js";
+import {
+  COPY_ATTRIBS, FRAG_3D_SRC, INST_STRIDE_BYTES, MESH_STRIDE, MESH_STRIDE_BYTES, MODEL_ATTRIBS, STRIDE_3D, STRIDE_3D_BYTES, VERTEX_ATTRIBS,
+  VERT_3D_INST_SRC, VERT_3D_SRC,
+} from "./shaders.js";
 import { keepCoverage } from "./textures.js";
 
 type Shape = Float32Array | GpuMesh;
+
+/** A program that draws entities, and where its attributes and the uniforms that differ between them are, by name. */
+interface EntityProgram {
+  program: WebGLProgram;
+  attribs: Record<string, number>;
+  at: Record<string, WebGLUniformLocation | null>;
+}
+
+const ENTITY_UNIFORMS = [
+  "u_model", "u_emissive", "u_alphaCutoff", "u_surface", "u_surfaceMapEnabled", "u_glow", "u_glowMapEnabled", "u_normalMapEnabled", "u_normalScale",
+];
+
+function findPlaces(gl: WebGL2RenderingContext, program: WebGLProgram): EntityProgram {
+  return {
+    program,
+    attribs: Object.fromEntries([...VERTEX_ATTRIBS, ...MODEL_ATTRIBS, "a_uvRect", "a_extra"].map(name => [name, gl.getAttribLocation(program, name)])),
+    at: Object.fromEntries(ENTITY_UNIFORMS.map(name => [name, gl.getUniformLocation(program, name)])),
+  };
+}
 
 const WHITE = [1, 1, 1, 1];
 
@@ -93,7 +115,7 @@ export class ScenePass {
   /** How copies of each shape are read: by the default program, and by custom ones, which have all at the same places. */
   private readonly layouts = new WeakMap<Shape, [WebGLVertexArrayObject?, WebGLVertexArrayObject?]>();
   /** What the uniforms that differ between looks were last given. */
-  private readonly told = new Map<WebGLUniformLocation, number[]>();
+  private readonly told = new Map<WebGLUniformLocation | null, number[]>();
   private bias = 0;
 
   /** The look of the copies to be drawn together, and how many there are. */
@@ -106,21 +128,34 @@ export class ScenePass {
   private constructor(
     private readonly inst: GlInstance,
     /** The program of what is drawn on its own, and that of copies. */
-    private readonly prog: WebGLProgram, private readonly locs: NonNullable<GlInstance["prog3dLocs"]>,
-    private readonly progInst: WebGLProgram, private readonly locsInst: NonNullable<GlInstance["progInstLocs"]>,
+    private readonly single: EntityProgram,
+    private readonly copied: EntityProgram,
+    /** What both are told of the scene. */
+    private readonly block: SceneBlock,
+    /** Whether a pixel has the samples it takes for what is cut out by its picture to have smooth edges. */
+    private readonly smoothCuts: boolean,
   ) {
     this.data = inst.instanceData;
   }
 
   /** The pass of a scene in 3D, or null where its programs couldn't be made. */
-  static create(inst: GlInstance): ScenePass | null {
-    const { prog3d, prog3dLocs, progInst, progInstLocs } = inst;
-    return prog3d && prog3dLocs && progInst && progInstLocs ? new ScenePass(inst, prog3d, prog3dLocs, progInst, progInstLocs) : null;
+  static create(inst: GlInstance, createProgram: CreateProgram): ScenePass | null {
+    const { gl } = inst, smoothCuts = gl.getParameter(gl.SAMPLES) > 0, frag = (smoothCuts ? "#define SMOOTH_CUTS\n" : "") + FRAG_3D_SRC;
+    const single = createProgram(gl, VERT_3D_SRC, frag), copied = single && createProgram(gl, VERT_3D_INST_SRC, frag);
+    if (!single || !copied) return null;
+    return new ScenePass(inst, findPlaces(gl, single), findPlaces(gl, copied), new SceneBlock(gl, [single, copied]), smoothCuts);
+  }
+
+  delete(): void {
+    const { gl } = this.inst;
+    gl.deleteProgram(this.single.program);
+    gl.deleteProgram(this.copied.program);
+    this.block.delete();
   }
 
   /** Start a frame of `vw` by `vh`, whose lights and shadows are known. */
   open(vw: number, vh: number): void {
-    const { inst } = this, { gl, camera: cam } = inst;
+    const { inst } = this, { gl } = inst;
     this.vw = vw;
     this.vh = vh;
     this.scene.clear();
@@ -135,12 +170,7 @@ export class ScenePass {
     gl.enable(gl.DEPTH_TEST);
     uploadLights(inst);
     setCameraMatrices(inst);
-    for (const [prog, locs] of [[this.prog, this.locs], [this.progInst, this.locsInst]] as const) {
-      gl.useProgram(prog);
-      gl.uniformMatrix4fv(locs.uProjection, false, _projM);
-      gl.uniformMatrix4fv(locs.uView, false, _viewM);
-      setSceneUniforms(gl, inst, locs, cam.x + cam.shakeX, cam.y + cam.shakeY, cam.z);
-    }
+    this.block.upload(inst);
   }
 
   /** Take in an entity, to be drawn with its layer. */
@@ -225,10 +255,7 @@ export class ScenePass {
     // With no depth left, nothing drawn so far hides it
     gl.clear(gl.DEPTH_BUFFER_BIT);
     // The occlusion at a pixel is that of what is behind it
-    for (const [prog, locs] of [[this.progInst, this.locsInst], [this.prog, this.locs]] as const) {
-      gl.useProgram(prog);
-      gl.uniform1f(locs.uSsaoEnabled, 0);
-    }
+    this.block.clearOcclusion();
     this.drawLayer(this.over);
     return true;
   }
@@ -283,7 +310,7 @@ export class ScenePass {
   private isSmoothCut(meta: EntityMeta, cutoff: number, picture: TextureInfo | undefined, alpha: number): boolean {
     if (!picture || !(cutoff > 0)) return false;
     keepCoverage(this.inst.gl, picture, cutoff);
-    return this.inst.smoothCuts && alpha >= 1 && (meta.blend ?? "normal") === "normal";
+    return this.smoothCuts && alpha >= 1 && (meta.blend ?? "normal") === "normal";
   }
 
   /** Draw an entity after those before it: on its own, or along with the ones that share its shape and look. */
@@ -341,9 +368,9 @@ export class ScenePass {
     const { shape, shader, picture, blend, smoothCut } = look;
     if (shader) {
       this.useShader(shader);
-      gl.vertexAttrib1f(this.locs.aUseTex, picture ? 1 : 0);
+      gl.vertexAttrib1f(this.single.attribs.a_useTexture, picture ? 1 : 0);
     } else {
-      if (!this.ready) gl.useProgram(this.progInst);
+      if (!this.ready) gl.useProgram(this.copied.program);
       this.useMaps(look);
     }
     if (!this.ready) gl.bindBuffer(gl.ARRAY_BUFFER, inst.instanceBuf);
@@ -360,7 +387,7 @@ export class ScenePass {
 
   /** Have copies of a shape read from its buffers and that of what is told of them, which is left bound. */
   private useLayout(shape: Shape, custom: 0 | 1): void {
-    const { inst, locsInst: at } = this, { gl } = inst;
+    const { inst, copied: { attribs: at } } = this, { gl } = inst;
     let layouts = this.layouts.get(shape);
     if (!layouts) this.layouts.set(shape, layouts = []);
     const known = layouts[custom];
@@ -370,7 +397,7 @@ export class ScenePass {
     // Every program has what a vertex carries at the same places
     gl.bindBuffer(gl.ARRAY_BUFFER, shape instanceof Float32Array ? shapeBuffer(inst, shape) : shape.vbo);
     if (!(shape instanceof Float32Array)) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, shape.ibo);
-    for (const [attr, size, from] of [[at.aPosition, 3, 0], [at.aNormal, 3, 3], [at.aUv, 2, 6]]) {
+    for (const [attr, size, from] of [[at.a_position, 3, 0], [at.a_normal, 3, 3], [at.a_uv, 2, 6]]) {
       gl.enableVertexAttribArray(attr);
       gl.vertexAttribPointer(attr, size, gl.FLOAT, false, MESH_STRIDE_BYTES, from * 4);
     }
@@ -378,8 +405,8 @@ export class ScenePass {
     // What is told of each copy, by where its 4 numbers start
     const { u_model: aModel, u_color: aColor } = COPY_ATTRIBS;
     const attrs = custom
-      ? [[aModel, 0], [aModel + 1, 4], [aModel + 2, 8], [aModel + 3, 12], [aColor, 16], [at.aColor, 16]]
-      : [[at.aModel0, 0], [at.aModel1, 4], [at.aModel2, 8], [at.aModel3, 12], [at.aColor, 16], [at.aUvRect, 20], [at.aExtra, 24]];
+      ? [[aModel, 0], [aModel + 1, 4], [aModel + 2, 8], [aModel + 3, 12], [aColor, 16], [at.a_color, 16]]
+      : [...MODEL_ATTRIBS.map((name, i) => [at[name], i * 4]), [at.a_color, 16], [at.a_uvRect, 20], [at.a_extra, 24]];
     gl.bindBuffer(gl.ARRAY_BUFFER, inst.instanceBuf);
     for (const [attr, from] of attrs) {
       gl.enableVertexAttribArray(attr);
@@ -389,7 +416,7 @@ export class ScenePass {
   }
 
   /** Give a uniform of the program in use one number or three, unless it has them. */
-  private tell(at: WebGLUniformLocation, x: number, y?: number, z?: number): void {
+  private tell(at: WebGLUniformLocation | null, x: number, y?: number, z?: number): void {
     const last = this.told.get(at), { gl } = this.inst;
     if (last && last[0] === x && last[1] === y && last[2] === z) return;
     if (y === undefined || z === undefined) gl.uniform1f(at, x);
@@ -399,7 +426,7 @@ export class ScenePass {
 
   /** Draw an entity that has no mesh on its own. */
   private drawAlone(slot: number, meta: EntityMeta): void {
-    const { inst, locs } = this, { gl, store } = inst, d = store.data, b = slot * STRIDE;
+    const { inst, single: { attribs: at } } = this, { gl, store } = inst, d = store.data, b = slot * STRIDE;
     const verts = entityGeometry(meta, d[b + F_SZ]), count = verts.length / MESH_STRIDE;
     if (count * STRIDE_3D > _corners.length) _corners = new Float32Array(count * STRIDE_3D * 2);
     const picture = meta.textureName ? inst.textures.get(meta.textureName) : undefined, tex = picture?.tex;
@@ -420,7 +447,7 @@ export class ScenePass {
     else this.useProgramAlone(slot, meta, cutoff);
     gl.bindBuffer(gl.ARRAY_BUFFER, inst.prog3dBuf);
     gl.bufferData(gl.ARRAY_BUFFER, _corners.subarray(0, count * STRIDE_3D), gl.DYNAMIC_DRAW);
-    for (const [attr, size, from] of [[locs.aPosition, 3, 0], [locs.aNormal, 3, 3], [locs.aColor, 4, 6], [locs.aUv, 2, 10], [locs.aUseTex, 1, 12]]) {
+    for (const [attr, size, from] of [[at.a_position, 3, 0], [at.a_normal, 3, 3], [at.a_color, 4, 6], [at.a_uv, 2, 10], [at.a_useTexture, 1, 12]]) {
       gl.enableVertexAttribArray(attr);
       gl.vertexAttribPointer(attr, size, gl.FLOAT, false, STRIDE_3D_BYTES, from * 4);
     }
@@ -459,45 +486,45 @@ export class ScenePass {
 
   /** Use the default program for one entity. */
   private useProgramAlone(slot: number, meta: EntityMeta, cutoff: number): void {
-    const { inst, locs } = this, { gl } = inst;
-    gl.useProgram(this.prog);
-    gl.uniformMatrix4fv(locs.uModel, false, inst.models, slot * 16, 16);
-    this.tell(locs.uEmissive, meta.emissive ? 1 : 0);
-    this.tell(locs.uAlphaCutoff, cutoff);
-    this.tell(locs.uSurface, ...surfaceUniform(inst));
-    this.useNormalMap(locs, (meta.normalMap && inst.textures.get(meta.normalMap)?.tex) || null, meta.normalScale ?? 1);
+    const { inst, single: { program, at } } = this, { gl } = inst;
+    gl.useProgram(program);
+    gl.uniformMatrix4fv(at.u_model, false, inst.models, slot * 16, 16);
+    this.tell(at.u_emissive, meta.emissive ? 1 : 0);
+    this.tell(at.u_alphaCutoff, cutoff);
+    this.tell(at.u_surface, ...surfaceUniform(inst));
+    this.useNormalMap(at, (meta.normalMap && inst.textures.get(meta.normalMap)?.tex) || null, meta.normalScale ?? 1);
   }
 
-  private useNormalMap(locs: Pick<NonNullable<GlInstance["prog3dLocs"]>, "uNormalMapEnabled" | "uNormalScale">, map: WebGLTexture | null, scale: number): void {
-    this.tell(locs.uNormalMapEnabled, map ? 1 : 0);
+  private useNormalMap(at: EntityProgram["at"], map: WebGLTexture | null, scale: number): void {
+    this.tell(at.u_normalMapEnabled, map ? 1 : 0);
     if (!map) return;
-    this.tell(locs.uNormalScale, scale);
-    this.bindMap(this.inst.gl.TEXTURE2, map);
+    this.tell(at.u_normalScale, scale);
+    this.bindMap("u_normalMap", map);
   }
 
-  private bindMap(unit: number, map: WebGLTexture): void {
+  private bindMap(name: keyof typeof PICTURE_UNITS, map: WebGLTexture): void {
     const { gl } = this.inst;
-    gl.activeTexture(unit);
+    gl.activeTexture(gl.TEXTURE0 + PICTURE_UNITS[name]);
     gl.bindTexture(gl.TEXTURE_2D, map);
     gl.activeTexture(gl.TEXTURE0);
   }
 
   /** Give the default program what it doesn't read per copy. */
   private useMaps({ shape, cutoff, normalMap, normalScale }: Look): void {
-    const { inst, locsInst: at } = this, { gl } = inst, mesh = shape instanceof Float32Array ? undefined : shape;
-    this.tell(at.uAlphaCutoff, cutoff);
+    const { inst, copied: { at } } = this, { gl } = inst, mesh = shape instanceof Float32Array ? undefined : shape;
+    this.tell(at.u_alphaCutoff, cutoff);
     this.useNormalMap(at, normalMap, normalScale);
     // A mesh with a picture of its glow has none until that is loaded, or it would light up all over
     const glowTex = mesh?.glowMap ? inst.textures.get(mesh.glowMap)?.tex : null;
     const [r, g, b] = mesh?.glow && (glowTex || !mesh.glowMap) ? mesh.glow : [0, 0, 0];
-    this.tell(at.uGlow, r, g, b);
-    this.tell(at.uGlowMapEnabled, glowTex ? 1 : 0);
-    if (glowTex) this.bindMap(gl.TEXTURE4, glowTex);
+    this.tell(at.u_glow, r, g, b);
+    this.tell(at.u_glowMapEnabled, glowTex ? 1 : 0);
+    if (glowTex) this.bindMap("u_glowMap", glowTex);
     // Nor is one metal until the picture of where is loaded
     const surfaceTex = mesh?.surfaceMap ? inst.textures.get(mesh.surfaceMap)?.tex : null;
-    this.tell(at.uSurface, ...surfaceUniform(inst, mesh?.roughness, mesh?.surfaceMap && !surfaceTex ? 0 : mesh?.metalness));
-    this.tell(at.uSurfaceMapEnabled, surfaceTex ? 1 : 0);
-    if (surfaceTex) this.bindMap(gl.TEXTURE5, surfaceTex);
+    this.tell(at.u_surface, ...surfaceUniform(inst, mesh?.roughness, mesh?.surfaceMap && !surfaceTex ? 0 : mesh?.metalness));
+    this.tell(at.u_surfaceMapEnabled, surfaceTex ? 1 : 0);
+    if (surfaceTex) this.bindMap("u_surfaceMap", surfaceTex);
   }
 
   /**

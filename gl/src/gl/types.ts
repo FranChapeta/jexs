@@ -254,8 +254,9 @@ export interface GlInstance {
   passTimer: PassTimer | null;
   /** Draws flat entities, trails and tilemaps. */
   batch: FlatBatch;
-  /** Draw what is flat, and the entities of a scene in 3D. Each is made for the first frame it is in. */
+  /** Draws what is flat. It is made for the first frame. */
   flatPass: FlatPass | null;
+  /** Draws the entities of a scene in 3D. Null in 2D, and where its programs couldn't be made. */
   scenePass: ScenePass | null;
   // Post-processing (lazily allocated)
   /** What the scene is drawn into when there are post effects, or for a snapshot, with as many samples for each pixel as the canvas has. */
@@ -283,112 +284,7 @@ export interface GlInstance {
   tweens: GlTween[];
   // 3D mode
   mode3d: boolean;
-  prog3d: WebGLProgram | null;
-  prog3dLocs: {
-    aPosition: number;
-    aNormal: number;
-    aColor: number;
-    aUv: number;
-    aUseTex: number;
-    uEmissive: WebGLUniformLocation;
-    uProjection: WebGLUniformLocation;
-    uView: WebGLUniformLocation;
-    uModel: WebGLUniformLocation;
-    uTexture: WebGLUniformLocation;
-    uAlphaCutoff: WebGLUniformLocation;
-    uSuns: WebGLUniformLocation;
-    uSunDirs: WebGLUniformLocation;
-    uSunColors: WebGLUniformLocation;
-    uEyePos: WebGLUniformLocation;
-    uBackward: WebGLUniformLocation;
-    uSurface: WebGLUniformLocation;
-    uSurfaceMap: WebGLUniformLocation;
-    uAmbientColor: WebGLUniformLocation;
-    uLights: WebGLUniformLocation;
-    uLightCells: WebGLUniformLocation;
-    uCellSlices: WebGLUniformLocation;
-    uLightShadows: WebGLUniformLocation;
-    uTileViews: WebGLUniformLocation;
-    uTiles: WebGLUniformLocation;
-    uViewRect: WebGLUniformLocation;
-    uFogColor: WebGLUniformLocation;
-    uFogNear: WebGLUniformLocation;
-    uFogFar: WebGLUniformLocation;
-    // Shadow uniforms (cascaded)
-    uShadowMap: WebGLUniformLocation;
-    uLightViewProj: WebGLUniformLocation;
-    uCascadeSplits: WebGLUniformLocation;
-    uShadowEnabled: WebGLUniformLocation;
-    uShadowBias: WebGLUniformLocation;
-    uShadowTexelSize: WebGLUniformLocation;
-    uShadowSoftness: WebGLUniformLocation;
-    // Normal mapping uniforms
-    uNormalMap: WebGLUniformLocation;
-    uGlowMap: WebGLUniformLocation;
-    uNormalMapEnabled: WebGLUniformLocation;
-    uNormalScale: WebGLUniformLocation;
-    // SSAO uniforms
-    uSsaoMap: WebGLUniformLocation;
-    uSsaoEnabled: WebGLUniformLocation;
-  } | null;
   prog3dBuf: WebGLBuffer | null;
-  /** Whether a pixel has the samples it takes for what is cut out by its picture to have smooth edges. */
-  smoothCuts: boolean;
-  // Instanced 3D rendering
-  progInst: WebGLProgram | null;
-  progInstLocs: {
-    aPosition: number;
-    aNormal: number;
-    aUv: number;
-    aModel0: number;
-    aModel1: number;
-    aModel2: number;
-    aModel3: number;
-    aColor: number;
-    aUvRect: number;
-    aExtra: number;
-    uProjection: WebGLUniformLocation;
-    uView: WebGLUniformLocation;
-    uTexture: WebGLUniformLocation;
-    uAlphaCutoff: WebGLUniformLocation;
-    uSuns: WebGLUniformLocation;
-    uSunDirs: WebGLUniformLocation;
-    uSunColors: WebGLUniformLocation;
-    uEyePos: WebGLUniformLocation;
-    uBackward: WebGLUniformLocation;
-    uSurface: WebGLUniformLocation;
-    uSurfaceMap: WebGLUniformLocation;
-    uSurfaceMapEnabled: WebGLUniformLocation;
-    uAmbientColor: WebGLUniformLocation;
-    uLights: WebGLUniformLocation;
-    uLightCells: WebGLUniformLocation;
-    uCellSlices: WebGLUniformLocation;
-    uLightShadows: WebGLUniformLocation;
-    uTileViews: WebGLUniformLocation;
-    uTiles: WebGLUniformLocation;
-    uViewRect: WebGLUniformLocation;
-    uFogColor: WebGLUniformLocation;
-    uFogNear: WebGLUniformLocation;
-    uFogFar: WebGLUniformLocation;
-    // Shadow uniforms (cascaded)
-    uShadowMap: WebGLUniformLocation;
-    uLightViewProj: WebGLUniformLocation;
-    uCascadeSplits: WebGLUniformLocation;
-    uShadowEnabled: WebGLUniformLocation;
-    uShadowBias: WebGLUniformLocation;
-    uShadowTexelSize: WebGLUniformLocation;
-    uShadowSoftness: WebGLUniformLocation;
-    // Normal mapping uniforms
-    uNormalMap: WebGLUniformLocation;
-    uGlow: WebGLUniformLocation;
-    uGlowMap: WebGLUniformLocation;
-    uGlowMapEnabled: WebGLUniformLocation;
-    uNormalMapEnabled: WebGLUniformLocation;
-    uNormalScale: WebGLUniformLocation;
-    // SSAO uniforms
-    uSsaoMap: WebGLUniformLocation;
-    uSsaoEnabled: WebGLUniformLocation;
-  } | null;
   geoVBOs: Map<Float32Array, WebGLBuffer>;
   instanceBuf: WebGLBuffer | null;
   instanceData: Float32Array;

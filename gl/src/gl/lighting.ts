@@ -1,26 +1,28 @@
-/** The uniforms that say how a scene is lit, for every 3D program alike. */
+/** What the 3D programs are told of a scene: the view, its lights, shadows and fog. */
 
 import type { GlInstance } from "./types.js";
-import { toLinear, _viewM } from "./math.js";
+import { _projM, _viewM, toLinear } from "./math.js";
+import { SCENE_FIELDS, type SceneField } from "./shaders.js";
 
-export interface SceneUniformLocs {
-  uSuns: WebGLUniformLocation; uSunDirs: WebGLUniformLocation; uSunColors: WebGLUniformLocation;
-  uEyePos: WebGLUniformLocation; uBackward: WebGLUniformLocation;
-  uSurfaceMap: WebGLUniformLocation;
-  uAmbientColor: WebGLUniformLocation;
-  uTexture: WebGLUniformLocation;
-  uFogColor: WebGLUniformLocation; uFogNear: WebGLUniformLocation; uFogFar: WebGLUniformLocation;
-  uShadowMap: WebGLUniformLocation; uLightViewProj: WebGLUniformLocation;
-  uCascadeSplits: WebGLUniformLocation;
-  uShadowEnabled: WebGLUniformLocation; uShadowBias: WebGLUniformLocation;
-  uShadowTexelSize: WebGLUniformLocation; uShadowSoftness: WebGLUniformLocation;
-  uNormalMap: WebGLUniformLocation;
-  uGlowMap: WebGLUniformLocation;
-  uSsaoMap: WebGLUniformLocation; uSsaoEnabled: WebGLUniformLocation;
-  uViewRect: WebGLUniformLocation;
-  uLights: WebGLUniformLocation; uLightCells: WebGLUniformLocation; uCellSlices: WebGLUniformLocation;
-  uLightShadows: WebGLUniformLocation; uTileViews: WebGLUniformLocation; uTiles: WebGLUniformLocation;
+/** The texture unit each picture is read from. Two kinds of picture can't be read from one, or nothing is drawn. */
+export const PICTURE_UNITS = {
+  u_texture: 0, u_shadowMap: 1, u_normalMap: 2, u_ssaoMap: 3, u_glowMap: 4, u_surfaceMap: 5, u_lightShadows: 6, u_lights: 8, u_lightCells: 9,
+};
+
+/** Where each field of the block starts and how long the block is, in numbers, as std140 has it: a vector of three, a matrix and each of a list take up whole fours. */
+function layOut(): { starts: Record<string, number>; size: number } {
+  const starts: Record<string, number> = {};
+  let size = 0;
+  for (const [name, type] of Object.entries(SCENE_FIELDS)) {
+    const [, kind, count] = /^(\w+)(?:\[(\d+)\])?$/.exec(type) ?? [], one = { mat4: 16, vec4: 4, vec3: 3 }[kind] ?? 1;
+    if (one > 1 || count) size = Math.ceil(size / 4) * 4;
+    starts[name] = size;
+    size += count ? Math.ceil(one / 4) * 4 * Number(count) : one;
+  }
+  return { starts, size: Math.ceil(size / 4) * 4 };
 }
+
+export const SCENE_LAYOUT = layOut();
 
 /** How much of the light that meets it head-on a surface that isn't metal reflects, whatever it is made of. */
 const REFLECTANCE = 0.04;
@@ -32,66 +34,88 @@ export function surfaceUniform({ shininess }: GlInstance, roughness?: number, me
     : [(2 / (shininess + 2)) ** 0.25, metalness, shininess > 0 ? REFLECTANCE : 0];
 }
 
-/**
- * Upload shared scene uniforms (lighting, fog, shadow, texture unit) to a 3D program, once `_viewM` is the camera's.
- * What differs between entities isn't among them: `ScenePass` sets that, and only when it changes.
- */
-export function setSceneUniforms(
-  gl: WebGL2RenderingContext, inst: GlInstance, locs: SceneUniformLocs,
-  eyeX: number, eyeY: number, eyeZ: number,
-): void {
-  gl.uniform1i(locs.uSuns, inst.lights.suns);
-  gl.uniform3fv(locs.uSunDirs, inst.lights.sunDirs);
-  gl.uniform3fv(locs.uSunColors, inst.lights.sunColors);
-  gl.uniform3f(locs.uEyePos, eyeX, eyeY, eyeZ);
-  gl.uniform3fv(locs.uBackward, inst.camera.ortho ? [_viewM[2], _viewM[6], _viewM[10]] : [0, 0, 0]);
-  gl.uniform1i(locs.uSurfaceMap, 5);
-  const setLight = (at: WebGLUniformLocation, [r, g, b]: [number, number, number], strength = 1) =>
-    gl.uniform3f(at, toLinear(r * strength), toLinear(g * strength), toLinear(b * strength));
-  setLight(locs.uAmbientColor, inst.ambientColor, inst.ambient);
-  gl.uniform1i(locs.uTexture, 0);
-  setLight(locs.uFogColor, inst.fogColor);
-  gl.uniform1f(locs.uFogNear, inst.fogNear);
-  gl.uniform1f(locs.uFogFar, inst.fogFar);
-  // Shadow uniforms (cascaded)
-  if (inst.shadow && inst.shadowTex) {
-    gl.uniform1f(locs.uShadowEnabled, 1.0);
-    gl.uniform1f(locs.uShadowBias, inst.shadow.bias);
-    gl.uniform1f(locs.uShadowTexelSize, 1.0 / inst.shadow.resolution);
-    gl.uniform1f(locs.uShadowSoftness, inst.shadow.softness);
-    gl.uniform3fv(locs.uCascadeSplits, inst.shadowCascadeSplits);
-    gl.uniformMatrix4fv(locs.uLightViewProj, false, inst.shadowLightVP);
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, inst.shadowTex);
-    gl.uniform1i(locs.uShadowMap, 1);
-    gl.activeTexture(gl.TEXTURE0);
-  } else {
-    gl.uniform1f(locs.uShadowEnabled, 0.0);
-    // Nothing is read from it, but a program only draws with a picture of depth there: that of the other lights
-    gl.uniform1i(locs.uShadowMap, 6);
+/** The buffer of what the 3D programs read alike, uploaded once for them all. What differs between entities isn't in it: `ScenePass` sets that. */
+export class SceneBlock {
+  private readonly data = new Float32Array(SCENE_LAYOUT.size);
+  private readonly ints = new Int32Array(this.data.buffer);
+  private readonly buffer: WebGLBuffer | null;
+
+  /** Have `programs` read it, and each of their pictures from its unit. */
+  constructor(private readonly gl: WebGL2RenderingContext, programs: WebGLProgram[]) {
+    this.buffer = gl.createBuffer();
+    for (const program of programs) {
+      gl.useProgram(program);
+      gl.uniformBlockBinding(program, gl.getUniformBlockIndex(program, "Scene"), 0);
+      for (const [name, unit] of Object.entries(PICTURE_UNITS)) gl.uniform1i(gl.getUniformLocation(program, name), unit);
+    }
   }
-  gl.uniform1i(locs.uNormalMap, 2);
-  gl.uniform1i(locs.uGlowMap, 4);
-  // SSAO
-  if (inst.ssao && inst.ssaoBlurTex && inst.target.effects) {
-    gl.uniform1f(locs.uSsaoEnabled, 1.0);
-    gl.activeTexture(gl.TEXTURE3);
-    gl.bindTexture(gl.TEXTURE_2D, inst.ssaoBlurTex);
-    gl.uniform1i(locs.uSsaoMap, 3);
-    gl.activeTexture(gl.TEXTURE0);
-  } else {
-    gl.uniform1f(locs.uSsaoEnabled, 0.0);
+
+  delete(): void {
+    this.gl.deleteBuffer(this.buffer);
   }
-  // Which point and spot lights reach a pixel
-  gl.uniform4f(locs.uViewRect,
-    inst.vpOffsetX, inst.target.height - inst.vpOffsetY - inst.vpHeight, 1.0 / inst.vpWidth, 1.0 / inst.vpHeight);
-  gl.uniform3fv(locs.uCellSlices, inst.lights.slices);
-  gl.uniform1i(locs.uLights, 8);
-  gl.uniform1i(locs.uLightCells, 9);
-  gl.uniform1i(locs.uLightShadows, 6);
-  const { used, across, views, tiles } = inst.lights.shadows;
-  if (used.length > 0) {
-    gl.uniformMatrix4fv(locs.uTileViews, false, views, 0, across * across * 16);
-    gl.uniform4fv(locs.uTiles, tiles, 0, across * across * 4);
+
+  private write(name: SceneField, ...values: number[]): void {
+    this.data.set(values, SCENE_LAYOUT.starts[name]);
+  }
+
+  /** Write a list of matrices or of vectors, `each` numbers long. */
+  private writeList(name: SceneField, values: Float32Array, each: 3 | 4 | 16, count: number): void {
+    const start = SCENE_LAYOUT.starts[name], step = Math.max(each, 4);
+    for (let i = 0; i < count; i++) for (let k = 0; k < each; k++) this.data[start + i * step + k] = values[i * each + k];
+  }
+
+  /** Upload how the scene is seen and lit through `inst.camera`, whose matrices are set, and bind its pictures. Those of the lights are bound already. */
+  upload(inst: GlInstance): void {
+    const { gl } = this, { camera: cam, lights, shadow, target } = inst, { used, across, views, tiles } = lights.shadows;
+    this.writeList("u_projection", _projM, 16, 1);
+    this.writeList("u_view", _viewM, 16, 1);
+    this.write("u_eyePos", cam.x + cam.shakeX, cam.y + cam.shakeY, cam.z);
+    this.write("u_backward", ...cam.ortho ? [_viewM[2], _viewM[6], _viewM[10]] : [0, 0, 0]);
+    this.write("u_viewRect", inst.vpOffsetX, target.height - inst.vpOffsetY - inst.vpHeight, 1 / inst.vpWidth, 1 / inst.vpHeight);
+
+    this.ints[SCENE_LAYOUT.starts.u_suns] = lights.suns;
+    this.writeList("u_sunDirs", lights.sunDirs, 3, lights.suns);
+    this.writeList("u_sunColors", lights.sunColors, 3, lights.suns);
+    this.write("u_ambientColor", ...inst.ambientColor.map(v => toLinear(v * inst.ambient)));
+    this.write("u_fogColor", ...inst.fogColor.map(v => toLinear(v)));
+    this.write("u_fogNear", inst.fogNear);
+    this.write("u_fogFar", inst.fogFar);
+
+    const sunShadow = shadow && inst.shadowTex;
+    this.write("u_shadowEnabled", sunShadow ? 1 : 0);
+    if (shadow) {
+      this.writeList("u_lightViewProj", inst.shadowLightVP, 16, 3);
+      this.write("u_cascadeSplits", ...inst.shadowCascadeSplits);
+      this.write("u_shadowBias", shadow.bias);
+      this.write("u_shadowTexelSize", 1 / shadow.resolution);
+      this.write("u_shadowSoftness", shadow.softness);
+    }
+    // Which point and spot lights reach a pixel, and their shadows
+    this.write("u_cellSlices", ...lights.slices);
+    if (used.length > 0) {
+      this.writeList("u_tileViews", views, 16, across * across);
+      this.writeList("u_tiles", tiles, 4, across * across);
+    }
+    const occlusion = inst.ssao && target.effects ? inst.ssaoBlurTex : null;
+    this.write("u_ssaoEnabled", occlusion ? 1 : 0);
+
+    gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, this.buffer);
+    gl.bufferData(gl.UNIFORM_BUFFER, this.data, gl.DYNAMIC_DRAW);
+    // A program only draws with a picture of depth there: without shadows, that of the other lights
+    gl.activeTexture(gl.TEXTURE0 + PICTURE_UNITS.u_shadowMap);
+    gl.bindTexture(gl.TEXTURE_2D, sunShadow || lights.shadows.tex);
+    if (occlusion) {
+      gl.activeTexture(gl.TEXTURE0 + PICTURE_UNITS.u_ssaoMap);
+      gl.bindTexture(gl.TEXTURE_2D, occlusion);
+    }
+    gl.activeTexture(gl.TEXTURE0);
+  }
+
+  /** Have what follows in the frame drawn without occlusion. */
+  clearOcclusion(): void {
+    const { gl, data } = this, at = SCENE_LAYOUT.starts.u_ssaoEnabled;
+    if (data[at] === 0) return;
+    data[at] = 0;
+    gl.bufferSubData(gl.UNIFORM_BUFFER, at * 4, data, at, 1);
   }
 }

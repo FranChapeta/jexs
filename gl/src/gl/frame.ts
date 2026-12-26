@@ -15,7 +15,6 @@ import { drawOutlines, findOutlined } from "./outlines.js";
 import { renderGpuParticles } from "./particleSystem.js";
 import { applyPostProcessing, ensureFBOs, hasEffects } from "./postProcess.js";
 import { createProgram } from "./program.js";
-import { ScenePass } from "./scenePass.js";
 import { renderShadowPass } from "./shadows.js";
 import { drawSky } from "./skybox.js";
 import { renderSsaoPass } from "./ssao.js";
@@ -62,7 +61,7 @@ export function drawFrame(inst: GlInstance, delta: number): void {
 
   // The passes above draw to viewports of their own
   gl.viewport(inst.vpOffsetX, height - inst.vpOffsetY - inst.vpHeight, inst.vpWidth, inst.vpHeight);
-  const flat = inst.flatPass ??= new FlatPass(inst), scene = mode3d ? inst.scenePass ??= ScenePass.create(inst) : null;
+  const flat = inst.flatPass ??= new FlatPass(inst), scene = inst.scenePass;
   if (scene) {
     scene.open(vw, vh);
     if (!transparent) inst.metricsDrawCalls += drawSky(inst, createProgram);

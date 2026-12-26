@@ -4,6 +4,7 @@ import type { CreateProgram, GlInstance, LightShadows, SceneLights } from "./typ
 import { DrawnPart, drawParts } from "./depthMaps.js";
 import { viewPlanes } from "./entity3d.js";
 import { mat4LookAt, mat4Multiply, mat4Perspective } from "./math.js";
+import { PICTURE_UNITS } from "./lighting.js";
 import { DEPTH_FRAG_SRC, DEPTH_VERT_SRC, LIGHT_STRIDE, MOST_TILES, TILES_SIZE } from "./shaders.js";
 import { DepthPass, createDepthMap } from "./depthPass.js";
 
@@ -54,7 +55,7 @@ export function placeTiles({ data, shadows }: SceneLights, casting: number[]): v
 /** Make the picture of the tiles, and bind it to the unit the 3D shaders read it from. They need one there even without shadows. */
 function makeTiles(gl: WebGL2RenderingContext, shadows: LightShadows, size: number): void {
   if (shadows.tex) gl.deleteTexture(shadows.tex);
-  gl.activeTexture(gl.TEXTURE6);
+  gl.activeTexture(gl.TEXTURE0 + PICTURE_UNITS.u_lightShadows);
   shadows.tex = createDepthMap(gl, size, size, gl.LINEAR);
   shadows.size = size;
   gl.activeTexture(gl.TEXTURE0);
@@ -62,7 +63,7 @@ function makeTiles(gl: WebGL2RenderingContext, shadows: LightShadows, size: numb
 
 export function bindLightShadows({ gl, lights: { shadows } }: GlInstance): void {
   if (!shadows.tex) return makeTiles(gl, shadows, 1);
-  gl.activeTexture(gl.TEXTURE6);
+  gl.activeTexture(gl.TEXTURE0 + PICTURE_UNITS.u_lightShadows);
   gl.bindTexture(gl.TEXTURE_2D, shadows.tex);
   gl.activeTexture(gl.TEXTURE0);
 }

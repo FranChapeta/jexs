@@ -11,6 +11,7 @@ import { setCameraMatrices } from "./camera.js";
 import { inSight, viewPlanes } from "./entity3d.js";
 import { WIDEST_CONE, bindLightShadows, createLightShadows, placeTiles } from "./lightShadows.js";
 import { mat4ModelQuat, mat4Multiply, toLinear, _projM, _viewM } from "./math.js";
+import { PICTURE_UNITS } from "./lighting.js";
 import { CELLS_ACROSS, CELLS_ALONG, CELLS_UP, CELL_COUNT, CELL_ROW, LIGHT_STRIDE, MOST_SUNS } from "./shaders.js";
 
 /** The most lights drawn at once: the list of a cell has a byte for each. */
@@ -229,12 +230,12 @@ function makeTable(gl: WebGL2RenderingContext, old: WebGLTexture | null, format:
 export function uploadLights(inst: GlInstance): void {
   const { gl, lights } = inst;
   bindLightShadows(inst);
-  gl.activeTexture(gl.TEXTURE8);
+  gl.activeTexture(gl.TEXTURE0 + PICTURE_UNITS.u_lights);
   if (lights.dataTex) gl.bindTexture(gl.TEXTURE_2D, lights.dataTex);
   else lights.dataTex = makeTable(gl, null, gl.RGBA32F, LIGHT_STRIDE / 4, MOST_LIGHTS);
   if (lights.count > 0) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, LIGHT_STRIDE / 4, lights.count, gl.RGBA, gl.FLOAT, lights.data);
 
-  gl.activeTexture(gl.TEXTURE9);
+  gl.activeTexture(gl.TEXTURE0 + PICTURE_UNITS.u_lightCells);
   const rows = lights.cells.length / CELL_ROW;
   if (lights.rows === rows) gl.bindTexture(gl.TEXTURE_2D, lights.cellsTex);
   else {

@@ -6,8 +6,11 @@ import { GlNode } from "../src/nodes/GlNode.js";
 /** What a draw was given: the uniforms of its program, by name. */
 type Draw = Map<string, unknown[]>;
 
-/** A WebGL that does nothing but note the names of its calls, and what each draw is given. */
-function createGl(calls: string[], draws: Draw[]): object {
+/** What was written to buffers, by what they are bound as. */
+type Uploads = Map<unknown, Float32Array[]>;
+
+/** A WebGL that does nothing but note the names of its calls, what each draw is given and what is uploaded. */
+function createGl(calls: string[], draws: Draw[], uploads: Uploads): object {
   const uniforms = new Map<unknown, Draw>();
   let program: unknown = null;
   const members: Record<string, unknown> = {
@@ -31,6 +34,7 @@ function createGl(calls: string[], draws: Draw[]): object {
           const [at, ...values] = args;
           if (typeof at === "object" && at && "name" in at) given.set(String(at.name), values.flat());
         }
+        if (key === "bufferData" && args[1] instanceof Float32Array) uploads.set(args[0], [...uploads.get(args[0]) ?? [], args[1].slice()]);
         if (key.startsWith("draw") && key !== "drawBuffers") draws.push(new Map(given));
         const answer = members[key];
         return typeof answer === "function" ? answer(...args) : key.startsWith("create") ? {} : undefined;
@@ -41,7 +45,7 @@ function createGl(calls: string[], draws: Draw[]): object {
 
 /** A scene whose clock is moved by hand. `frame` runs the frame that was asked for, and gives whether the scene was drawn in it. */
 export async function createScene(t: TestContext, init: object = {}) {
-  const calls: string[] = [], draws: Draw[] = [], gl = createGl(calls, draws);
+  const calls: string[] = [], draws: Draw[] = [], uploads: Uploads = new Map(), gl = createGl(calls, draws, uploads);
   let now = 1000, next: ((time: number) => void) | null = null;
   class HTMLCanvasElement {
     clientWidth = 100; clientHeight = 100; width = 100; height = 100;
@@ -74,9 +78,10 @@ export async function createScene(t: TestContext, init: object = {}) {
   const store = EntityNode.getStore(context, undefined);
   return {
     store,
-    /** The calls of the last frame, and what it drew. */
+    /** The calls of the last frame, what it drew and what it uploaded. */
     calls,
     draws,
+    uploads,
     run: (step: object) => resolve(step, context),
     wait: (ms: number) => { now += ms; },
     isAsked: () => next !== null,
@@ -84,6 +89,7 @@ export async function createScene(t: TestContext, init: object = {}) {
       const run = next;
       next = null;
       calls.length = draws.length = 0;
+      uploads.clear();
       run?.(now += 16);
       return calls.includes("clear");
     },
