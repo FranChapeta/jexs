@@ -1,6 +1,5 @@
 /**
  * Tween system for animating entity properties over time.
- * Extracted from GlNode.ts for modularity.
  */
 
 import { STRIDE, F_QW, F_TZ } from "@jexs/physics";

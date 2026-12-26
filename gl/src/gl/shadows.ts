@@ -1,6 +1,5 @@
 /**
  * Cascaded shadow map initialization and cascade computation.
- * Extracted from GlNode.ts for modularity.
  */
 
 import type { CreateProgram, GlInstance } from "./types.js";

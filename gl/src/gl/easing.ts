@@ -1,6 +1,5 @@
 /**
  * Easing functions and tweenable field mappings.
- * Extracted from GlNode.ts for modularity.
  */
 
 import {

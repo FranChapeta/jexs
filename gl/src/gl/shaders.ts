@@ -949,15 +949,3 @@ void main() {
   }
   gl_FragColor = vec4(vec3(result / max(totalWeight, 0.001)), 1.0);
 }`;
-
-/** SSAO composite: multiply AO into the scene. */
-export const SSAO_COMPOSITE_FRAG_SRC = `
-precision mediump float;
-uniform sampler2D u_scene;
-uniform sampler2D u_ssao;
-varying vec2 v_uv;
-void main() {
-  vec3 scene = texture2D(u_scene, v_uv).rgb;
-  float ao = texture2D(u_ssao, v_uv).r;
-  gl_FragColor = vec4(scene * ao, 1.0);
-}`;

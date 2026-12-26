@@ -1,6 +1,5 @@
 /**
  * Text-to-texture rendering via canvas.
- * Extracted from GlNode.ts for modularity.
  */
 
 import type { EntityMeta } from "@jexs/physics";

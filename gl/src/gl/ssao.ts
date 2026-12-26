@@ -1,6 +1,5 @@
 /**
- * Screen-space ambient occlusion initialization.
- * Extracted from GlNode.ts for modularity.
+ * Screen-space ambient occlusion.
  */
 
 import type { CreateProgram, GlInstance } from "./types.js";
@@ -8,7 +7,7 @@ import { createFBO, initPostQuad } from "./postProcess.js";
 import {
   POST_VERT_SRC,
   SSAO_DEPTH_VERT_SRC, SSAO_DEPTH_FRAG_SRC,
-  SSAO_FRAG_SRC, SSAO_BLUR_FRAG_SRC, SSAO_COMPOSITE_FRAG_SRC,
+  SSAO_FRAG_SRC, SSAO_BLUR_FRAG_SRC,
 } from "./shaders.js";
 import { DepthPass } from "./depthPass.js";
 import { _projM, _viewM } from "./math.js";
@@ -173,17 +172,6 @@ export function initSsao(inst: GlInstance, createProgram: CreateProgram): void {
       uTexture:   gl.getUniformLocation(bp, "u_texture")!,
       uDepth:     gl.getUniformLocation(bp, "u_depth")!,
       uTexelSize: gl.getUniformLocation(bp, "u_texelSize")!,
-    };
-  }
-
-  // Composite program
-  const cp = createProgram(gl, POST_VERT_SRC, SSAO_COMPOSITE_FRAG_SRC);
-  if (cp) {
-    inst.ssaoCompProg = cp;
-    inst.ssaoCompLocs = {
-      aPosition: gl.getAttribLocation(cp, "a_position"),
-      uScene:    gl.getUniformLocation(cp, "u_scene")!,
-      uSsao:     gl.getUniformLocation(cp, "u_ssao")!,
     };
   }
 }

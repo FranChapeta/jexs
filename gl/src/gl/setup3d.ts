@@ -1,6 +1,5 @@
 /**
  * 3D program initialization: main 3D shader, instanced shader, skybox.
- * Extracted from GlNode.ts for modularity.
  */
 
 import type { CreateProgram, GlInstance } from "./types.js";

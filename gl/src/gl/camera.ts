@@ -1,6 +1,5 @@
 /**
  * Camera follow and shake logic.
- * Extracted from GlNode.ts for modularity.
  */
 
 import type { GlCamera, GlInstance } from "./types.js";

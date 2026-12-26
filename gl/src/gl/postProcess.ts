@@ -1,6 +1,5 @@
 /**
  * Post-processing pipeline: FBO management, bloom, blur, FXAA, transitions.
- * Extracted from GlNode.ts for modularity.
  */
 
 import type { CreateProgram, GlInstance, SceneFBO } from "./types.js";

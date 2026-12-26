@@ -1,6 +1,5 @@
 /**
  * GPU particle emitter: initialization, emission, and rendering.
- * Extracted from GlNode.ts for modularity.
  */
 
 import type { CreateProgram, GlInstance, GpuParticleEmitter } from "./types.js";

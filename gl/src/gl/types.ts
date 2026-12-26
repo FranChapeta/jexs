@@ -1,6 +1,5 @@
 /**
  * GL engine type definitions.
- * Extracted from GlNode.ts for modularity.
  */
 
 import { EntityStore, type Bounds } from "@jexs/physics";
@@ -483,8 +482,6 @@ export interface GlInstance {
   } | null;
   ssaoBlurProg: WebGLProgram | null;
   ssaoBlurLocs: { aPosition: number; uTexture: WebGLUniformLocation; uDepth: WebGLUniformLocation; uTexelSize: WebGLUniformLocation } | null;
-  ssaoCompProg: WebGLProgram | null;
-  ssaoCompLocs: { aPosition: number; uScene: WebGLUniformLocation; uSsao: WebGLUniformLocation } | null;
 }
 
 export interface GlTrail {

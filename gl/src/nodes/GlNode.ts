@@ -114,13 +114,6 @@ function hasClearPart(image: ImageBitmap | HTMLImageElement): boolean {
   return false;
 }
 
-// Render performance tracing
-let _glPerfAccum = { render: 0, onFrame: 0, frames: 0 };
-let _glPerfLastLog = 0;
-
-/** Enable verbose GL render logging. */
-export let _glDebug = false;
-
 type P = JexsPropertySchema;
 /** A 3D position or direction, as the `$v-*` ops take and return one; z is 0 if left out. */
 const vec = (description: string): P => ({ $ref: "#/$defs/_point", description });
@@ -882,7 +875,6 @@ export class GlNode extends Node {
       ssaoDepthPass: null,
       ssaoProg: null, ssaoLocs: null,
       ssaoBlurProg: null, ssaoBlurLocs: null,
-      ssaoCompProg: null, ssaoCompLocs: null,
     };
 
     if (inst.mode3d) {
@@ -1874,10 +1866,6 @@ export class GlNode extends Node {
     if (_madeCanvases.has(inst.canvas)) inst.canvas.remove();
   }
 
-  // ── 3D program init ───────────────────────────────────────────────────
-
-  // ── FBO helpers ────────────────────────────────────────────────────────
-
   // ── Texture helpers ─────────────────────────────────────────────────────
 
   private static createTexture(gl: WebGL2RenderingContext, source: ImageBitmap | HTMLImageElement | HTMLCanvasElement, linear = true): WebGLTexture | null {
@@ -2036,20 +2024,16 @@ export class GlNode extends Node {
       const followSlot = (willRender && inst.camera.follow) ? store.slot(inst.camera.follow) : -1;
       if (willRender) store.computeRenderPositions(followSlot);
 
-      const _rt0 = performance.now();
       if (willRender) {
         const draw = () => GlNode.draw(inst, delta, inst.camera, canvasTarget(inst.canvas));
         if (inst.passTimer) inst.passTimer.measure(draw);
         else draw();
       }
-      const _rt1 = performance.now();
 
       if (inst.onFrame && inst.frameContext) {
         GlNode.dispatchOnFrame(inst, time, delta);
         GlNode.scheduleRender(inst);
       }
-
-      const _rt2 = performance.now();
 
       // Performance metrics
       if (inst.metrics && inst.metricsEl) {
@@ -2066,20 +2050,6 @@ export class GlNode extends Node {
             `Draw calls: ${inst.metricsDrawCalls}\n` +
             (inst.passTimer?.describe() ?? "");
         }
-      }
-
-      // Render perf trace
-      _glPerfAccum.render += _rt1 - _rt0;
-      _glPerfAccum.onFrame += _rt2 - _rt1;
-      _glPerfAccum.frames++;
-      if (_glDebug && time - _glPerfLastLog > 2000) {
-        const n = _glPerfAccum.frames || 1;
-        console.log(
-          `[GL] ${n} frames/2s | render: ${(_glPerfAccum.render / n).toFixed(2)}ms | ` +
-          `onFrame: ${(_glPerfAccum.onFrame / n).toFixed(2)}ms`
-        );
-        _glPerfAccum = { render: 0, onFrame: 0, frames: 0 };
-        _glPerfLastLog = time;
       }
     });
   }
