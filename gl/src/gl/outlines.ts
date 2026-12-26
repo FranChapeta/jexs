@@ -11,7 +11,7 @@ import { DepthPass } from "./depthPass.js";
 import { drawSolids, gatherSolids } from "./entity3d.js";
 import { _projM, _viewM } from "./math.js";
 import { createSceneFBO, drawFullscreenQuad } from "./postProcess.js";
-import { MARK_FRAG_SRC, OUTLINE_FRAG_SRC, OUTLINE_ROWS_FRAG_SRC, POST_VERT_SRC, SSAO_DEPTH_VERT_SRC } from "./shaders.js";
+import { MARK_FRAG_SRC, OUTLINE_FRAG_SRC, OUTLINE_ROWS_FRAG_SRC, POST_VERT_SRC, SAME_DEPTH_VERT_SRC } from "./shaders.js";
 
 /** Entities within one line. */
 export interface Outlined {
@@ -52,8 +52,7 @@ export function findOutlined(store: EntityStore): Outlined[] {
 function createPasses(inst: GlInstance, createProgram: CreateProgram): OutlinePasses | null {
   const { gl } = inst;
   const rows = createProgram(gl, POST_VERT_SRC, OUTLINE_ROWS_FRAG_SRC), line = createProgram(gl, POST_VERT_SRC, OUTLINE_FRAG_SRC);
-  // It works out where things are just as the main pass does, for their depth to be the same
-  return rows && line && { mark: new DepthPass(gl, SSAO_DEPTH_VERT_SRC, MARK_FRAG_SRC, ["u_projection", "u_view"], createProgram), rows, line };
+  return rows && line && { mark: new DepthPass(gl, SAME_DEPTH_VERT_SRC, MARK_FRAG_SRC, ["u_projection", "u_view"], createProgram), rows, line };
 }
 
 /**

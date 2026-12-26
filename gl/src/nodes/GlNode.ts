@@ -17,7 +17,7 @@ import { PassTimer } from "../gl/passTimer.js";
 import { SNAPSHOT_FORMATS, encodePicture, findMostPixels, readFrame, sizeSnapshot } from "../gl/snapshot.js";
 import { emitGpuParticles, initGpuParticleProgram, hasActiveParticles, removeSpentBursts } from "../gl/particleSystem.js";
 import { updateTrails } from "../gl/trails.js";
-import { initSsao } from "../gl/ssao.js";
+import { SsaoPass } from "../gl/ssao.js";
 import { renderTextTexture } from "../gl/textRendering.js";
 import { createTexture, smoothFrames } from "../gl/textures.js";
 import { parseMsdfFont, entityTextLayout } from "../gl/msdfText.js";
@@ -818,15 +818,7 @@ export class GlNode extends Node {
       shadowFbo: null, shadowTex: null, shadowSize: 0, shadowDrawn: [], casters: new Casters(),
       shadowPass: null,
       shadowLightVP: new Float32Array(48),
-      // SSAO (lazily initialized)
-      ssao: null,
-      ssaoDepthFbo: null, ssaoDepthTex: null, ssaoDepthRb: null,
-      ssaoFbo: null, ssaoTex: null,
-      ssaoBlurFbo: null, ssaoBlurTex: null,
-      ssaoWidth: 0, ssaoHeight: 0,
-      ssaoDepthPass: null,
-      ssaoProg: null, ssaoLocs: null,
-      ssaoBlurProg: null, ssaoBlurLocs: null,
+      ssao: null, ssaoPass: null,
     };
 
     if (inst.mode3d) {
@@ -1611,7 +1603,7 @@ export class GlNode extends Node {
       bias: Number(r["bias"] ?? 0.025),
       intensity: Number(r["intensity"] ?? 1.5),
     };
-    if (!inst.ssaoProg) initSsao(inst, createProgram);
+    inst.ssaoPass ??= SsaoPass.create(inst, createProgram);
     inst.dirty = true;
     GlNode.scheduleRender(inst);
     return null;
@@ -1766,7 +1758,7 @@ export class GlNode extends Node {
     if (inst.shadowFbo) gl.deleteFramebuffer(inst.shadowFbo);
     if (inst.shadowTex) gl.deleteTexture(inst.shadowTex);
     inst.shadowPass?.delete();
-    inst.ssaoDepthPass?.delete();
+    inst.ssaoPass?.delete();
     // 3D cleanup
     inst.scenePass?.delete();
     if (inst.prog3dBuf) gl.deleteBuffer(inst.prog3dBuf);

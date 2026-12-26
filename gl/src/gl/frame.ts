@@ -17,7 +17,6 @@ import { applyPostProcessing, ensureFBOs, hasEffects } from "./postProcess.js";
 import { createProgram } from "./program.js";
 import { renderShadowPass } from "./shadows.js";
 import { drawSky } from "./skybox.js";
-import { renderSsaoPass } from "./ssao.js";
 import { renderTextTexture } from "./textRendering.js";
 import { createTexture } from "./textures.js";
 
@@ -52,9 +51,9 @@ export function drawFrame(inst: GlInstance, delta: number): void {
     if (inst.shadow || inst.lights.shadows.used.length > 0) time("Shadows");
     renderShadowPass(inst, createProgram);
     renderLightShadows(inst, createProgram);
-    if (inst.ssao && target.effects) {
+    if (inst.ssao && inst.ssaoPass && target.effects) {
       time("SSAO");
-      renderSsaoPass(inst, clearColor);
+      inst.ssaoPass.render();
     }
     time("Scene");
   }

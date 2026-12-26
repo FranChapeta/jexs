@@ -9,7 +9,7 @@ import { keepCoverage } from "./textures.js";
 import { mat4Billboard, mat4ModelQuat, mat4Multiply, turnInPlace, _projM, _viewM } from "./math.js";
 import { setCameraMatrices } from "./camera.js";
 import { CUBE_VERTS, FLAT_QUAD_VERTS, SHAPE_3D, SHAPE_FLAT, getRoundedCubeVerts } from "./geometry.js";
-import { INST_STRIDE, MESH_STRIDE, MESH_STRIDE_BYTES } from "./shaders.js";
+import { COPY_ATTRIBS, INST_STRIDE, MESH_STRIDE, MESH_STRIDE_BYTES, MODEL_ATTRIBS, VERTEX_ATTRIBS } from "./shaders.js";
 
 /** Whether an entity is given as points to join or dot, not as a surface. */
 export function isOutline(meta: EntityMeta): boolean {
@@ -396,42 +396,56 @@ export function drawSolids(
     if (!found) continue;
     inst.gl.useProgram(found.program);
     setView(found.at);
-    drawWith(inst, some, view, found);
+    drawWith(inst, some, view, pass, found.at);
   }
 }
 
-function drawWith(inst: GlInstance, solids: Solids[], view: number, { aPosition, aModel, aUv, at }: DepthProgram): void {
+function drawWith(inst: GlInstance, solids: Solids[], view: number, pass: DepthPass, at: DepthProgram["at"]): void {
   const { gl } = inst;
-  gl.enableVertexAttribArray(aPosition);
-  for (const column of aModel) {
-    gl.enableVertexAttribArray(column);
-    gl.vertexAttribDivisor(column, 1);
-  }
   for (const { shape, own, mode, starts, picture, rect, cutoff } of solids) {
-    const first = starts[view], copies = starts[view + 3] - first;
-    gl.bindBuffer(gl.ARRAY_BUFFER, inst.instanceBuf);
-    aModel.forEach((column, i) => gl.vertexAttribPointer(column, 4, gl.FLOAT, false, 64, first * 64 + i * 16));
-
-    if (!(shape instanceof Float32Array)) {
-      gl.bindBuffer(gl.ARRAY_BUFFER, shape.vbo);
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, shape.ibo);
-    } else {
-      // An entity's own vertices may be new every frame, so no buffer is kept for them
-      gl.bindBuffer(gl.ARRAY_BUFFER, own ? inst.prog3dBuf : shapeBuffer(inst, shape));
-      if (own) gl.bufferData(gl.ARRAY_BUFFER, shape, gl.DYNAMIC_DRAW);
-    }
-    gl.vertexAttribPointer(aPosition, 3, gl.FLOAT, false, MESH_STRIDE_BYTES, 0);
+    useLayout(inst, pass, shape, own, view, starts[view]);
     if (picture) {
       gl.bindTexture(gl.TEXTURE_2D, picture.tex);
       gl.uniform4f(at.u_uvRect, rect[0], rect[1], rect[2], rect[3]);
       gl.uniform1f(at.u_alphaCutoff, cutoff);
-      gl.enableVertexAttribArray(aUv);
-      gl.vertexAttribPointer(aUv, 2, gl.FLOAT, false, MESH_STRIDE_BYTES, 24);
     }
-    drawCopies(gl, shape, mode, copies);
+    drawCopies(gl, shape, mode, starts[view + 3] - starts[view]);
   }
-  for (const column of aModel) {
-    gl.vertexAttribDivisor(column, 0);
-    gl.disableVertexAttribArray(column);
+  gl.bindVertexArray(null);
+}
+
+const POSITION = VERTEX_ATTRIBS.indexOf("a_position"), UV = VERTEX_ATTRIBS.indexOf("a_uv"), COLUMNS = MODEL_ATTRIBS.map((_, i) => COPY_ATTRIBS.u_model + i);
+
+/** Have the copies of a shape read from its vertices, and their matrices from the `first` of the instance buffer on. Both are kept for the next time in this view. */
+function useLayout(inst: GlInstance, pass: DepthPass, shape: Float32Array | GpuMesh, own: boolean, view: number, first: number): void {
+  const { gl } = inst;
+  let layouts = pass.layouts.get(shape);
+  if (!layouts) pass.layouts.set(shape, layouts = []);
+  let layout = layouts[view];
+  if (layout) gl.bindVertexArray(layout.vao);
+  else {
+    layouts[view] = layout = { vao: gl.createVertexArray(), first: -1 };
+    gl.bindVertexArray(layout.vao);
+    const isShape = shape instanceof Float32Array;
+    gl.bindBuffer(gl.ARRAY_BUFFER, !isShape ? shape.vbo : own ? inst.prog3dBuf : shapeBuffer(inst, shape));
+    if (!isShape) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, shape.ibo);
+    for (const [attr, size, from] of [[POSITION, 3, 0], [UV, 2, 24]]) {
+      gl.enableVertexAttribArray(attr);
+      gl.vertexAttribPointer(attr, size, gl.FLOAT, false, MESH_STRIDE_BYTES, from);
+    }
+    for (const column of COLUMNS) {
+      gl.enableVertexAttribArray(column);
+      gl.vertexAttribDivisor(column, 1);
+    }
+  }
+  if (layout.first !== first) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, inst.instanceBuf);
+    COLUMNS.forEach((column, i) => gl.vertexAttribPointer(column, 4, gl.FLOAT, false, 64, first * 64 + i * 16));
+    layout.first = first;
+  }
+  // All that have vertices of their own share a buffer, for each to be there only as it is drawn
+  if (own && shape instanceof Float32Array) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, inst.prog3dBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, shape, gl.DYNAMIC_DRAW);
   }
 }

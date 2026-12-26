@@ -1,177 +1,126 @@
-/**
- * Screen-space ambient occlusion.
- */
+/** Screen-space ambient occlusion: how much of the light from all around what is near keeps from each pixel. */
 
 import type { CreateProgram, GlInstance } from "./types.js";
-import { createFBO, initPostQuad } from "./postProcess.js";
-import {
-  POST_VERT_SRC,
-  SSAO_DEPTH_VERT_SRC, SSAO_DEPTH_FRAG_SRC,
-  SSAO_FRAG_SRC, SSAO_BLUR_FRAG_SRC,
-} from "./shaders.js";
+import { createFBO, drawFullscreenQuad, initPostQuad } from "./postProcess.js";
+import { DEPTH_FRAG_SRC, DEPTH_VERT_SRC, POST_VERT_SRC, SSAO_BLUR_FRAG_SRC, SSAO_FRAG_SRC } from "./shaders.js";
 import { DepthPass } from "./depthPass.js";
-import { _projM, _viewM } from "./math.js";
+import { _projM, _viewM, mat4Multiply } from "./math.js";
 import { setCameraMatrices } from "./camera.js";
 import { drawSolids, gatherSolids } from "./entity3d.js";
 
-/**
- * Render the SSAO depth + sampling + blur passes (before main 3D render).
- * Writes blurred AO into ssaoBlurTex. Restores GL state afterward, but for the viewport.
- */
-export function renderSsaoPass(inst: GlInstance, clearColor: readonly [number, number, number, number]): void {
-  if (!inst.ssao || !inst.ssaoDepthPass) return;
-  const w = inst.vpWidth, h = inst.vpHeight;
-  if (inst.ssaoWidth !== w || inst.ssaoHeight !== h) resizeSsao(inst, w, h);
-  if (!inst.ssaoDepthFbo) return;
+type Buffer = NonNullable<ReturnType<typeof createFBO>>;
 
-  const gl = inst.gl;
-  const hw = halfRes(w), hh = halfRes(h);
-  const cam = inst.camera;
-  const camFar = cam.far;
+/** The depth of a view, and two pictures half as wide and tall, for each to be blurred into the other. */
+interface Buffers {
+  width: number;
+  height: number;
+  depth: { fbo: WebGLFramebuffer | null; tex: WebGLTexture };
+  halves: [Buffer, Buffer];
+}
 
-  // 1. Depth-only pass: render the entities in view to ssaoDepthFbo
-  gl.bindFramebuffer(gl.FRAMEBUFFER, inst.ssaoDepthFbo);
-  gl.viewport(0, 0, w, h);
-  gl.clearColor(1, 1, 1, 1);
-  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-  gl.enable(gl.DEPTH_TEST);
-  gl.disable(gl.BLEND); // depth is packed into all four channels, alpha included
+export class SsaoPass {
+  private buffers: Buffers | null = null;
 
-  setCameraMatrices(inst);
-  // What is drawn over the scene isn't in it
-  const solids = gatherSolids(inst, slot => inst.distances[slot] === Infinity || inst.store.meta[slot]?.depthTest === false ? 0 : 1);
-  drawSolids(inst, solids, 0, inst.ssaoDepthPass, at => {
-    gl.uniformMatrix4fv(at.u_projection, false, _projM);
-    gl.uniformMatrix4fv(at.u_view, false, _viewM);
-    gl.uniform1f(at.u_far, camFar);
-  });
+  private constructor(
+    private readonly inst: GlInstance, private readonly depth: DepthPass,
+    /** What works out the occlusion, and what blurs it one way. */
+    private readonly sample: WebGLProgram, private readonly blur: WebGLProgram,
+  ) {}
 
-  // 2. SSAO sampling pass (half-res)
-  if (inst.ssaoProg && inst.ssaoLocs && inst.ssaoFbo && inst.ssaoDepthTex) {
-    gl.bindFramebuffer(gl.FRAMEBUFFER, inst.ssaoFbo);
-    gl.viewport(0, 0, hw, hh);
+  static create(inst: GlInstance, createProgram: CreateProgram): SsaoPass | null {
+    const { gl } = inst;
+    initPostQuad(inst);
+    const sample = createProgram(gl, POST_VERT_SRC, SSAO_FRAG_SRC), blur = createProgram(gl, POST_VERT_SRC, SSAO_BLUR_FRAG_SRC);
+    return sample && blur && new SsaoPass(inst, new DepthPass(gl, DEPTH_VERT_SRC, DEPTH_FRAG_SRC, ["u_viewProjection"], createProgram), sample, blur);
+  }
+
+  /** What the last `render` made, as the red of a picture. */
+  get tex(): WebGLTexture | null {
+    return this.buffers?.halves[0].tex ?? null;
+  }
+
+  delete(): void {
+    const { gl } = this.inst;
+    this.depth.delete();
+    gl.deleteProgram(this.sample);
+    gl.deleteProgram(this.blur);
+    this.deleteBuffers();
+  }
+
+  private deleteBuffers(): void {
+    const { inst: { gl }, buffers } = this;
+    if (!buffers) return;
+    for (const { fbo, tex } of [buffers.depth, ...buffers.halves]) {
+      gl.deleteFramebuffer(fbo);
+      gl.deleteTexture(tex);
+    }
+    this.buffers = null;
+  }
+
+  /** The buffers for a view of this size. */
+  private findBuffers(width: number, height: number): Buffers | null {
+    if (this.buffers?.width === width && this.buffers.height === height) return this.buffers;
+    this.deleteBuffers();
+    const { gl } = this.inst, half = [width, height].map(size => Math.max(1, size >> 1));
+    const a = createFBO(gl, half[0], half[1]), b = createFBO(gl, half[0], half[1]);
+    if (!a || !b) return null;
+
+    const tex = gl.createTexture(), fbo = gl.createFramebuffer();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, width, height);
+    // Depth can't be read any other way
+    for (const filter of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, filter, gl.NEAREST);
+    for (const wrap of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, wrap, gl.CLAMP_TO_EDGE);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, tex, 0);
+    gl.drawBuffers([gl.NONE]);
+    return this.buffers = { width, height, depth: { fbo, tex }, halves: [a, b] };
+  }
+
+  /** Work out the occlusion of the view the scene is about to be drawn in. It leaves the state as it was, but for the viewport. */
+  render(): void {
+    const { inst } = this, { gl, ssao, vpWidth: width, vpHeight: height } = inst;
+    const buffers = this.findBuffers(width, height);
+    if (!buffers || !ssao) return;
+    const { depth, halves: [a, b] } = buffers;
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, depth.fbo);
+    gl.viewport(0, 0, width, height);
+    gl.enable(gl.DEPTH_TEST);
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    setCameraMatrices(inst);
+    const view = mat4Multiply(_projM, _viewM);
+    // What is drawn over the scene isn't in it
+    const solids = gatherSolids(inst, slot => inst.distances[slot] === Infinity || inst.store.meta[slot]?.depthTest === false ? 0 : 1);
+    drawSolids(inst, solids, 0, this.depth, at => gl.uniformMatrix4fv(at.u_viewProjection, false, view));
+
     gl.disable(gl.DEPTH_TEST);
-    gl.useProgram(inst.ssaoProg);
-    const sl = inst.ssaoLocs;
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, inst.ssaoDepthTex);
-    gl.uniform1i(sl.uDepth, 0);
-    gl.uniform2f(sl.uTexelSize, 1.0 / w, 1.0 / h);
-    gl.uniform1f(sl.uRadius, inst.ssao.radius);
-    gl.uniform1f(sl.uBias, inst.ssao.bias);
-    gl.uniform1f(sl.uIntensity, inst.ssao.intensity);
-    gl.uniformMatrix4fv(sl.uProjection, false, _projM);
-    gl.uniform1f(sl.uFar, camFar);
+    // They have a depth in what is otherwise how see-through a picture is
+    gl.disable(gl.BLEND);
+    gl.viewport(0, 0, Math.max(1, width >> 1), Math.max(1, height >> 1));
+    this.drawPass(this.sample, depth.tex, a, at => {
+      gl.uniform2f(at("u_texelSize"), 1 / width, 1 / height);
+      gl.uniform1f(at("u_radius"), ssao.radius);
+      gl.uniform1f(at("u_bias"), ssao.bias);
+      gl.uniform1f(at("u_intensity"), ssao.intensity);
+      gl.uniform1f(at("u_far"), inst.camera.far);
+      gl.uniformMatrix4fv(at("u_projection"), false, _projM);
+    });
+    this.drawPass(this.blur, a.tex, b, at => gl.uniform2i(at("u_step"), 1, 0));
+    this.drawPass(this.blur, b.tex, a, at => gl.uniform2i(at("u_step"), 0, 1));
 
-    if (inst.postQuadBuf) {
-      gl.bindBuffer(gl.ARRAY_BUFFER, inst.postQuadBuf);
-      gl.enableVertexAttribArray(sl.aPosition);
-      gl.vertexAttribPointer(sl.aPosition, 2, gl.FLOAT, false, 0, 0);
-      gl.drawArrays(gl.TRIANGLES, 0, 6);
-    }
+    gl.enable(gl.BLEND);
+    gl.enable(gl.DEPTH_TEST);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, inst.drawnTo);
   }
 
-  // 3. Bilateral blur pass (half-res, edge-preserving)
-  if (inst.ssaoBlurProg && inst.ssaoBlurLocs && inst.ssaoBlurFbo && inst.ssaoTex && inst.ssaoDepthTex) {
-    gl.bindFramebuffer(gl.FRAMEBUFFER, inst.ssaoBlurFbo);
-    gl.viewport(0, 0, hw, hh);
-    gl.useProgram(inst.ssaoBlurProg);
-    const bl = inst.ssaoBlurLocs;
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, inst.ssaoTex);
-    gl.uniform1i(bl.uTexture, 0);
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, inst.ssaoDepthTex);
-    gl.uniform1i(bl.uDepth, 1);
-    gl.uniform2f(bl.uTexelSize, 1.0 / hw, 1.0 / hh);
-    gl.activeTexture(gl.TEXTURE0);
-
-    if (inst.postQuadBuf) {
-      gl.bindBuffer(gl.ARRAY_BUFFER, inst.postQuadBuf);
-      gl.enableVertexAttribArray(bl.aPosition);
-      gl.vertexAttribPointer(bl.aPosition, 2, gl.FLOAT, false, 0, 0);
-      gl.drawArrays(gl.TRIANGLES, 0, 6);
-    }
-  }
-
-  // Restore state for main render
-  gl.enable(gl.BLEND);
-  gl.bindFramebuffer(gl.FRAMEBUFFER, inst.drawnTo);
-  gl.clearColor(clearColor[0], clearColor[1], clearColor[2], clearColor[3]);
-  gl.enable(gl.DEPTH_TEST);
-}
-
-/** The size of the AO and blur buffers along one side of the view. */
-function halfRes(size: number): number {
-  return Math.max(1, size >> 1);
-}
-
-/** Make the SSAO buffers for a view of `w` by `h`, in place of any made for another size. */
-function resizeSsao(inst: GlInstance, w: number, h: number): void {
-  const gl = inst.gl;
-  gl.deleteFramebuffer(inst.ssaoDepthFbo);
-  gl.deleteTexture(inst.ssaoDepthTex);
-  gl.deleteRenderbuffer(inst.ssaoDepthRb);
-  gl.deleteFramebuffer(inst.ssaoFbo);
-  gl.deleteTexture(inst.ssaoTex);
-  gl.deleteFramebuffer(inst.ssaoBlurFbo);
-  gl.deleteTexture(inst.ssaoBlurTex);
-  inst.ssaoWidth = w;
-  inst.ssaoHeight = h;
-
-  // Full-res depth FBO
-  const depthResult = createFBO(gl, w, h, gl.DEPTH_COMPONENT24);
-  inst.ssaoDepthFbo = depthResult?.fbo ?? null;
-  inst.ssaoDepthTex = depthResult?.tex ?? null;
-  inst.ssaoDepthRb = depthResult?.depth ?? null;
-  gl.bindTexture(gl.TEXTURE_2D, inst.ssaoDepthTex);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-  gl.bindTexture(gl.TEXTURE_2D, null);
-
-  // Half-res SSAO FBO
-  const ssaoResult = createFBO(gl, halfRes(w), halfRes(h));
-  inst.ssaoFbo = ssaoResult?.fbo ?? null;
-  inst.ssaoTex = ssaoResult?.tex ?? null;
-
-  // Half-res blur FBO
-  const blurResult = createFBO(gl, halfRes(w), halfRes(h));
-  inst.ssaoBlurFbo = blurResult?.fbo ?? null;
-  inst.ssaoBlurTex = blurResult?.tex ?? null;
-}
-
-/** Make the SSAO programs. The first pass makes the buffers, at the size of the view. */
-export function initSsao(inst: GlInstance, createProgram: CreateProgram): void {
-  const gl = inst.gl;
-  initPostQuad(inst);
-
-  inst.ssaoDepthPass = new DepthPass(gl, SSAO_DEPTH_VERT_SRC, SSAO_DEPTH_FRAG_SRC, ["u_projection", "u_view", "u_far"], createProgram);
-
-  // SSAO sampling program
-  const sp = createProgram(gl, POST_VERT_SRC, SSAO_FRAG_SRC);
-  if (sp) {
-    inst.ssaoProg = sp;
-    inst.ssaoLocs = {
-      aPosition:   gl.getAttribLocation(sp, "a_position"),
-      uDepth:      gl.getUniformLocation(sp, "u_depth")!,
-      uTexelSize:  gl.getUniformLocation(sp, "u_texelSize")!,
-      uRadius:     gl.getUniformLocation(sp, "u_radius")!,
-      uBias:       gl.getUniformLocation(sp, "u_bias")!,
-      uIntensity:  gl.getUniformLocation(sp, "u_intensity")!,
-      uProjection: gl.getUniformLocation(sp, "u_projection")!,
-      uFar:        gl.getUniformLocation(sp, "u_far")!,
-    };
-  }
-
-  // Bilateral blur program
-  const bp = createProgram(gl, POST_VERT_SRC, SSAO_BLUR_FRAG_SRC);
-  if (bp) {
-    inst.ssaoBlurProg = bp;
-    inst.ssaoBlurLocs = {
-      aPosition:  gl.getAttribLocation(bp, "a_position"),
-      uTexture:   gl.getUniformLocation(bp, "u_texture")!,
-      uDepth:     gl.getUniformLocation(bp, "u_depth")!,
-      uTexelSize: gl.getUniformLocation(bp, "u_texelSize")!,
-    };
+  /** Draw all of `to` with a program that reads `from`. */
+  private drawPass(program: WebGLProgram, from: WebGLTexture, to: Buffer, setUp: (at: (name: string) => WebGLUniformLocation | null) => void): void {
+    const { inst } = this, { gl } = inst;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, to.fbo);
+    gl.bindTexture(gl.TEXTURE_2D, from);
+    gl.useProgram(program);
+    setUp(name => gl.getUniformLocation(program, name));
+    drawFullscreenQuad(inst, program, gl.getAttribLocation(program, "a_position"));
   }
 }

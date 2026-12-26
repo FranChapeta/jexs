@@ -105,26 +105,28 @@ const solids = (): Step[] => Array.from({ length: 5000 }, (_, i) => ({
   $entityAdd: `e${i}`, type: ["quad", "sphere", "cylinder", "cone"][i % 4], translation: spread(), scale: [1, 1, 1],
 }));
 
+/** As many meshes as entities, so nothing is drawn together. */
+const meshes = (): Step[] => [
+  ...Array.from({ length: 500 }, (_, i) => ({
+    $glRegisterMesh: `m${i}`,
+    positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+    normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
+    bounds: { min: [0, 0, 0], max: [1, 1, 1] },
+  })),
+  ...Array.from({ length: 500 }, (_, i) => ({ $entityAdd: `e${i}`, type: "mesh", mesh: `m${i}`, translation: spread(), scale: [1, 1, 1] })),
+];
+
+const sun: Step = { $entityAdd: "sun", type: "light", directional: true, dirX: -0.4, dirY: -1, dirZ: -0.3, castShadow: true };
+
 const scenes: Record<string, () => Step[]> = {
   quads: () => flat("quad"),
   circles: () => flat("circle"),
   solids: () => [...init3d, ...solids()],
-  shadows: () => [
-    ...init3d,
-    { $entityAdd: "sun", type: "light", directional: true, dirX: -0.4, dirY: -1, dirZ: -0.3, castShadow: true },
-    ...solids(),
-  ],
-  // As many meshes as entities, so nothing is drawn together
-  meshes: () => [
-    ...init3d,
-    ...Array.from({ length: 500 }, (_, i) => ({
-      $glRegisterMesh: `m${i}`,
-      positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
-      normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
-      bounds: { min: [0, 0, 0], max: [1, 1, 1] },
-    })),
-    ...Array.from({ length: 500 }, (_, i) => ({ $entityAdd: `e${i}`, type: "mesh", mesh: `m${i}`, translation: spread(), scale: [1, 1, 1] })),
-  ],
+  shadows: () => [...init3d, sun, ...solids()],
+  occlusion: () => [...init3d, { $glSsao: true }, ...solids()],
+  meshes: () => [...init3d, ...meshes()],
+  // In the depth of the sun's shadows and of the occlusion too
+  meshShadows: () => [...init3d, sun, { $glSsao: true }, ...meshes()],
 };
 
 // ─── The runs ───────────────────────────────────────────────────────────────

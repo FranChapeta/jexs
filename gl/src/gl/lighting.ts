@@ -96,7 +96,7 @@ export class SceneBlock {
       this.writeList("u_tileViews", views, 16, across * across);
       this.writeList("u_tiles", tiles, 4, across * across);
     }
-    const occlusion = inst.ssao && target.effects ? inst.ssaoBlurTex : null;
+    const occlusion = inst.ssao && target.effects ? inst.ssaoPass?.tex : null;
     this.write("u_ssaoEnabled", occlusion ? 1 : 0);
 
     gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, this.buffer);

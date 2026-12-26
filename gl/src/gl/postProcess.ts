@@ -152,14 +152,8 @@ export function parseBloom(raw: unknown): { threshold: number; intensity: number
   return raw ? { threshold: 0.8, intensity: 0.5, radius: 4 } : null;
 }
 
-/**
- * A framebuffer drawing into a texture. A pass that depth-tests what it draws
- * needs `depthFormat`, for a depth buffer beside it: with none attached, every
- * fragment passes the test. The fullscreen passes go without.
- */
-export function createFBO(
-  gl: WebGL2RenderingContext, w: number, h: number, depthFormat?: number,
-): { fbo: WebGLFramebuffer; tex: WebGLTexture; depth: WebGLRenderbuffer | null } | null {
+/** A framebuffer drawing into a texture, for the fullscreen passes. It has no depth. */
+export function createFBO(gl: WebGL2RenderingContext, w: number, h: number): { fbo: WebGLFramebuffer; tex: WebGLTexture } | null {
   const fbo = gl.createFramebuffer();
   const tex = gl.createTexture();
   if (!fbo || !tex) return null;
@@ -171,17 +165,9 @@ export function createFBO(
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
   gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
-  let depth: WebGLRenderbuffer | null = null;
-  if (depthFormat !== undefined) {
-    depth = gl.createRenderbuffer();
-    gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
-    gl.renderbufferStorage(gl.RENDERBUFFER, depthFormat, w, h);
-    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
-    gl.bindRenderbuffer(gl.RENDERBUFFER, null);
-  }
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   gl.bindTexture(gl.TEXTURE_2D, null);
-  return { fbo, tex, depth };
+  return { fbo, tex };
 }
 
 export function drawFullscreenQuad(inst: GlInstance, prog: WebGLProgram, aPos: number): void {

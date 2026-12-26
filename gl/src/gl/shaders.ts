@@ -817,10 +817,8 @@ void main() {
 export const GPU_PARTICLE_INST_STRIDE = 16; // floats per instance
 export const GPU_PARTICLE_INST_BYTES = GPU_PARTICLE_INST_STRIDE * 4;
 
-// ─── SSAO Shaders (engine-standard: depth-only pass, reconstruct normals from depth) ────
-
-/** Minimal vertex shader for SSAO depth pass. */
-export const SSAO_DEPTH_VERT_SRC = `
+/** Works out where things are just as the 3D programs do, for their depth to be the same. */
+export const SAME_DEPTH_VERT_SRC = `
 attribute vec3 a_position;
 attribute vec4 a_model0;
 attribute vec4 a_model1;
@@ -828,34 +826,21 @@ attribute vec4 a_model2;
 attribute vec4 a_model3;
 uniform mat4 u_projection;
 uniform mat4 u_view;
-varying vec3 v_worldPos;
 void main() {
-  mat4 model = mat4(a_model0, a_model1, a_model2, a_model3);
-  vec4 wp = model * vec4(a_position, 1.0);
-  v_worldPos = wp.xyz;
-  gl_Position = u_projection * u_view * wp;
+  vec4 worldPos = mat4(a_model0, a_model1, a_model2, a_model3) * vec4(a_position, 1.0);
+  gl_Position = u_projection * u_view * worldPos;
 }`;
 
-/** Depth-only pass: pack linear depth into RGBA. */
-export const SSAO_DEPTH_FRAG_SRC = `
-precision highp float;
-varying vec3 v_worldPos;
-uniform mat4 u_view;
-uniform float u_far;
-void main() {
-  float z = -(u_view * vec4(v_worldPos, 1.0)).z / u_far;
-  // Pack into RGBA, for more precision than one 8-bit channel holds
-  vec4 enc = vec4(1.0, 255.0, 65025.0, 16581375.0) * clamp(z, 0.0, 1.0);
-  enc = fract(enc);
-  enc -= enc.yzww * vec4(1.0/255.0, 1.0/255.0, 1.0/255.0, 0.0);
-  gl_FragColor = enc;
-}`;
+// ─── Occlusion ──────────────────────────────────────────────────────────────
 
-/** SSAO sampling: depth-only input, normals reconstructed from depth cross-product.
- *  Runs at half resolution for performance (standard in Unity/Unreal). */
+/**
+ * How much of the light around each pixel gets to it, in red, from the depth of the view: 16 points around where it
+ * is, on the side its surface faces, are each behind what is seen there or not. Its distance is beside it, in green
+ * and blue, for the blur to go by.
+ */
 export const SSAO_FRAG_SRC = `
 precision highp float;
-uniform sampler2D u_depth;
+uniform highp sampler2D u_depth;
 uniform vec2 u_texelSize;
 uniform float u_radius;
 uniform float u_bias;
@@ -864,104 +849,62 @@ uniform mat4 u_projection;
 uniform float u_far;
 varying vec2 v_uv;
 
-float unpackDepth(vec4 c) {
-  return dot(c, vec4(1.0, 1.0/255.0, 1.0/65025.0, 1.0/16581375.0));
-}
-
-// Reconstruct view-space position from UV + linear depth
-vec3 viewPosFromDepth(vec2 uv, float d) {
-  float z = -d * u_far;
-  // The view widens with distance in perspective (w is -z), and not in ortho (w is 1)
+// Where what is seen at a place of the view is, from the camera. In perspective w is -z, and in ortho 1
+vec3 readPlace(vec2 uv) {
+  float depth = texture2D(u_depth, uv).r * 2.0 - 1.0;
+  float z = (u_projection[3][2] - depth * u_projection[3][3]) / (depth * u_projection[2][3] - u_projection[2][2]);
   float w = u_projection[2][3] * z + u_projection[3][3];
   return vec3((uv * 2.0 - 1.0) / vec2(u_projection[0][0], u_projection[1][1]) * w, z);
 }
 
-// Reconstruct view-space normal from depth cross-products (no normal texture needed)
-vec3 reconstructNormal(vec3 p) {
-  vec3 px = viewPosFromDepth(v_uv + vec2(u_texelSize.x, 0.0),
-            unpackDepth(texture2D(u_depth, v_uv + vec2(u_texelSize.x, 0.0))));
-  vec3 py = viewPosFromDepth(v_uv + vec2(0.0, u_texelSize.y),
-            unpackDepth(texture2D(u_depth, v_uv + vec2(0.0, u_texelSize.y))));
-  return normalize(cross(px - p, py - p));
-}
-
-// Hash-based noise (avoids noise texture)
-float hash(vec2 p) {
-  return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
-}
-
 void main() {
-  float d = unpackDepth(texture2D(u_depth, v_uv));
-  if (d <= 0.0 || d >= 0.999) { gl_FragColor = vec4(1.0); return; }
+  vec3 place = readPlace(v_uv);
+  float away = clamp(-place.z / u_far, 0.0, 1.0) * 255.0;
+  vec2 kept = vec2(floor(away) / 255.0, fract(away));
+  if (away >= 254.7) { gl_FragColor = vec4(1.0, kept, 1.0); return; }
+  vec3 normal = normalize(cross(readPlace(v_uv + vec2(u_texelSize.x, 0.0)) - place, readPlace(v_uv + vec2(0.0, u_texelSize.y)) - place));
 
-  vec3 viewPos = viewPosFromDepth(v_uv, d);
-  vec3 normal = reconstructNormal(viewPos);
+  // Turned by another angle at each pixel
+  float angle = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) * 6.2831853;
+  vec3 aside = vec3(cos(angle), sin(angle), 0.0);
+  vec3 tangent = normalize(aside - normal * dot(aside, normal));
+  mat3 turn = mat3(tangent, cross(normal, tangent), normal);
 
-  // Random rotation per-pixel (4x4 tiled noise, standard engine approach)
-  float noise = hash(gl_FragCoord.xy);
-  float angle = noise * 6.2831853;
-  float ca = cos(angle), sa = sin(angle);
-
-  // Build TBN from normal + random rotation
-  vec3 tangent = normalize(vec3(ca, sa, 0.0) - normal * dot(vec3(ca, sa, 0.0), normal));
-  vec3 bitangent = cross(normal, tangent);
-  mat3 TBN = mat3(tangent, bitangent, normal);
-
-  // 16-sample hemisphere kernel (Halton quasi-random, cosine-weighted)
   float occlusion = 0.0;
   for (int i = 0; i < 16; i++) {
-    float fi = float(i);
-    // Halton(2,3) quasi-random sequence
-    float r1 = fract(fi * 0.5 + 0.5);
-    float r2 = fract(fi * 0.333333 + 0.333333);
-    float r3 = fract(fi * 0.2 + 0.1);
-    vec3 k = normalize(vec3(r1 * 2.0 - 1.0, r2 * 2.0 - 1.0, r3));
-    // Accelerating scale: more samples near origin (standard)
-    float scale = mix(0.1, 1.0, (fi / 16.0) * (fi / 16.0));
-    k *= scale;
-
-    vec3 samplePos = viewPos + TBN * k * u_radius;
-
-    // Project to screen space
-    vec4 proj = u_projection * vec4(samplePos, 1.0);
-    vec2 suv = proj.xy / proj.w * 0.5 + 0.5;
-
-    float sampleZ = unpackDepth(texture2D(u_depth, suv)) * u_far;
-    // Range check: fade out samples that are too far from the surface
-    float rangeCheck = smoothstep(0.0, 1.0, u_radius / abs(-viewPos.z - sampleZ));
-    occlusion += (sampleZ <= -samplePos.z - u_bias ? 1.0 : 0.0) * rangeCheck;
+    float n = float(i);
+    vec3 to = normalize(vec3(fract(n * 0.5 + 0.5) * 2.0 - 1.0, fract(n * 0.333333 + 0.333333) * 2.0 - 1.0, fract(n * 0.2 + 0.1)));
+    // More of them are close to it
+    vec3 at = place + turn * to * mix(0.1, 1.0, (n / 16.0) * (n / 16.0)) * u_radius;
+    vec4 shown = u_projection * vec4(at, 1.0);
+    float seen = readPlace(shown.xy / shown.w * 0.5 + 0.5).z;
+    // What is much nearer or farther than the surface doesn't stand around it
+    float around = smoothstep(0.0, 1.0, u_radius / abs(place.z - seen));
+    if (seen >= at.z + u_bias) occlusion += around;
   }
-
-  gl_FragColor = vec4(vec3(1.0 - (occlusion / 16.0) * u_intensity), 1.0);
+  gl_FragColor = vec4(1.0 - occlusion / 16.0 * u_intensity, kept, 1.0);
 }`;
 
-/** Bilateral blur: edge-preserving (depth-aware) blur for SSAO. Standard in all engines. */
+/** Blur that along rows or columns, with what is about as far as the pixel. */
 export const SSAO_BLUR_FRAG_SRC = `
 precision highp float;
 uniform sampler2D u_texture;
-uniform sampler2D u_depth;
-uniform vec2 u_texelSize;
-varying vec2 v_uv;
+uniform ivec2 u_step;
 
-float unpackDepth(vec4 c) {
-  return dot(c, vec4(1.0, 1.0/255.0, 1.0/65025.0, 1.0/16581375.0));
+float readDistance(vec4 found) {
+  return found.g + found.b / 255.0;
 }
 
 void main() {
-  float centerDepth = unpackDepth(texture2D(u_depth, v_uv));
-  float result = 0.0;
-  float totalWeight = 0.0;
-  for (int x = -2; x <= 2; x++) {
-    for (int y = -2; y <= 2; y++) {
-      vec2 offset = vec2(float(x), float(y)) * u_texelSize;
-      vec2 suv = v_uv + offset;
-      float ao = texture2D(u_texture, suv).r;
-      float sDepth = unpackDepth(texture2D(u_depth, suv));
-      // Edge-preserving weight: reject samples across depth discontinuities
-      float w = 1.0 - smoothstep(0.0, 0.02, abs(sDepth - centerDepth));
-      result += ao * w;
-      totalWeight += w;
-    }
+  ivec2 at = ivec2(gl_FragCoord.xy), last = textureSize(u_texture, 0) - 1;
+  vec4 here = texelFetch(u_texture, at, 0);
+  float sum = here.r, weights = 1.0;
+  for (int i = -2; i <= 2; i++) {
+    if (i == 0) continue;
+    vec4 found = texelFetch(u_texture, clamp(at + u_step * i, ivec2(0), last), 0);
+    float weight = 1.0 - smoothstep(0.0, 0.02, abs(readDistance(found) - readDistance(here)));
+    sum += found.r * weight;
+    weights += weight;
   }
-  gl_FragColor = vec4(vec3(result / max(totalWeight, 0.001)), 1.0);
+  gl_FragColor = vec4(sum / weights, here.gba);
 }`;

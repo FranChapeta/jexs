@@ -6,6 +6,7 @@ import { inSight, placeModels, viewPlanes } from "../src/gl/entity3d.js";
 import { collectLights, createLights } from "../src/gl/lightCells.js";
 import { renderLightShadows } from "../src/gl/lightShadows.js";
 import { computeShadowCascades, renderShadowPass } from "../src/gl/shadows.js";
+import { COPY_ATTRIBS, VERTEX_ATTRIBS } from "../src/gl/shaders.js";
 import type { GlInstance, TextureInfo } from "../src/gl/types.js";
 
 type Vec = [number, number, number];
@@ -39,14 +40,14 @@ function createCard() {
   const parts = new Map<string, { frame: unknown; x: number; y: number; size: number; drawn: { sphere: Float32Array; how: string }[] }>();
   const count = { draws: 0, clears: 0 };
   let frame: unknown = null, buffer: { data: Float32Array } | null = null, texture: unknown = null;
-  let matrices = new Float32Array(0), shape = new Float32Array(0), view = new Float32Array(16), cutBy = "";
+  let layout: { vertices: typeof buffer; matrices: typeof buffer; first: number } = { vertices: null, matrices: null, first: 0 }, view = new Float32Array(16), cutBy = "";
   let port = [0, 0, 0, 0], box = [0, 0, 0, 0], boxed = false;
-  const attributes = ["a_position", "a_model0", "a_model1", "a_model2", "a_model3", "a_uv"];
 
   const calls: Record<string, unknown> = {
     POINTS: 0, LINES: 1, LINE_STRIP: 3, TRIANGLES: 4, TRIANGLE_FAN: 6,
     getExtension: () => null,
-    getAttribLocation: (_: unknown, name: string) => attributes.indexOf(name), getUniformLocation: (_: unknown, name: string) => name,
+    createVertexArray: () => ({ vertices: null, matrices: null, first: 0 }), bindVertexArray: (next: typeof layout | null) => { if (next) layout = next; },
+    getUniformLocation: (_: unknown, name: string) => name,
     createBuffer: () => ({ data: new Float32Array(0) }), createFramebuffer: () => ({}), createTexture: () => ({}),
     bindFramebuffer: (_: number, next: unknown) => { frame = next; },
     bindBuffer: (_: number, next: typeof buffer) => { buffer = next; },
@@ -68,8 +69,8 @@ function createCard() {
     uniform1f: (_: string, cutoff: number) => { cutBy += ` ${cutoff}`; },
     useProgram: () => { cutBy = ""; },
     vertexAttribPointer: (at: number, _: number, __: number, ___: boolean, ____: number, offset: number) => {
-      if (at === 0) shape = buffer!.data;
-      if (at === 1) matrices = buffer!.data.subarray(offset / 4);
+      if (at === VERTEX_ATTRIBS.indexOf("a_position")) layout.vertices = buffer;
+      if (at === COPY_ATTRIBS.u_model) Object.assign(layout, { matrices: buffer, first: offset / 4 });
     },
     drawArraysInstanced: (mode: number, _: number, vertices: number, copies: number) => {
       count.draws++;
@@ -77,11 +78,11 @@ function createCard() {
       let part = parts.get(key);
       if (!part) parts.set(key, part = { frame, x, y, size, drawn: [] });
       for (let i = 0; i < copies; i++) {
-        const m = matrices.subarray(i * 16, i * 16 + 16);
+        const m = layout.matrices!.data.subarray(layout.first + i * 16, layout.first + i * 16 + 16);
         const middle = [0, 1, 2].map(k => (m[k] + m[k + 4] + m[k + 8]) / 2 + m[k + 12]);
         part.drawn.push({
           sphere: new Float32Array([...middle, Math.hypot(...m.subarray(0, 12)) / 2]),
-          how: `${mode} ${vertices} of ${nameShape(shape)} ${m} seen by ${view} ${cutBy}`,
+          how: `${mode} ${vertices} of ${nameShape(layout.vertices!.data)} ${m} seen by ${view} ${cutBy}`,
         });
       }
     },

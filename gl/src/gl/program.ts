@@ -1,6 +1,6 @@
 /** Compiling shaders into programs. */
 
-import { COPY_ATTRIBS, VERTEX_ATTRIBS, upgradeFrag, upgradeVert } from "./shaders.js";
+import { COPY_ATTRIBS, MODEL_ATTRIBS, VERTEX_ATTRIBS, upgradeFrag, upgradeVert } from "./shaders.js";
 
 /** Make a program, with what every vertex and copy carries at the same places as in all others. Gives null, and says why, if it can't be. */
 export function createProgram(gl: WebGL2RenderingContext, vertSrc: string, fragSrc: string): WebGLProgram | null {
@@ -13,6 +13,8 @@ export function createProgram(gl: WebGL2RenderingContext, vertSrc: string, fragS
   gl.attachShader(prog, frag);
   VERTEX_ATTRIBS.forEach((name, location) => gl.bindAttribLocation(prog, location, name));
   for (const [name, location] of Object.entries(COPY_ATTRIBS)) gl.bindAttribLocation(prog, location, name);
+  // A copy's matrix is in the same place whether a program reads it whole or by its columns
+  MODEL_ATTRIBS.forEach((name, column) => gl.bindAttribLocation(prog, COPY_ATTRIBS.u_model + column, name));
   gl.linkProgram(prog);
 
   if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {

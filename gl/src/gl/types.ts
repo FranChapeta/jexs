@@ -12,6 +12,7 @@ import type { ScenePass } from "./scenePass.js";
 import type { DepthPass } from "./depthPass.js";
 import type { Casters, DrawnPart } from "./depthMaps.js";
 import type { PassTimer } from "./passTimer.js";
+import type { SsaoPass } from "./ssao.js";
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -365,27 +366,9 @@ export interface GlInstance {
   shadowClamp?: number;
   /** Light view-projection matrix (computed per frame, used by both shadow pass and main pass). */
   shadowLightVP: Float32Array;
-  // SSAO (half-resolution, depth-only, bilateral blur — engine-standard)
+  /** How the occlusion looks, null without any, and what works it out, made when it is first asked for. */
   ssao: { radius: number; bias: number; intensity: number } | null;
-  ssaoDepthFbo: WebGLFramebuffer | null;  // full-res depth pass
-  ssaoDepthTex: WebGLTexture | null;
-  ssaoDepthRb: WebGLRenderbuffer | null;
-  ssaoFbo: WebGLFramebuffer | null;       // half-res SSAO result
-  ssaoTex: WebGLTexture | null;
-  ssaoBlurFbo: WebGLFramebuffer | null;   // half-res blur result
-  ssaoBlurTex: WebGLTexture | null;
-  ssaoWidth: number;                      // size of the view the buffers were made for
-  ssaoHeight: number;
-  ssaoDepthPass: DepthPass | null;
-  ssaoProg: WebGLProgram | null;
-  ssaoLocs: {
-    aPosition: number;
-    uDepth: WebGLUniformLocation; uTexelSize: WebGLUniformLocation;
-    uRadius: WebGLUniformLocation; uBias: WebGLUniformLocation; uIntensity: WebGLUniformLocation;
-    uProjection: WebGLUniformLocation; uFar: WebGLUniformLocation;
-  } | null;
-  ssaoBlurProg: WebGLProgram | null;
-  ssaoBlurLocs: { aPosition: number; uTexture: WebGLUniformLocation; uDepth: WebGLUniformLocation; uTexelSize: WebGLUniformLocation } | null;
+  ssaoPass: SsaoPass | null;
 }
 
 export interface GlTrail {
