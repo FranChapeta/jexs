@@ -90,6 +90,8 @@ interface PhysicsWorld {
   config: PhysicsConfig;
   store: EntityStore;
   handlers: CollisionHandler[];
+  /** How many ids were made for handlers that came without one. */
+  handlerIds: number;
   constraints: Constraint[];
   loopId: number | null;
   lastTime: number;
@@ -734,6 +736,7 @@ export class PhysicsNode extends Node {
       config,
       store,
       handlers: [],
+      handlerIds: 0,
       constraints: [],
       loopId: null,
       lastTime: 0,
@@ -837,7 +840,7 @@ export class CollisionNode extends Node {
         },
         id: {
           type: "string",
-          description: "Optional handler ID (auto-generated if omitted).",
+          description: "The handler's id, one of its own if omitted. A handler with the same id and `groups` is replaced. Handlers for different groups can share an id, and `$collisionOff` removes them together.",
         },
         do: {
           steps: true,
@@ -849,7 +852,7 @@ export class CollisionNode extends Node {
     collisionOff: {
       type: "string",
       output: "null",
-      markdownDescription: "Removes a collision handler by the `id` that `collisionOn` registered it under. Unknown ids are a no-op.",
+      markdownDescription: "Removes the collision handlers that `collisionOn` registered under this `id`. Unknown ids are a no-op.",
       examples: [
         "{ \"$collisionOff\": \"playerHitsEnemy\" }",
       ],
@@ -864,8 +867,11 @@ export class CollisionNode extends Node {
     const groups: [string, string] = Array.isArray(o.groups)
       ? [String(o.groups[0]), String(o.groups[1])]
       : ["", ""];
-    const id = o.id != null ? String(o.id) : `h${w.handlers.length}`;
-    w.handlers.push({ id, groups, do: o.do });
+    const { handlers } = w;
+    let id = o.id != null ? String(o.id) : "";
+    while (o.id == null && (!id || handlers.some(h => h.id === id))) id = `h${w.handlerIds++}`;
+    const at = handlers.findIndex(h => h.id === id && h.groups[0] === groups[0] && h.groups[1] === groups[1]);
+    handlers[at === -1 ? handlers.length : at] = { id, groups, do: o.do };
     return id;
   }
 

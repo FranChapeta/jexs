@@ -251,6 +251,8 @@ export class EntityStore {
   onChange: (() => void) | null = null;
   /** Called after physics steps the store, whether that moves anything or not. Set by renderer (e.g. GlNode). */
   onStep: (() => void) | null = null;
+  /** Called when a mesh takes the place of another in `meshes`. */
+  onMeshReplaced: ((entry: MeshEntry, old: MeshEntry) => void) | null = null;
   /** Set by a renderer that draws the store in 3D, where a child is scaled by a flat parent too. */
   drawn3d = false;
   /** Set true by EntityNode when z changes. Renderer resets after sorting. */
@@ -604,9 +606,16 @@ export class EntityStore {
   private renameRemoved(id: string): void {
     const at = this.deferredRemovals.indexOf(id), slot = this.slot(id), meta = this.meta[slot];
     if (at === -1 || !meta) return;
-    meta.id = this.deferredRemovals[at] = `${id} (removed ${slot})`;
+    const renamed = meta.id = this.deferredRemovals[at] = `${id} (removed ${slot})`;
     this.idToSlot.delete(id);
-    this.idToSlot.set(meta.id, slot);
+    this.idToSlot.set(renamed, slot);
+    // Its family goes on being its own, not that of the new one
+    const siblings = meta.parent ? this.meta[this.slot(meta.parent)]?.children : undefined;
+    if (siblings?.includes(id)) siblings[siblings.indexOf(id)] = renamed;
+    for (const childId of meta.children) {
+      const child = this.meta[this.slot(childId)];
+      if (child) child.parent = renamed;
+    }
   }
 
   /** Flush all deferred removals. Call after physics step completes. */
@@ -625,7 +634,7 @@ export class EntityStore {
     let slot = this.idToSlot.get(id);
     if (slot === undefined) return false;
     if (this.deferringRemovals) {
-      this.deferredRemovals.push(id);
+      if (!this.deferredRemovals.includes(id)) this.deferredRemovals.push(id);
       return true;
     }
 

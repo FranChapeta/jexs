@@ -277,7 +277,7 @@ export class EntityNode extends Node {
     entityAdd: {
       type: "string",
       output: "null",
-      markdownDescription: "Adds an entity to the store, under the id in `entityAdd`.\nThe transform is `translation` / `scale` / `rotation` (there is no `x`/`y`/`w`/`h`); `angle`, `rx`, `ry` and `rotation-velocity` are shorthands that build the quaternion for you.\nSet `physics: true` to simulate it and `fixed: true` for an immovable body, and `pooled: true` to reuse a pooled slot.\nAny sibling not listed here is kept verbatim on the entity's `custom` metadata.",
+      markdownDescription: "Adds an entity to the store, under the id in `entityAdd`. One that has the id already is removed first, along with its children.\nThe transform is `translation` / `scale` / `rotation` (there is no `x`/`y`/`w`/`h`); `angle`, `rx`, `ry` and `rotation-velocity` are shorthands that build the quaternion for you.\nSet `physics: true` to simulate it and `fixed: true` for an immovable body, and `pooled: true` to reuse a pooled slot.\nAny sibling not listed here is kept verbatim on the entity's `custom` metadata.",
       examples: [
         "{ \"$entityAdd\": \"player\", \"type\": \"quad\", \"translation\": [100, 100, 0], \"scale\": [32, 32, 1], \"color\": [1,0,0,1] }",
       ],
@@ -488,6 +488,12 @@ export class EntityNode extends Node {
     if (r["scale"] !== undefined) {
       const s = r["scale"] as number[];
       scale = [s[0], s[1], s[2] ?? (type === "mesh" ? 1 : 0)];
+    }
+
+    const old = store.slot(id);
+    if (old !== -1) {
+      wakeAround(store, old);
+      store.remove(id);
     }
 
     const slot = store.add(

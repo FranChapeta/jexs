@@ -26,6 +26,7 @@ export type CreateProgram = (gl: WebGL2RenderingContext, vert: string, frag: str
 export interface GpuMesh {
   vbo: WebGLBuffer;        // interleaved pos3 + normal3 + uv2 (Float32Array layout)
   ibo: WebGLBuffer | null; // index buffer when the mesh is indexed
+  vaos: WebGLVertexArrayObject[]; // how passes read them, which keep them on the card
   vertCount: number;       // for drawArrays
   indexCount: number;      // for drawElements
   indexType: number;       // gl.UNSIGNED_SHORT or gl.UNSIGNED_INT

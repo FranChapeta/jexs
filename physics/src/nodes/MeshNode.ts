@@ -7,17 +7,18 @@
  * - { "$parseGLTF": { "json": <object>, "buffers": <array | object> }, "name"?: string }
  *     Parses pre-loaded glTF JSON + sibling buffers. Returns a `Scene` descriptor.
  * - { "$meshRegister": <MeshData> }
- *     Inserts a MeshData into the active EntityStore's `meshes` map (env-aware:
- *     GL package patches an upload step in via subclassing/composition; here we
- *     just hold the CPU geometry + bounds).
+ *     Puts a MeshData in the active EntityStore's `meshes` map, in place of the
+ *     one with its id if there is any. The GL package uploads it.
  *
  * The parser is env-agnostic — it does no I/O. Callers pre-load bytes via
  * FileNode (server) or FetchNode (core).
  */
 
-import { Node, Context } from "@jexs/core";
+import { Node, Context, isObject } from "@jexs/core";
 import { EntityNode, STORE_SIBLING } from "./EntityNode.js";
 import { computeBounds } from "../Bvh.js";
+import type { EntityStore } from "../EntityStore.js";
+import { wakeAround } from "../sleep.js";
 import type {
   MeshData, MeshEntry, MeshMaterial, NodeData, Scene, Bounds, TextureWrap,
 } from "../Mesh.js";
@@ -752,7 +753,7 @@ export class MeshNode extends Node {
       type: "string",
       output: "string",
       outputDescription: "The mesh's id.",
-      markdownDescription: "Registers a parsed mesh in the entity store's `meshes` map. Idempotent:\nre-registering the same id is a no-op. GL extends this via `glRegisterMesh`,\nwhich additionally uploads the geometry to the GPU.",
+      markdownDescription: "Registers a parsed mesh in the entity store's `meshes` map. It replaces the one with the same id,\nfor the entities that use it too; registering the same data again does nothing. `glRegisterMesh` does this\nand uploads the geometry to the GPU.",
       examples: [
         "{ \"$foreach\": { \"$values\": { \"$var\": \"scene.meshes\" } }, \"item\": \"m\", \"do\": {\n    \"$meshRegister\": { \"$var\": \"m.id\" },\n    \"bounds\":    { \"$var\": \"m.bounds\" },\n    \"positions\": { \"$var\": \"m.positions\" },\n    \"normals\":   { \"$var\": \"m.normals\" },\n    \"uvs\":       { \"$var\": \"m.uvs\" },\n    \"indices\":   { \"$var\": \"m.indices\" },\n    \"material\":  { \"$var\": \"m.material\" }\n} }",
       ],
@@ -775,8 +776,7 @@ export class MeshNode extends Node {
   }
 
   meshRegister(id: string, r: Readonly<Record<string, unknown>>, context: Context): unknown {
-    const store = EntityNode.getStore(context, r.store);
-    if (!store.meshes.has(id)) store.meshes.set(id, buildMeshEntry(r));
+    registerMesh(EntityNode.getStore(context, r.store), id, r);
     return id;
   }
 }
@@ -789,6 +789,44 @@ const indices = (v: unknown): Uint16Array | Uint32Array | undefined =>
   v instanceof Uint16Array || v instanceof Uint32Array ? v
     : Array.isArray(v) ? (v.some(i => Number(i) > 0xffff) ? new Uint32Array(v) : new Uint16Array(v))
     : undefined;
+
+/** Whether two values of a mesh are the same, whichever objects they are in. */
+function isSame(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  // Pictures can't be read right away: two of the same size and type, on the same geometry, are one that was parsed twice
+  if (a instanceof Blob && b instanceof Blob) return a.size === b.size && a.type === b.type;
+  if (ArrayBuffer.isView(a) && ArrayBuffer.isView(b)) {
+    const x = a as unknown as ArrayLike<number>, y = b as unknown as ArrayLike<number>;
+    if (a.constructor !== b.constructor || x.length !== y.length) return false;
+    for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
+    return true;
+  }
+  if (!isObject(a) && !Array.isArray(a) || !isObject(b) && !Array.isArray(b)) return false;
+  const x = Object.entries(a), y = new Map(Object.entries(b));
+  return x.length === y.size && x.every(([key, value]) => y.has(key) && isSame(value, y.get(key)));
+}
+
+/** Have a store hold the mesh these resolved siblings describe, in place of the one with its id unless that is the same. Gives the one it holds. */
+export function registerMesh(store: EntityStore, id: string, r: Record<string, unknown>): MeshEntry {
+  const known = store.meshes.get(id);
+  if (known && r.positions == null) return known;
+  const entry = buildMeshEntry(r);
+  if (!known) {
+    store.meshes.set(id, entry);
+    return entry;
+  }
+  const { bounds, positions, normals, uvs, indices, material } = known;
+  if (isSame({ bounds, positions, normals, uvs, indices, material }, entry)) return known;
+
+  // What rests against it may have nothing under it anymore, or be inside it
+  const wake = () => store.meta.forEach((meta, slot) => { if (slot < store.count && meta?.meshId === id) wakeAround(store, slot); });
+  wake();
+  store.meshes.set(id, entry);
+  wake();
+  store.onMeshReplaced?.(entry, known);
+  store.onChange?.();
+  return entry;
+}
 
 /**
  * The mesh `meshRegister`'s resolved siblings describe, its vertex data in the

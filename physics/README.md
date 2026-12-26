@@ -26,6 +26,8 @@ npm install @jexs/physics @jexs/core
 | `JointNode` | `jointAdd`, `jointRemove` | Constraints between entities |
 | `MeshNode` | `parseGLB`, `parseGLTF`, `meshRegister` | Load 3D meshes; auto-builds a BVH |
 
+Adding something under an id in use replaces it: an entity (with its children), a mesh, a joint, or a collision handler for the same groups.
+
 **Utilities** — `physicsStep`, `applyImpulse`, `wakeBody`, `raycastStore`, `rayAABB`, `buildBvh`, `queryAabb`, `raycastBvh`, `rayTriangle`, `computeBounds`.
 
 ## Quick example

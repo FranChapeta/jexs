@@ -443,8 +443,10 @@ export class ScenePass {
     let layouts = this.layouts.get(shape);
     if (!layouts) this.layouts.set(shape, layouts = []);
     const known = layouts[custom];
-    gl.bindVertexArray(known ?? (layouts[custom] = gl.createVertexArray()));
+    const layout = known ?? (layouts[custom] = gl.createVertexArray());
+    gl.bindVertexArray(layout);
     if (known) return;
+    if (!(shape instanceof Float32Array)) shape.vaos.push(layout);
 
     // Every program has what a vertex carries at the same places
     gl.bindBuffer(gl.ARRAY_BUFFER, shape instanceof Float32Array ? shapeBuffer(inst, shape) : shape.vbo);

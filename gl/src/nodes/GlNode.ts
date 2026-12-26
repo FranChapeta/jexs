@@ -29,7 +29,7 @@ import { createProgram } from "../gl/program.js";
 import { readPerCopy, readScene, VERT_SRC, FRAG_SRC, GPU_PARTICLE_INST_STRIDE } from "../gl/shaders.js";
 import { FlatBatch, RECORD, writeTile } from "../gl/flatBatch.js";
 import { unprojectRay, toScreen, _projM, _viewM } from "../gl/math.js";
-import { rayEntity, raycastStore, EntityNode, STORE_SIBLING, SHARED_SIBLING, MESH_SIBLINGS, buildMeshEntry, type MeshMaterial } from "@jexs/physics";
+import { rayEntity, raycastStore, EntityNode, STORE_SIBLING, SHARED_SIBLING, MESH_SIBLINGS, registerMesh, type MeshEntry, type MeshMaterial } from "@jexs/physics";
 import type { CameraPicture, FrameTarget, GlCamera, GpuMesh } from "../gl/types.js";
 import { SPACE_DIMS, toVec, type JexsNodeSchema, type JexsPropertySchema } from "@jexs/core";
 
@@ -41,6 +41,8 @@ const WHITE: [number, number, number, number] = [1, 1, 1, 1];
 /** The canvases `glInit` made itself, for a selector that names a container. */
 const _madeCanvases = new WeakSet<HTMLCanvasElement>();
 
+/** What the names of pictures without a URL start with. */
+const OWN_PICTURE = "__picture_";
 const _pictureNames = new WeakMap<Blob, string>();
 let _pictures = 0;
 
@@ -48,7 +50,7 @@ let _pictures = 0;
 function pictureName(picture: string | Blob): string {
   if (typeof picture === "string") return picture;
   let name = _pictureNames.get(picture);
-  if (!name) _pictureNames.set(picture, name = `__picture_${_pictures++}`);
+  if (!name) _pictureNames.set(picture, name = `${OWN_PICTURE}${_pictures++}`);
   return name;
 }
 
@@ -302,7 +304,7 @@ export class GlNode extends Node {
       type: "string",
       output: "string",
       outputDescription: "The mesh's id.",
-      markdownDescription: "Uploads an imported mesh's geometry to the GPU and stores the handle on\n`MeshEntry.gpu` (interleaved layout: pos3 + normal3 + uv2 = 32 bytes/vert).\nIdempotent — re-uploading the same id is a no-op.\n\nAuto-registers in the physics EntityStore if not yet present (so callers\ncan skip the separate `meshRegister` step). If a baseColor texture URI is\npresent on the material, a texture load is also kicked off.",
+      markdownDescription: "Uploads an imported mesh's geometry to the GPU and stores the handle on\n`MeshEntry.gpu` (interleaved layout: pos3 + normal3 + uv2 = 32 bytes/vert).\nIt replaces the mesh with the same id, for the entities that use it too, and frees what that one had\non the GPU. Uploading the same data again does nothing.\n\nRegisters it in the physics EntityStore as well, so the separate `meshRegister` step can be skipped. If a baseColor texture URI is\npresent on the material, a texture load is also kicked off.",
       examples: [
         "{ \"$foreach\": { \"$values\": { \"$var\": \"scene.meshes\" } }, \"item\": \"m\", \"do\": {\n    \"$glRegisterMesh\": { \"$var\": \"m.id\" },\n    \"bounds\":    { \"$var\": \"m.bounds\" },\n    \"positions\": { \"$var\": \"m.positions\" },\n    \"normals\":   { \"$var\": \"m.normals\" },\n    \"uvs\":       { \"$var\": \"m.uvs\" },\n    \"indices\":   { \"$var\": \"m.indices\" },\n    \"material\":  { \"$var\": \"m.material\" }\n} }",
       ],
@@ -887,6 +889,11 @@ export class GlNode extends Node {
       inst.lightsDirty = true;
       GlNode.scheduleRender(inst);
     };
+    store.onMeshReplaced = (entry, old) => {
+      if (!old.gpu) return;
+      GlNode.uploadMesh(inst, entry);
+      GlNode.freeMesh(inst, old.gpu as GpuMesh);
+    };
     store.onStep = () => {
       inst.stepped = true;
       GlNode.scheduleRender(inst);
@@ -1151,12 +1158,32 @@ export class GlNode extends Node {
 
   glRegisterMesh(id: string, r: Readonly<Record<string, unknown>>, context: Context): unknown {
     const inst = GlNode.getInstance(context, r.store);
-    const known = inst.store.meshes.get(id);
-    if (known?.gpu) return id; // already uploaded
+    const entry = registerMesh(inst.store, id, r);
+    if (!entry.gpu) GlNode.uploadMesh(inst, entry);
+    return id;
+  }
 
-    const entry = known ?? buildMeshEntry(r);
-    inst.store.meshes.set(id, entry);
+  /** Free what a mesh has on the card, and those of its pictures that only it used. */
+  private static freeMesh(inst: GlInstance, { vbo, ibo, vaos, ...pictures }: GpuMesh): void {
+    const { gl, store, textures, loading } = inst;
+    // Its buffers are kept for as long as a layout reads them
+    for (const vao of vaos) gl.deleteVertexArray(vao);
+    gl.deleteBuffer(vbo);
+    if (ibo) gl.deleteBuffer(ibo);
 
+    const namesOf = ({ texture, normalMap, surfaceMap, glowMap }: Partial<GpuMesh>) => [texture, normalMap, surfaceMap, glowMap];
+    const used = new Set([...store.meshes.values()].flatMap(({ gpu }) => gpu ? namesOf(gpu as GpuMesh) : []));
+    for (const name of namesOf(pictures)) {
+      // An entity may use one that goes by its URL
+      if (!name?.startsWith(OWN_PICTURE) || used.has(name)) continue;
+      loading.delete(name);
+      gl.deleteTexture(textures.get(name)?.tex ?? null);
+      textures.delete(name);
+    }
+  }
+
+  /** Put a mesh on the card, and load its pictures. */
+  private static uploadMesh(inst: GlInstance, entry: MeshEntry): void {
     const gl = inst.gl;
     const positions = entry.positions;
     const normals = entry.normals;
@@ -1208,7 +1235,7 @@ export class GlNode extends Node {
       roughnessFactor = metallicRoughnessUri ? 1 : undefined, metallicFactor = metallicRoughnessUri ? 1 : 0,
     } = entry.material ?? {};
     const gpu: GpuMesh = {
-      vbo, ibo, vertCount: vertexCount, indexCount, indexType, color: [toScreen(cr), toScreen(cg), toScreen(cb), ca],
+      vbo, ibo, vaos: [], vertCount: vertexCount, indexCount, indexType, color: [toScreen(cr), toScreen(cg), toScreen(cb), ca],
       roughness: roughnessFactor, metalness: metallicFactor, alphaCutoff,
     };
     entry.gpu = gpu;
@@ -1222,7 +1249,6 @@ export class GlNode extends Node {
 
     inst.dirty = true;
     GlNode.scheduleRender(inst);
-    return id;
   }
 
   /** Load a texture of a mesh's material, once however many meshes share it. Gives the name it will have. */
@@ -1235,7 +1261,11 @@ export class GlNode extends Node {
     inst.loading.add(name);
     // A glTF image is its numbers, whatever color profile it carries
     GlNode.loadTextureSource(picture, { colorSpaceConversion: "none" }).then((source) => {
-      inst.loading.delete(name);
+      if (!inst.loading.delete(name)) {
+        // Its mesh was replaced meanwhile
+        if (source && "close" in source) source.close();
+        return;
+      }
       if (!source) { console.error("[GL] Failed to load mesh texture:", name); return; }
       const tex = createTexture(gl, source, linear !== false);
       if (tex) {

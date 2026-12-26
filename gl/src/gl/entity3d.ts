@@ -425,6 +425,7 @@ function useLayout(inst: GlInstance, pass: DepthPass, shape: Float32Array | GpuM
   if (layout) gl.bindVertexArray(layout.vao);
   else {
     layouts[view] = layout = { vao: gl.createVertexArray(), first: -1 };
+    if (!(shape instanceof Float32Array)) shape.vaos.push(layout.vao);
     gl.bindVertexArray(layout.vao);
     const isShape = shape instanceof Float32Array;
     gl.bindBuffer(gl.ARRAY_BUFFER, !isShape ? shape.vbo : own ? inst.prog3dBuf : shapeBuffer(inst, shape));

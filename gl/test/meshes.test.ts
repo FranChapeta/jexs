@@ -1,0 +1,70 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { registerMesh } from "@jexs/physics";
+import { createScene } from "./scene.js";
+
+const mesh = (size: number, more: object = {}) => ({
+  $glRegisterMesh: "rock",
+  positions: [0, 0, 0, size, 0, 0, 0, size, 0],
+  indices: [0, 1, 2],
+  ...more,
+});
+
+test("a mesh replaces the one with its id, and what that had on the card is freed", async t => {
+  const { run, frame, calls, draws, store } = await createScene(t, { perspective: true });
+  for (const step of [
+    { $glCamera: true, x: 0, y: 0, z: 20, lookAt: [0, 0, 0] }, mesh(1),
+    { $entityAdd: "e", type: "mesh", mesh: "rock", translation: [0, 0, 0], scale: [1, 1, 1] },
+  ]) await run(step);
+  frame();
+  const count = (name: string) => calls.filter(call => call === name).length;
+
+  calls.length = 0;
+  await run(mesh(1));
+  await run({ $glRegisterMesh: "rock" });
+  assert.deepEqual(calls, [], "the same mesh isn't uploaded again");
+
+  await run(mesh(2));
+  assert.equal(count("createBuffer"), 2);
+  assert.equal(count("deleteBuffer"), 2);
+  assert.ok(count("deleteVertexArray") > 0, "a layout would keep its buffers");
+  assert.ok(frame());
+  assert.equal(draws.length, 1);
+
+  // As the physics op does it, on a mesh that is drawn
+  calls.length = 0;
+  registerMesh(store, "rock", mesh(3));
+  assert.equal(count("deleteBuffer"), 2);
+  assert.ok(frame());
+  assert.equal(draws.length, 1);
+});
+
+test("a picture that only a replaced mesh had is freed, and not one that others have or that was parsed again", async t => {
+  const { run, calls } = await createScene(t, { perspective: true });
+  t.mock.method(globalThis, "fetch", async () => { throw new Error("no pictures are fetched"); });
+  Object.defineProperty(globalThis, "createImageBitmap", { value: async () => ({ width: 1, height: 1, close() {} }), configurable: true });
+  t.after(() => Reflect.deleteProperty(globalThis, "createImageBitmap"));
+  const settle = () => new Promise(done => setTimeout(done, 5));
+  const picture = (...bytes: number[]) => new Blob([new Uint8Array(bytes)], { type: "image/png" });
+  const looks = (normalUri: Blob) => ({ uvs: [0, 0, 1, 0, 0, 1], material: { normalUri } });
+  const freed = () => calls.filter(call => call === "deleteTexture").length;
+  const first = picture(1), second = picture(1, 2);
+  await run(mesh(1, looks(first)));
+  await run({ ...mesh(1, looks(second)), $glRegisterMesh: "other" });
+  await settle();
+
+  calls.length = 0;
+  await run(mesh(1, looks(picture(1))));
+  assert.deepEqual(calls, []);
+  await run(mesh(1, looks(second)));
+  assert.equal(freed(), 1);
+  await run(mesh(1));
+  assert.equal(freed(), 1, "the other mesh has it");
+
+  // Replaced while its picture is on its way
+  await run(mesh(1, looks(picture(1, 2, 3))));
+  await run(mesh(2));
+  calls.length = 0;
+  await settle();
+  assert.ok(!calls.includes("createTexture"));
+});

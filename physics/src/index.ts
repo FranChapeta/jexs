@@ -23,7 +23,7 @@ export {
 export { EntityNode, STORE_SIBLING, SHARED_SIBLING } from "./nodes/EntityNode.js";
 
 // ── Mesh Import (GLB / GLTF) ──
-export { MeshNode, MESH_SIBLINGS, buildMeshEntry, setMeshoptLoader, type MeshoptDecoder } from "./nodes/MeshNode.js";
+export { MeshNode, MESH_SIBLINGS, buildMeshEntry, registerMesh, setMeshoptLoader, type MeshoptDecoder } from "./nodes/MeshNode.js";
 export type {
   Bounds, MeshMaterial, MeshData, NodeData, Scene, MeshEntry, BVH,
 } from "./Mesh.js";
