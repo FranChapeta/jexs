@@ -229,21 +229,29 @@ export function touchSolids(a: Solid, b: Solid, plane: boolean, near = 0): Touch
   _a = a; _b = b; _plane = plane;
   const ra = roundness(a), rb = roundness(b), radius = ra + rb;
   _pointA = ra > 0; _pointB = rb > 0;
-  let size = 0, small = Infinity;
-  for (const { half: h } of [a, b]) {
-    const reach = Math.max(h[0], h[1], plane ? 0 : h[2]);
-    size += reach;
-    small = Math.min(small, reach);
-  }
-  for (let k = 0; k < 3; k++) {
-    _offset[k] = plane && k === 2 ? 0 : a.center[k] - b.center[k];
-    size += Math.abs(_offset[k]);
+  for (let k = 0; k < 3; k++) _offset[k] = plane && k === 2 ? 0 : a.center[k] - b.center[k];
+
+  const sides = !plane && hasSides(a) && hasSides(b);
+  if (sides) {
+    // What parts them says all but how far apart they are, corner to corner
+    const { depth } = a.kind === "box" && b.kind === "box" ? partBoxes(near) : partSides(near);
+    if (depth <= -near) return null;
+    if (depth > 0) return _touch;
+  } else if (_pointA && _pointB) {
+    const [x, y, z] = _offset, apart = Math.sqrt(x * x + y * y + z * z);
+    if (apart >= radius + near) return null;
+    if (apart > radius * 1e-10) return touch(-x / apart, -y / apart, -z / apart, radius - apart);
   }
 
-  const apart = gjk(radius + near, size * 1e-10);
+  const ha = a.half, hb = b.half;
+  const reachA = Math.max(ha[0], ha[1], plane ? 0 : ha[2]), reachB = Math.max(hb[0], hb[1], plane ? 0 : hb[2]);
+  const eps = (reachA + reachB + Math.abs(_offset[0]) + Math.abs(_offset[1]) + Math.abs(_offset[2])) * 1e-10;
+  const apart = gjk(radius + near, eps);
   if (apart < 0) return null;
   if (apart > 0) return touch(-_near[0] / apart, -_near[1] / apart, -_near[2] / apart, radius - apart);
-  const deep = plane ? epaPlane(size * 1e-10, small * 1e-7) : hasSides(a) && hasSides(b) ? partSides() : epa(size * 1e-10, small * 1e-7);
+  if (sides) return _touch;
+  const tolerance = Math.min(reachA, reachB) * 1e-7;
+  const deep = plane ? epaPlane(eps, tolerance) : epa(eps, tolerance);
   // Just apart, they may pass for overlapping: the depth is less than nothing then
   deep.depth += radius;
   return deep.depth > -near ? deep : null;
@@ -565,8 +573,12 @@ function tryWay(x: number, y: number, z: number, size2: number, gain: number): v
   else touch(-x, -y, -z, against);
 }
 
-/** The shortest way to part two overlapping solids that are boxes or triangles. */
-function partSides(): Touch {
+/**
+ * The shortest way to part two solids that are boxes or triangles. When they are apart,
+ * its depth is less than nothing, by no more than they are; one that says they are `near`
+ * or more apart is taken as soon as it is found.
+ */
+function partSides(near: number): Touch {
   touch(0, 0, 1, Infinity);
   const a = _edgesA, b = _edgesB;
   readEdges(_a, a);
@@ -578,14 +590,58 @@ function partSides(): Touch {
       const size2 = (e[0] * e[0] + e[1] * e[1] + e[2] * e[2]) * (e[3] * e[3] + e[4] * e[4] + e[5] * e[5]);
       tryWay(e[1] * e[5] - e[2] * e[4], e[2] * e[3] - e[0] * e[5], e[0] * e[4] - e[1] * e[3], size2, 1);
     }
+    if (_touch.depth <= -near) return _touch;
   }
   for (let i = 0; i < 9; i += 3) {
+    if (_touch.depth <= -near) return _touch;
     for (let j = 0; j < 9; j += 3) {
       const size2 = (a[i] * a[i] + a[i + 1] * a[i + 1] + a[i + 2] * a[i + 2]) * (b[j] * b[j] + b[j + 1] * b[j + 1] + b[j + 2] * b[j + 2]);
       tryWay(a[i + 1] * b[j + 2] - a[i + 2] * b[j + 1], a[i + 2] * b[j] - a[i] * b[j + 2], a[i] * b[j + 1] - a[i + 1] * b[j], size2, EDGE_GAIN);
     }
   }
   return _touch;
+}
+
+/** How far A's center is from B's along each axis of A, how much those run along each axis of B, and how much either way. */
+const _between = new Float64Array(3), _turn = new Float64Array(9), _alike = new Float64Array(9);
+
+/** `partSides` for two boxes, whose reaches along all the ways to try come from how their axes lie to each other. */
+function partBoxes(near: number): Touch {
+  const { axes: a, half: ha } = _a, { axes: b, half: hb } = _b, t = _between, c = _turn, q = _alike;
+  // The best way yet: a side of A (0 to 2) or of B (3 to 5), or across an edge of each (from 6 on)
+  let best = Infinity, way = 0;
+  for (let i = 0; i < 3; i++) {
+    const x = a[i * 3], y = a[i * 3 + 1], z = a[i * 3 + 2];
+    t[i] = _offset[0] * x + _offset[1] * y + _offset[2] * z;
+    for (let j = 0; j < 3; j++) q[i * 3 + j] = Math.abs(c[i * 3 + j] = x * b[j * 3] + y * b[j * 3 + 1] + z * b[j * 3 + 2]);
+    const depth = ha[i] + hb[0] * q[i * 3] + hb[1] * q[i * 3 + 1] + hb[2] * q[i * 3 + 2] - Math.abs(t[i]);
+    if (depth < best) { best = depth; way = i; }
+  }
+  for (let j = 0; j < 3 && best > -near; j++) {
+    const depth = hb[j] + ha[0] * q[j] + ha[1] * q[j + 3] + ha[2] * q[j + 6] - Math.abs(t[0] * c[j] + t[1] * c[j + 3] + t[2] * c[j + 6]);
+    if (depth < best) { best = depth; way = 3 + j; }
+  }
+  for (let e = 0; e < 9 && best > -near; e++) {
+    const j = e % 3, i = (e - j) / 3, i1 = (i + 1) % 3, i2 = (i + 2) % 3, j1 = (j + 1) % 3, j2 = (j + 2) % 3;
+    const u = c[i1 * 3 + j], v = c[i2 * 3 + j], len2 = u * u + v * v;
+    if (len2 <= 1e-12) continue; // they run alike
+    const reach = ha[i1] * q[i2 * 3 + j] + ha[i2] * q[i1 * 3 + j] + hb[j1] * q[i * 3 + j2] + hb[j2] * q[i * 3 + j1];
+    const depth = (reach - Math.abs(t[i2] * u - t[i1] * v)) / Math.sqrt(len2);
+    if (depth < best * EDGE_GAIN) { best = depth; way = 6 + e; }
+  }
+
+  let x: number, y: number, z: number;
+  if (way < 6) {
+    const m = way < 3 ? a : b, k = way % 3 * 3;
+    x = m[k]; y = m[k + 1]; z = m[k + 2];
+  } else {
+    const j = way % 3 * 3, i = way - 6 - way % 3;
+    x = a[i + 1] * b[j + 2] - a[i + 2] * b[j + 1]; y = a[i + 2] * b[j] - a[i] * b[j + 2]; z = a[i] * b[j + 1] - a[i + 1] * b[j];
+    const len = Math.sqrt(x * x + y * y + z * z);
+    x /= len; y /= len; z /= len;
+  }
+  const from = _offset[0] * x + _offset[1] * y + _offset[2] * z > 0 ? -1 : 1;
+  return touch(x * from, y * from, z * from, best);
 }
 
 // ─── Rays ───────────────────────────────────────────────────────────────────
