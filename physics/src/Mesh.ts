@@ -43,6 +43,43 @@ export interface MeshMaterial {
   linear?: boolean;
 }
 
+/** A bone at rest, relative to the one it is on. */
+export interface Bone {
+  name: string;
+  /** The name of that one, or null at the top. */
+  parent: string | null;
+  translation: [number, number, number];
+  rotation: [number, number, number, number]; // quaternion [qx, qy, qz, qw]
+  scale: [number, number, number];
+}
+
+/** The skeleton a mesh bends with. */
+export interface MeshSkin {
+  /** Parents before their children. */
+  bones: Bone[];
+  /** For each bone, the matrix that undoes its place when the mesh was made: 16 numbers, column by column. */
+  inverseBind: Float32Array;
+  /** The four bones each vertex follows. */
+  indices: Uint16Array;
+  /** How much it follows each, adding up to 1. */
+  weights: Float32Array;
+}
+
+/** A recorded movement, for any skeleton with bones of these names. */
+export interface MeshAnimation {
+  /** In seconds. */
+  duration: number;
+  tracks: {
+    bone: string;
+    path: "translation" | "rotation" | "scale";
+    interpolation: "LINEAR" | "STEP" | "CUBICSPLINE";
+    /** When it has each value, in seconds. */
+    times: Float32Array;
+    /** Three numbers for each time, or four for a rotation, and for a curve thrice as many: the slope before, the value, and the slope after. */
+    values: Float32Array;
+  }[];
+}
+
 /** Transient parser output for a single primitive. Consumed by `meshRegister`. */
 export interface MeshData {
   id: string;
@@ -52,6 +89,7 @@ export interface MeshData {
   indices?: Uint16Array | Uint32Array;
   bounds: Bounds;
   material?: MeshMaterial;
+  skin?: MeshSkin;
 }
 
 /**
@@ -79,6 +117,8 @@ export interface NodeData {
 export interface Scene {
   meshes: Record<string, MeshData>;
   nodes: NodeData[];
+  /** By name. */
+  animations: Record<string, MeshAnimation>;
 }
 
 /** Flat-array BVH over triangles. See physics/src/Bvh.ts for builder + traversal. */

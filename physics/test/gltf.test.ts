@@ -152,3 +152,165 @@ test("the buffer that stands in for compressed data needn't be there, and any ot
   assert.equal(material?.baseColorUri, "https://example.com/a.png");
   await assert.rejects(readMaterial({ buffers: [{ byteLength: 36 }, { byteLength: 36 }] }), /missing buffer \[1\]/);
 });
+
+/** A glTF file's `accessors`, `bufferViews` and buffer, made of these lists. Give `accessor` more to say about each. */
+function pack(lists: { data: Float32Array | Uint16Array | Uint8Array | Int16Array; type: string; accessor?: object }[]) {
+  const sizes: Record<string, number> = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 };
+  const bytes = new Uint8Array(lists.reduce((sum, { data }) => sum + Math.ceil(data.byteLength / 4) * 4, 0));
+  let byteOffset = 0;
+  const bufferViews = lists.map(({ data }) => {
+    const view = { buffer: 0, byteOffset, byteLength: data.byteLength };
+    bytes.set(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), byteOffset);
+    byteOffset += Math.ceil(data.byteLength / 4) * 4;
+    return view;
+  });
+  const accessors = lists.map(({ data, type, accessor }, bufferView) => ({
+    bufferView, type, count: data.length / sizes[type], ...accessor,
+    componentType: data instanceof Float32Array ? 5126 : data instanceof Uint16Array ? 5123 : data instanceof Int16Array ? 5122 : 5121,
+  }));
+  return { json: { accessors, bufferViews, buffers: [{ byteLength: bytes.length }] }, buffers: [bytes] };
+}
+
+const parse = async (lists: Parameters<typeof pack>[0], rest: object) => {
+  const { json, buffers } = pack(lists);
+  return await new MeshNode().parseGLTF({ json: { ...json, ...rest }, buffers }, { name: "m" }) as Scene;
+};
+
+const triangle = { data: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), type: "VEC3" };
+const lowered = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -1, 0, 1];
+const same = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+
+/** A person whose body follows two bones, and whose hat follows the second. */
+const person = {
+  lists: [
+    triangle,
+    { data: new Uint8Array([0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]), type: "VEC4" },
+    { data: new Uint8Array([255, 0, 0, 0, 51, 204, 0, 0, 0, 0, 0, 0]), type: "VEC4", accessor: { normalized: true } },
+    // The bones of the skin are listed with the child first
+    { data: new Float32Array([...lowered, ...same]), type: "MAT4" },
+    { data: new Float32Array(12).map((_, i) => i % 4 ? 0 : 1), type: "VEC4" },
+    { data: new Uint8Array(12), type: "VEC4" },
+  ],
+  rest: {
+    nodes: [
+      { name: "rig", scale: [0.01, 0.01, 0.01], children: [3, 1, 4] },
+      { name: "body", mesh: 0, skin: 0, translation: [9, 9, 9] },
+      { name: "head", translation: [0, 1, 0] },
+      { name: "body", children: [2] },
+      { mesh: 1, skin: 1 },
+    ],
+    scenes: [{ nodes: [0] }],
+    skins: [{ joints: [2, 3], inverseBindMatrices: 3 }, { joints: [2] }],
+    meshes: [
+      { primitives: [{ attributes: { POSITION: 0, JOINTS_0: 1, WEIGHTS_0: 2 } }] },
+      { primitives: [{ attributes: { POSITION: 0, JOINTS_0: 5, WEIGHTS_0: 4 } }] },
+    ],
+  },
+};
+
+test("a glTF skin gives its bones parents first, with what is above them, and named before other nodes", async () => {
+  const { meshes } = await parse(person.lists, person.rest);
+  const [body] = Object.values(meshes);
+  assert.deepEqual(body.skin?.bones.map(({ name, parent }) => [name, parent]), [["rig", null], ["body", "rig"], ["head", "body"]]);
+  assert.deepEqual(body.skin?.bones[0].scale, [0.01, 0.01, 0.01]);
+  assert.deepEqual(body.skin?.bones[2].translation, [0, 1, 0]);
+  assert.deepEqual([...body.skin!.inverseBind], [...same, ...same, ...lowered]);
+});
+
+test("each vertex of a glTF skin follows its bones by weights that add up to 1", async () => {
+  const { meshes } = await parse(person.lists, person.rest);
+  const { indices, weights } = Object.values(meshes)[0].skin!;
+  assert.deepEqual([...indices], [2, 0, 0, 0, 2, 1, 0, 0, 2, 0, 0, 0]);
+  assert.deepEqual([...weights].map(w => Math.round(w * 1000) / 1000), [1, 0, 0, 0, 0.2, 0.8, 0, 0, 1, 0, 0, 0]);
+});
+
+test("glTF skins that share bones share a skeleton", async () => {
+  const [body, hat] = Object.values((await parse(person.lists, person.rest)).meshes);
+  assert.equal(hat.skin?.bones, body.skin?.bones);
+  assert.equal(hat.skin?.indices[0], 2);
+  // Without matrices the mesh was made around its bones
+  assert.deepEqual([...hat.skin!.inverseBind], [...same, ...same, ...same]);
+});
+
+test("two people in a glTF file have a skeleton each", async () => {
+  const { meshes } = await parse(person.lists, {
+    ...person.rest,
+    nodes: [{ children: [1, 2, 3, 4] }, { mesh: 0, skin: 0 }, { mesh: 1, skin: 1 }, { name: "hips" }, { name: "hips" }],
+    skins: [{ joints: [3] }, { joints: [4] }],
+  });
+  assert.deepEqual(Object.values(meshes).map(m => m.skin?.bones.map(b => b.name)), [["node_0", "hips"], ["node_0", "hips_1"]]);
+});
+
+test("a glTF vertex that follows more than four bones keeps the four it follows the most", async () => {
+  const at = (data: Uint8Array | Float32Array) => ({ data, type: "VEC4" });
+  const { meshes } = await parse([
+    triangle,
+    at(new Uint8Array([0, 1, 2, 3, 0, 0, 0, 0, 0, 0, 0, 0])), at(new Float32Array([0.1, 0.2, 0.05, 0.15, 1, 0, 0, 0, 1, 0, 0, 0])),
+    at(new Uint8Array([4, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])), at(new Float32Array([0.3, 0.2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])),
+  ], {
+    nodes: [{ mesh: 0, skin: 0 }, ...Array.from({ length: 6 }, (_, i) => ({ name: `b${i}` }))],
+    skins: [{ joints: [1, 2, 3, 4, 5, 6] }],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0, JOINTS_0: 1, WEIGHTS_0: 2, JOINTS_1: 3, WEIGHTS_1: 4 } }] }],
+  });
+  const { indices, weights } = Object.values(meshes)[0].skin!;
+  const kept = [0, 1, 2, 3].map(i => [indices[i], Math.round(weights[i] * 850) / 850] as const).sort((a, b) => a[0] - b[0]);
+  assert.deepEqual(kept.map(([bone]) => bone), [1, 3, 4, 5]);
+  assert.ok(Math.abs(kept.reduce((sum, [, weight]) => sum + weight, 0) - 1) < 0.001);
+});
+
+test("a glTF mesh without a skin has none, and a file without animations an empty list", async () => {
+  const scene = await parse([triangle], { nodes: [{ mesh: 0 }], meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }] });
+  assert.equal(Object.values(scene.meshes)[0].skin, undefined);
+  assert.deepEqual(scene.animations, {});
+});
+
+test("glTF animations come by name, with their tracks by bone and rotations as fractions", async () => {
+  const { animations } = await parse([
+    { data: new Float32Array([0, 0.5, 2]), type: "SCALAR" },
+    { data: new Int16Array([0, 0, 0, 32767, 0, 0, 0, -32768, 32767, 0, 0, 0]), type: "VEC4", accessor: { normalized: true } },
+    { data: new Float32Array(9), type: "VEC3" },
+  ], {
+    nodes: [{ name: "hips" }, {}],
+    animations: [
+      { name: "walk", samplers: [{ input: 0, output: 1 }, { input: 0, output: 2, interpolation: "STEP" }], channels: [
+        { sampler: 0, target: { node: 0, path: "rotation" } },
+        { sampler: 1, target: { node: 1, path: "translation" } },
+        { sampler: 1, target: { node: 1, path: "weights" } },
+        { sampler: 1, target: { path: "translation" } },
+      ] },
+      { name: "walk", samplers: [], channels: [] },
+      { samplers: [], channels: [] },
+    ],
+  });
+  assert.deepEqual(Object.keys(animations), ["walk", "walk_1", "animation_2"]);
+  const { duration, tracks } = animations.walk;
+  assert.equal(duration, 2);
+  assert.deepEqual(tracks.map(t => [t.bone, t.path, t.interpolation]), [["hips", "rotation", "LINEAR"], ["node_1", "translation", "STEP"]]);
+  assert.deepEqual([...tracks[0].values], [0, 0, 0, 1, 0, 0, 0, -1, 1, 0, 0, 0]);
+  assert.equal(tracks[0].times, tracks[1].times);
+  assert.equal(tracks[0].times.buffer.byteLength, 12);
+});
+
+test("a glTF accessor that is normalized gives fractions, and the bounds go by them", async () => {
+  const { meshes } = await parse([
+    { data: new Uint16Array([0, 0, 0, 65535, 0, 0, 0, 65535, 0]), type: "VEC3", accessor: { normalized: true, min: [0, 0, 0], max: [65535, 65535, 0] } },
+    { data: new Uint8Array([0, 0, 255, 0, 0, 255]), type: "VEC2", accessor: { normalized: true } },
+  ], { meshes: [{ primitives: [{ attributes: { POSITION: 0, TEXCOORD_0: 1 } }] }] });
+  const [{ positions, uvs, bounds }] = Object.values(meshes);
+  assert.deepEqual([...positions], [0, 0, 0, 1, 0, 0, 0, 1, 0]);
+  assert.deepEqual([...uvs!], [0, 0, 1, 0, 0, 1]);
+  assert.deepEqual(bounds.max, [1, 1, 0]);
+});
+
+test("a sparse glTF accessor changes some of its items, or of zeros", async () => {
+  const sparse = { count: 1, indices: { bufferView: 1, componentType: 5123 }, values: { bufferView: 2 } };
+  const lists = [triangle, { data: new Uint16Array([1]), type: "SCALAR" }, { data: new Float32Array([5, 6, 7]), type: "VEC3" }];
+  const read = async (accessor: object) => {
+    const { json, buffers } = pack(lists);
+    json.accessors[0] = { ...json.accessors[0], ...accessor };
+    const scene = await new MeshNode().parseGLTF({ json: { ...json, meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }] }, buffers }, {}) as Scene;
+    return [...Object.values(scene.meshes)[0].positions];
+  };
+  assert.deepEqual(await read({ sparse }), [0, 0, 0, 5, 6, 7, 0, 1, 0]);
+  assert.deepEqual(await read({ sparse, bufferView: undefined }), [0, 0, 0, 5, 6, 7, 0, 0, 0]);
+});

@@ -25,7 +25,7 @@ export { EntityNode, STORE_SIBLING, SHARED_SIBLING, resolveRotation } from "./no
 // ── Mesh Import (GLB / GLTF) ──
 export { MeshNode, MESH_SIBLINGS, buildMeshEntry, registerMesh, releaseMesh, setMeshoptLoader, type MeshoptDecoder } from "./nodes/MeshNode.js";
 export type {
-  Bounds, TextureWrap, MeshMaterial, MeshData, NodeData, Scene, MeshEntry, Triangles, BVH,
+  Bounds, TextureWrap, MeshMaterial, MeshData, MeshSkin, MeshAnimation, Bone, NodeData, Scene, MeshEntry, Triangles, BVH,
 } from "./Mesh.js";
 export {
   buildBvh, queryAabb, raycastBvh, rayTriangle, readTriangle, computeBounds,

@@ -19,6 +19,7 @@
 import { Node, Context, isObject } from "@jexs/core";
 import { EntityNode, STORE_SIBLING } from "./EntityNode.js";
 import { computeBounds } from "../Bvh.js";
+import { readRig, readTransform } from "../gltfRig.js";
 import type { EntityStore } from "../EntityStore.js";
 import { wakeAround } from "../sleep.js";
 import type {
@@ -274,16 +275,30 @@ function decodeMeshoptViews(
   return decoded;
 }
 
-/** Read a typed array view of a glTF accessor. */
+type AccessorArray = Float32Array | Uint16Array | Uint32Array | Uint8Array | Int16Array | Int8Array;
+
+/** Read what a glTF accessor describes as a typed array: a view of the file where that will do. */
 function readAccessor(
   gltf: Record<string, unknown>,
   bufferBytes: Uint8Array[],
   decodedViews: Map<number, Uint8Array>,
-  accessorIdx: number,
-): { array: Float32Array | Uint16Array | Uint32Array | Uint8Array | Int16Array | Int8Array; count: number; numComponents: number } {
-  const accessors   = gltf.accessors as Array<Record<string, unknown>>;
+  acc: Record<string, unknown>,
+): AccessorArray {
+  const { sparse, ...dense } = acc;
+  if (isObject(sparse) && isObject(sparse.indices) && isObject(sparse.values)) {
+    // It lists what differs from the rest, or from zeros
+    const { componentType, type, count } = acc, { count: changes } = sparse;
+    const size = TYPE_NUM_COMPONENTS[type as string];
+    const read = (part: Record<string, unknown>) => readAccessor(gltf, bufferBytes, decodedViews, { ...part, count: changes });
+    const at = read({ ...sparse.indices, type: "SCALAR" }), values = read({ ...sparse.values, componentType, type });
+    const out = dense.bufferView == null
+      ? new (typedArrayCtor(componentType as number))(count as number * size)
+      : readAccessor(gltf, bufferBytes, decodedViews, dense).slice();
+    at.forEach((item, i) => out.set(values.subarray(i * size, i * size + size), item * size));
+    return out;
+  }
+
   const bufferViews = gltf.bufferViews as Array<Record<string, unknown>>;
-  const acc  = accessors[accessorIdx];
   const viewIdx = acc.bufferView as number;
   const view = bufferViews[viewIdx];
   // A meshopt-compressed view was pre-decoded into its own tight Uint8Array;
@@ -305,12 +320,12 @@ function readAccessor(
   if (stride === tightStride) {
     const elementCount = count * numComponents;
     switch (componentType) {
-      case COMPONENT_FLOAT:          return { array: new Float32Array(buf.buffer, totalOffset, elementCount), count, numComponents };
-      case COMPONENT_UNSIGNED_INT:   return { array: new Uint32Array (buf.buffer, totalOffset, elementCount), count, numComponents };
-      case COMPONENT_UNSIGNED_SHORT: return { array: new Uint16Array (buf.buffer, totalOffset, elementCount), count, numComponents };
-      case COMPONENT_UNSIGNED_BYTE:  return { array: new Uint8Array  (buf.buffer, totalOffset, elementCount), count, numComponents };
-      case COMPONENT_SHORT:          return { array: new Int16Array  (buf.buffer, totalOffset, elementCount), count, numComponents };
-      case COMPONENT_BYTE:           return { array: new Int8Array   (buf.buffer, totalOffset, elementCount), count, numComponents };
+      case COMPONENT_FLOAT:          return new Float32Array(buf.buffer, totalOffset, elementCount);
+      case COMPONENT_UNSIGNED_INT:   return new Uint32Array (buf.buffer, totalOffset, elementCount);
+      case COMPONENT_UNSIGNED_SHORT: return new Uint16Array (buf.buffer, totalOffset, elementCount);
+      case COMPONENT_UNSIGNED_BYTE:  return new Uint8Array  (buf.buffer, totalOffset, elementCount);
+      case COMPONENT_SHORT:          return new Int16Array  (buf.buffer, totalOffset, elementCount);
+      case COMPONENT_BYTE:           return new Int8Array   (buf.buffer, totalOffset, elementCount);
     }
   }
 
@@ -324,8 +339,14 @@ function readAccessor(
       out[i * numComponents + c] = reader(dv, accByteOffset + i * stride + c * compSize);
     }
   }
-  return { array: out, count, numComponents };
+  return out;
 }
+
+/** The highest whole number of each kind, which stands for 1 where an accessor is `normalized`. */
+const HIGHEST: Record<number, number> = {
+  [COMPONENT_BYTE]: 127, [COMPONENT_UNSIGNED_BYTE]: 255,
+  [COMPONENT_SHORT]: 32767, [COMPONENT_UNSIGNED_SHORT]: 65535,
+};
 
 function makeComponentReader(componentType: number): (dv: DataView, offset: number) => number {
   switch (componentType) {
@@ -349,61 +370,6 @@ function typedArrayCtor(componentType: number) {
     case COMPONENT_BYTE:           return Int8Array;
   }
   throw new Error(`MeshNode: unsupported componentType ${componentType}`);
-}
-
-/** Decompose a glTF column-major 4x4 matrix into translation, quaternion, scale. */
-function decomposeMatrix(m: number[]): {
-  translation: [number, number, number];
-  quaternion: [number, number, number, number];
-  scale: [number, number, number];
-} {
-  const tx = m[12], ty = m[13], tz = m[14];
-  const sx = Math.hypot(m[0], m[1], m[2]);
-  const sy = Math.hypot(m[4], m[5], m[6]);
-  const sz = Math.hypot(m[8], m[9], m[10]);
-  const det = m[0] * (m[5] * m[10] - m[6] * m[9])
-            - m[1] * (m[4] * m[10] - m[6] * m[8])
-            + m[2] * (m[4] * m[9]  - m[5] * m[8]);
-  const sxSigned = det < 0 ? -sx : sx;
-
-  const r00 = m[0] / sxSigned, r01 = m[4] / sy, r02 = m[8]  / sz;
-  const r10 = m[1] / sxSigned, r11 = m[5] / sy, r12 = m[9]  / sz;
-  const r20 = m[2] / sxSigned, r21 = m[6] / sy, r22 = m[10] / sz;
-
-  // Rotation matrix → quaternion
-  const trace = r00 + r11 + r22;
-  let qx = 0, qy = 0, qz = 0, qw = 1;
-  if (trace > 0) {
-    const s = 0.5 / Math.sqrt(trace + 1);
-    qw = 0.25 / s;
-    qx = (r21 - r12) * s;
-    qy = (r02 - r20) * s;
-    qz = (r10 - r01) * s;
-  } else if (r00 > r11 && r00 > r22) {
-    const s = 2 * Math.sqrt(1 + r00 - r11 - r22);
-    qw = (r21 - r12) / s;
-    qx = 0.25 * s;
-    qy = (r01 + r10) / s;
-    qz = (r02 + r20) / s;
-  } else if (r11 > r22) {
-    const s = 2 * Math.sqrt(1 + r11 - r00 - r22);
-    qw = (r02 - r20) / s;
-    qx = (r01 + r10) / s;
-    qy = 0.25 * s;
-    qz = (r12 + r21) / s;
-  } else {
-    const s = 2 * Math.sqrt(1 + r22 - r00 - r11);
-    qw = (r10 - r01) / s;
-    qx = (r02 + r20) / s;
-    qy = (r12 + r21) / s;
-    qz = 0.25 * s;
-  }
-
-  return {
-    translation: [tx, ty, tz],
-    quaternion: [qx, qy, qz, qw],
-    scale: [sxSigned, sy, sz],
-  };
 }
 
 /** Compute flat per-vertex normals when the mesh doesn't supply any. */
@@ -444,7 +410,8 @@ function computeFlatNormals(
 }
 
 function boundsFromAccessor(acc: Record<string, unknown> | undefined, positions: Float32Array): Bounds {
-  if (acc && Array.isArray(acc.min) && Array.isArray(acc.max) && acc.min.length === 3) {
+  // Those of a normalized accessor are the whole numbers it stores
+  if (acc && !acc.normalized && Array.isArray(acc.min) && Array.isArray(acc.max) && acc.min.length === 3) {
     const mn = acc.min as number[]; const mx = acc.max as number[];
     return { min: [mn[0], mn[1], mn[2]], max: [mx[0], mx[1], mx[2]] };
   }
@@ -544,6 +511,16 @@ function parseGltfJson(
   const bufferBytes: Uint8Array[] = bufferDefs.map((b, i) => resolveBuffer(b, i, buffers, glbBin));
   // Pre-decode any meshopt-compressed bufferViews once for this document.
   const decodedViews = decodeMeshoptViews(json, bufferBytes);
+  const accessors = (json.accessors as Array<Record<string, unknown>> | undefined) ?? [];
+  const raw = (accessor: number) => readAccessor(json, bufferBytes, decodedViews, accessors[accessor]);
+  const floats = (accessor: number): Float32Array => {
+    const array = raw(accessor), { normalized, componentType } = accessors[accessor];
+    if (array instanceof Float32Array) return array;
+    const highest = normalized ? HIGHEST[componentType as number] ?? 1 : 1;
+    // The lowest of a kind with a sign is one further from 0 than the highest
+    return Float32Array.from(array, value => normalized ? Math.max(value / highest, -1) : value);
+  };
+  const { animations, readSkin } = readRig(json, { raw, floats });
 
   // Build MeshData per (mesh, primitive). A glTF "mesh" is a container of 1..N primitives,
   // and each primitive is one draw call (own material). We emit one MeshData per primitive
@@ -565,38 +542,23 @@ function parseGltfJson(
       const attribs = (prim.attributes as Record<string, number>) ?? {};
       if (attribs.POSITION == null) continue;
 
-      const posAcc = readAccessor(json, bufferBytes, decodedViews, attribs.POSITION);
-      const positions = posAcc.array instanceof Float32Array ? posAcc.array : Float32Array.from(posAcc.array);
+      const positions = floats(attribs.POSITION);
 
       let indices: Uint16Array | Uint32Array | undefined;
       if (prim.indices != null) {
-        const idxAcc = readAccessor(json, bufferBytes, decodedViews, prim.indices as number);
-        if (idxAcc.array instanceof Uint32Array) indices = idxAcc.array;
-        else if (idxAcc.array instanceof Uint16Array) indices = idxAcc.array;
-        else if (idxAcc.array instanceof Uint8Array) indices = Uint16Array.from(idxAcc.array);
+        const array = raw(prim.indices as number);
+        if (array instanceof Uint32Array || array instanceof Uint16Array) indices = array;
+        else if (array instanceof Uint8Array) indices = Uint16Array.from(array);
         else throw new Error(`MeshNode: unsupported index componentType for primitive ${mi}/${pi}`);
       }
 
-      let normals: Float32Array | undefined;
-      if (attribs.NORMAL != null) {
-        const a = readAccessor(json, bufferBytes, decodedViews, attribs.NORMAL);
-        normals = a.array instanceof Float32Array ? a.array : Float32Array.from(a.array);
-      } else {
-        normals = computeFlatNormals(positions, indices);
-      }
-
-      let uvs: Float32Array | undefined;
-      if (attribs.TEXCOORD_0 != null) {
-        const a = readAccessor(json, bufferBytes, decodedViews, attribs.TEXCOORD_0);
-        uvs = a.array instanceof Float32Array ? a.array : Float32Array.from(a.array);
-      }
-
-      const accessors = json.accessors as Array<Record<string, unknown>>;
+      const normals = attribs.NORMAL != null ? floats(attribs.NORMAL) : computeFlatNormals(positions, indices);
+      const uvs = attribs.TEXCOORD_0 != null ? floats(attribs.TEXCOORD_0) : undefined;
       const bounds = boundsFromAccessor(accessors[attribs.POSITION], positions);
       const material = extractMaterialUris(json, prim.material as number | undefined, bufferBytes, pictures, basePath);
 
       const id = `${name}/${defName}/${pi}`;
-      const data: MeshData = { id, positions, normals, uvs, indices, bounds, material };
+      const data: MeshData = { id, positions, normals, uvs, indices, bounds, material, skin: readSkin(mi, attribs) };
       meshes[id] = data;
       primIds.push(id);
     }
@@ -623,26 +585,7 @@ function parseGltfJson(
     const baseName = (def.name as string | undefined) ?? `node_${nodeIdx}`;
     const id = `${name}/${baseName}`;
 
-    let translation: [number, number, number];
-    let rotation: [number, number, number, number];
-    let scale: [number, number, number];
-    if (Array.isArray(def.matrix) && def.matrix.length === 16) {
-      const d = decomposeMatrix(def.matrix as number[]);
-      translation = d.translation;
-      rotation = d.quaternion;
-      scale = d.scale;
-    } else {
-      translation = (Array.isArray(def.translation) && def.translation.length === 3
-        ? [(def.translation as number[])[0], (def.translation as number[])[1], (def.translation as number[])[2]]
-        : [0, 0, 0]);
-      rotation = (Array.isArray(def.rotation) && def.rotation.length === 4
-        ? [(def.rotation as number[])[0], (def.rotation as number[])[1], (def.rotation as number[])[2], (def.rotation as number[])[3]]
-        : [0, 0, 0, 1]);
-      scale = (Array.isArray(def.scale) && def.scale.length === 3
-        ? [(def.scale as number[])[0], (def.scale as number[])[1], (def.scale as number[])[2]]
-        : [1, 1, 1]);
-    }
-
+    const { translation, rotation, scale } = readTransform(def);
     const primIds = def.mesh != null ? (meshIdToPrimIds[def.mesh as number] ?? []) : [];
 
     if (primIds.length <= 1) {
@@ -683,7 +626,7 @@ function parseGltfJson(
 
   for (const r of rootIndices) visit(r, null);
 
-  return { meshes, nodes };
+  return { meshes, nodes, animations };
 }
 
 // ─── Node ────────────────────────────────────────────────────────────────────
@@ -711,6 +654,29 @@ export class MeshNode extends Node {
               uvs: { type: "array", items: { type: "number" }, description: "Per-vertex texture coordinates, when the mesh has them." },
               indices: { type: "array", items: { type: "number" }, description: "Triangle vertex indices, when the mesh has them." },
               material: { type: "object", description: "Its textures, base color, roughness and metalness, when it has them. A texture is a URL, or a blob when the image is inside the file." },
+              skin: {
+                type: "object",
+                description: "The skeleton it bends with, when it has one.",
+                properties: {
+                  bones: {
+                    type: "array",
+                    description: "The bones at rest, parents first. Meshes of one skeleton all have the same.",
+                    items: {
+                      type: "object",
+                      properties: {
+                        name: { type: "string", description: "The bone's name, by which an animation finds it." },
+                        parent: { type: ["string", "null"], description: "The name of the bone it is on, or `null` at the top." },
+                        translation: { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3, description: "Its position relative to its parent, `[x, y, z]`." },
+                        rotation: { type: "array", items: { type: "number" }, minItems: 4, maxItems: 4, description: "Its rotation as a quaternion, `[x, y, z, w]`." },
+                        scale: { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3, description: "Its scale, `[x, y, z]`." },
+                      },
+                    },
+                  },
+                  inverseBind: { type: "array", items: { type: "number" }, description: "A matrix for each bone, 16 numbers column by column, that undoes the bone's place when the mesh was made." },
+                  indices: { type: "array", items: { type: "number" }, description: "The four bones each vertex follows, by their place in `bones`." },
+                  weights: { type: "array", items: { type: "number" }, description: "How much the vertex follows each of the four, adding up to 1." },
+                },
+              },
             },
           },
         },
@@ -730,6 +696,30 @@ export class MeshNode extends Node {
             },
           },
         },
+        animations: {
+          type: "object",
+          description: "The file's animations by name.",
+          additionalProperties: {
+            type: "object",
+            properties: {
+              duration: { type: "number", description: "How long it takes, in seconds." },
+              tracks: {
+                type: "array",
+                description: "What moves, one entry for each bone's position, rotation or scale.",
+                items: {
+                  type: "object",
+                  properties: {
+                    bone: { type: "string", description: "The name of the bone, or other node, that moves." },
+                    path: { type: "string", enum: ["translation", "rotation", "scale"], description: "What of it changes." },
+                    interpolation: { type: "string", enum: ["LINEAR", "STEP", "CUBICSPLINE"], description: "How it goes from one value to the next: evenly, all at once, or along a curve." },
+                    times: { type: "array", items: { type: "number" }, description: "When it has each value, in seconds." },
+                    values: { type: "array", items: { type: "number" }, description: "The values: three numbers for each time, or four for a rotation. A curve has three values for each, the middle one its own and the others the slopes before and after." },
+                  },
+                },
+              },
+            },
+          },
+        },
       },
     },
   };
@@ -737,7 +727,7 @@ export class MeshNode extends Node {
   static schema: JexsNodeSchema = {
     parseGLB: {
       output: { $ref: "#/$defs/_scene" },
-      markdownDescription: "Parses a binary GLB buffer. Returns the scene: its meshes, each once,\nand a flat node list. Pass `name` for stable, human-readable mesh ids.",
+      markdownDescription: "Parses a binary GLB buffer. Returns the scene: its meshes, each once,\na flat node list, and its animations. Pass `name` for stable, human-readable mesh ids.",
       examples: [
         "{ \"$parseGLB\": { \"$var\": \"buf\" }, \"name\": \"duck\", \"$as\": \"scene\" }",
       ],
