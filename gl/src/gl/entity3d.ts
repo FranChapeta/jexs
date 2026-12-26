@@ -3,11 +3,12 @@
 import {
   STRIDE, F_SX, F_SY, F_SZ, F_CR, F_FLAGS, F_U, F_OPACITY, FLAG_VISIBLE, type EntityMeta, type EntityStore,
 } from "@jexs/physics";
-import type { GlInstance, GpuMesh, TextureInfo } from "./types.js";
+import type { GlInstance, GpuMesh, MeshVersions, TextureInfo } from "./types.js";
 import type { DepthPass, DepthProgram } from "./depthPass.js";
 import { keepCoverage } from "./textures.js";
 import { mat4Billboard, mat4ModelQuat, mat4Multiply, turnInPlace, _projM, _viewM } from "./math.js";
 import { setCameraMatrices } from "./camera.js";
+import { pickLevel, settleVersions } from "./levels.js";
 import { CUBE_VERTS, FLAT_QUAD_VERTS, SHAPE_3D, SHAPE_FLAT, getRoundedCubeVerts } from "./geometry.js";
 import { COPY_ATTRIBS, INST_STRIDE, MESH_STRIDE, MESH_STRIDE_BYTES, MODEL_ATTRIBS, VERTEX_ATTRIBS } from "./shaders.js";
 
@@ -30,6 +31,7 @@ export function makeSlotRoom(inst: GlInstance): void {
   inst.distances = new Float32Array(count * 2);
   inst.placed = new Float64Array(count * 2 * PLACED).fill(NaN);
   inst.placedBounds = [];
+  inst.levels = new Uint8Array(count * 2);
 }
 
 /** Work out where every entity is this frame: its model matrix, whether it is in view and how far away. */
@@ -37,7 +39,7 @@ export function placeModels(inst: GlInstance): void {
   makeSlotRoom(inst);
   const { store, spheres, distances, placed } = inst;
   setCameraMatrices(inst);
-  const planes = viewPlanes(mat4Multiply(_projM, _viewM));
+  const planes = viewPlanes(mat4Multiply(_projM, _viewM)), picked: MeshVersions[] = [];
   for (let slot = 0; slot < store.count; slot++) {
     const s = slot * 4;
     distances[slot] = Infinity;
@@ -47,9 +49,12 @@ export function placeModels(inst: GlInstance): void {
       continue;
     }
     updateModel(inst, slot);
+    const versions = gpuMesh(store, store.meta[slot])?.versions;
+    if (versions && pickLevel(inst, slot, versions)) picked.push(versions);
     if (store.meta[slot]?.castShadow === "only" || !inSight(spheres, slot, planes)) continue;
     distances[slot] = -(_viewM[2] * spheres[s] + _viewM[6] * spheres[s + 1] + _viewM[10] * spheres[s + 2] + _viewM[14]);
   }
+  picked.forEach(settleVersions);
 }
 
 /** Work out an entity's model matrix and the sphere around it, unless it is where it was. */
@@ -197,8 +202,14 @@ export function entityGeometry(meta: EntityMeta, depth: number): Float32Array {
 }
 
 /** What of an entity's mesh is on the card, if it has one and it is there. */
-export function meshOf(store: EntityStore, meta: EntityMeta): GpuMesh | undefined {
-  return meta.meshId ? store.meshes.get(meta.meshId)?.gpu as GpuMesh | undefined : undefined;
+function gpuMesh(store: EntityStore, meta: EntityMeta | null | undefined): GpuMesh | undefined {
+  return meta?.meshId ? store.meshes.get(meta.meshId)?.gpu as GpuMesh | undefined : undefined;
+}
+
+/** The version of an entity's mesh that it is drawn as in this frame. */
+export function meshOf({ store, levels }: GlInstance, slot: number): GpuMesh | undefined {
+  const mesh = gpuMesh(store, store.meta[slot]), versions = mesh?.versions;
+  return versions ? versions.meshes[versions.drawn[levels[slot]]] : mesh;
 }
 
 /** The picture on an entity: its own, or else its mesh's. */
@@ -326,7 +337,7 @@ const _solid: Omit<Solids, "runs" | "starts"> = { shape: FLAT_QUAD_VERTS, own: f
 export function findSolid(inst: GlInstance, slot: number, clearCutoff = 0): typeof _solid | null {
   const { gl, store } = inst, meta = store.meta[slot];
   if (!meta || meta.text?.msdf) return null;
-  const mesh = meshOf(store, meta);
+  const mesh = meshOf(inst, slot);
   if (!mesh && (meta.meshId || !SHAPE_3D[meta.type])) return null;
 
   const shown = pictureOf(inst, meta, mesh), told = findCutoff(meta, mesh);

@@ -121,6 +121,8 @@ export interface MeshEntry {
   minTriEdge?: number;
   /** Cached material URIs (same shape as MeshData.material). */
   material?: MeshMaterial;
+  /** Whether a renderer is to draw simpler versions of it where it is small. */
+  lod?: boolean;
   /**
    * GPU upload handle (set by GL during meshRegister).
    * Type-erased here so this file stays env-agnostic; gl/src/gl/types.ts defines `GpuMesh`

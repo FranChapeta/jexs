@@ -13,6 +13,7 @@ import type { DepthPass } from "./depthPass.js";
 import type { Casters, DrawnPart } from "./depthMaps.js";
 import type { PassTimer } from "./passTimer.js";
 import type { SsaoPass } from "./ssao.js";
+import type { Eye } from "./levels.js";
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -40,6 +41,20 @@ export interface GpuMesh {
   surfaceMap?: string;     // what the two are multiplied by: its green and its blue
   color: [number, number, number, number]; // the material's own, as the screen shows it
   alphaCutoff?: number;    // what of its texture isn't there, see `MeshMaterial`
+  versions?: MeshVersions;
+}
+
+/** What a mesh can be drawn as: itself, or simpler versions that have its vertices and indices of their own. */
+export interface MeshVersions {
+  /** The mesh, and then each version simpler than the one before it. */
+  meshes: GpuMesh[];
+  /** How far each is from the mesh, in the units of its positions. */
+  errors: number[];
+  /** How many entities each would do for in this frame, and all of them together. */
+  copies: number[];
+  picked: number;
+  /** Which is drawn for those: another one where they are too few for a draw of their own. */
+  drawn: number[];
 }
 
 /** A program made by `glShader`, and where the uniforms it is given are. */
@@ -300,6 +315,10 @@ export interface GlInstance {
   placed: Float64Array;
   /** The bounds of the mesh each slot had then. */
   placedBounds: (Bounds | undefined)[];
+  /** Which version of its mesh would do for each entity, by its place among the `versions` of that. */
+  levels: Uint8Array;
+  /** The cameras that see the scene in this frame. */
+  eyes: Eye[];
   ambientColor: [number, number, number];
   ambient: number;
   shininess: number;

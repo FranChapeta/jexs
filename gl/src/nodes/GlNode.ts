@@ -23,6 +23,7 @@ import { renderTextTexture } from "../gl/textRendering.js";
 import { createTexture, setTexture, smoothDistances, smoothFrames } from "../gl/textures.js";
 import { parseMsdfFont, entityTextLayout } from "../gl/msdfText.js";
 import { decodeHdr } from "../gl/hdr.js";
+import { eyeOf, makeVersions, simplify } from "../gl/levels.js";
 import { init3dProgram } from "../gl/setup3d.js";
 import { drawFrame } from "../gl/frame.js";
 import { createProgram } from "../gl/program.js";
@@ -304,7 +305,7 @@ export class GlNode extends Node {
       type: "string",
       output: "string",
       outputDescription: "The mesh's id.",
-      markdownDescription: "Uploads an imported mesh's geometry to the GPU and stores the handle on\n`MeshEntry.gpu` (interleaved layout: pos3 + normal3 + uv2 = 32 bytes/vert).\nIt replaces the mesh with the same id, for the entities that use it too, and frees what that one had\non the GPU. Uploading the same data again does nothing.\n\nRegisters it in the physics EntityStore as well, so the separate `meshRegister` step can be skipped. If a baseColor texture URI is\npresent on the material, a texture load is also kicked off.",
+      markdownDescription: "Uploads an imported mesh's geometry to the GPU and stores the handle on\n`MeshEntry.gpu` (interleaved layout: pos3 + normal3 + uv2 = 32 bytes/vert).\nIt replaces the mesh with the same id, for the entities that use it too, and frees what that one had\non the GPU. Uploading the same data again does nothing.\n\nRegisters it in the physics EntityStore as well, so the separate `meshRegister` step can be skipped. If a baseColor texture URI is\npresent on the material, a texture load is also kicked off.\n\nWith `lod: true`, simpler versions of it are made in the background and drawn where it is small.",
       examples: [
         "{ \"$foreach\": { \"$values\": { \"$var\": \"scene.meshes\" } }, \"item\": \"m\", \"do\": {\n    \"$glRegisterMesh\": { \"$var\": \"m.id\" },\n    \"bounds\":    { \"$var\": \"m.bounds\" },\n    \"positions\": { \"$var\": \"m.positions\" },\n    \"normals\":   { \"$var\": \"m.normals\" },\n    \"uvs\":       { \"$var\": \"m.uvs\" },\n    \"indices\":   { \"$var\": \"m.indices\" },\n    \"material\":  { \"$var\": \"m.material\" }\n} }",
       ],
@@ -799,7 +800,7 @@ export class GlNode extends Node {
       prog3dBuf: null, geoVBOs: new Map(), instanceBuf: null,
       instanceData: new Float32Array(0),
       models: new Float32Array(0), spheres: new Float32Array(0), distances: new Float32Array(0),
-      placed: new Float64Array(0), placedBounds: [],
+      placed: new Float64Array(0), placedBounds: [], levels: new Uint8Array(0), eyes: [],
       ambientColor: [1, 1, 1],
       ambient: 0.3,
       shininess: 32,
@@ -1164,16 +1165,18 @@ export class GlNode extends Node {
   }
 
   /** Free what a mesh has on the card, and those of its pictures that only it used. */
-  private static freeMesh(inst: GlInstance, { vbo, ibo, vaos, ...pictures }: GpuMesh): void {
+  private static freeMesh(inst: GlInstance, mesh: GpuMesh): void {
     const { gl, store, textures, loading } = inst;
     // Its buffers are kept for as long as a layout reads them
-    for (const vao of vaos) gl.deleteVertexArray(vao);
-    gl.deleteBuffer(vbo);
-    if (ibo) gl.deleteBuffer(ibo);
+    for (const { vaos, ibo } of mesh.versions?.meshes ?? [mesh]) {
+      for (const vao of vaos) gl.deleteVertexArray(vao);
+      if (ibo) gl.deleteBuffer(ibo);
+    }
+    gl.deleteBuffer(mesh.vbo);
 
     const namesOf = ({ texture, normalMap, surfaceMap, glowMap }: Partial<GpuMesh>) => [texture, normalMap, surfaceMap, glowMap];
     const used = new Set([...store.meshes.values()].flatMap(({ gpu }) => gpu ? namesOf(gpu as GpuMesh) : []));
-    for (const name of namesOf(pictures)) {
+    for (const name of namesOf(mesh)) {
       // An entity may use one that goes by its URL
       if (!name?.startsWith(OWN_PICTURE) || used.has(name)) continue;
       loading.delete(name);
@@ -1217,38 +1220,54 @@ export class GlNode extends Node {
     gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
     gl.bufferData(gl.ARRAY_BUFFER, interleaved, gl.STATIC_DRAW);
 
-    let ibo: WebGLBuffer | null = null;
-    let indexCount = 0;
-    let indexType: number = gl.UNSIGNED_SHORT;
-    if (entry.indices) {
-      ibo = gl.createBuffer()!;
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
-      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, entry.indices, gl.STATIC_DRAW);
-      indexCount = entry.indices.length;
-      indexType = entry.indices instanceof Uint32Array ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT;
-    }
-
     // An entity's color is as the screen shows it, and a material's in linear light
     const [cr, cg, cb, ca] = entry.material?.baseColorFactor ?? WHITE;
     const {
       baseColorUri, normalUri, normalScale, emissiveUri, emissiveFactor, metallicRoughnessUri, alphaCutoff,
       roughnessFactor = metallicRoughnessUri ? 1 : undefined, metallicFactor = metallicRoughnessUri ? 1 : 0,
     } = entry.material ?? {};
+    const load = (picture: string | Blob | undefined, shown = hasUvs) =>
+      picture && shown ? GlNode.loadMeshTexture(inst, picture, entry.material) : undefined;
+    const glow = emissiveFactor ?? (emissiveUri ? [1, 1, 1] : undefined);
+    // Every one has all of the fields, as they are read for each entity in each frame, which is slower for objects that differ in those
     const gpu: GpuMesh = {
-      vbo, ibo, vaos: [], vertCount: vertexCount, indexCount, indexType, color: [toScreen(cr), toScreen(cg), toScreen(cb), ca],
+      vbo, vertCount: vertexCount, ...GlNode.uploadIndices(gl, entry.indices), color: [toScreen(cr), toScreen(cg), toScreen(cb), ca],
       roughness: roughnessFactor, metalness: metallicFactor, alphaCutoff,
+      texture: load(baseColorUri, true), normalMap: load(normalUri), normalScale, surfaceMap: load(metallicRoughnessUri),
+      glow, glowMap: load(emissiveUri, hasUvs && glow?.some(c => c > 0)), versions: undefined,
     };
     entry.gpu = gpu;
 
-    if (baseColorUri) gpu.texture = GlNode.loadMeshTexture(inst, baseColorUri, entry.material);
-    if (normalUri && hasUvs) gpu.normalMap = GlNode.loadMeshTexture(inst, normalUri, entry.material);
-    gpu.normalScale = normalScale;
-    if (metallicRoughnessUri && hasUvs) gpu.surfaceMap = GlNode.loadMeshTexture(inst, metallicRoughnessUri, entry.material);
-    gpu.glow = emissiveFactor ?? (emissiveUri ? [1, 1, 1] : undefined);
-    if (emissiveUri && hasUvs && gpu.glow?.some(c => c > 0)) gpu.glowMap = GlNode.loadMeshTexture(inst, emissiveUri, entry.material);
-
     inst.dirty = true;
     GlNode.scheduleRender(inst);
+    if (entry.lod) void GlNode.addLevels(inst, entry, gpu);
+  }
+
+  /** Put the indices of a mesh or of a version of one on the card, if it has any, not read by any pass yet. */
+  private static uploadIndices(gl: WebGL2RenderingContext, indices?: Uint16Array | Uint32Array): Pick<GpuMesh, "ibo" | "vaos" | "indexCount" | "indexType"> {
+    const ibo = indices ? gl.createBuffer() : null;
+    if (indices) {
+      // They would become those of the layout that is bound
+      gl.bindVertexArray(null);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
+    }
+    return { ibo, vaos: [], indexCount: indices?.length ?? 0, indexType: indices instanceof Uint32Array ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT };
+  }
+
+  /** Have a mesh drawn as simpler versions of itself where it is small, once they are made. */
+  private static async addLevels(inst: GlInstance, entry: MeshEntry, gpu: GpuMesh): Promise<void> {
+    const isKept = () => !inst.destroyed && [...inst.store.meshes.values()].includes(entry);
+    try {
+      const levels = await simplify(entry, isKept);
+      if (!levels?.length || !isKept()) return;
+      const simpler = levels.map(({ indices }) => ({ ...gpu, ...GlNode.uploadIndices(inst.gl, indices) }));
+      gpu.versions = makeVersions([gpu, ...simpler], [0, ...levels.map(({ error }) => error)]);
+      inst.dirty = true;
+      GlNode.scheduleRender(inst);
+    } catch (error) {
+      console.error("[GL] A mesh could not be simplified, and is drawn as it is:", error);
+    }
   }
 
   /** Load a texture of a mesh's material, once however many meshes share it. Gives the name it will have. */
@@ -2033,6 +2052,8 @@ export class GlNode extends Node {
     const main = inst.camera;
     inst.metricsDrawCalls = 0;
     inst.playing = false;
+    inst.eyes = [eyeOf(camera, target.height)];
+    for (const other of inst.cameras.values()) if (other.size) inst.eyes.push(eyeOf(other, other.size[1]));
     try {
       lookThrough(inst, camera, target);
       if (inst.cameras.size > 0 && GlNode.drawPictures(inst)) lookThrough(inst, camera, target);

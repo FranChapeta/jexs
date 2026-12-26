@@ -223,7 +223,7 @@ export class ScenePass {
   add(slot: number, meta: EntityMeta): void {
     const { inst } = this, { store } = inst, d = store.data, b = slot * STRIDE;
     const { at, solids, inOrder, seeThrough } = meta.depthTest === false ? this.over : this.scene;
-    const mesh = meshOf(store, meta);
+    const mesh = meshOf(inst, slot);
     if (meta.meshId && !mesh) return;
     // One that is see-through all over hides nothing, and a picture only where it is solid
     const opacity = d[b + F_CA] * d[b + F_OPACITY] * (mesh?.color[3] ?? 1);
@@ -375,7 +375,7 @@ export class ScenePass {
       this.drawAlone(slot, meta);
       return;
     }
-    const look = this.findLook(slot, meta, meshOf(store, meta));
+    const look = this.findLook(slot, meta, meshOf(this.inst, slot));
     this.useLook(look);
     this.write(slot, look);
   }

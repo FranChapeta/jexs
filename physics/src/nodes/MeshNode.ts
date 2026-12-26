@@ -55,6 +55,10 @@ export const MESH_SIBLINGS: Record<string, JexsPropertySchema> = {
     },
     description: "The mesh's textures, each a URL or an image as a blob, its base color and what its surface is like (optional).",
   },
+  lod: {
+    type: "boolean",
+    description: "Draw simpler versions of the mesh where it is small on the screen, as soon as they are made in the background (default `false`). Which one goes by how much of the difference could be seen: less than a pixel. Collisions and rays always go by the mesh itself. For meshes with many triangles that are seen from afar.",
+  },
   store: STORE_SIBLING,
 };
 
@@ -815,8 +819,8 @@ export function registerMesh(store: EntityStore, id: string, r: Record<string, u
     store.meshes.set(id, entry);
     return entry;
   }
-  const { bounds, positions, normals, uvs, indices, material } = known;
-  if (isSame({ bounds, positions, normals, uvs, indices, material }, entry)) return known;
+  const { bounds, positions, normals, uvs, indices, material, lod } = known;
+  if (isSame({ bounds, positions, normals, uvs, indices, material, lod }, entry)) return known;
 
   // What rests against it may have nothing under it anymore, or be inside it
   const wake = () => store.meta.forEach((meta, slot) => { if (slot < store.count && meta?.meshId === id) wakeAround(store, slot); });
@@ -843,6 +847,7 @@ export function buildMeshEntry(r: Record<string, unknown>): MeshEntry {
     uvs: floats(r.uvs),
     indices: indices(r.indices),
     material: r.material as MeshMaterial | undefined,
+    lod: r.lod === true,
   };
 }
 

@@ -66,6 +66,12 @@ Rendering reads directly from `@jexs/physics`'s `EntityStore` — there's no sce
 ]
 ```
 
+## Meshes with many triangles
+
+With `"lod": true` on `$glRegisterMesh`, a mesh is drawn as simpler versions of itself where it is small on the screen. They are made in the background when the mesh is registered, up to four of them, and each is only used where it is off by less than a pixel. Collisions and rays go by the mesh itself, and shadows by the version that is drawn.
+
+It is worth it for meshes with thousands of triangles that are seen from afar, or many times at once. Grass and leaves stay as they are: they are made of so many small parts that a simpler version would have fewer of them, and look bare.
+
 ## Leaves and fences
 
 A texture with clear parts can be drawn in two ways in 3D:
