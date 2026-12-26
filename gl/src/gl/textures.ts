@@ -4,7 +4,7 @@
  * skips most of them, and others each time it moves, which shimmers.
  */
 
-import type { CreateProgram, TextureInfo } from "./types.js";
+import type { CreateProgram, GlInstance, TextureInfo } from "./types.js";
 import { createProgram } from "./program.js";
 import { CUT_EDGE } from "./shaders.js";
 
@@ -105,6 +105,29 @@ export function uploadPicture(gl: WebGL2RenderingContext, picture: Picture, smoo
 /** Make a texture of a picture, a smooth one unless told not to. */
 export function createTexture(gl: WebGL2RenderingContext, picture: Picture, smooth = true): WebGLTexture | null {
   return uploadPicture(gl, picture, smooth, createProgram);
+}
+
+/** Have a texture that holds distances and not colors blended between its pixels, but not read from smaller copies, which mean nothing. */
+export function smoothDistances(gl: WebGL2RenderingContext, tex: WebGLTexture): void {
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.bindTexture(gl.TEXTURE_2D, null);
+}
+
+/** Have a name stand for a picture, or for none, and free the one it stood for. */
+export function setTexture({ gl, textures, msdfFonts }: GlInstance, name: string, info: TextureInfo | null): void {
+  const old = textures.get(name);
+  if (info) textures.set(name, info);
+  else textures.delete(name);
+  // That of a camera is the camera's to free
+  if (!old || old.live || old.tex === info?.tex) return;
+  for (const font of msdfFonts.values()) {
+    if (!info || font.tex !== old.tex) continue;
+    Object.assign(font, { tex: info.tex, w: info.w, h: info.h });
+    smoothDistances(gl, info.tex);
+  }
+  gl.deleteTexture(old.tex);
 }
 
 /** The frames of a sheet as a smooth texture that has margins between them, or they would run into each other, and where each is in it. */

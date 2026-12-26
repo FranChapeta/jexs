@@ -3,6 +3,7 @@
  */
 
 import type { EntityMeta } from "@jexs/physics";
+import { setTexture } from "./textures.js";
 import type { GlInstance } from "./types.js";
 
 type CreateTexture = (gl: WebGL2RenderingContext, source: HTMLCanvasElement, linear?: boolean) => WebGLTexture | null;
@@ -15,10 +16,6 @@ export function renderTextTexture(inst: GlInstance, id: string, meta: EntityMeta
   if (!meta.text) return;
   const { content, font, fill } = meta.text;
   const texName = `__text_${id}`;
-
-  // Delete old texture
-  const old = inst.textures.get(texName);
-  if (old) inst.gl.deleteTexture(old.tex);
 
   // Measure & render
   const c = document.createElement("canvas");
@@ -37,7 +34,7 @@ export function renderTextTexture(inst: GlInstance, id: string, meta: EntityMeta
 
   const tex = createTexture(inst.gl, c, true);
   if (tex) {
-    inst.textures.set(texName, { tex, w, h, clear: true });
+    setTexture(inst, texName, { tex, w, h, clear: true });
     meta.textureName = texName;
   }
 }

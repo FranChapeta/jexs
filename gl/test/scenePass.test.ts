@@ -72,6 +72,15 @@ test("copies are drawn by a program without what they don't need, once it is mad
   assert.deepEqual(await next(), ["HOLES LIGHT_SHADOWS", "LIGHT_SHADOWS"]);
 });
 
+test("a custom shader is freed when another is made under its name", async t => {
+  const { run, calls } = await createScene(t, { mode3d: true });
+  const shader = { $glShader: "leaf", vert: "void main() {}", frag: "void main() {}" };
+  await run(shader);
+  assert.ok(!calls.includes("deleteProgram"));
+  await run(shader);
+  assert.equal(calls.filter(call => call === "deleteProgram").length, 1);
+});
+
 test("where a program can't be asked whether it is made, no other is", async t => {
   const { run, frame, shaders, calls } = await createScene(t, { perspective: true });
   await run({ $glCamera: true, x: 0, y: 0, z: 20, lookAt: [0, 0, 0] });

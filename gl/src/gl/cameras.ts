@@ -6,7 +6,7 @@ import { createFBO, createSceneFBO, deleteSceneFBO } from "./postProcess.js";
 import { setCameraMatrices, updateCameraFollow, viewSize } from "./camera.js";
 import { inSight, makeSlotRoom, updateModel, viewPlanes } from "./entity3d.js";
 import { mat4Multiply, _projM, _viewM } from "./math.js";
-import { smoothSlants } from "./textures.js";
+import { setTexture, smoothSlants } from "./textures.js";
 
 /** The size of a camera's picture until told otherwise. */
 export const PICTURE_SIZE: readonly [number, number] = [512, 512];
@@ -97,7 +97,7 @@ export function findPicture(inst: GlInstance, name: string, [width, height]: [nu
   gl.bindTexture(gl.TEXTURE_2D, null);
   const picture = { width, height, scene, flat, shown };
   inst.pictures.set(name, picture);
-  inst.textures.set(name, { tex: shown.tex, w: width, h: height, live: true });
+  setTexture(inst, name, { tex: shown.tex, w: width, h: height, live: true });
   return picture;
 }
 

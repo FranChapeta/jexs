@@ -1,6 +1,51 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { keepCoverage, uploadPicture } from "../src/gl/textures.js";
+import { keepCoverage, setTexture, uploadPicture } from "../src/gl/textures.js";
+import type { GlInstance } from "../src/gl/types.js";
+import { createScene } from "./scene.js";
+
+test("a picture is freed when another is loaded under its name", async t => {
+  const { run, calls } = await createScene(t);
+  const picture = { width: 8, height: 8, close: () => {} };
+  const stubs = {
+    fetch: async () => ({ ok: true, blob: async () => ({}) }),
+    createImageBitmap: async () => picture,
+    Image: class { width = 8; height = 8; onload = () => {}; set src(_: string) { setImmediate(() => this.onload()); } },
+  };
+  for (const [name, value] of Object.entries(stubs)) {
+    const before = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+    t.after(() => { if (before) Object.defineProperty(globalThis, name, before); else Reflect.deleteProperty(globalThis, name); });
+  }
+  /** How many more textures there are than before a step. */
+  const added = async (step: object) => {
+    calls.length = 0;
+    await run(step);
+    const count = (name: string) => calls.filter(call => call === name).length;
+    return count("createTexture") - count("deleteTexture");
+  };
+  assert.equal(await added({ $glTexture: "wood", src: "a.png" }), 1);
+  assert.equal(await added({ $glTexture: "wood", src: "b.png" }), 0);
+  assert.equal(await added({ $glTexture: "stone", src: "a.png" }), 1);
+
+  const sheet = { $glAtlas: "tiles", src: "a.png", cols: 2, rows: 2 };
+  assert.equal(await added(sheet), 2, "the sheet, and its frames with margins");
+  assert.equal(await added(sheet), 0);
+  assert.equal(await added({ ...sheet, linear: false }), -1, "hard pixels need no margins");
+});
+
+test("a font goes on with the picture that takes the place of its own, and a camera keeps its own", () => {
+  const freed: unknown[] = [], calls: Record<string, unknown> = { deleteTexture: (tex: unknown) => { freed.push(tex); } };
+  const gl = new Proxy(calls, { get: (_, name) => calls[String(name)] ??= () => 0 });
+  const [first, second, seen] = ["first", "second", "seen"].map(name => ({ name }));
+  const font = { tex: first, w: 4, h: 4 }, textures = new Map([["letters", { tex: first, w: 4, h: 4 }], ["gate", { tex: seen, w: 4, h: 4, live: true }]]);
+  const inst = { gl, textures, msdfFonts: new Map([["sans", font]]) } as unknown as GlInstance;
+
+  setTexture(inst, "letters", { tex: second, w: 8, h: 8 });
+  assert.deepEqual([font, freed], [{ tex: second, w: 8, h: 8 }, [first]]);
+  setTexture(inst, "gate", { tex: first, w: 4, h: 4 });
+  assert.deepEqual(freed, [first], "the camera frees its picture");
+});
 
 test("a picture that comes while shadows are on is made smooth and keeps its coverage without the shadow map in the way", () => {
   const shadowMap = { shadowMap: true }, scene = { scene: true }, bound: unknown[] = [scene, shadowMap];

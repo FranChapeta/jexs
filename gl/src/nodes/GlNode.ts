@@ -20,7 +20,7 @@ import { emitGpuParticles, initGpuParticleProgram, hasActiveParticles, removeSpe
 import { updateTrails } from "../gl/trails.js";
 import { SsaoPass } from "../gl/ssao.js";
 import { renderTextTexture } from "../gl/textRendering.js";
-import { createTexture, smoothFrames } from "../gl/textures.js";
+import { createTexture, setTexture, smoothDistances, smoothFrames } from "../gl/textures.js";
 import { parseMsdfFont, entityTextLayout } from "../gl/msdfText.js";
 import { decodeHdr } from "../gl/hdr.js";
 import { init3dProgram } from "../gl/setup3d.js";
@@ -1082,7 +1082,7 @@ export class GlNode extends Node {
         .then((buf) => {
           const img = decodeHdr(new Uint8Array(buf));
           const tex = GlNode.createFloatTexture(inst.gl, img.width, img.height, img.data);
-          if (tex) inst.textures.set(name, { tex, w: img.width, h: img.height, float: true });
+          if (tex) setTexture(inst, name, { tex, w: img.width, h: img.height, float: true });
           inst.dirty = true;
           GlNode.scheduleRender(inst);
           return null;
@@ -1092,7 +1092,7 @@ export class GlNode extends Node {
     return GlNode.loadTextureSource(src).then((source) => {
       if (!source) { console.error("[GL] Failed to load texture:", src); return null; }
       const tex = createTexture(inst.gl, source, linear == null || toBooleanValue(linear));
-      if (tex) inst.textures.set(name, { tex, w: source.width, h: source.height, clear: !!inst.mode3d && hasClearPart(source) });
+      if (tex) setTexture(inst, name, { tex, w: source.width, h: source.height, clear: !!inst.mode3d && hasClearPart(source) });
       if ("close" in source) source.close(); // free the ImageBitmap after upload
       inst.dirty = true;
       GlNode.scheduleRender(inst);
@@ -1142,14 +1142,7 @@ export class GlNode extends Node {
 
     const font = parseMsdfFont(metricsRaw as string | Record<string, unknown>);
 
-    // An MSDF atlas holds distances, not colors: they are blended between its pixels,
-    // but mean nothing in smaller copies of it.
-    const gl = inst.gl;
-    gl.bindTexture(gl.TEXTURE_2D, texInfo.tex);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.bindTexture(gl.TEXTURE_2D, null);
-
+    smoothDistances(inst.gl, texInfo.tex);
     inst.msdfFonts.set(name, { font, tex: texInfo.tex, w: texInfo.w, h: texInfo.h });
     return name;
   }
@@ -1279,16 +1272,18 @@ export class GlNode extends Node {
         // The sheet itself is drawn by a `uv` of one's own
         const tex = smooth ? createTexture(inst.gl, img) : sheet;
         if (smooth && sheet) inst.gl.deleteTexture(sheet);
-        if (tex) inst.textures.set(name, { tex, w: img.width, h: img.height, clear });
+        if (tex) setTexture(inst, name, { tex, w: img.width, h: img.height, clear });
+        const texture = `__frames_${name}`;
         if (smoothed) {
-          const texture = `__frames_${name}`, { frames, ...info } = smoothed;
-          inst.textures.set(texture, { ...info, clear });
+          const { frames, ...info } = smoothed;
+          setTexture(inst, texture, { ...info, clear });
           inst.atlases.set(name, { texture, frames });
           inst.dirty = true;
           GlNode.scheduleRender(inst);
           res(frames.length);
           return;
         }
+        setTexture(inst, texture, null);
         const frames: [number, number, number, number][] = [];
         const uW = 1 / cols, vH = 1 / rows;
         for (let ri = 0; ri < rows; ri++) {
@@ -1536,7 +1531,9 @@ export class GlNode extends Node {
     // Cache the a_position attrib location once (mirrors the default program
     // at setup) instead of querying it per entity per frame in drawSingleEntity.
     const aPosition = gl.getAttribLocation(program, "a_position");
+    const old = inst.shaders.get(name);
     inst.shaders.set(name, { program, uniforms, aPosition });
+    if (old) gl.deleteProgram(old.program);
     return null;
   }
 
