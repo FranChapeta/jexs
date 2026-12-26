@@ -51,7 +51,7 @@ function readSize(store: EntityStore, slot: number): SolidKind {
 }
 
 /** Turn an entity about the center of its mass by (x, y, z), an axis as long as the angle in radians, in its parent's axes. */
-export function turnOwn(store: EntityStore, slot: number, x: number, y: number, z: number): void {
+function turnOwn(store: EntityStore, slot: number, x: number, y: number, z: number): void {
   const angle = Math.sqrt(x * x + y * y + z * z);
   if (angle === 0) return;
   const d = store.data, b = slot * STRIDE, q = b + F_QX;

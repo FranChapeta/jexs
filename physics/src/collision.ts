@@ -25,11 +25,7 @@ import { makeSolid, readSolid, readBounds, reachAlong, touchSolids, type Solid, 
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
-/**
- * Packed collision-group filter — true if either body's mask includes the
- * other's group. Replaces the `meta.mask.includes(meta.group)` string-array
- * scan with two bitmask ANDs over the shared `groupId`/`maskBits` arrays.
- */
+/** Whether the mask of either body includes the group of the other. */
 export function maskAllows(store: EntityStore, sa: number, sb: number): boolean {
   return (store.maskBits[sa] & (1 << store.groupId[sb])) !== 0
       || (store.maskBits[sb] & (1 << store.groupId[sa])) !== 0;

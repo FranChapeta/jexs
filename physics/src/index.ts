@@ -45,11 +45,7 @@ export { rayAABB, rayEntity, raycastStore, type RayHit } from "./Raycast.js";
 // ── Physics on a worker: what `runJobs` of @jexs/core does there ──
 export { physicsJob } from "./workerPhysics.js";
 
-// The same over shared memory, for a host of its own. The generic worker offload (`runOnWorker` / `runWorkerRuntime`) lives in
-// @jexs/core. Physics provides only the job (`physicsSetup`) + a thin host helper
-// (`offloadWorld`); the env packages provide `makePhysicsWorker`.
-
-// ── Physics worker job (runs on @jexs/core's generic worker runtime) ──
+// ── The same over shared memory, for a host with a loop of its own: a job for `runWorkerRuntime` of @jexs/core ──
 export {
   physicsSetup, offloadWorld,
   makeContactsBuffer, readContacts, CONTACT_STRIDE,

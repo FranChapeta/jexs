@@ -1,7 +1,6 @@
 /**
- * Physics engine + PhysicsNode + CollisionNode.
+ * The physics step, the loop that runs it, and the nodes for both.
  *
- * Core step, loop management, and Node wrappers for JMS integration.
  * Collision and constraint logic are in separate modules.
  * Works on both client (RAF) and server (setTimeout).
  */
@@ -87,8 +86,6 @@ const CCD_PENETRATION = 0.1;
 /** Most places along a step CCD tests one pair at. */
 const CCD_SUBSTEP_LIMIT = 64;
 
-// Constraint and ConstraintType re-exported from constraints module
-
 interface PhysicsWorld {
   config: PhysicsConfig;
   store: EntityStore;
@@ -109,7 +106,6 @@ interface PhysicsWorld {
   offload: WorkerWorld | null;
 }
 
-
 /** How long the shared physics worker stays alive after its last world stops,
  *  so a world started again soon (a restart, the next level) skips spawning it. */
 const WORKER_IDLE_MS = 10_000;
@@ -121,9 +117,6 @@ function stopWorld(w: PhysicsWorld, idleMs: number): void {
   w.loopId = null;
   w.offload?.stop(idleMs);
 }
-
-/** Enable verbose physics logging (timing + collision stats). */
-export let _physicsDebug = false;
 
 // ─── Loop driver (auto-detects RAF vs setTimeout) ────────────────────────────
 
@@ -425,8 +418,6 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
   _dynamicSlots.length = 0;
   _staticSlots.length = 0;
 
-  const _t0 = performance.now();
-
   if (_stepStart.length < store.count * 3) {
     _stepStart = new Float64Array(store.count * 6);
     _moves = new Uint8Array(store.count * 2);
@@ -503,8 +494,6 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
     }
   }
 
-  const _t1 = performance.now();
-
   // 2. Find which bodies may touch on their way through the step
   const neighbors = openNeighbors(store);
   _moveA.fill(0);
@@ -535,17 +524,8 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
     if (!found) _contacts.push(c);
   }
 
-  const _t2 = performance.now();
-
   // 5. What the contacts, the world's bounds and the joints do to the bodies
   solveStep(store, _contacts, _nearby, held, config, dt, _dynamicSlots, plane);
-
-  const _t3 = performance.now();
-
-  // Detailed step timing (accumulate for log in startLoop)
-  _perfAccum.integrate += _t1 - _t0;
-  _perfAccum.collide += _t2 - _t1;
-  _perfAccum.resolve += _t3 - _t2;
 
   // Invalidate cached world transforms for entities with children
   // (physics moved parent positions, children need recomputed world transforms)
@@ -575,9 +555,7 @@ export function applyImpulse(store: EntityStore, slot: number, ix: number, iy: n
   if (iz) d[b + F_VZ] += iz;
 }
 
-// wakeBody imported from ./collision.ts
-
-// ─── PhysicsNode — JMS integration ──────────────────────────────────────────
+// ─── PhysicsNode ─────────────────────────────────────────────────────────────
 
 export class PhysicsNode extends Node {
   /**
@@ -740,7 +718,6 @@ export class PhysicsNode extends Node {
 
   static commonSiblings: Record<string, JexsPropertySchema> = { store: STORE_SIBLING };
 
-
   physicsInit(_value: unknown, o: Readonly<Record<string, unknown>>, context: Context): unknown {
     const makeWorker = this.makeWorker;
     const store = EntityNode.getStore(context, o.store);
@@ -881,7 +858,6 @@ export class CollisionNode extends Node {
 
   static commonSiblings: Record<string, JexsPropertySchema> = { store: STORE_SIBLING };
 
-
   collisionOn(_value: unknown, o: Readonly<Record<string, unknown>>, context: Context): unknown {
     const w = PhysicsNode.world(context, o.store);
     if (!w) return null;
@@ -901,7 +877,7 @@ export class CollisionNode extends Node {
   }
 }
 
-// ─── JointNode — constraint management via JMS templates ─────────────────────
+// ─── JointNode ───────────────────────────────────────────────────────────────
 
 /** The separation a distance or spring joint holds; a hinge pins it to zero. */
 const REST_LENGTH: JexsPropertySchema = {
@@ -1000,7 +976,6 @@ export class JointNode extends Node {
 
   static commonSiblings: Record<string, JexsPropertySchema> = { store: STORE_SIBLING };
 
-
   jointAdd(id: string, o: Readonly<Record<string, unknown>>, context: Context): unknown {
     const w = PhysicsNode.world(context, o.store);
     if (!w) return null;
@@ -1092,12 +1067,6 @@ function fireCollisionHandlers(world: PhysicsWorld, contacts: Contact[]): void |
 
 // ─── Simulation loop ─────────────────────────────────────────────────────────
 
-// ─── Performance tracing ──────────────────────────────────────────────────────
-
-let _perfFrameCount = 0;
-let _perfAccum = { integrate: 0, collide: 0, resolve: 0, handlers: 0, onStep: 0, total: 0 };
-let _perfLastLog = 0;
-
 /** Snapshot where every entity is and how it is turned, for interpolation. */
 export function snapshotPlaces(store: EntityStore): void {
   const d = store.data, p = store.prevPositions, r = store.prevRotations;
@@ -1135,10 +1104,6 @@ function startLoop(world: PhysicsWorld): void {
     world.lastTime = time;
     world.accumulator += frameDt;
 
-    const t0 = performance.now();
-    let contacts: Contact[] = [];
-    let steps = 0;
-
     const off = world.offload;
     if (off && off.steps > 0) {
       const time = off.steps * FIXED_DT, sooner = Math.min(world.behind, frameDt * CATCH_UP);
@@ -1151,8 +1116,7 @@ function startLoop(world: PhysicsWorld): void {
         world.behind = Math.min(world.behind + late, MAX_ACCUMULATOR);
       } else if (world.accumulator >= time) {
         world.accumulator -= time;
-        steps = off.steps;
-        contacts = off.take(world.constraints);
+        const contacts = off.take(world.constraints);
         world.store.deferringRemovals = true;
         const fired = fireCollisionHandlers(world, contacts);
         if (fired) void fired.finally(() => world.store.flushRemovals());
@@ -1171,12 +1135,11 @@ function startLoop(world: PhysicsWorld): void {
       // still queues a microtask, which adds up across many fixed steps per frame.
       while (world.accumulator >= FIXED_DT) {
         snapshotPlaces(world.store);
-        contacts = physicsStep(world.store, world.config, FIXED_DT, world.constraints);
+        const contacts = physicsStep(world.store, world.config, FIXED_DT, world.constraints);
         world.store.deferringRemovals = true;
         const fired = fireCollisionHandlers(world, contacts);
         if (fired) await fired;
         world.accumulator -= FIXED_DT;
-        steps++;
       }
       world.store.flushRemovals();
     }
@@ -1184,27 +1147,7 @@ function startLoop(world: PhysicsWorld): void {
     // Interpolation alpha: how far into the next fixed step we are
     world.store.interpolationAlpha = Math.min(world.accumulator / FIXED_DT, 1);
 
-    const t1 = performance.now();
     world.store.onStep?.();
-    const t2 = performance.now();
-
-    _perfAccum.total += t1 - t0;
-    _perfAccum.onStep += t2 - t1;
-    _perfFrameCount++;
-
-    if (_physicsDebug && time - _perfLastLog > 2000) {
-      const n = _perfFrameCount || 1;
-      console.log(
-        `[Physics] ${_perfFrameCount} frames/2s | total: ${(_perfAccum.total/n).toFixed(2)}ms | ` +
-        `integrate: ${(_perfAccum.integrate/n).toFixed(3)}ms | ` +
-        `collide: ${(_perfAccum.collide/n).toFixed(3)}ms | resolve: ${(_perfAccum.resolve/n).toFixed(3)}ms | ` +
-        `onStep: ${(_perfAccum.onStep/n).toFixed(2)}ms | ` +
-        `entities: ${world.store.count} | contacts: ${contacts.length} | steps/frame: ${steps}`
-      );
-      _perfAccum = { integrate: 0, collide: 0, resolve: 0, handlers: 0, onStep: 0, total: 0 };
-      _perfFrameCount = 0;
-      _perfLastLog = time;
-    }
   };
   world.loopId = scheduleFrame(tick, world.tickMs);
 }

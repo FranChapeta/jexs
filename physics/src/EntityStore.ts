@@ -172,10 +172,9 @@ export interface EntityMeta {
 
 const INITIAL_CAPACITY = 64;
 
-// ─── Packed collision metadata (SAB-refactor) ────────────────────────────────
-// Collision filtering + shape dispatch read these per-slot typed arrays instead
-// of the `meta` objects, so the physics step can run with no object access
-// (and, in shared mode, on a worker over shared memory).
+// ─── Packed collision metadata ───────────────────────────────────────────────
+// Collision filtering and shape dispatch read per-slot typed arrays, not the
+// `meta` objects, so a worker can step the bodies from their numbers alone.
 
 /** Shape enum packed per slot for narrowphase dispatch. */
 export const SHAPE_RECT = 0;

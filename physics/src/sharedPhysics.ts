@@ -23,7 +23,7 @@ export const CONTACT_STRIDE = 7;
 
 /** Max contacts marshaled back per batch (extras dropped — physics still steps
  *  fully). The collision handlers run on these. */
-export const MAX_CONTACTS = 4096;
+const MAX_CONTACTS = 4096;
 
 /** The opaque `bufs` payload for the physics job (shared across the thread). */
 export interface PhysicsJobBufs {
@@ -57,10 +57,8 @@ export function readContacts(view: Float64Array): Contact[] {
 }
 
 /**
- * Off-thread handle for one world: core's generic stepper plus the two
- * physics-owned shared views the tick reads/writes directly (live entity count
- * in, marshaled contacts out). No `step` wrapper — the tick does the count-write
- * and contacts-read inline (they're physics-specific, two lines each).
+ * Off-thread handle for one world: core's generic stepper plus the two shared
+ * views the host's loop uses itself (live entity count in, marshaled contacts out).
  */
 export interface WorldOffload {
   worker: WorkerStepper;
@@ -74,8 +72,7 @@ let nextJob = 0;
 /**
  * Register a shared `store` as a physics world on the shared worker (via core's
  * `runOnWorker`, keyed so all worlds share one physics worker). `makeWorker` is
- * the env's worker constructor. Returns null for a non-shared store (the world
- * then steps on the main thread).
+ * the env's worker constructor. Returns null for a store without shared memory.
  *
  * Every world in the realm shares that worker, from whichever resolver, so its
  * job is named by its selector plus a number: two worlds on one selector never
@@ -88,7 +85,7 @@ export function offloadWorld(
   config: PhysicsConfig,
 ): WorldOffload | null {
   const shared = store.getSharedBuffers();
-  if (!shared) return null; // not shared → main-thread
+  if (!shared) return null;
 
   const countSab = new SharedArrayBuffer(4);
   const countView = new Int32Array(countSab);

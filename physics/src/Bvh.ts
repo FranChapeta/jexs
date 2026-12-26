@@ -193,7 +193,7 @@ export function readTriangle(
 }
 
 /** AABB-vs-AABB overlap test. */
-export function aabbOverlap(
+function aabbOverlap(
   aMinX: number, aMinY: number, aMinZ: number, aMaxX: number, aMaxY: number, aMaxZ: number,
   bMinX: number, bMinY: number, bMinZ: number, bMaxX: number, bMaxY: number, bMaxZ: number,
 ): boolean {
