@@ -16,14 +16,13 @@ import {
   F_MOVE_X, F_MOVE_Y, F_FLAGS,
   FLAG_PHYSICS, FLAG_SLEEPING, FLAG_CCD, FLAG_FIXED_ROTATION,
   SHAPE_MESH,
-  type EntityMeta,
 } from "../EntityStore.js";
 import { raycastStore } from "../Raycast.js";
 import { SPACE_DIMS, toVec } from "@jexs/core";
 import { EntityNode, STORE_SIBLING } from "./EntityNode.js";
 import { WorkerWorld } from "../workerPhysics.js";
 import type { TaskWorkerLike } from "@jexs/core";
-import { detectCollision, usesMeshCollision } from "../collision.js";
+import { detectCollision } from "../collision.js";
 import { pairKey, spinOn, strike } from "../bodies.js";
 import type { ContactPoint } from "../manifold.js";
 import { solveStep } from "../solver.js";
@@ -339,11 +338,10 @@ const MESH_SUBSTEP_LIMIT = 8;
  * implementation. For slow-moving bodies (the common case) it costs one extra branch.
  */
 function meshNarrowphase(
-  store: EntityStore, sa: number, sb: number,
-  ma: EntityMeta, dt: number,
+  store: EntityStore, sa: number, sb: number, dt: number,
 ): Contact | null {
   const d = store.data;
-  const meshSlot = usesMeshCollision(ma) ? sa : sb;
+  const meshSlot = store.shapeType[sa] === SHAPE_MESH ? sa : sb;
   const bodySlot = meshSlot === sa ? sb : sa;
   const ba = bodySlot * STRIDE;
 
@@ -410,7 +408,7 @@ function testPair(store: EntityStore, neighbors: Neighbors, sa: number, sb: numb
   if (_joined.size > 0 && _joined.has(pairKey(findBody(store, sa), findBody(store, sb)))) return;
   let c: Contact | null;
   if (store.shapeType[sb] === SHAPE_MESH && !_moves[sb]) {
-    c = meshNarrowphase(store, sa, sb, store.meta[sa]!, dt);
+    c = meshNarrowphase(store, sa, sb, dt);
   } else {
     const near = neighbors.readNear(sa, sb);
     c = near < 0 ? null : detectCollision(store, sa, sb, dt, near);
@@ -560,14 +558,6 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
   }
 
   return _contacts;
-}
-
-/** Whether any body has a mesh, which only the thread that owns the store has. */
-function hasMeshBody(store: EntityStore): boolean {
-  for (let i = 0; i < store.count; i++) {
-    if (store.meshIndex[i] !== -1 && store.data[i * STRIDE + F_FLAGS] & FLAG_PHYSICS) return true;
-  }
-  return false;
 }
 
 /** Apply an impulse to an entity by slot, at a point of the world to turn it too. Wakes sleeping bodies. */
@@ -1172,9 +1162,8 @@ function startLoop(world: PhysicsWorld): void {
 
     if (world.loopId === null || (off && off.steps > 0)) {
       // A handler ended the world, or the worker's steps aren't due
-    } else if (off && !hasMeshBody(world.store)) {
-      // The worker has no meshes: with any, this thread steps. It is given the
-      // steps of the next frame now, to have them done by then.
+    } else if (off) {
+      // It is given the steps of the next frame now, to have them done by then
       off.give(Math.max(1, Math.floor((world.accumulator + frameDt) / FIXED_DT)), world.constraints);
     } else {
       // Fixed timestep: run as many FIXED_DT steps as accumulated time allows.

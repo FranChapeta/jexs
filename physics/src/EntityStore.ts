@@ -437,6 +437,7 @@ export class EntityStore {
     let bits = 0;
     for (const g of m.mask) bits |= 1 << this.internGroup(g);
     this.maskBits[slot] = bits;
+    // Only `type: "mesh"` collides as its triangles: another shape drawn as a mesh is as big as it, and much cheaper
     this.shapeType[slot] =
       m.type === "circle" || m.type === "cylinder" ? SHAPE_CIRCLE :
       m.type === "sphere" ? SHAPE_SPHERE :

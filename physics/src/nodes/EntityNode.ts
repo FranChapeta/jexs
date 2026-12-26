@@ -52,7 +52,7 @@ export const STORE_SIBLING: P = {
 /** What makes a store shared, for the ops that make one. */
 export const SHARED_SIBLING: P = {
   type: "boolean",
-  description: "Step the store's physics on a worker thread, so a heavy step doesn't hold up this one (default `false`). A step is worked out ahead of when it is due, so what is changed meanwhile, as a velocity, counts from the one after. Collision handlers still run on this thread. With bodies that have a mesh, physics steps on this thread.",
+  description: "Step the store's physics on a worker thread, so a heavy step doesn't hold up this one (default `false`). A step is worked out ahead of when it is due, so what is changed meanwhile, as a velocity, counts from the one after. Collision handlers still run on this thread.",
 };
 
 /**

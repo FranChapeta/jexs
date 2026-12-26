@@ -14,7 +14,6 @@ import {
   F_QX, F_QY, F_QZ,
   F_INV_MASS, F_FLAGS, FLAG_TRIGGER,
   SHAPE_RECT, SHAPE_CIRCLE, SHAPE_MESH,
-  type EntityMeta,
 } from "./EntityStore.js";
 import type { Contact } from "./nodes/Physics.js";
 import { buildBvh, queryAabb, readTriangle } from "./Bvh.js";
@@ -25,15 +24,6 @@ import { addPoints, thin, type ContactPoint } from "./manifold.js";
 import { makeSolid, readSolid, readBounds, reachAlong, touchSolids, type Solid, type Touch } from "./shapes.js";
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
-
-/**
- * True when this entity should collide as a triangle mesh. An entity must explicitly
- * declare `type: "mesh"` to opt in: any other type with a mesh id renders the mesh but
- * collides as its own shape, as big as the mesh, which is much cheaper.
- */
-export function usesMeshCollision(meta: EntityMeta): boolean {
-  return meta.type === "mesh" && !!meta.meshId;
-}
 
 /**
  * Packed collision-group filter — true if either body's mask includes the

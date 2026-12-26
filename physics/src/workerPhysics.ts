@@ -9,11 +9,12 @@
  */
 import {
   EntityStore, STRIDE, F_TX, F_TY, F_TZ, F_QX, F_VX, F_VY, F_VZ, F_WX, F_WY, F_WZ, F_FLAGS, F_ISLAND, F_INV_MASS,
-  FLAG_PHYSICS, FLAG_SLEEPING, type EntityMeta,
+  FLAG_PHYSICS, FLAG_SLEEPING, SHAPE_MESH, type EntityMeta,
 } from "./EntityStore.js";
 import { physicsStep, snapshotPlaces, FIXED_DT, type PhysicsConfig, type Contact } from "./nodes/Physics.js";
 import { wakeJoined, type Constraint } from "./constraints.js";
 import { findParent } from "./family.js";
+import type { MeshEntry } from "./Mesh.js";
 import { wakeIslands, wakeNear } from "./sleep.js";
 import { startJob, type TaskWorkerLike, type JobSetup } from "@jexs/core";
 
@@ -60,6 +61,8 @@ function copySlots({ count, ...store }: Slots & { count: number }, to: Slots): v
 interface Batch {
   buffer: ArrayBuffer;
   links: number[];
+  /** The meshes the worker doesn't have yet, by the `meshIndex` of what uses them. */
+  meshes: [number, MeshEntry][];
   /** The joints, when they aren't those of the batch before, and what each holds. */
   joints: Constraint[] | null;
   holds: Float64Array<ArrayBuffer>;
@@ -71,16 +74,22 @@ interface Stepped { buffer: ArrayBuffer; holds: Float64Array<ArrayBuffer>; conta
 /** Numbers a contact goes across as: slotA, slotB, nx, ny, nz, depth, trigger. */
 const CONTACT = 7;
 
-/** Numbers a link goes across as: the slots of an entity and its parent, or -1, and whether it turns in place. */
+/** Numbers a link goes across as: the slots of an entity and its parent, or -1, and whether it is a pivot. */
 const LINK = 3;
 
-/** Who is attached to whom in a store, with the entities of its joints, as the worker has to know where all of these are. */
+const isMeshBody = (store: EntityStore, slot: number): boolean =>
+  store.meshIndex[slot] !== -1 && (store.data[slot * STRIDE + F_FLAGS] & FLAG_PHYSICS) !== 0;
+
+/** Who is attached to whom in a store, with the entities of its joints and the bodies with a mesh: what the worker has to know more of than its numbers. */
 function readLinks(store: EntityStore, joints: Constraint[]): number[] {
   const links: number[] = [];
-  const add = (slot: number, parent: number): void => { links.push(slot, parent, Number(store.turnsInPlace(slot))); };
+  const add = (slot: number, parent: number): void => { links.push(slot, parent, Number(store.meta[slot]?.type === "pivot")); };
   for (let slot = 0; slot < store.count; slot++) {
     const parent = findParent(store, slot);
-    if (parent === -1) continue;
+    if (parent === -1) {
+      if (isMeshBody(store, slot)) add(slot, -1);
+      continue;
+    }
     add(slot, parent);
     if (findParent(store, parent) === -1) add(parent, -1);
   }
@@ -94,10 +103,10 @@ function readLinks(store: EntityStore, joints: Constraint[]): number[] {
 function attach(store: EntityStore, links: number[]): void {
   store.meta = links.length > 0 ? new Array(store.count).fill(null) : [];
   for (let at = 0; at < links.length; at += LINK) {
-    const slot = links[at], id = String(slot);
+    const slot = links[at], id = String(slot), mesh = store.meshIndex[slot];
     store.idToSlot.set(id, slot);
     store.meta[slot] ??= {
-      id, type: links[at + 2] ? "quad" : "pivot", group: "", mask: [], dirty: 0, parent: undefined, children: [],
+      id, type: links[at + 2] ? "pivot" : "quad", meshId: mesh === -1 ? undefined : String(mesh), group: "", mask: [], dirty: 0, parent: undefined, children: [],
       worldTransform: null, drawnTransform: null, drawnFrame: -1, custom: {},
     };
   }
@@ -151,6 +160,8 @@ export class WorkerWorld {
   private given = new Float64Array(0);
   /** The joints the worker has. */
   private joints: Constraint[] = [];
+  /** The meshes it has, by their `meshIndex`, and whether that is with their triangles. */
+  private readonly meshes = new Map<number, { entry: MeshEntry; whole: boolean }>();
   /** The buffer that goes back and forth, while it is here. */
   private spare = new ArrayBuffer(0);
   private readonly job;
@@ -190,8 +201,25 @@ export class WorkerWorld {
     const isSame = joints.length === this.joints.length && joints.every((joint, i) => joint === this.joints[i]);
     if (!isSame) this.joints = joints.slice();
     const holds = readHolds(joints, id => store.slot(id));
-    const batch: Batch = { buffer, links: readLinks(store, joints), joints: isSame ? null : joints, holds, steps, count, width, height, drawn3d };
+    const links = readLinks(store, joints), meshes = this.readMeshes(links);
+    const batch: Batch = { buffer, links, meshes, joints: isSame ? null : joints, holds, steps, count, width, height, drawn3d };
     this.job.run(batch, [buffer, holds.buffer]);
+  }
+
+  /** What the worker is to be given of the meshes in `links`: the box of each, and its triangles if a body collides as them. */
+  private readMeshes(links: number[]): [number, MeshEntry][] {
+    const { store } = this, meshes: [number, MeshEntry][] = [];
+    for (let at = 0; at < links.length; at += LINK) {
+      const slot = links[at], index = store.meshIndex[slot], entry = store.meshes.get(store.meta[slot]?.meshId ?? "");
+      if (!entry) continue;
+      const whole = store.shapeType[slot] === SHAPE_MESH && isMeshBody(store, slot), had = this.meshes.get(index);
+      if (had?.entry === entry && (had.whole || !whole)) continue;
+      this.meshes.set(index, { entry, whole });
+      // Copied on their own, as they may be a part of a whole file, which would all be sent
+      const positions = whole ? entry.positions.slice() : new Float32Array(0);
+      meshes.push([index, { bounds: entry.bounds, positions, indices: whole ? entry.indices?.slice() : undefined }]);
+    }
+    return meshes;
   }
 
   /** Put what the worker made of the bodies in the store, and of the `joints` in those, and give the contacts. */
@@ -304,9 +332,10 @@ export const physicsJob: JobSetup = (data) => {
   const config = data as PhysicsConfig, store = new EntityStore(1);
   let joints: Constraint[] = [];
   return (raw) => {
-    const { buffer, links, joints: changed, holds, steps, ...rest } = raw as Batch;
+    const { buffer, links, meshes, joints: changed, holds, steps, ...rest } = raw as Batch;
     Object.assign(store, viewSlots(buffer), rest, { capacity: buffer.byteLength / SLOT_BYTES });
     attach(store, links);
+    for (const [index, entry] of meshes) store.meshes.set(String(index), entry);
     joints = changed ?? joints;
     joints.forEach((joint, i) => {
       joint.entityA = String(holds[i * HOLD]);

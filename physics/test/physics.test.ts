@@ -1126,11 +1126,11 @@ test("a threaded world started again reuses the physics worker", async (t) => {
 });
 
 /** A physics worker that runs on this thread, in between what else it does. While `gate.shut` its answers wait. */
-function makeLocalWorker(gate: { shut: boolean; held: (() => void)[] } = { shut: false, held: [] }): TaskWorkerLike {
+function makeLocalWorker(gate: { shut: boolean; held: (() => void)[]; sent?: unknown[] } = { shut: false, held: [] }): TaskWorkerLike {
   let receive: (message: unknown) => void = () => {};
   const worker: TaskWorkerLike = {
     onmessage: null,
-    postMessage: (message, transfer) => { const data = structuredClone(message, { transfer }); setImmediate(() => receive(data)); },
+    postMessage: (message, transfer) => { const data = structuredClone(message, { transfer }); gate.sent?.push(data); setImmediate(() => receive(data)); },
     terminate() {},
   };
   runJobs(physicsJob, (handler) => { receive = handler; }, (reply, transfer) => {
@@ -1143,7 +1143,7 @@ function makeLocalWorker(gate: { shut: boolean; held: (() => void)[] } = { shut:
 
 /** A world a worker steps, whose clock goes on by hand, a step at a `tick`, and the same one without a worker, `other`. */
 async function threadedWorld(t: TestContext, init: object, entities: object[]) {
-  const gate = { shut: false, held: [] as (() => void)[] };
+  const gate = { shut: false, held: [] as (() => void)[], sent: [] as unknown[] };
   const threaded = { r: createResolver([...coreNodes(), new EntityNode(), new PhysicsNode(() => makeLocalWorker(gate)), new CollisionNode(), new JointNode()]), context: {} as Context };
   const alone = { r: physicsResolver(), context: {} as Context };
   let now = 1000;
@@ -1254,6 +1254,61 @@ test("a threaded world carries what is attached as one on this thread does", asy
     assert.deepEqual(["knight", "shield", "flail", "spike"].map(id => store.slot(id)), [-1, -1, -1, -1]);
     t.mock.restoreAll();
   }
+});
+
+test("a threaded world collides with meshes as one on this thread does, and is sent each once", async (t) => {
+  // A bumpy ground of 8 by 8 squares, in the middle of a file that has more in it
+  const file = new Float32Array(100_000), at = (x: number, y: number): number => y * 9 + x, indices: number[] = [];
+  const positions = file.subarray(5000, 5000 + 81 * 3);
+  for (let y = 0; y < 9; y++) for (let x = 0; x < 9; x++) positions.set([x, y, Math.sin(x * 2) * Math.cos(y * 1.5) * 0.4], at(x, y) * 3);
+  for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) indices.push(at(x, y), at(x + 1, y), at(x, y + 1), at(x + 1, y), at(x + 1, y + 1), at(x, y + 1));
+  // Four faces around a point that isn't the middle of its box
+  const gem = { positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]), indices: new Uint16Array([0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3]) };
+  const { tick, both, gate, store, other } = await threadedWorld(t, { gravity: [0, 0, -10] }, []);
+  for (const from of [store, other]) {
+    from.drawn3d = true;
+    from.meshes.set("ground", buildMeshEntry({ positions, indices: new Uint32Array(indices) }));
+    from.meshes.set("gem", buildMeshEntry(gem));
+    from.meshes.set("picture", buildMeshEntry(gem));
+  }
+  const add = (id: string, x: number, y: number, z: number, more: object = {}) =>
+    both({ "$entityAdd": id, type: "sphere", physics: true, translation: [x, y, z], scale: [0.6, 0.6, 0.6], ...more });
+  await add("ground", 0, 0, 0, { type: "mesh", mesh: "ground", fixed: true, scale: [1, 1, 1] });
+  await add("ball", 2, 2, 1.5, { vx: 2 });
+  await add("fast", 5, 5, 6, { vz: -60 });
+  await add("crate", 4, 3, 1.5, { type: "quad", rotation: [0.2, 0.1, 0, 0.97] });
+  await add("gem", 6, 2, 1.5, { type: "mesh", mesh: "gem", scale: [1, 1, 1], spinX: 90 });
+  await add("rock", 2, 5, 1.5, { mesh: "gem", scale: [0.8, 0.8, 0.8] });
+  await add("cart", 6, 6, 1.5, { type: "quad" });
+  await add("horn", 0, 0, 1, { type: "mesh", mesh: "gem", parent: "cart", fixed: true, scale: [0.5, 0.5, 0.5] });
+  await both({ "$entityAdd": "sign", type: "mesh", mesh: "picture", parent: "cart" });
+  const same = async (steps: number, when: string) => {
+    for (let i = 0; i < steps; i++) {
+      await tick();
+      for (const id of other.idToSlot.keys()) {
+        const read = (from: EntityStore) => [F_TX, F_TY, F_TZ, F_QX, F_QX + 1, F_QX + 2, F_QX + 3, F_WX, F_WY, F_WZ].map(f => from.data[from.slot(id) * STRIDE + f]);
+        assert.deepEqual(read(store), read(other), `${id}, ${when}, step ${i}`);
+      }
+    }
+  };
+  await tick();
+  await same(150, "as they fall");
+  assert.notEqual(store.disturbed, null, "a worker steps it");
+  assert.ok(store.data[store.slot("ball") * STRIDE + F_TZ] > -1, "the ground holds them");
+  assert.equal(store.meshes.get("ground")?.bvh, undefined, "this thread builds nothing to collide with");
+
+  // One whose mesh is loaded only now, which is what isn't there until then
+  await add("late", 4, 6, 3, { type: "mesh", mesh: "late" });
+  await both({ "$entityUpdate": "sign", physics: true, fixed: true });
+  await tick(); await tick();
+  for (const from of [store, other]) from.meshes.set("late", buildMeshEntry(gem));
+
+  const sent = gate.sent.flatMap(message => (message as { data?: { meshes?: [number, { positions: Float32Array }][] } }).data?.meshes ?? []);
+  assert.deepEqual(sent.map(([, { positions }]) => positions.length), [81 * 3, 12, 0, 12], "each once, and the picture's triangles when it becomes a body");
+  assert.ok(sent.every(([, { positions }]) => positions.byteLength === positions.buffer.byteLength), "without the file they are from");
+  await tick(); await tick();
+  const last = gate.sent.flatMap(message => (message as { data?: { meshes?: unknown[] } }).data?.meshes ?? []);
+  assert.equal(last.length, 5, "and the one that came late");
 });
 
 test("a threaded world holds joints as one on this thread does", async (t) => {
