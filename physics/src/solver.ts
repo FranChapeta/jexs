@@ -69,26 +69,28 @@ function grow(): void {
   _rows = rows; _pairs = pairs; _bounce = bounce;
 }
 
-/** Write row `r`, along (x, y, z) at `ra` and `rb` from the bodies' centers. `inv` is where they keep how easily they are moved. */
+/** Write row `r`, along (x, y, z) at `ra` and `rb` from the bodies' centers. `across` is for friction, which a body that drives itself resists. */
 function writeRow(r: number, a: number, b: number, x: number, y: number, z: number, ra: Float64Array, rb: Float64Array, across: boolean): void {
-  const o = _rows, B = bodies;
-  let ease = 0;
+  const o = _rows;
   o[r + R_D] = x; o[r + R_D + 1] = y; o[r + R_D + 2] = z;
-  for (const [body, arm, t, w, v] of [[a, ra, R_TA, R_WA, R_VA], [b, rb, R_TB, R_WB, R_VB]] as const) {
-    const i = body * BODY, m = i + B_TURN;
-    const tx = arm[1] * z - arm[2] * y, ty = arm[2] * x - arm[0] * z, tz = arm[0] * y - arm[1] * x;
-    const wx = B[m] * tx + B[m + 1] * ty + B[m + 2] * tz;
-    const wy = B[m + 1] * tx + B[m + 3] * ty + B[m + 4] * tz;
-    const wz = B[m + 2] * tx + B[m + 4] * ty + B[m + 5] * tz;
-    const g = across ? i + B_GRIP : i + B_INV, step = across ? 1 : 0;
-    const vx = B[g] * x, vy = B[g + step] * y, vz = B[g + step * 2] * z;
-    o[r + t] = tx; o[r + t + 1] = ty; o[r + t + 2] = tz;
-    o[r + w] = wx; o[r + w + 1] = wy; o[r + w + 2] = wz;
-    o[r + v] = vx; o[r + v + 1] = vy; o[r + v + 2] = vz;
-    ease += vx * x + vy * y + vz * z + wx * tx + wy * ty + wz * tz;
-  }
+  const ease = writeSide(r + R_TA, r + R_WA, r + R_VA, a, x, y, z, ra, across) + writeSide(r + R_TB, r + R_WB, r + R_VB, b, x, y, z, rb, across);
   o[r + R_MASS] = ease > 0 ? 1 / ease : 0;
   o[r + R_SUM] = 0;
+}
+
+/** Write what a row does to one of its bodies: the turn it gives at `t`, and what comes of that at `w` and of the push at `v`. Returns how easily it gives way. */
+function writeSide(t: number, w: number, v: number, body: number, x: number, y: number, z: number, arm: Float64Array, across: boolean): number {
+  const o = _rows, B = bodies, i = body * BODY, m = i + B_TURN;
+  const tx = arm[1] * z - arm[2] * y, ty = arm[2] * x - arm[0] * z, tz = arm[0] * y - arm[1] * x;
+  const wx = B[m] * tx + B[m + 1] * ty + B[m + 2] * tz;
+  const wy = B[m + 1] * tx + B[m + 3] * ty + B[m + 4] * tz;
+  const wz = B[m + 2] * tx + B[m + 4] * ty + B[m + 5] * tz;
+  const g = across ? i + B_GRIP : i + B_INV, step = across ? 1 : 0;
+  const vx = B[g] * x, vy = B[g + step] * y, vz = B[g + step * 2] * z;
+  o[t] = tx; o[t + 1] = ty; o[t + 2] = tz;
+  o[w] = wx; o[w + 1] = wy; o[w + 2] = wz;
+  o[v] = vx; o[v + 1] = vy; o[v + 2] = vz;
+  return vx * x + vy * y + vz * z + wx * tx + wy * ty + wz * tz;
 }
 
 /** How fast B leaves A along a row. */
@@ -205,13 +207,19 @@ function pushTogether(sets: number[]): void {
   const o = _together, B = bodies;
   for (const set of sets) {
     const r = set * ROW, from = _sets[set], a = o[r + R_SUM], b = o[r + R_GOAL], count = o[r + R_BEFORE];
-    const i = a * BODY + B_V, j = b * BODY + B_V;
+    const i = a * BODY + B_V, j = b * BODY + B_V, rows = _rows;
+    // `readSpeed` written out, as the speeds of the two are the same for all their points
+    const vx = B[j] - B[i], vy = B[j + 1] - B[i + 1], vz = B[j + 2] - B[i + 2];
+    const ux = B[i + 3], uy = B[i + 4], uz = B[i + 5], wx = B[j + 3], wy = B[j + 4], wz = B[j + 5];
     let lack = 0, least = Infinity;
     for (let n = from; n < from + count; n++) {
-      const p = n * ROW * 3, off = _rows[p + R_GOAL] - readSpeed(p, a, b);
-      if (off <= 0 && _rows[p + R_SUM] === 0) { least = -1; break; }
+      const p = n * ROW * 3, sum = rows[p + R_SUM];
+      const off = rows[p + R_GOAL] - (rows[p] * vx + rows[p + 1] * vy + rows[p + 2] * vz
+        + rows[p + R_TB] * wx + rows[p + R_TB + 1] * wy + rows[p + R_TB + 2] * wz
+        - rows[p + R_TA] * ux - rows[p + R_TA + 1] * uy - rows[p + R_TA + 2] * uz);
+      if (off <= 0 && sum === 0) { least = -1; break; }
       lack += off / count;
-      least = Math.min(least, _rows[p + R_SUM]);
+      if (sum < least) least = sum;
     }
     if (least < 0) continue;
     const by = Math.max(-least * count, lack * o[r + R_MASS]);
@@ -382,6 +390,13 @@ function pushApart(store: EntityStore, groups: Group[]): void {
   placeBodies(store, 1);
 }
 
+/** How much faster a body gets by itself in a second. The world, slot -1, doesn't. */
+function ownPull(d: Float64Array, slot: number): number {
+  if (slot < 0) return 0;
+  const b = slot * STRIDE + F_AX;
+  return Math.sqrt(d[b] * d[b] + d[b + 1] * d[b + 1] + d[b + 2] * d[b + 2]);
+}
+
 /** How much faster a body gets along a contact in a second, by gravity and by itself. */
 function pullAlong(store: EntityStore, body: number, { nx, ny, nz }: ContactPoint, { gravity: [x, y, z = 0] }: PhysicsConfig): number {
   if (bodies[body * BODY + B_INV] === 0) return 0;
@@ -479,8 +494,7 @@ export function solveStep(
     groupBodies(a, b);
     const i = slotA * STRIDE, j = slotB * STRIDE;
     const friction = Math.sqrt(d[i + F_FRICTION] * d[j + F_FRICTION]), bounce = Math.max(d[i + F_RESTITUTION], d[j + F_RESTITUTION]);
-    const own = (s: number) => s < 0 ? 0 : Math.hypot(d[s * STRIDE + F_AX], d[s * STRIDE + F_AX + 1], d[s * STRIDE + F_AX + 2]);
-    const fall = LAND_STEPS * dt * (gravity + Math.max(own(slotAt(a)), own(slotAt(b))));
+    const fall = LAND_STEPS * dt * (gravity + Math.max(ownPull(d, slotAt(a)), ownPull(d, slotAt(b))));
     const from = _count;
     for (const p of points) addPoint(a, b, p, friction, bounce, pairKey(slotA, slotB), dt, fall, pullAlong(store, a, p, config) - pullAlong(store, b, p, config));
     closeSet(from);
