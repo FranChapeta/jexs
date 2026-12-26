@@ -7,7 +7,7 @@ import {
   EntityStore, STRIDE, F_VX, F_WX, F_MOVE_X, F_MOVE_Y, F_FLAGS, F_ISLAND, F_INV_MASS,
   FLAG_PHYSICS, FLAG_SLEEPING,
 } from "./EntityStore.js";
-import { B_INV, B_REACH, BODY, bodies, countBodies, slotAt } from "./bodies.js";
+import { B_INV, B_REACH, BODY, bodies, bodyAt, slotAt } from "./bodies.js";
 import { findBody } from "./family.js";
 import { readBounds, readSolid, makeSolid } from "./shapes.js";
 
@@ -21,6 +21,8 @@ const MOTION_BIAS = 0.2;
 let _group = new Int32Array(0);
 /** 1 for a body that rests on another, 2 for one that isn't to rest yet. */
 let _touched = new Uint8Array(0);
+/** The groups with a body that isn't at rest, by the slot they are known by. */
+let _restless = new Uint8Array(0);
 let _island = 0;
 
 const _solid = makeSolid();
@@ -36,8 +38,9 @@ export function openGroups(store: EntityStore): void {
   if (_group.length < store.count) {
     _group = new Int32Array(store.count * 2);
     _touched = new Uint8Array(store.count * 2);
+    _restless = new Uint8Array(store.count * 2);
   }
-  for (let i = 0; i < store.count; i++) { _group[i] = i; _touched[i] = 0; }
+  for (let i = 0; i < store.count; i++) { _group[i] = i; _touched[i] = _restless[i] = 0; }
 }
 
 /** Note that two bodies of the solver hold each other, or one is held by what doesn't move. */
@@ -59,13 +62,12 @@ export function keepAwake(body: number): void {
 /** Put the groups to sleep that have all been at rest for long enough. */
 export function sleepAtRest(store: EntityStore, slots: number[]): void {
   const d = store.data;
-  const reaches = new Map<number, number>();
-  for (let i = 1; i < countBodies(); i++) reaches.set(slotAt(i), bodies[i * BODY + B_REACH]);
   for (const slot of slots) {
     const b = slot * STRIDE, flags = d[b + F_FLAGS];
     if (d[b + F_INV_MASS] === 0 || flags & FLAG_SLEEPING) continue;
-    let reach = reaches.get(slot);
-    if (reach === undefined) {
+    const body = bodyAt(slot);
+    let reach = bodies[body * BODY + B_REACH];
+    if (body === 0) {
       const { half } = readSolid(store, slot, _solid);
       reach = Math.max(half[0], half[1], half[2]);
     }
@@ -77,17 +79,20 @@ export function sleepAtRest(store: EntityStore, slots: number[]): void {
     store.sleepFrames[slot] = still ? Math.min(store.sleepFrames[slot] + 1, REST_STEPS) : 0;
   }
 
-  const restless = new Set<number>();
-  for (const slot of slots) if (d[slot * STRIDE + F_INV_MASS] > 0 && store.sleepFrames[slot] < REST_STEPS) restless.add(findGroup(slot));
-  const names = new Map<number, number>();
+  for (const slot of slots) if (d[slot * STRIDE + F_INV_MASS] > 0 && store.sleepFrames[slot] < REST_STEPS) _restless[findGroup(slot)] = 1;
+  /** The first body of each group that falls asleep. */
+  const firsts = new Map<number, number>();
   for (const slot of slots) {
     const b = slot * STRIDE, group = findGroup(slot);
-    if (d[b + F_INV_MASS] === 0 || d[b + F_FLAGS] & FLAG_SLEEPING || restless.has(group)) continue;
-    if (!names.has(group)) names.set(group, ++_island);
+    if (_restless[group] || d[b + F_INV_MASS] === 0 || d[b + F_FLAGS] & FLAG_SLEEPING) continue;
     d.fill(0, b + F_VX, b + F_VX + 3);
     d.fill(0, b + F_WX, b + F_WX + 3);
-    d[b + F_ISLAND] = names.get(group)!;
     d[b + F_FLAGS] |= FLAG_SLEEPING;
+    // One on its own is no island: nothing has to be looked for when it wakes
+    const first = firsts.get(group);
+    if (first === undefined) firsts.set(group, slot);
+    else if (d[first * STRIDE + F_ISLAND] === 0) d[first * STRIDE + F_ISLAND] = ++_island;
+    d[b + F_ISLAND] = first === undefined ? 0 : d[first * STRIDE + F_ISLAND];
   }
 }
 
@@ -102,10 +107,13 @@ export function wakeBody(store: EntityStore, slot: number): void {
   const d = store.data, b = slot * STRIDE;
   if (!(d[b + F_FLAGS] & FLAG_SLEEPING)) return;
   rouse(store, slot);
-  const island = d[b + F_ISLAND];
-  if (island === 0) return;
+  if (d[b + F_ISLAND] !== 0) wakeIslands(store, new Set([d[b + F_ISLAND]]));
+}
+
+function wakeIslands(store: EntityStore, islands: Set<number>): void {
+  const d = store.data;
   for (let i = 0; i < store.count; i++) {
-    if (d[i * STRIDE + F_ISLAND] === island && d[i * STRIDE + F_FLAGS] & FLAG_SLEEPING) rouse(store, i);
+    if (d[i * STRIDE + F_FLAGS] & FLAG_SLEEPING && islands.has(d[i * STRIDE + F_ISLAND])) rouse(store, i);
   }
 }
 
@@ -115,16 +123,21 @@ export function wakeAround(store: EntityStore, slot: number): void {
   wakeBody(store, slot);
   if (d[slot * STRIDE + F_FLAGS] & FLAG_PHYSICS && d[findBody(store, slot) * STRIDE + F_INV_MASS] === 0) {
     readBounds(store, slot, _near);
+    const islands = new Set<number>();
     for (let i = 0; i < store.count; i++) {
-      if (!(d[i * STRIDE + F_FLAGS] & FLAG_SLEEPING)) continue;
+      const island = d[i * STRIDE + F_ISLAND];
+      if (!(d[i * STRIDE + F_FLAGS] & FLAG_SLEEPING) || islands.has(island)) continue;
       const flat = readBounds(store, i, _body) && _near[5] - _near[2] <= _body[5] - _body[2];
       let apart = false;
       for (let k = 0; k < (flat ? 2 : 3) && !apart; k++) {
         const slack = 0.02 * (_body[k + 3] - _body[k]);
         apart = _body[k] - slack > _near[k + 3] || _body[k + 3] + slack < _near[k];
       }
-      if (!apart) wakeBody(store, i);
+      if (apart) continue;
+      rouse(store, i);
+      if (island !== 0) islands.add(island);
     }
+    if (islands.size > 0) wakeIslands(store, islands);
   }
   for (const id of store.meta[slot]?.children ?? []) {
     const child = store.slot(id);

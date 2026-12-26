@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createResolver, coreNodes, childContext, type Context } from "@jexs/core";
 import { detectCollision } from "../src/collision.js";
+import { wakeAround } from "../src/sleep.js";
 import { EntityNode, PhysicsNode, CollisionNode, JointNode, MeshNode, EntityStore, STRIDE, F_TX, F_TY, F_TZ, F_SX, F_QX, F_VX, F_WX, F_WY, F_WZ, F_FLAGS, FLAG_SLEEPING, FLAG_VISIBLE, physicsStep, wakeBody, offloadWorld, buildMeshEntry, type PhysicsConfig, type Constraint } from "../src/index.js";
 
 const physicsResolver = () =>
@@ -1361,6 +1362,19 @@ test("a body hit off its center turns, and nothing is lost of how they moved and
   const turning = (o: typeof p, mass: number) => mass * (o.x * o.vy - o.y * o.vx + inertia * o.spin[2]);
   about(turning(p, 1) + turning(q, 2), 0, 60, "their angular momentum"); // of 300 × 40
   assert.ok(Math.abs(p.spin[2]) > 1 && Math.abs(q.spin[2]) > 1, "both turn");
+});
+
+test("what a floor carries wakes with it, whole stacks and single bodies, and what rests elsewhere sleeps on", () => {
+  const { store, add, at, step } = bodyWorld(DOWN, { damping: 0.01 });
+  const floor = add("floor", [0, 100], [1000, 40], { fixed: true });
+  add("other floor", [5000, 100], [1000, 40], { fixed: true });
+  const carried = [add("low", [0, 60], [40, 40]), add("high", [0, 20], [40, 40]), add("alone", [200, 60], [40, 40]), add("alone too", [300, 60], [40, 40])];
+  const elsewhere = [add("elsewhere low", [5000, 60], [40, 40]), add("elsewhere high", [5000, 20], [40, 40]), add("elsewhere alone", [5200, 60], [40, 40])];
+  step(300);
+  for (const slot of [...carried, ...elsewhere]) assert.ok(at(slot).asleep, `${store.meta[slot]?.id} rests`);
+  wakeAround(store, floor);
+  for (const slot of carried) assert.ok(!at(slot).asleep, `${store.meta[slot]?.id} wakes`);
+  for (const slot of elsewhere) assert.ok(at(slot).asleep, `${store.meta[slot]?.id} sleeps on`);
 });
 
 test("a stack stands still, sleeps, and wakes together", () => {

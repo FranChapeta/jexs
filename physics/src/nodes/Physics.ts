@@ -484,7 +484,7 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
     let vy = d[b + F_VY] + (_part[1] + d[b + F_AY]) * dt;
     let vz = d[b + F_VZ] + (_part[2] + d[b + F_AZ]) * dt;
     const damp = d[b + F_DAMPING] >= 0 ? d[b + F_DAMPING] : config.damping;
-    const dampFactor = Math.pow(1 - damp, dt * REFERENCE_FPS);
+    const dampFactor = damp === 0 ? 1 : Math.pow(1 - damp, dt * REFERENCE_FPS);
     vx *= dampFactor;
     vy *= dampFactor;
     vz *= dampFactor;

@@ -133,7 +133,8 @@ export function openBodies(store: EntityStore, plane: boolean): void {
 
 /** The slot of a body, -1 for the world. */
 export const slotAt = (body: number): number => _slots[body];
-export const countBodies = (): number => _slots.length;
+/** The body of a slot, 0 if it wasn't read in. */
+export const bodyAt = (slot: number): number => _indexes[slot];
 
 /** How far the smallest of the bodies that move reaches. */
 export function leastReach(): number {
