@@ -5,9 +5,10 @@
  * No WebGL or rendering dependencies.
  */
 
-import { EntityStore, STRIDE, F_FLAGS, FLAG_PHYSICS, FLAG_VISIBLE } from "./EntityStore.js";
+import { EntityStore, STRIDE, F_TX, F_FLAGS, FLAG_PHYSICS, FLAG_VISIBLE } from "./EntityStore.js";
+import type { MeshEntry } from "./Mesh.js";
 import { raycastBvh } from "./Bvh.js";
-import { makeSolid, raySolid, readSolid } from "./shapes.js";
+import { FLAT_DEPTH, makeSolid, raySolid, readSolid } from "./shapes.js";
 import { ensureBvh, worldToMeshLocal } from "./collision.js";
 
 // ─── Ray-AABB intersection ──────────────────────────────────────────────────
@@ -51,6 +52,31 @@ export interface RayHit {
   point: [number, number, number];
 }
 
+/** Whether a ray doesn't come near an entity: it is past the ball around all that the entity can be turned to. */
+function isPast(
+  store: EntityStore, slot: number, mesh: MeshEntry | undefined,
+  ox: number, oy: number, oz: number,
+  dx: number, dy: number, dz: number,
+): boolean {
+  const own = !mesh && !store.meta[slot]?.parent, t = own ? store.data : store.getWorldTransform(slot), b = own ? slot * STRIDE + F_TX : 0;
+  // From the start of the ray to the middle of the ball. A shape turns about its middle, and a mesh about where it is placed
+  let x = t[b] - ox, y = t[b + 1] - oy, z = t[b + 2] - oz, w = t[b + 3], h = t[b + 4], depth = t[b + 5];
+  if (mesh) {
+    const { min, max } = mesh.bounds;
+    w *= Math.max(Math.abs(min[0]), Math.abs(max[0]));
+    h *= Math.max(Math.abs(min[1]), Math.abs(max[1]));
+    depth *= Math.max(Math.abs(min[2]), Math.abs(max[2]));
+  } else {
+    w /= 2; h /= 2; depth /= 2;
+    x += w; y += h; z += depth;
+  }
+  // A little more than it reaches, for what is flat to have its depth and rounding to change nothing
+  const reach = Math.sqrt(w * w + h * h + depth * depth) * 1.001 + 2 * FLAT_DEPTH, reach2 = reach * reach;
+  if (x * dx + y * dy + z * dz < 0 && x * x + y * y + z * z > reach2) return true;
+  const cx = y * dz - z * dy, cy = z * dx - x * dz, cz = x * dy - y * dx;
+  return cx * cx + cy * cy + cz * cz > reach2 * (dx * dx + dy * dy + dz * dz);
+}
+
 /**
  * How far along a ray it meets an entity, or -1: what it is drawn as, a mesh by its
  * triangles. A distance is counted in lengths of (dx, dy, dz).
@@ -61,6 +87,7 @@ export function rayEntity(
   dx: number, dy: number, dz: number,
 ): number {
   const meshId = store.meta[slot]?.meshId, entry = meshId ? store.meshes.get(meshId) : undefined;
+  if (isPast(store, slot, entry, ox, oy, oz, dx, dy, dz)) return -1;
   if (!entry) return raySolid(readSolid(store, slot, _solid), ox, oy, oz, dx, dy, dz);
 
   // Descend the mesh's BVH with the ray in the mesh's local space. Its direction is

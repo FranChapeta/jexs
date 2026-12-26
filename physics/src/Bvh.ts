@@ -232,6 +232,10 @@ export function queryAabb(
   }
 }
 
+/** The nodes `raycastBvh` still has to go to, and where the ray comes into each: at most the other child of each it went down through. */
+const _ahead = new Int32Array(MAX_DEPTH + 2), _from = new Float64Array(MAX_DEPTH + 2);
+const _corners = new Float32Array(9);
+
 /**
  * Ray-vs-BVH traversal. Returns the hit triangle index (in `bvh.triIndices` value space)
  * with the smallest `t` along the ray, or -1 if no hit. `outT` receives the hit `t` value.
@@ -253,21 +257,24 @@ export function raycastBvh(
 
   let bestT = maxT;
   let bestTri = -1;
-  const tri = new Float32Array(9);
+  const tri = _corners, { min, max } = bvh;
 
-  const stack: number[] = [0];
-  while (stack.length > 0) {
-    const idx = stack.pop()!;
-
-    // Slab test.
-    const nMinX = bvh.min[idx * 3],     nMinY = bvh.min[idx * 3 + 1], nMinZ = bvh.min[idx * 3 + 2];
-    const nMaxX = bvh.max[idx * 3],     nMaxY = bvh.max[idx * 3 + 1], nMaxZ = bvh.max[idx * 3 + 2];
-    const tx1 = (nMinX - ox) * invDx, tx2 = (nMaxX - ox) * invDx;
-    const ty1 = (nMinY - oy) * invDy, ty2 = (nMaxY - oy) * invDy;
-    const tz1 = (nMinZ - oz) * invDz, tz2 = (nMaxZ - oz) * invDz;
+  /** Where along the ray it comes into a node, or Infinity if it doesn't. */
+  const enter = (idx: number): number => {
+    const tx1 = (min[idx * 3] - ox) * invDx,     tx2 = (max[idx * 3] - ox) * invDx;
+    const ty1 = (min[idx * 3 + 1] - oy) * invDy, ty2 = (max[idx * 3 + 1] - oy) * invDy;
+    const tz1 = (min[idx * 3 + 2] - oz) * invDz, tz2 = (max[idx * 3 + 2] - oz) * invDz;
     const tMin = Math.max(Math.min(tx1, tx2), Math.min(ty1, ty2), Math.min(tz1, tz2));
     const tMax = Math.min(Math.max(tx1, tx2), Math.max(ty1, ty2), Math.max(tz1, tz2));
-    if (tMax < 0 || tMin > tMax || tMin > bestT) continue;
+    return tMax < 0 || tMin > tMax ? Infinity : tMin;
+  };
+
+  _ahead[0] = 0;
+  _from[0] = enter(0);
+  let ahead = _from[0] === Infinity ? 0 : 1;
+  while (ahead > 0) {
+    const idx = _ahead[--ahead];
+    if (_from[ahead] > bestT) continue;
 
     if (bvh.left[idx] === -1) {
       const start = bvh.start[idx];
@@ -284,8 +291,11 @@ export function raycastBvh(
         if (t >= 0 && t < bestT) { bestT = t; bestTri = triIdx; }
       }
     } else {
-      stack.push(bvh.left[idx]);
-      stack.push(bvh.start[idx]);
+      // The nearer child first, as what it has may be before all of the other
+      const left = bvh.left[idx], right = bvh.start[idx], toLeft = enter(left), toRight = enter(right), leftFirst = toLeft <= toRight;
+      const farther = leftFirst ? toRight : toLeft, nearer = leftFirst ? toLeft : toRight;
+      if (farther !== Infinity) { _ahead[ahead] = leftFirst ? right : left; _from[ahead++] = farther; }
+      if (nearer !== Infinity) { _ahead[ahead] = leftFirst ? left : right; _from[ahead++] = nearer; }
     }
   }
 

@@ -12,7 +12,7 @@ import {
 } from "./EntityStore.js";
 
 /** The depth a flat entity has against one with depth. */
-const FLAT_DEPTH = 0.01;
+export const FLAT_DEPTH = 0.01;
 
 /**
  * A solid's geometry, within its box and along its own axes:
