@@ -190,6 +190,10 @@ export interface GlInstance {
   /** Set when it is torn down, for what still finishes later not to draw it over the next one. */
   destroyed: boolean;
   dirty: boolean;
+  /** Whether physics has stepped since the last frame, which may have moved something. */
+  stepped: boolean;
+  /** Whether what was drawn last changes with time: a frame animation, or a shader that reads `u_time`. */
+  playing: boolean;
   // Default program uniforms/attribs
   uTransform: WebGLUniformLocation;
   uProjection: WebGLUniformLocation;

@@ -86,7 +86,10 @@ export function drawFrame(inst: GlInstance, delta: number): void {
     }
     if (!scene && !flat.isInView(slot, meta, pinned)) continue;
     if (meta.type === "light") continue;
-    if (meta.anim) playFrames(store, slot, meta, meta.anim, delta);
+    if (meta.anim) {
+      playFrames(store, slot, meta, meta.anim, delta);
+      inst.playing ||= !!meta.anim;
+    }
     meta.dirty = 0;
 
     if (meta.text?.msdf) {

@@ -250,7 +250,7 @@ export class EntityStore {
   name = "";
   /** Called after entity mutations. Set by renderer (e.g. GlNode). */
   onChange: (() => void) | null = null;
-  /** Called after the physics loop steps the store. Set by renderer (e.g. GlNode). */
+  /** Called after physics steps the store, whether that moves anything or not. Set by renderer (e.g. GlNode). */
   onStep: (() => void) | null = null;
   /** Set by a renderer that draws the store in 3D, where a child is scaled by a flat parent too. */
   drawn3d = false;
@@ -603,6 +603,7 @@ export class EntityStore {
     for (const id of ids) {
       this.remove(id);
     }
+    this.onChange?.();
   }
 
   /** Remove by ID. Defers automatically when inside a physics step. */
@@ -942,9 +943,12 @@ export class EntityStore {
    *
    * `skipSlot` (the camera-follow entity) renders at its RAW position so camera
    * and entity use the same coordinate and don't jitter against each other.
+   *
+   * Returns whether anything is drawn elsewhere, or turned another way, than after the last call.
    */
-  computeRenderPositions(skipSlot = -1): void {
+  computeRenderPositions(skipSlot = -1): boolean {
     this.frame++;
+    let moved = false;
     const d = this.data, p = this.prevPositions, r = this.renderPos;
     const from = this.prevRotations, turned = this.renderRot;
     const alpha = this.interpolationAlpha;
@@ -954,26 +958,30 @@ export class EntityStore {
       const cx = d[b + F_TX], cy = d[b + F_TY], cz = d[b + F_TZ];
       const q = b + F_QX, t = i * 4;
       const raw = i === skipSlot || alpha >= 1;
-      if (raw) {
-        r[pb] = cx; r[pb + 1] = cy; r[pb + 2] = cz;
-      } else {
+      let nx = cx, ny = cy, nz = cz;
+      if (!raw) {
         // What hasn't moved stays exactly where it is, whatever the alpha
-        r[pb]     = cx + (p[pb]     - cx) * oneMinusAlpha;
-        r[pb + 1] = cy + (p[pb + 1] - cy) * oneMinusAlpha;
-        r[pb + 2] = cz + (p[pb + 2] - cz) * oneMinusAlpha;
+        nx += (p[pb]     - cx) * oneMinusAlpha;
+        ny += (p[pb + 1] - cy) * oneMinusAlpha;
+        nz += (p[pb + 2] - cz) * oneMinusAlpha;
       }
-      if (raw || (d[b + F_WX] === 0 && d[b + F_WY] === 0 && d[b + F_WZ] === 0)) {
-        turned[t] = d[q]; turned[t + 1] = d[q + 1]; turned[t + 2] = d[q + 2]; turned[t + 3] = d[q + 3];
-        continue;
+      let x = d[q], y = d[q + 1], z = d[q + 2], w = d[q + 3];
+      if (!raw && (d[b + F_WX] !== 0 || d[b + F_WY] !== 0 || d[b + F_WZ] !== 0)) {
+        // The short way round: a quaternion and its opposite are the same rotation
+        const along = from[t] * x + from[t + 1] * y + from[t + 2] * z + from[t + 3] * w;
+        const toOld = along < 0 ? -oneMinusAlpha : oneMinusAlpha;
+        x = from[t] * toOld + x * alpha; y = from[t + 1] * toOld + y * alpha;
+        z = from[t + 2] * toOld + z * alpha; w = from[t + 3] * toOld + w * alpha;
+        const size = Math.sqrt(x * x + y * y + z * z + w * w) || 1;
+        x /= size; y /= size; z /= size; w /= size;
       }
-      // The short way round: a quaternion and its opposite are the same rotation
-      const along = from[t] * d[q] + from[t + 1] * d[q + 1] + from[t + 2] * d[q + 2] + from[t + 3] * d[q + 3];
-      const toOld = along < 0 ? -oneMinusAlpha : oneMinusAlpha;
-      const x = from[t] * toOld + d[q] * alpha, y = from[t + 1] * toOld + d[q + 1] * alpha;
-      const z = from[t + 2] * toOld + d[q + 2] * alpha, w = from[t + 3] * toOld + d[q + 3] * alpha;
-      const size = Math.sqrt(x * x + y * y + z * z + w * w) || 1;
-      turned[t] = x / size; turned[t + 1] = y / size; turned[t + 2] = z / size; turned[t + 3] = w / size;
+      if (r[pb] === nx && r[pb + 1] === ny && r[pb + 2] === nz
+        && turned[t] === x && turned[t + 1] === y && turned[t + 2] === z && turned[t + 3] === w) continue;
+      moved = true;
+      r[pb] = nx; r[pb + 1] = ny; r[pb + 2] = nz;
+      turned[t] = x; turned[t + 1] = y; turned[t + 2] = z; turned[t + 3] = w;
     }
+    return moved;
   }
 
   /**

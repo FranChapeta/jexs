@@ -371,6 +371,7 @@ export class ScenePass {
     gl.uniform3fv(u.u_lightDir, inst.lights.sunDirs, 0, 3);
     gl.uniform1f(u.u_ambient, inst.ambient);
     gl.uniform1f(u.u_time, inst.lastTime / 1000);
+    if (u.u_time) inst.playing = true;
     gl.uniform2f(u.u_resolution, this.vw, this.vh);
     gl.uniform1i(u.u_texture, 0);
   }

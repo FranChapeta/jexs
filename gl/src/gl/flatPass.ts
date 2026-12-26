@@ -192,7 +192,10 @@ export class FlatPass {
     if (shader && own) {
       gl.useProgram(shader.program);
       if (own.u_projection) gl.uniformMatrix3fv(own.u_projection, false, projection);
-      if (own.u_time) gl.uniform1f(own.u_time, inst.lastTime / 1000);
+      if (own.u_time) {
+        gl.uniform1f(own.u_time, inst.lastTime / 1000);
+        inst.playing = true;
+      }
       if (own.u_resolution) gl.uniform2f(own.u_resolution, this.width, this.height);
       if (own.u_texture) gl.uniform1i(own.u_texture, 0);
       gl.bindBuffer(gl.ARRAY_BUFFER, inst.positionBuf);

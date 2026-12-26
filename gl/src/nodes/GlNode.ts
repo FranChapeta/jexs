@@ -32,6 +32,9 @@ import { rayEntity, raycastStore, EntityNode, STORE_SIBLING, MESH_SIBLINGS, buil
 import type { CameraPicture, FrameTarget, GlCamera, GpuMesh } from "../gl/types.js";
 import { SPACE_DIMS, toVec, type JexsNodeSchema, type JexsPropertySchema } from "@jexs/core";
 
+/** How long without a frame has a scene count as at rest, in ms. */
+const REST_MS = 100;
+
 const WHITE: [number, number, number, number] = [1, 1, 1, 1];
 
 /** The canvases `glInit` made itself, for a selector that names a container. */
@@ -734,6 +737,8 @@ export class GlNode extends Node {
       rafId: null,
       destroyed: false,
       dirty: true,
+      stepped: false,
+      playing: false,
       resizeObserver: null,
       onFrame,
       frameContext: context,
@@ -884,7 +889,7 @@ export class GlNode extends Node {
       GlNode.scheduleRender(inst);
     };
     store.onStep = () => {
-      inst.dirty = true;
+      inst.stepped = true;
       GlNode.scheduleRender(inst);
     };
 
@@ -1673,6 +1678,10 @@ export class GlNode extends Node {
       return null;
     }
 
+    // Asked for first, for what is emitted into a scene at rest to be of now
+    inst.dirty = true;
+    GlNode.scheduleRender(inst);
+
     if (actionStr === "emit") {
       const id = String(r["id"] ?? "default");
       const emitter = inst.gpuParticles.get(id);
@@ -1682,8 +1691,6 @@ export class GlNode extends Node {
       const y = r["y"] !== undefined ? Number(r["y"]) : emitter.y;
       const z = r["z"] !== undefined ? Number(r["z"]) : emitter.z;
       emitGpuParticles(inst, emitter, x, y, z, count);
-      inst.dirty = true;
-      GlNode.scheduleRender(inst);
       return null;
     }
 
@@ -1734,9 +1741,6 @@ export class GlNode extends Node {
       const z = r["z"] !== undefined ? Number(r["z"]) : 0;
       emitGpuParticles(inst, emitter, x, y, z, count);
     }
-
-    inst.dirty = true;
-    GlNode.scheduleRender(inst);
     return null;
   }
 
@@ -1916,9 +1920,12 @@ export class GlNode extends Node {
 
   static scheduleRender(inst: GlInstance): void {
     if (inst.rafId !== null || inst.destroyed) return;
+    // No time goes by for a scene at rest, or what starts next would be over at once
+    const now = performance.now();
+    if (inst.lastTime && now - inst.lastTime > REST_MS) inst.lastTime = now;
     inst.rafId = requestAnimationFrame((time) => {
       inst.rafId = null;
-      const delta = inst.lastTime ? (time - inst.lastTime) / 1000 : 0;
+      const delta = inst.lastTime ? Math.max(0, time - inst.lastTime) / 1000 : 0;
       inst.lastTime = time;
 
       // In 2D too, where particles aren't drawn
@@ -1954,18 +1961,20 @@ export class GlNode extends Node {
       }
 
       // Apply fixed-timestep interpolation for smooth rendering.
-      // Skip interpolation entirely when not rendering this frame — the apply/restore
-      // round trip is O(N) and pointless if no draw call follows. Skip for the
-      // camera-follow entity so camera and rendered position use the same raw
-      // physics position (prevents jitter).
+      // Skip for the camera-follow entity so camera and rendered position use the
+      // same raw physics position (prevents jitter).
       const store = inst.store;
-      const willRender = inst.dirty;
       // Compute interpolated RENDER positions into store.renderPos (read-only over
       // the physics state — safe while a worker writes store.data). The renderer
       // reads visible transforms from renderPos; data stays physics-truth. The
       // camera-follow entity is rendered raw so it doesn't jitter vs the camera.
-      const followSlot = (willRender && inst.camera.follow) ? store.slot(inst.camera.follow) : -1;
-      if (willRender) store.computeRenderPositions(followSlot);
+      // A physics step is drawn only when that puts something elsewhere.
+      if (inst.dirty || inst.stepped) {
+        const moved = store.computeRenderPositions(inst.camera.follow ? store.slot(inst.camera.follow) : -1);
+        if (inst.stepped && moved) inst.dirty = true;
+        inst.stepped = false;
+      }
+      const willRender = inst.dirty;
 
       if (willRender) {
         const draw = () => GlNode.draw(inst, delta, inst.camera, canvasTarget(inst.canvas));
@@ -2028,11 +2037,12 @@ export class GlNode extends Node {
   private static draw(inst: GlInstance, delta: number, camera: GlCamera, target: FrameTarget): void {
     const main = inst.camera;
     inst.metricsDrawCalls = 0;
+    inst.playing = false;
     try {
       lookThrough(inst, camera, target);
       if (inst.cameras.size > 0 && GlNode.drawPictures(inst)) lookThrough(inst, camera, target);
       drawFrame(inst, delta);
-      if (inst.mode3d && inst.prog3d && hasActiveParticles(inst)) {
+      if (inst.playing || (inst.mode3d && inst.prog3d && hasActiveParticles(inst))) {
         inst.dirty = true;
         GlNode.scheduleRender(inst);
       }
