@@ -1223,6 +1223,39 @@ test("a threaded world does what one on this thread does, when it does", async (
   }
 });
 
+test("a threaded world carries what is attached as one on this thread does", async (t) => {
+  for (const drawn3d of [false, true]) {
+    const { tick, threaded: { r, context }, store, other } = await threadedWorld(t, { gravity: [0, 980] }, [
+      ground,
+      // A body with a shield that is part of it, one with a mass of its own, and what is attached to that
+      box("knight", { translation: [0, 0], spinZ: 200, vx: 120 }),
+      box("shield", { parent: "knight", fixed: true, translation: [1, 0], scale: [1, 1] }),
+      box("flail", { parent: "knight", mass: 0.2, translation: [-2, 0], scale: [0.5, 0.5], angle: 20 }),
+      box("spike", { parent: "flail", fixed: true, translation: [0, 1], scale: [1, 0.5] }),
+      // Bodies that hang from what isn't one, a pivot and one that is turned
+      { "$entityAdd": "arm", type: "pivot", translation: [200, 0], angle: 30 },
+      box("bell", { parent: "arm", translation: [10, 0], scale: [30, 30] }),
+      { "$entityAdd": "frame", translation: [300, -40], scale: [2, 2], angle: -40 },
+      box("picture", { parent: "frame", translation: [3, 0], scale: [15, 15] }),
+      ...[0, 1, 2].map(i => box(`box${i}`, { translation: [60 + i * 45, 50 - i * 30] })),
+    ]);
+    store.drawn3d = other.drawn3d = drawn3d;
+    await tick();
+    for (let i = 0; i < 90; i++) {
+      await tick();
+      for (const id of other.idToSlot.keys()) assert.deepEqual(readBody(store, id), readBody(other, id), `${id} after ${i + 2} steps`);
+      for (const id of ["shield", "spike", "bell"]) {
+        assert.deepEqual([...store.getWorldTransform(store.slot(id))], [...other.getWorldTransform(other.slot(id))], `where ${id} is`);
+      }
+    }
+    assert.notEqual(store.disturbed, null, "a worker steps it");
+    await r({ "$entityRemove": "knight" }, context);
+    for (let i = 0; i < 3; i++) await tick();
+    assert.deepEqual(["knight", "shield", "flail", "spike"].map(id => store.slot(id)), [-1, -1, -1, -1]);
+    t.mock.restoreAll();
+  }
+});
+
 test("what is changed while a worker steps stands, and the rest goes on", async (t) => {
   const { tick, threaded: { r, context }, gate, store } = await threadedWorld(t, { gravity: [0, 600] }, [
     box("a", { mask: [], translation: [0, 0] }), box("b", { mask: [], translation: [100, 0] }),

@@ -12,6 +12,7 @@ import {
   FLAG_PHYSICS, FLAG_SLEEPING, type EntityMeta,
 } from "./EntityStore.js";
 import { physicsStep, snapshotPlaces, FIXED_DT, type PhysicsConfig, type Contact } from "./nodes/Physics.js";
+import { findParent } from "./family.js";
 import { wakeIslands, wakeNear } from "./sleep.js";
 import { startJob, type TaskWorkerLike, type JobSetup } from "@jexs/core";
 
@@ -55,14 +56,45 @@ function copySlots({ count, ...store }: Slots & { count: number }, to: Slots): v
 }
 
 /** What the worker is given for a batch of steps. */
-interface Batch { buffer: ArrayBuffer; count: number; steps: number; width: number; height: number }
+interface Batch { buffer: ArrayBuffer; links: number[]; steps: number; count: number; width: number; height: number; drawn3d: boolean }
 /** What it gives back: the same buffer, and the contacts of all the steps. */
 interface Stepped { buffer: ArrayBuffer; contacts: Float64Array<ArrayBuffer> }
 
 /** Numbers a contact goes across as: slotA, slotB, nx, ny, nz, depth, trigger. */
 const CONTACT = 7;
 
-/** What a step changes of a body that stands on its own, but for its rotation, which is one: all four numbers of it. */
+/** Numbers a link goes across as: the slots of an entity and its parent, and whether each turns in place. */
+const LINK = 4;
+
+/** Who is attached to whom in a store. */
+function readLinks(store: EntityStore): number[] {
+  const links: number[] = [];
+  for (let slot = 0; slot < store.count; slot++) {
+    const parent = findParent(store, slot);
+    if (parent !== -1) links.push(slot, parent, Number(store.turnsInPlace(slot)), Number(store.turnsInPlace(parent)));
+  }
+  return links;
+}
+
+/** Attach the entities of the worker's store, which has a `meta` only for those that are attached or have some attached. */
+function attach(store: EntityStore, links: number[]): void {
+  store.meta = links.length > 0 ? new Array(store.count).fill(null) : [];
+  const read = (slot: number, inPlace: number): EntityMeta => {
+    const id = String(slot);
+    store.idToSlot.set(id, slot);
+    return store.meta[slot] ??= {
+      id, type: inPlace ? "quad" : "pivot", group: "", mask: [], dirty: 0, parent: undefined, children: [],
+      worldTransform: null, drawnTransform: null, drawnFrame: -1, custom: {},
+    };
+  };
+  for (let at = 0; at < links.length; at += LINK) {
+    const child = read(links[at], links[at + 2]), parent = read(links[at + 1], links[at + 3]);
+    child.parent = parent.id;
+    parent.children.push(child.id);
+  }
+}
+
+/** What a step changes of a body in its own fields, but for its rotation, which is one: all four numbers of it. */
 const STEPPED = [F_TX, F_TY, F_TZ, F_VX, F_VY, F_VZ, F_WX, F_WY, F_WZ];
 /** Numbers kept of what the worker was given for a slot: those fields, the rotation, the flags and how long it was at rest. */
 const KEPT = STEPPED.length + 6, K_Q = STEPPED.length, K_FLAGS = K_Q + 4, K_REST = K_Q + 5;
@@ -102,7 +134,7 @@ export class WorkerWorld {
 
   /** Give the worker the bodies as they are now, to step. */
   give(steps: number): void {
-    const { store } = this, { count, width, height } = store;
+    const { store } = this, { count, width, height, drawn3d } = store;
     const bytes = store.capacity * SLOT_BYTES;
     const buffer = this.spare.byteLength === bytes ? this.spare : new ArrayBuffer(bytes);
     copySlots(store, viewSlots(buffer));
@@ -111,7 +143,7 @@ export class WorkerWorld {
     this.entities = store.meta.slice(0, count);
     this.steps = steps;
     store.disturbed = [];
-    const batch: Batch = { buffer, count, steps, width, height };
+    const batch: Batch = { buffer, links: readLinks(store), steps, count, width, height, drawn3d };
     this.job.run(batch, [buffer]);
   }
 
@@ -217,10 +249,10 @@ function takeBody(store: EntityStore, slot: number, was: Float64Array, now: Slot
 /** What the physics worker does for each world: keep a store for it, and step it over each buffer it is given. */
 export const physicsJob: JobSetup = (data) => {
   const config = data as PhysicsConfig, store = new EntityStore(1);
-  store.meta = [];
   return (raw) => {
-    const { buffer, steps, ...size } = raw as Batch;
-    Object.assign(store, viewSlots(buffer), size, { capacity: buffer.byteLength / SLOT_BYTES });
+    const { buffer, links, steps, ...rest } = raw as Batch;
+    Object.assign(store, viewSlots(buffer), rest, { capacity: buffer.byteLength / SLOT_BYTES });
+    attach(store, links);
     const contacts: number[] = [];
     for (let step = 0; step < steps; step++) {
       snapshotPlaces(store);

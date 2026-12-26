@@ -562,11 +562,10 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
   return _contacts;
 }
 
-/** Whether any body has a parent or a mesh, which only the thread that owns the store knows of. */
-function needsMeta(store: EntityStore): boolean {
+/** Whether any body has a mesh, which only the thread that owns the store has. */
+function hasMeshBody(store: EntityStore): boolean {
   for (let i = 0; i < store.count; i++) {
-    if (!(store.data[i * STRIDE + F_FLAGS] & FLAG_PHYSICS)) continue;
-    if (store.meshIndex[i] !== -1 || store.meta[i]?.parent) return true;
+    if (store.meshIndex[i] !== -1 && store.data[i * STRIDE + F_FLAGS] & FLAG_PHYSICS) return true;
   }
   return false;
 }
@@ -1176,8 +1175,8 @@ function startLoop(world: PhysicsWorld): void {
 
     if (world.loopId === null || (off && off.steps > 0)) {
       // A handler ended the world, or the worker's steps aren't due
-    } else if (off && world.constraints.length === 0 && !needsMeta(world.store)) {
-      // The worker has none of these: with any, this thread steps. It is given the
+    } else if (off && world.constraints.length === 0 && !hasMeshBody(world.store)) {
+      // The worker has neither joints nor meshes: with any, this thread steps. It is given the
       // steps of the next frame now, to have them done by then.
       off.give(Math.max(1, Math.floor((world.accumulator + frameDt) / FIXED_DT)));
     } else {
