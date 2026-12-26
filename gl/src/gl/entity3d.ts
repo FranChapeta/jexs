@@ -1,7 +1,7 @@
 /** Where a 3D entity is drawn, and what shape it has. */
 
 import {
-  STRIDE, F_SX, F_SY, F_SZ, F_CR, F_FLAGS, F_U, F_OPACITY, FLAG_VISIBLE, type EntityMeta, type EntityStore,
+  STRIDE, F_SX, F_SY, F_SZ, F_CR, F_FLAGS, F_U, F_OPACITY, FLAG_VISIBLE, type Bounds, type EntityMeta, type EntityStore,
 } from "@jexs/physics";
 import type { GlInstance, GpuMesh, MeshVersions, TextureInfo } from "./types.js";
 import type { DepthPass, DepthProgram } from "./depthPass.js";
@@ -10,7 +10,8 @@ import { mat4Billboard, mat4ModelQuat, mat4Multiply, turnInPlace, _projM, _viewM
 import { setCameraMatrices } from "./camera.js";
 import { pickLevel, settleVersions, type Eye } from "./levels.js";
 import { CUBE_VERTS, FLAT_QUAD_VERTS, SHAPE_3D, SHAPE_FLAT, getRoundedCubeVerts } from "./geometry.js";
-import { COPY_ATTRIBS, INST_STRIDE, MESH_STRIDE, MESH_STRIDE_BYTES, MODEL_ATTRIBS, VERTEX_ATTRIBS } from "./shaders.js";
+import { bindFollows } from "./boneTable.js";
+import { BONE_ATTRIBS, COPY_ATTRIBS, INST_STRIDE, MESH_STRIDE, MESH_STRIDE_BYTES, MODEL_ATTRIBS, VERTEX_ATTRIBS } from "./shaders.js";
 
 /** Whether an entity is given as points to join or dot, not as a surface. */
 export function isOutline(meta: EntityMeta): boolean {
@@ -53,29 +54,34 @@ export function placeModels(inst: GlInstance): void {
   const { store, spheres, distances, placed, camera: cam, gone, beyond, eyes } = inst;
   const eye = { x: cam.x + cam.shakeX, y: cam.y + cam.shakeY, z: cam.z, ortho: cam.ortho };
   setCameraMatrices(inst);
-  const planes = viewPlanes(mat4Multiply(_projM, _viewM)), picked: MeshVersions[] = [];
+  const planes = viewPlanes(mat4Multiply(_projM, _viewM)), picked: MeshVersions[] = [], bent: number[] = [];
   for (let slot = 0; slot < store.count; slot++) {
     const s = slot * 4;
     distances[slot] = Infinity;
     gone[slot] = beyond[slot] = 0;
-    if (!(store.data[slot * STRIDE + F_FLAGS] & FLAG_VISIBLE)) {
+    const meta = store.meta[slot];
+    // A pivot isn't drawn, whatever is attached to it, and of a whole file its parts are
+    if (!(store.data[slot * STRIDE + F_FLAGS] & FLAG_VISIBLE) || meta?.type === "pivot" || meta?.model) {
       spheres[s + 3] = -Infinity;
       placed[slot * PLACED] = NaN;
       continue;
     }
     updateModel(inst, slot);
-    const meta = store.meta[slot], far = meta?.drawDistance;
+    const far = meta?.drawDistance;
     if (far !== undefined) {
       gone[slot] = findGone(inst, slot, far, eye);
       beyond[slot] = gone[slot] === 1 && eyes.every(other => findGone(inst, slot, far, other) === 1) ? 1 : 0;
       if (beyond[slot]) continue;
     }
-    const versions = gpuMesh(store, meta)?.versions;
+    const mesh = gpuMesh(store, meta), versions = mesh?.versions;
+    // What it is drawn as from far away may bend when it doesn't
+    if (mesh?.skin || versions?.given) bent.push(slot);
     if (versions && pickLevel(inst, slot, versions)) picked.push(versions);
     if (gone[slot] === 1 || meta?.castShadow === "only" || !inSight(spheres, slot, planes)) continue;
     distances[slot] = -(_viewM[2] * spheres[s] + _viewM[6] * spheres[s + 1] + _viewM[10] * spheres[s + 2] + _viewM[14]);
   }
   picked.forEach(settleVersions);
+  inst.bones.fill(store, bent.map(slot => [slot, meshOf(inst, slot)?.skin]));
 }
 
 /** Work out an entity's model matrix and the sphere around it, unless it is where it was. */
@@ -89,14 +95,15 @@ export function updateModel(inst: GlInstance, slot: number): void {
 const PLACED = 11;
 
 /** Whether what a slot's matrix and sphere are worked out from isn't what it last was, and keep what it is now. */
-function hasMoved({ store, placed, placedBounds }: GlInstance, slot: number): boolean {
+function hasMoved(inst: GlInstance, slot: number): boolean {
+  const { store, placed, placedBounds } = inst;
   const meta = store.meta[slot], at = slot * PLACED;
   // It moves with what it is attached to, or turns with the camera
   if (meta?.parent || meta?.billboard) {
     placed[at] = NaN;
     return true;
   }
-  const bounds = meta?.meshId ? store.meshes.get(meta.meshId)?.bounds : undefined;
+  const bounds = findBounds(inst, slot);
   const kind = (store.turnsInPlace(slot) ? 1 : 0) + (reachesAnywhere(meta) ? 2 : 0);
   const { data, renderPos, renderRot } = store, p = slot * 3, b = slot * STRIDE, q = slot * 4;
   if (
@@ -149,12 +156,19 @@ export function inSight(spheres: Float32Array, slot: number, planes: Float32Arra
   return true;
 }
 
+/** The box around an entity's mesh, if it has one, as it is bent. It is another object only when that changes. */
+export function findBounds({ store, bones }: GlInstance, slot: number): Bounds | undefined {
+  const meta = store.meta[slot], entry = meta?.meshId ? store.meshes.get(meta.meshId) : undefined;
+  return entry?.skin ? bones.findBounds(store, slot, entry.skin) : entry?.bounds;
+}
+
 /** Work out the sphere around a placed entity, into its place in `spheres`. */
-function placeSphere({ store, models, spheres }: GlInstance, slot: number): void {
+function placeSphere(inst: GlInstance, slot: number): void {
+  const { store, models, spheres } = inst;
   const meta = store.meta[slot], m = slot * 16;
   // Half its size, and its center, before it is placed
   let hx = 0.5, hy = 0.5, hz = 0.5, cx = 0.5, cy = 0.5, cz = 0.5;
-  const bounds = meta?.meshId ? store.meshes.get(meta.meshId)?.bounds : undefined;
+  const bounds = findBounds(inst, slot);
   if (bounds) {
     const { min, max } = bounds;
     hx = (max[0] - min[0]) / 2; hy = (max[1] - min[1]) / 2; hz = (max[2] - min[2]) / 2;
@@ -249,6 +263,9 @@ export function entityColor(store: EntityStore, slot: number, mesh?: GpuMesh): F
   return _color;
 }
 
+/** The skeleton of a shape that bends. */
+export const skinOf = (shape: Float32Array | GpuMesh) => shape instanceof Float32Array ? undefined : shape.skin;
+
 /** How `entityGeometry`'s vertices are joined. */
 export function entityDrawMode(gl: WebGL2RenderingContext, meta: EntityMeta): number {
   switch (meta.type) {
@@ -338,6 +355,8 @@ interface Solids {
   runs: number[][];
   /** Where in the instance buffer each run starts, and where the last ends. */
   starts: number[];
+  /** For a mesh that bends, where in that buffer it says where the bones of each start, in numbers. */
+  firstBones: number;
 }
 
 /**
@@ -349,7 +368,7 @@ const RUNS = [-1, 0, 1, 1, 4, 2, 3, 2];
 /** All of a picture, as the part of it that is shown. */
 const WHOLE = new Float64Array([0, 0, 1, 1]);
 
-const _solid: Omit<Solids, "runs" | "starts"> = { shape: FLAT_QUAD_VERTS, own: false, mode: 0, picture: undefined, rect: WHOLE, cutoff: 0 };
+const _solid: Omit<Solids, "runs" | "starts" | "firstBones"> = { shape: FLAT_QUAD_VERTS, own: false, mode: 0, picture: undefined, rect: WHOLE, cutoff: 0 };
 
 /**
  * What a pass that draws depth draws an entity as, if it does. One that is as see-through as its picture is
@@ -390,7 +409,7 @@ export function gatherSolids(inst: GlInstance, findViews: (slot: number) => numb
     let group = looks.find(look => look.picture === picture
       && (!picture || (look.cutoff === cutoff && (look.rect === rect || [0, 1, 2, 3].every(k => rect[k] === look.rect[k])))));
     if (!group) {
-      group = { ...solid, runs: [[], [], [], [], []], starts: [] };
+      group = { ...solid, runs: [[], [], [], [], []], starts: [], firstBones: 0 };
       looks.push(group);
       groups.set(kind, looks);
     }
@@ -409,6 +428,11 @@ export function gatherSolids(inst: GlInstance, findViews: (slot: number) => numb
     }
     starts.push(offset / 16);
   }
+  for (const group of solids) {
+    if (!skinOf(group.shape)) continue;
+    group.firstBones = offset;
+    for (const slot of group.runs.flat()) matrices[offset++] = inst.bones.starts[slot];
+  }
   gl.bindBuffer(gl.ARRAY_BUFFER, inst.instanceBuf);
   gl.bufferData(gl.ARRAY_BUFFER, matrices.subarray(0, offset), gl.DYNAMIC_DRAW);
   return solids;
@@ -422,9 +446,9 @@ export function drawSolids(
   inst: GlInstance, solids: Solids[], view: number, pass: DepthPass, setView: (at: Record<string, WebGLUniformLocation | null>) => void,
 ): void {
   const seen = solids.filter(({ starts }) => starts[view + 3] > starts[view]);
-  for (const holes of [false, true]) {
-    const some = seen.filter(({ picture }) => !!picture === holes);
-    const found = some.length > 0 ? pass.findProgram(holes) : null;
+  for (const [holes, bent] of [[false, false], [false, true], [true, false], [true, true]]) {
+    const some = seen.filter(({ picture, shape }) => !!picture === holes && !!skinOf(shape) === bent);
+    const found = some.length > 0 ? pass.findProgram(holes, bent) : null;
     if (!found) continue;
     inst.gl.useProgram(found.program);
     setView(found.at);
@@ -434,8 +458,9 @@ export function drawSolids(
 
 function drawWith(inst: GlInstance, solids: Solids[], view: number, pass: DepthPass, at: DepthProgram["at"]): void {
   const { gl } = inst;
-  for (const { shape, own, mode, starts, picture, rect, cutoff } of solids) {
-    useLayout(inst, pass, shape, own, view, starts[view]);
+  for (const solid of solids) {
+    const { shape, mode, starts, picture, rect, cutoff } = solid;
+    useLayout(inst, pass, solid, view);
     if (picture) {
       gl.bindTexture(gl.TEXTURE_2D, picture.tex);
       gl.uniform4f(at.u_uvRect, rect[0], rect[1], rect[2], rect[3]);
@@ -449,8 +474,8 @@ function drawWith(inst: GlInstance, solids: Solids[], view: number, pass: DepthP
 const POSITION = VERTEX_ATTRIBS.indexOf("a_position"), UV = VERTEX_ATTRIBS.indexOf("a_uv"), COLUMNS = MODEL_ATTRIBS.map((_, i) => COPY_ATTRIBS.u_model + i);
 
 /** Have the copies of a shape read from its vertices, and their matrices from the `first` of the instance buffer on. Both are kept for the next time in this view. */
-function useLayout(inst: GlInstance, pass: DepthPass, shape: Float32Array | GpuMesh, own: boolean, view: number, first: number): void {
-  const { gl } = inst;
+function useLayout(inst: GlInstance, pass: DepthPass, { shape, own, starts, firstBones }: Solids, view: number): void {
+  const { gl } = inst, first = starts[view], bends = !!skinOf(shape), { a_firstBone } = BONE_ATTRIBS;
   let layouts = pass.layouts.get(shape);
   if (!layouts) pass.layouts.set(shape, layouts = []);
   let layout = layouts[view];
@@ -470,6 +495,11 @@ function useLayout(inst: GlInstance, pass: DepthPass, shape: Float32Array | GpuM
       gl.enableVertexAttribArray(column);
       gl.vertexAttribDivisor(column, 1);
     }
+    if (!isShape) bindFollows(gl, shape);
+  }
+  if (bends) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, inst.instanceBuf);
+    gl.vertexAttribPointer(a_firstBone, 1, gl.FLOAT, false, 4, (firstBones + first - starts[0]) * 4);
   }
   if (layout.first !== first) {
     gl.bindBuffer(gl.ARRAY_BUFFER, inst.instanceBuf);

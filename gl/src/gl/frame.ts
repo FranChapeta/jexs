@@ -79,7 +79,7 @@ export function drawFrame(inst: GlInstance, delta: number): void {
   for (const slot of store.order) {
     if (scene ? inst.distances[slot] === Infinity : !(store.data[slot * STRIDE + F_FLAGS] & FLAG_VISIBLE)) continue;
     const meta = store.meta[slot];
-    if (!meta || meta.type === "pivot") continue;
+    if (!meta || meta.type === "pivot" || meta.model) continue;
     const pinned = !scene && store.isPinned(slot);
     // What is on the screen isn't in the scene that another camera sees
     if (cam.size && (pinned || (scene && meta.text?.msdf))) continue;

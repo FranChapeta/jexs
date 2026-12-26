@@ -30,11 +30,13 @@ function createGl(calls: string[], draws: Draw[], shaders: string[], uploads: Up
     getUniformLocation: (_program: unknown, name: string) => ({ name }),
     useProgram: (next: unknown) => { program = next; },
     getAttribLocation: () => 0,
+    // It is kept as a number
+    TRIANGLES: 4,
     ...answers,
   };
   return new Proxy(members, {
     get: (_, key) => {
-      if (typeof key !== "string" || /^[A-Z]/.test(key)) return key;
+      if (typeof key !== "string" || /^[A-Z]/.test(key)) return typeof key === "string" ? members[key] ?? key : key;
       return (...args: unknown[]) => {
         calls.push(key);
         const given = uniforms.get(program) ?? new Map<string, unknown[]>();

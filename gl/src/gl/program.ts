@@ -1,6 +1,6 @@
 /** Compiling shaders into programs. */
 
-import { COPY_ATTRIBS, MODEL_ATTRIBS, PART_ATTRIBS, VERTEX_ATTRIBS, upgradeFrag, upgradeVert } from "./shaders.js";
+import { BONE_ATTRIBS, COPY_ATTRIBS, MODEL_ATTRIBS, PART_ATTRIBS, STILL, VERTEX_ATTRIBS, upgradeFrag, upgradeVert } from "./shaders.js";
 
 /** A program on its way. */
 export interface ProgramBuild {
@@ -21,8 +21,10 @@ export function startProgram(gl: WebGL2RenderingContext, vertSrc: string, fragSr
     startShader(gl, gl.FRAGMENT_SHADER, fragSrc.includes("#version") ? fragSrc : upgradeFrag(fragSrc)),
   ];
   for (const shader of shaders) gl.attachShader(program, shader);
-  VERTEX_ATTRIBS.forEach((name, location) => gl.bindAttribLocation(program, location, name));
-  for (const [name, location] of Object.entries({ ...COPY_ATTRIBS, ...PART_ATTRIBS })) gl.bindAttribLocation(program, location, name);
+  VERTEX_ATTRIBS.forEach((name, location) => {
+    for (const read of [name, STILL + name]) gl.bindAttribLocation(program, location, read);
+  });
+  for (const [name, location] of Object.entries({ ...COPY_ATTRIBS, ...PART_ATTRIBS, ...BONE_ATTRIBS })) gl.bindAttribLocation(program, location, name);
   // A copy's matrix is in the same place whether a program reads it whole or by its columns
   MODEL_ATTRIBS.forEach((name, column) => gl.bindAttribLocation(program, COPY_ATTRIBS.u_model + column, name));
   gl.linkProgram(program);

@@ -2,7 +2,7 @@
  * GL engine type definitions.
  */
 
-import { EntityStore, type Bounds } from "@jexs/physics";
+import { EntityStore, type Bounds, type EntrySkin } from "@jexs/physics";
 import { Context } from "@jexs/core";
 import type { MsdfFont } from "./msdfText.js";
 import type { EquirectSkyProgram } from "./skybox.js";
@@ -15,6 +15,7 @@ import type { PassTimer } from "./passTimer.js";
 import type { SsaoPass } from "./ssao.js";
 import type { Eye } from "./levels.js";
 import type { Culling } from "./culling.js";
+import type { BoneTable } from "./boneTable.js";
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -43,6 +44,9 @@ export interface GpuMesh {
   color: [number, number, number, number]; // the material's own, as the screen shows it
   alphaCutoff?: number;    // what of its texture isn't there, see `MeshMaterial`
   versions?: MeshVersions;
+  /** For one that bends, the bones each vertex follows and how much, four short whole numbers of each. */
+  follows?: WebGLBuffer;
+  skin?: EntrySkin;
 }
 
 /** What a mesh can be drawn as: itself, or simpler versions, which are other meshes or have its vertices and indices of their own. */
@@ -65,6 +69,10 @@ export interface CustomShader {
   program: WebGLProgram;
   uniforms: Record<string, WebGLUniformLocation | null>;
   aPosition: number;
+  /** The same for meshes that bend, made when one is first drawn with it. Null where it can't be. */
+  bent?: CustomShader | null;
+  /** Makes that. */
+  makeBent?: () => CustomShader | null;
 }
 
 export interface GlCamera {
@@ -327,6 +335,8 @@ export interface GlInstance {
   placed: Float64Array;
   /** The bounds of the mesh each slot had then. */
   placedBounds: (Bounds | undefined)[];
+  /** Where the bones of meshes that bend have their vertices. */
+  bones: BoneTable;
   /** Which version of its mesh would do for each entity, by its place among the `versions` of that. */
   levels: Uint8Array;
   /** How much of each entity is gone as it is too far away, all of it at 1, and whether it is for every camera. */

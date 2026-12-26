@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EntityStore, STRIDE, F_TX, F_SX, F_QX, F_WZ, F_FLAGS, FLAG_VISIBLE } from "@jexs/physics";
+import { BoneTable } from "../src/gl/boneTable.js";
 import { findCutoff, placeModels } from "../src/gl/entity3d.js";
 import type { GlInstance, GpuMesh } from "../src/gl/types.js";
 
@@ -22,7 +23,7 @@ function createInstance(store: EntityStore, camera: { x: number; y: number }): G
     store, vpWidth: 800, vpHeight: 600,
     camera: { ...camera, z: 60, shakeX: 0, shakeY: 0, fov: 60, near: 0.1, far: 1000, lookAt: [0, 0, 0], up: [0, 1, 0] },
     models: new Float32Array(0), spheres: new Float32Array(0), distances: new Float32Array(0),
-    placed: new Float64Array(0), placedBounds: [],
+    placed: new Float64Array(0), placedBounds: [], bones: new BoneTable({} as WebGL2RenderingContext),
   } as unknown as GlInstance;
 }
 
@@ -91,7 +92,8 @@ test("what an instance has placed before is where a new one places it, whatever 
       const where = `slot ${slot} in frame ${frame}`;
       assert.equal(kept.distances[slot], fresh.distances[slot], where);
       assert.equal(kept.spheres[slot * 4 + 3], fresh.spheres[slot * 4 + 3], where);
-      if (!(store.data[slot * STRIDE + F_FLAGS] & FLAG_VISIBLE)) continue;
+      // Nothing reads where one is that isn't drawn
+      if (fresh.spheres[slot * 4 + 3] === -Infinity) continue;
       assert.deepEqual(kept.spheres.slice(slot * 4, slot * 4 + 4), fresh.spheres.slice(slot * 4, slot * 4 + 4), where);
       assert.deepEqual(kept.models.slice(slot * 16, slot * 16 + 16), fresh.models.slice(slot * 16, slot * 16 + 16), where);
     }

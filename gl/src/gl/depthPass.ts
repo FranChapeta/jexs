@@ -1,7 +1,8 @@
 /** The programs of a pass that draws nothing but depth: what a light sees, or what occlusion is worked out from. */
 
 import type { CreateProgram, GpuMesh } from "./types.js";
-import { cutOut } from "./shaders.js";
+import { PICTURE_UNITS } from "./lighting.js";
+import { bend, cutOut } from "./shaders.js";
 
 export interface DepthProgram {
   program: WebGLProgram;
@@ -23,9 +24,9 @@ export function createDepthMap(gl: WebGL2RenderingContext, width: number, height
   return tex;
 }
 
-/** One program for whole shapes, and a slower one for those cut out by their picture. Each is made when it is first needed. */
+/** One program for whole shapes, and a slower one for those cut out by their picture, and the same two for meshes that bend. Each is made when it is first needed. */
 export class DepthPass {
-  private programs = new Map<boolean, DepthProgram | null>();
+  private programs = new Map<string, DepthProgram | null>();
   /** How the copies of a shape are read in each view, and where in the instance buffer they start. */
   readonly layouts = new WeakMap<Float32Array | GpuMesh, { vao: WebGLVertexArrayObject; first: number }[]>();
 
@@ -34,16 +35,21 @@ export class DepthPass {
     private uniforms: string[], private createProgram: CreateProgram,
   ) {}
 
-  findProgram(holes: boolean): DepthProgram | null {
-    let found = this.programs.get(holes);
+  findProgram(holes: boolean, bent: boolean): DepthProgram | null {
+    const key = `${holes} ${bent}`;
+    let found = this.programs.get(key);
     if (found === undefined) {
       const { gl, vert, frag } = this, src = holes ? cutOut(vert, frag) : { vert, frag };
-      const program = this.createProgram(gl, src.vert, src.frag);
+      const program = this.createProgram(gl, bent ? bend(src.vert) : src.vert, src.frag);
       found = program && {
         program,
         at: Object.fromEntries([...this.uniforms, "u_texture", "u_uvRect", "u_alphaCutoff"].map(name => [name, gl.getUniformLocation(program, name)])),
       };
-      this.programs.set(holes, found);
+      if (program && bent) {
+        gl.useProgram(program);
+        gl.uniform1i(gl.getUniformLocation(program, "u_bones"), PICTURE_UNITS.u_bones);
+      }
+      this.programs.set(key, found);
     }
     return found;
   }

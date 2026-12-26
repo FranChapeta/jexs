@@ -6,16 +6,17 @@ import {
 import type { CustomShader, GlInstance, GpuMesh, TextureInfo } from "./types.js";
 import { setCameraMatrices } from "./camera.js";
 import {
-  drawCopies, entityColor, entityDrawMode, entityGeometry, findCutoff, instanceRoom, isOutline, meshOf, pictureOf, shapeBuffer, sortNearest,
+  drawCopies, entityColor, entityDrawMode, entityGeometry, findCutoff, instanceRoom, isOutline, meshOf, pictureOf, shapeBuffer, skinOf, sortNearest,
 } from "./entity3d.js";
+import { bindFollows } from "./boneTable.js";
 import { CUBE_VERTS } from "./geometry.js";
 import { uploadLights } from "./lightCells.js";
 import { PICTURE_UNITS, SceneBlock, surfaceUniform } from "./lighting.js";
 import { _projM, _viewM, bindTex } from "./math.js";
 import { finishProgram, setBlendMode, startProgram, type ProgramBuild } from "./program.js";
 import {
-  COPY_ATTRIBS, FRAG_3D_SRC, INST_STRIDE_BYTES, MESH_STRIDE, MESH_STRIDE_BYTES, MODEL_ATTRIBS, STRIDE_3D, STRIDE_3D_BYTES, VERTEX_ATTRIBS,
-  VERT_3D_INST_SRC, VERT_3D_SRC,
+  BONE_ATTRIBS, COPY_ATTRIBS, FRAG_3D_SRC, INST_STRIDE_BYTES, MESH_STRIDE, MESH_STRIDE_BYTES, MODEL_ATTRIBS, STRIDE_3D, STRIDE_3D_BYTES, VERTEX_ATTRIBS,
+  PART_ATTRIBS, VERT_3D_INST_SRC, VERT_3D_SRC, bend,
 } from "./shaders.js";
 import { keepCoverage } from "./textures.js";
 
@@ -42,6 +43,8 @@ function findPlaces(gl: WebGL2RenderingContext, program: WebGLProgram): EntityPr
 
 /** The fragment shader with the parts of these names in it, see `FRAG_3D_SRC`. */
 const fragWith = (parts: string[]): string => parts.map(part => `#define ${part}\n`).join("") + FRAG_3D_SRC;
+
+const allParts = (smoothCuts: boolean): string[] => ["HOLES", "LIGHT_SHADOWS", ...smoothCuts ? ["SMOOTH_CUTS"] : []];
 
 const WHITE = [1, 1, 1, 1];
 
@@ -115,7 +118,9 @@ export class ScenePass {
   private texture: WebGLTexture | null = null;
   /** The program of copies that is in use, with the buffer of what is told of them bound. */
   private using: EntityProgram | null = null;
-  /** Programs of copies that do less, by which of `HOLES` and `LIGHT_SHADOWS` they have. The one with both draws until they are made. */
+  /** The program of copies of meshes that bend, made once there is such a mesh. */
+  private bent: { build: ProgramBuild | null; made: EntityProgram | null } | null = null;
+  /** Programs of copies that do less, by which of `HOLES` and `LIGHT_SHADOWS` they have and whether they bend. The one with both draws until they are made. */
   private readonly lighter = new Map<string, { build: ProgramBuild | null; made: EntityProgram | null }>();
   /** Tells whether a program is made without waiting for it. Where nothing does, all is drawn by the ones with all parts. */
   private readonly progress: KHR_parallel_shader_compile | null;
@@ -157,31 +162,49 @@ export class ScenePass {
 
   /** The pass of a scene in 3D, or null where its programs couldn't be made. */
   static create(inst: GlInstance): ScenePass | null {
-    const { gl } = inst, smoothCuts = gl.getParameter(gl.SAMPLES) > 0;
-    const frag = fragWith(["HOLES", "LIGHT_SHADOWS", ...smoothCuts ? ["SMOOTH_CUTS"] : []]);
+    const { gl } = inst, smoothCuts = gl.getParameter(gl.SAMPLES) > 0, frag = fragWith(allParts(smoothCuts));
     const [single, copied] = [VERT_3D_SRC, VERT_3D_INST_SRC].map(vert => startProgram(gl, vert, frag)).map(build => finishProgram(gl, build));
     return single && copied && new ScenePass(inst, findPlaces(gl, single), findPlaces(gl, copied), smoothCuts);
   }
 
   delete(): void {
     const { gl } = this.inst;
-    const lighter = [...this.lighter.values()].map(({ build, made }) => build?.program ?? made?.program);
+    const lighter = [...this.lighter.values(), ...this.bent ? [this.bent] : []].map(({ build, made }) => build?.program ?? made?.program);
     for (const program of [this.single.program, this.copied.program, ...lighter]) if (program) gl.deleteProgram(program);
     this.block.delete();
   }
 
-  /** The program to draw copies with that does the least, of those that are made. */
-  private findCopied(holes: boolean): EntityProgram {
-    const { lightShadows, smoothCuts } = this;
-    if (!this.progress || (holes && lightShadows)) return this.copied;
+  /** Have the program for meshes that bend made, for the first of them not to wait for all of it. */
+  startBent(): void {
+    this.bent ??= { build: startProgram(this.inst.gl, bend(VERT_3D_INST_SRC), fragWith(allParts(this.smoothCuts))), made: null };
+  }
+
+  private findBent(): EntityProgram | null {
+    this.startBent();
+    const { bent, inst: { gl } } = this;
+    if (bent?.build) {
+      const program = finishProgram(gl, bent.build);
+      bent.build = null;
+      if (program) {
+        bent.made = findPlaces(gl, program);
+        this.block.bind(program);
+      }
+    }
+    return bent?.made ?? null;
+  }
+
+  /** The program to draw copies with that does the least, of those that are made. Null if none could be. */
+  private findCopied(holes: boolean, bends: boolean): EntityProgram | null {
+    const { lightShadows, smoothCuts } = this, all = bends ? this.findBent() : this.copied;
+    if (!this.progress || (holes && lightShadows)) return all;
     // It has one of the two at the most
-    const key = holes ? "HOLES" : lightShadows ? "LIGHT_SHADOWS" : "";
+    const part = holes ? "HOLES" : lightShadows ? "LIGHT_SHADOWS" : "", key = bends ? `${part} bent` : part;
     let lighter = this.lighter.get(key);
     if (!lighter) {
-      const parts = [key, holes && smoothCuts ? "SMOOTH_CUTS" : ""].filter(part => part);
-      this.lighter.set(key, lighter = { build: startProgram(this.inst.gl, VERT_3D_INST_SRC, fragWith(parts)), made: null });
+      const parts = [part, holes && smoothCuts ? "SMOOTH_CUTS" : ""].filter(part => part);
+      this.lighter.set(key, lighter = { build: startProgram(this.inst.gl, bends ? bend(VERT_3D_INST_SRC) : VERT_3D_INST_SRC, fragWith(parts)), made: null });
     }
-    return lighter.made ?? this.copied;
+    return lighter.made ?? all;
   }
 
   /** Take in the lighter programs that were made since the last frame. */
@@ -403,7 +426,7 @@ export class ScenePass {
 
   /** Take in an entity with this look as a copy. */
   private write(slot: number, { shape, picture }: Look): void {
-    const { store, models, gone } = this.inst, d = store.data, b = slot * STRIDE, meta = store.meta[slot];
+    const { store, models, gone, bones } = this.inst, d = store.data, b = slot * STRIDE, meta = store.meta[slot];
     if (!meta) return;
     const mesh = shape instanceof Float32Array ? undefined : shape, tint = mesh?.color ?? WHITE;
     const o = this.data, m = slot * 16;
@@ -411,8 +434,8 @@ export class ScenePass {
     for (let i = 0; i < 16; i++) o[at++] = models[m + i];
     o[at++] = d[b + F_CR] * tint[0]; o[at++] = d[b + F_CG] * tint[1]; o[at++] = d[b + F_CB] * tint[2];
     o[at++] = d[b + F_CA] * tint[3] * d[b + F_OPACITY];
-    // The part of its picture a shape shows. A mesh has its own laid out
-    o[at++] = mesh ? 0 : d[b + F_U]; o[at++] = mesh ? 0 : d[b + F_V];
+    // The part of its picture a shape shows. A mesh has its own laid out, and one that bends has where its bones start
+    o[at++] = mesh ? mesh.skin ? bones.starts[slot] : 0 : d[b + F_U]; o[at++] = mesh ? 0 : d[b + F_V];
     o[at++] = mesh ? 1 : d[b + F_UW]; o[at++] = mesh ? 1 : d[b + F_UH];
     // One over its size along each axis squared, a parent's included, for its normals
     for (let col = m; col < m + 12; col += 4) o[at++] = 1 / (models[col] ** 2 + models[col + 1] ** 2 + models[col + 2] ** 2 || 1);
@@ -427,13 +450,20 @@ export class ScenePass {
     const { inst, look } = this, { gl } = inst;
     this.look = null;
     if (!look || this.copies === 0) return;
-    const { shape, shader, picture, blend, smoothCut, holes } = look, copied = shader ? null : this.findCopied(holes || !this.hiding);
+    const { shape, shader, picture, blend, smoothCut, holes } = look, bends = !!skinOf(shape);
+    const copied = shader ? null : this.findCopied(holes || !this.hiding, bends);
     if (shader) {
-      this.useShader(shader);
+      if (bends && shader.bent === undefined) shader.bent = shader.makeBent?.() ?? null;
+      this.useShader((bends && shader.bent) || shader);
       gl.vertexAttrib1f(this.single.attribs.a_useTexture, picture ? 1 : 0);
     } else if (copied) {
       if (copied !== this.using) gl.useProgram(copied.program);
       this.useMaps(look, copied);
+      // All of its picture, for a layout that has no part of it
+      if (bends) gl.vertexAttrib4f(PART_ATTRIBS.a_uvRect, 0, 0, 1, 1);
+    } else {
+      this.copies = this.written = 0;
+      return;
     }
     if (!this.using) gl.bindBuffer(gl.ARRAY_BUFFER, inst.instanceBuf);
     this.using = copied;
@@ -468,15 +498,18 @@ export class ScenePass {
 
     // What is told of each copy, by where its 4 numbers start
     const { u_model: aModel, u_color: aColor } = COPY_ATTRIBS;
+    const bends = skinOf(shape), mesh = shape instanceof Float32Array ? null : shape;
+    if (mesh) bindFollows(gl, mesh);
     const attrs = custom
       ? [[aModel, 0], [aModel + 1, 4], [aModel + 2, 8], [aModel + 3, 12], [aColor, 16], [at.a_color, 16]]
-      : [...MODEL_ATTRIBS.map((name, i) => [at[name], i * 4]), [at.a_color, 16], [at.a_uvRect, 20], [at.a_extra, 24]];
+      : [...MODEL_ATTRIBS.map((name, i) => [at[name], i * 4]), [at.a_color, 16], ...bends ? [] : [[at.a_uvRect, 20]], [at.a_extra, 24]];
     gl.bindBuffer(gl.ARRAY_BUFFER, inst.instanceBuf);
     for (const [attr, from] of attrs) {
       gl.enableVertexAttribArray(attr);
       gl.vertexAttribPointer(attr, 4, gl.FLOAT, false, INST_STRIDE_BYTES, from * 4);
       gl.vertexAttribDivisor(attr, 1);
     }
+    if (bends) gl.vertexAttribPointer(BONE_ATTRIBS.a_firstBone, 1, gl.FLOAT, false, INST_STRIDE_BYTES, 80);
   }
 
   /** Give a uniform of the program in use one number or three, unless it has them. */

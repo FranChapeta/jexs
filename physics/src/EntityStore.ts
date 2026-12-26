@@ -12,7 +12,7 @@
  * Draw order is tracked in a separate index array.
  */
 
-import type { MeshEntry } from "./Mesh.js";
+import type { MeshEntry, Part } from "./Mesh.js";
 import { rotateVecByQuat } from "./quat.js";
 
 // ─── Field offsets within the stride ─────────────────────────────────────────
@@ -112,6 +112,14 @@ export interface EntityMeta {
   vertices?: number[];
   /** Reference into `EntityStore.meshes` (registered via MeshNode `meshRegister`). */
   meshId?: string | null;
+  /** The entity whose bones its mesh follows, when they aren't its own. */
+  skeleton?: string;
+  /** What it has from its mesh as entities attached to it, see `fitParts`. */
+  parts?: Part[];
+  /** Whether its mesh is only made of those: it isn't drawn itself. */
+  model?: boolean;
+  /** The entity it is a part of. */
+  owner?: string;
   textureName?: string;
   normalMap?: string;
   normalScale?: number;
@@ -585,7 +593,7 @@ export class EntityStore {
     // With every field from the start, all are laid out alike, which makes them faster to read
     this.meta[slot] = {
       id, type, group, mask, vertices, dirty: 0, children: [], worldTransform: null, drawnTransform: null, drawnFrame: -1, custom: {},
-      parent: undefined, meshId: undefined, textureName: undefined, normalMap: undefined, normalScale: undefined, alphaCutoff: undefined,
+      parent: undefined, meshId: undefined, skeleton: undefined, parts: undefined, model: undefined, owner: undefined, textureName: undefined, normalMap: undefined, normalScale: undefined, alphaCutoff: undefined,
       lineWidth: undefined, shader: undefined, blend: undefined, borderRadius: undefined, emissive: undefined,
       castShadow: undefined, billboard: undefined, depthTest: undefined, depthBias: undefined, drawDistance: undefined, outline: undefined, anim: undefined, text: undefined,
       directional: undefined, shadow: undefined, radius: undefined, coneAngle: undefined, dirX: undefined, dirY: undefined, dirZ: undefined,

@@ -10,7 +10,8 @@ import { setCameraMatrices, updateCameraFollow, updateCameraShake } from "../gl/
 import { PICTURE_SIZE, canvasTarget, createCamera, findPicture, findShown, finishPicture, lookThrough, removePicture } from "../gl/cameras.js";
 import { giveUpContext, takeBackContext } from "../gl/context.js";
 import { createLights } from "../gl/lightCells.js";
-import { bindScene } from "../gl/lighting.js";
+import { PICTURE_UNITS, bindScene } from "../gl/lighting.js";
+import { BoneTable, packFollows, unpackFollows } from "../gl/boneTable.js";
 import { Casters } from "../gl/depthMaps.js";
 import { hasEffects, createFBO, deleteFBOs } from "../gl/postProcess.js";
 import { deleteOutlinePasses } from "../gl/outlines.js";
@@ -32,11 +33,11 @@ import { drawFrame } from "../gl/frame.js";
 import { fitCanvas } from "../gl/resolution.js";
 import { readSettings } from "../gl/settings.js";
 import { createProgram } from "../gl/program.js";
-import { readPerCopy, readScene, VERT_SRC, FRAG_SRC, GPU_PARTICLE_INST_STRIDE } from "../gl/shaders.js";
+import { bend, readPerCopy, readScene, VERT_SRC, FRAG_SRC, GPU_PARTICLE_INST_STRIDE } from "../gl/shaders.js";
 import { FlatBatch, RECORD, writeTile } from "../gl/flatBatch.js";
 import { unprojectRay, toScreen, _projM, _viewM } from "../gl/math.js";
 import { rayEntity, raycastStore, EntityNode, STORE_SIBLING, SHARED_SIBLING, MESH_SIBLINGS, registerMesh, releaseMesh, resolveRotation, type MeshEntry, type MeshMaterial, type TextureWrap, type Triangles } from "@jexs/physics";
-import type { CameraPicture, FrameTarget, GlCamera, GpuMesh, TextureInfo } from "../gl/types.js";
+import type { CameraPicture, CustomShader, FrameTarget, GlCamera, GpuMesh, TextureInfo } from "../gl/types.js";
 import { SPACE_DIMS, toVec, type JexsNodeSchema, type JexsPropertySchema } from "@jexs/core";
 
 /** How long without a frame has a scene count as at rest, in ms. */
@@ -337,8 +338,9 @@ export class GlNode extends Node {
       type: "string",
       output: "string",
       outputDescription: "The mesh's id.",
-      markdownDescription: "Uploads an imported mesh's geometry to the GPU and stores the handle on\n`MeshEntry.gpu` (interleaved layout: pos3 + normal3 + uv2 = 32 bytes/vert).\nIt replaces the mesh with the same id, for the entities that use it too, and frees what that one had\non the GPU. Uploading the same data again does nothing.\n\nRegisters it in the physics EntityStore as well, so the separate `meshRegister` step can be skipped. If a baseColor texture URI is\npresent on the material, a texture load is also kicked off.\n\nWith `lod`, simpler versions of it are drawn where it is small, made in the background or given.",
+      markdownDescription: "Uploads an imported mesh's geometry to the GPU and stores the handle on\n`MeshEntry.gpu` (interleaved layout: pos3 + normal3 + uv2 = 32 bytes/vert).\nIt replaces the mesh with the same id, for the entities that use it too, and frees what that one had\non the GPU. Uploading the same data again does nothing.\n\nRegisters it in the physics EntityStore as well, so the separate `meshRegister` step can be skipped. If a baseColor texture URI is\npresent on the material, a texture load is also kicked off.\n\nWith `lod`, simpler versions of it are drawn where it is small, made in the background or given.\n\nWith a `scene`, everything in a file is registered at once, and `entityAdd` with that mesh adds all of it.",
       examples: [
+        "{ \"$glRegisterMesh\": \"boat\", \"scene\": { \"$parseGLB\": { \"$fetch\": \"/models/boat.glb\" } } }",
         "{ \"$foreach\": { \"$values\": { \"$var\": \"scene.meshes\" } }, \"item\": \"m\", \"do\": {\n    \"$glRegisterMesh\": { \"$var\": \"m.id\" },\n    \"bounds\":    { \"$var\": \"m.bounds\" },\n    \"positions\": { \"$var\": \"m.positions\" },\n    \"normals\":   { \"$var\": \"m.normals\" },\n    \"uvs\":       { \"$var\": \"m.uvs\" },\n    \"indices\":   { \"$var\": \"m.indices\" },\n    \"material\":  { \"$var\": \"m.material\" }\n} }",
       ],
       siblings: MESH_SIBLINGS,
@@ -846,7 +848,7 @@ export class GlNode extends Node {
       // Shadow mapping (cascaded, lazily initialized)
       shadow: null,
       shadowCascadeSplits: new Float32Array(3),
-      shadowFbo: null, shadowTex: null, shadowSize: 0, shadowDrawn: [], casters: new Casters(),
+      shadowFbo: null, shadowTex: null, shadowSize: 0, shadowDrawn: [], casters: new Casters(), bones: new BoneTable(gl),
       shadowPass: null,
       shadowLightVP: new Float32Array(48),
       ssao: null, ssaoPass: null, culling: null,
@@ -941,7 +943,7 @@ export class GlNode extends Node {
     if (px < 0 || py < 0 || px > store.width || py > store.height) return null;
 
     // Nothing is drawn for a pivot or a light, and too little of a line
-    const canHit = (slot: number, { type }: EntityMeta) => (d[slot * STRIDE + F_FLAGS] & FLAG_VISIBLE) !== 0
+    const canHit = (slot: number, { type, model }: EntityMeta) => (d[slot * STRIDE + F_FLAGS] & FLAG_VISIBLE) !== 0 && !model
       && type !== "pivot" && type !== "light" && type !== "line" && type !== "line-strip"
       && !(type === "points" && inst.mode3d);
 
@@ -965,7 +967,7 @@ export class GlNode extends Node {
         if (t >= 0 && (t < bestDist || over !== bestOver)) {
           bestDist = t;
           bestOver = over;
-          bestId = meta.id;
+          bestId = meta.owner ?? meta.id;
         }
       }
       return bestId;
@@ -984,7 +986,7 @@ export class GlNode extends Node {
       if (!canHit(slot, meta)) continue;
       // Straight down on it, from above anything there is
       const pinned = store.isPinned(slot);
-      if (rayEntity(store, slot, pinned ? px : wx, pinned ? py : wy, 1e6, 0, 0, -1) >= 0) return meta.id;
+      if (rayEntity(store, slot, pinned ? px : wx, pinned ? py : wy, 1e6, 0, 0, -1) >= 0) return meta.owner ?? meta.id;
     }
     return null;
   }
@@ -1188,11 +1190,9 @@ export class GlNode extends Node {
 
   glRegisterMesh(id: string, r: Readonly<Record<string, unknown>>, context: Context): unknown {
     const inst = GlNode.getInstance(context, r.store);
-    const entry = registerMesh(inst.store, id, r);
-    if (!entry.gpu) {
-      GlNode.uploadMesh(inst, entry);
-      GlNode.linkVersions(inst);
-    }
+    const entry = registerMesh(inst.store, id, r), waiting = [entry, ...entry.meshes?.values() ?? []].filter(({ gpu }) => !gpu);
+    for (const mesh of waiting) GlNode.uploadMesh(inst, mesh);
+    if (waiting.length > 0) GlNode.linkVersions(inst);
     return id;
   }
 
@@ -1219,6 +1219,7 @@ export class GlNode extends Node {
       if (ibo) gl.deleteBuffer(ibo);
     }
     gl.deleteBuffer(mesh.vbo);
+    if (mesh.follows) gl.deleteBuffer(mesh.follows);
 
     const namesOf = ({ texture, normalMap, surfaceMap, glowMap }: Partial<GpuMesh>) => [texture, normalMap, surfaceMap, glowMap];
     const used = new Set([...store.meshes.values()].flatMap(({ gpu }) => gpu ? namesOf(gpu as GpuMesh) : []));
@@ -1279,7 +1280,14 @@ export class GlNode extends Node {
       roughness: roughnessFactor, metalness: metallicFactor, alphaCutoff,
       texture: load(baseColorUri, true), normalMap: load(normalUri), normalScale, surfaceMap: load(metallicRoughnessUri),
       glow, glowMap: load(emissiveUri, hasUvs && glow?.some(c => c > 0)), versions: undefined,
+      follows: undefined, skin: entry.skin,
     };
+    if (entry.skin?.follows) {
+      gpu.follows = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, gpu.follows);
+      gl.bufferData(gl.ARRAY_BUFFER, packFollows(entry.skin.follows), gl.STATIC_DRAW);
+      inst.scenePass?.startBent();
+    }
     entry.gpu = gpu;
 
     inst.dirty = true;
@@ -1302,7 +1310,7 @@ export class GlNode extends Node {
   }
 
   /** The triangles of a mesh from the card, which has to finish what it is doing first. */
-  private static readBack({ gl, destroyed }: GlInstance, { vbo, vertCount, ibo, indexCount, indexType }: GpuMesh): Triangles | null {
+  private static readBack({ gl, destroyed }: GlInstance, { vbo, vertCount, ibo, indexCount, indexType, follows }: GpuMesh): Triangles | null {
     if (destroyed || gl.isContextLost()) return null;
     const read = <T extends Float32Array | Uint16Array | Uint32Array>(from: WebGLBuffer, to: T): T => {
       gl.bindBuffer(gl.COPY_READ_BUFFER, from);
@@ -1312,7 +1320,10 @@ export class GlNode extends Node {
     };
     const vertices = read(vbo, new Float32Array(vertCount * 8)), positions = new Float32Array(vertCount * 3);
     for (let i = 0; i < vertCount; i++) for (let k = 0; k < 3; k++) positions[i * 3 + k] = vertices[i * 8 + k];
-    return { positions, indices: ibo && read(ibo, indexType === gl.UNSIGNED_INT ? new Uint32Array(indexCount) : new Uint16Array(indexCount)) };
+    return {
+      positions, indices: ibo && read(ibo, indexType === gl.UNSIGNED_INT ? new Uint32Array(indexCount) : new Uint16Array(indexCount)),
+      follows: follows && unpackFollows(read(follows, new Uint16Array(vertCount * 8))),
+    };
   }
 
   /** Have a mesh drawn as simpler versions of itself where it is small, once they are made. */
@@ -1606,10 +1617,30 @@ export class GlNode extends Node {
       ({ vert, frag } = readPerCopy(vert, frag));
       if (r["scene"] === true) ({ vert, frag } = readScene(vert, frag));
     }
-    const program = createProgram(inst.gl, vert, frag);
-    if (!program) { console.error("[GL] Failed to compile shader:", name); return null; }
-    const gl = inst.gl;
-    if (r["scene"] === true && inst.mode3d) bindScene(gl, program);
+    const scene = r["scene"] === true && !!inst.mode3d, made = GlNode.makeShader(inst.gl, vert, frag, scene);
+    if (!made) { console.error("[GL] Failed to compile shader:", name); return null; }
+    // For meshes that bend, once one is drawn with it
+    if (inst.mode3d) made.makeBent = () => GlNode.makeShader(inst.gl, bend(vert), frag, scene);
+    const old = inst.shaders.get(name);
+    inst.shaders.set(name, made);
+    if (old) GlNode.deleteShader(inst.gl, old);
+    return null;
+  }
+
+  private static deleteShader(gl: WebGL2RenderingContext, { program, bent }: CustomShader): void {
+    gl.deleteProgram(program);
+    if (bent) gl.deleteProgram(bent.program);
+  }
+
+  private static makeShader(gl: WebGL2RenderingContext, vert: string, frag: string, scene: boolean): CustomShader | null {
+    const program = createProgram(gl, vert, frag);
+    if (!program) return null;
+    if (scene) bindScene(gl, program);
+    const bones = gl.getUniformLocation(program, "u_bones");
+    if (bones) {
+      gl.useProgram(program);
+      gl.uniform1i(bones, PICTURE_UNITS.u_bones);
+    }
     const uniforms: Record<string, WebGLUniformLocation | null> = {
       u_transform: gl.getUniformLocation(program, "u_transform"),
       u_projection: gl.getUniformLocation(program, "u_projection"),
@@ -1627,10 +1658,7 @@ export class GlNode extends Node {
     // Cache the a_position attrib location once (mirrors the default program
     // at setup) instead of querying it per entity per frame in drawSingleEntity.
     const aPosition = gl.getAttribLocation(program, "a_position");
-    const old = inst.shaders.get(name);
-    inst.shaders.set(name, { program, uniforms, aPosition });
-    if (old) gl.deleteProgram(old.program);
-    return null;
+    return { program, uniforms, aPosition, bent: undefined, makeBent: undefined };
   }
 
   // ── glTransition ──────────────────────────────────────────────────────
@@ -1825,7 +1853,7 @@ export class GlNode extends Node {
     for (const name of [...inst.pictures.keys()]) removePicture(inst, name);
     for (const { tex } of inst.textures.values()) inst.gl.deleteTexture(tex);
     for (const { tex } of inst.textCache.values()) inst.gl.deleteTexture(tex);
-    for (const { program } of inst.shaders.values()) inst.gl.deleteProgram(program);
+    for (const shader of inst.shaders.values()) GlNode.deleteShader(inst.gl, shader);
     inst.batch.destroy();
     // Post-processing cleanup
     const gl = inst.gl;
@@ -1839,6 +1867,7 @@ export class GlNode extends Node {
     if (inst.skyboxProg) gl.deleteProgram(inst.skyboxProg);
     if (inst.skyboxBuf) gl.deleteBuffer(inst.skyboxBuf);
     // Light cleanup
+    inst.bones.delete();
     gl.deleteTexture(inst.lights.dataTex);
     gl.deleteTexture(inst.lights.cellsTex);
     gl.deleteTexture(inst.lights.shadows.tex);

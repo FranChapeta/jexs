@@ -36,6 +36,43 @@ export const COPY_ATTRIBS = { u_model: 5, u_color: 9 };
 /** Where the default 3D shader reads the rest of what is told of a copy, in each of its versions. */
 export const PART_ATTRIBS = { a_uvRect: 10, a_extra: 11 };
 
+/** What a mesh that bends has besides, in the shaders `bend` makes: the four bones each vertex follows and how much, and where the bones of the copy start. */
+export const BONE_ATTRIBS = { a_bones: 12, a_weights: 13, a_firstBone: 14 };
+
+/** What the names of what a vertex carries start with there, as the mesh has it. */
+export const STILL = "still_";
+
+/** How many bones a row of the texture of them holds, each in three texels. */
+export const BONES_ACROSS = 341;
+
+/**
+ * Have a 3D vertex shader find the vertices of a mesh that bends where its bones have them. It reads `a_position`
+ * and `a_normal` as before, which are worked out before all else it does.
+ */
+export function bend(vert: string): string {
+  let assigns = "";
+  return vert
+    .replace(/\b(?:attribute|in)\s+(?:(?:lowp|mediump|highp)\s+)?(vec[34])\s+(a_position|a_normal)\s*;/g, (_, type: string, name: string) => {
+      assigns += name === "a_normal" ? ` ${name} = mat3(bent) * ${STILL}${name};`
+        : type === "vec4" ? ` ${name} = bent * ${STILL}${name};` : ` ${name} = (bent * vec4(${STILL}${name}, 1.0)).xyz;`;
+      return `in ${type} ${STILL}${name}; ${type} ${name};`;
+    })
+    .replace(/\bvoid\s+main\s*\(\s*(?:void\s*)?\)\s*\{/, main => `
+uniform highp sampler2D u_bones;
+in highp uvec4 a_bones;
+in highp vec4 a_weights;
+in highp float a_firstBone;
+highp mat4 readBone(highp uint bone) {
+  highp int at = int(a_firstBone) + int(bone);
+  highp ivec2 texel = ivec2(at % ${BONES_ACROSS} * 3, at / ${BONES_ACROSS});
+  return transpose(mat4(
+    texelFetch(u_bones, texel, 0), texelFetch(u_bones, texel + ivec2(1, 0), 0), texelFetch(u_bones, texel + ivec2(2, 0), 0), vec4(0.0, 0.0, 0.0, 1.0)));
+}
+${main}
+  highp mat4 bent = readBone(a_bones.x) * a_weights.x + readBone(a_bones.y) * a_weights.y + readBone(a_bones.z) * a_weights.z + readBone(a_bones.w) * a_weights.w;
+ ${assigns}`);
+}
+
 /** Take what is about the entity out of the uniforms of a GLSL source without comments, with `declare` writing what each becomes. */
 function takeCopyUniforms(src: string, declare: (type: string, name: string) => string): string {
   return src.replace(/\buniform\s+((?:(?:lowp|mediump|highp)\s+)?(?:mat4|vec4))\s+([^;]+);/g, (whole, type: string, list: string) => {

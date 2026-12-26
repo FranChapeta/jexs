@@ -6,7 +6,7 @@ import { SCENE_FIELDS, type SceneField } from "./shaders.js";
 
 /** The texture unit each picture is read from. Two kinds of picture can't be read from one, or nothing is drawn. */
 export const PICTURE_UNITS = {
-  u_texture: 0, u_shadowMap: 1, u_normalMap: 2, u_ssaoMap: 3, u_glowMap: 4, u_surfaceMap: 5, u_lightShadows: 6, u_lights: 8, u_lightCells: 9,
+  u_texture: 0, u_shadowMap: 1, u_normalMap: 2, u_ssaoMap: 3, u_glowMap: 4, u_surfaceMap: 5, u_lightShadows: 6, u_lights: 8, u_lightCells: 9, u_bones: 10,
 };
 
 /** Where each field of the block starts and how long the block is, in numbers, as std140 has it: a vector of three, a matrix and each of a list take up whole fours. */

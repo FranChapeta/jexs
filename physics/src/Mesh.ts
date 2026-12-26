@@ -53,6 +53,14 @@ export interface Bone {
   scale: [number, number, number];
 }
 
+/** What a mesh is made of when it is a whole file: a bone, or another node of it. */
+export interface Part extends Bone {
+  /** The id of the mesh it is drawn as, if it is. */
+  mesh?: string;
+  /** Whether that follows the bones among the parts. */
+  bends?: boolean;
+}
+
 /** The skeleton a mesh bends with. */
 export interface MeshSkin {
   /** Parents before their children. */
@@ -97,12 +105,16 @@ export interface MeshData {
  *  - A glTF node with 0 primitives → 1 pivot row.
  *  - A glTF node with 1 primitive → 1 mesh row.
  *  - A glTF node with N>1 primitives → 1 pivot row + N mesh rows parented to it.
+ *  - A glTF node whose mesh bends → 1 mesh row per primitive on the first row, with no transform,
+ *    as its bones have all of it. And 1 pivot row when something is attached to it.
  *
  * Rows are emitted parents-first, so a single `foreach scene.nodes → entityAdd`
- * works without recursion.
+ * works without recursion. The first is a pivot for all of the file, with the name it was parsed with.
+ * Each other id is that name and the node's.
  */
 export interface NodeData {
   id: string;
+  /** The row it is attached to, or null for the first. */
   parent: string | null;
   type: "mesh" | "pivot";
   /** Local-space transform (relative to parent). */
@@ -111,6 +123,8 @@ export interface NodeData {
   scale: [number, number, number];
   /** Mesh id to draw. Null for pivots. */
   mesh: string | null;
+  /** For a mesh that bends, the row that its bones are named after: the first. */
+  skeleton?: string;
 }
 
 /** Top-level parser output. */
@@ -126,6 +140,8 @@ export interface Scene {
 export interface Triangles {
   positions: Float32Array;
   indices?: Uint16Array | Uint32Array | null;
+  /** For a mesh that bends, the bones each corner follows. */
+  follows?: Pick<MeshSkin, "indices" | "weights">;
 }
 
 /** A tree of the triangles of a mesh, which it holds. */
@@ -144,6 +160,16 @@ export interface BVH extends Triangles {
   triIndices: Uint32Array;
   /** Total node count. */
   nodeCount: number;
+}
+
+/** The skeleton of a registered mesh. */
+export interface EntrySkin extends Pick<MeshSkin, "bones" | "inverseBind"> {
+  /** The bones each vertex follows. Absent once a renderer has them, as the vertices are. */
+  follows?: Pick<MeshSkin, "indices" | "weights">;
+  /** The box around what follows each bone, see `makeBoxes`. */
+  boxes: Float32Array;
+  /** What a renderer gave back, for rays. */
+  triangles?: Triangles;
 }
 
 /** Another registered mesh that one is drawn as where it is small. */
@@ -177,6 +203,12 @@ export interface MeshEntry {
    * avoid tunneling. Undefined until BVH is built.
    */
   minTriEdge?: number;
+  /** The skeleton it bends with, if it does. */
+  skin?: EntrySkin;
+  /** For the mesh of a whole file, what an entity with it gets. It has no vertices, and `restore` puts those of its parts together. */
+  parts?: Part[];
+  /** The meshes that came with that, by id. */
+  meshes?: Map<string, MeshEntry>;
   /** Cached material URIs (same shape as MeshData.material). */
   material?: MeshMaterial;
   /** Whether a renderer is to draw simpler versions of it where it is small, or which, the finest first. */

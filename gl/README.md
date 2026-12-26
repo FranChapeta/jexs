@@ -44,26 +44,49 @@ Rendering reads directly from `@jexs/physics`'s `EntityStore` — there's no sce
   { "$entityInit": "world", "width": 800, "height": 600 },
   { "$glInit": "#scene", "width": 800, "height": 600, "perspective": true, "depth": true, "clear": [0.05, 0.06, 0.08, 1] },
 
-  { "$fetch": "/models/robot.glb", "$as": "buf" },
-  { "$parseGLB": { "$var": "buf" }, "name": "robot", "$as": "scene" },
-
-  { "$foreach": { "$values": { "$var": "scene.meshes" } }, "item": "m", "do": {
-    "$glRegisterMesh": { "$var": "m.id" },
-    "bounds":    { "$var": "m.bounds" },
-    "positions": { "$var": "m.positions" },
-    "normals":   { "$var": "m.normals" },
-    "uvs":       { "$var": "m.uvs" },
-    "indices":   { "$var": "m.indices" },
-    "material":  { "$var": "m.material" }
-  } },
-
-  { "$first": { "$keys": { "$var": "scene.meshes" } }, "$as": "meshId" },
-  { "$entityAdd": "robot-1", "type": "mesh", "mesh": { "$var": "meshId" }, "translation": [0, 0, -5] },
+  { "$glRegisterMesh": "robot", "scene": { "$parseGLB": { "$fetch": "/models/robot.glb" } } },
+  { "$entityAdd": "robot-1", "mesh": "robot", "translation": [0, 0, -5] },
   { "$entityAdd": "sun", "type": "light", "directional": true, "dirX": -0.5, "dirY": -1, "dirZ": -0.7, "castShadow": true },
 
   { "$glCamera": true, "z": 5, "lookAt": [0, 0, 0] }
 ]
 ```
+
+## Whole files
+
+A GLB file often has several meshes, placed on each other. Registered with `scene`, all of it is one mesh to add:
+
+```json
+[
+  { "$glRegisterMesh": "boat", "scene": { "$parseGLB": { "$fetch": "/models/boat.glb" } } },
+  { "$entityAdd": "boat1", "mesh": "boat", "translation": [0, 0, -5] },
+  { "$entityAdd": "boat2", "mesh": "boat", "translation": [8, 0, -5], "castShadow": false },
+  { "$entityUpdate": "boat1/motor", "ry": 20 }
+]
+```
+
+- Each thing in the file is an entity attached to the one you added, named after both. Change one as any other, by that id.
+- What the entity looks like counts for all of it: `color`, `shader`, `castShadow`, `outline` and the like.
+- The meshes are registered under their own ids too, such as `boat/hull/0`, to add one by itself.
+
+## People and other meshes that bend
+
+People and animals in a GLB file bend with a skeleton. Its bones come with the rest of the file, as entities to move or to attach things to:
+
+```json
+[
+  { "$glRegisterMesh": "person", "scene": { "$parseGLB": { "$fetch": "/models/person.glb" } } },
+  { "$entityAdd": "anna", "mesh": "person", "translation": [0, 0, -5] },
+  { "$entityUpdate": "anna/head", "rx": 20 },
+  { "$entityAdd": "torch", "type": "mesh", "mesh": "torch", "parent": "anna/hand.R" },
+  { "$entityAdd": "anna-coat", "mesh": "coat", "parent": "anna", "skeleton": "anna" }
+]
+```
+
+- `skeleton` has a mesh follow the bones of another entity, for clothes and hair from other files. They go by the names of the bones.
+- Shadows, outlines, SSAO and rays go by the mesh as it is bent, and so do custom shaders. Collisions go by the mesh as it was made: for a person, a simpler shape does better.
+- Many entities with one mesh are drawn at once, whatever each one's bones are doing.
+- A mesh you register by itself bends too, with its `skin`.
 
 ## Meshes with many triangles
 

@@ -98,7 +98,7 @@ function nameNodes(nodes: Json[], skins: Json[]): string[] {
   return names;
 }
 
-interface Skeleton {
+export interface Skeleton {
   bones: Bone[];
   /** Which bone a node is, by the node's index. */
   boneIndex: Map<number, number>;
@@ -141,7 +141,8 @@ function buildSkeletons(nodes: Json[], skins: Json[], names: string[]): Skeleton
       bones.push({ name: names[node], parent: parent === undefined ? null : names[parent], ...readTransform(nodes[node]) });
     };
     [...group.nodes].sort((a, b) => a - b).forEach(add);
-    for (const skin of group.skins) skeletons[skin] = { bones, boneIndex };
+    const skeleton = { bones, boneIndex };
+    for (const skin of group.skins) skeletons[skin] = skeleton;
   }
   return skeletons;
 }
@@ -223,22 +224,29 @@ function readAnimations(json: Json, names: string[], read: AccessorReader): Reco
   return out;
 }
 
-/** The animations of a glTF file, and what gives the skin of a mesh of it, by the mesh's index and the attributes of one of its primitives. */
+/** What a glTF file has of skeletons and animations. */
 export function readRig(json: Json, read: AccessorReader): {
   animations: Record<string, MeshAnimation>;
-  readSkin(mesh: number, attributes: Record<string, number>): MeshSkin | undefined;
+  /** What each node is called as a bone. */
+  names: string[];
+  /** The skeleton of each skin. */
+  skeletons: Skeleton[];
+  /** The skins that nodes have a mesh with, undefined among them for a node without. */
+  findSkins(mesh: number): (number | undefined)[];
+  /** A skin for the vertices with these attributes. */
+  readSkin(skin: number | undefined, attributes: Record<string, number>): MeshSkin | undefined;
 } {
   const nodes = list(json.nodes), skins = list(json.skins);
   const names = nameNodes(nodes, skins), skeletons = buildSkeletons(nodes, skins, names);
-  // Entities that use the same mesh each have bones of their own, so the first node's skin does for the others
-  const skinIndex = new Map<unknown, number>();
-  for (const { mesh, skin } of nodes) if (typeof skin === "number" && !skinIndex.has(mesh)) skinIndex.set(mesh, skin);
   const inverseBinds: Float32Array[] = [];
 
   return {
-    animations: readAnimations(json, names, read),
-    readSkin(mesh, attributes) {
-      const index = skinIndex.get(mesh);
+    animations: readAnimations(json, names, read), names, skeletons,
+    findSkins(mesh) {
+      const found = new Set(nodes.flatMap(node => node.mesh === mesh ? [typeof node.skin === "number" ? node.skin : undefined] : []));
+      return found.size > 0 ? [...found] : [undefined];
+    },
+    readSkin(index, attributes) {
       if (index === undefined || attributes.JOINTS_0 == null || attributes.WEIGHTS_0 == null) return undefined;
       const skin = skins[index], skeleton = skeletons[index];
       return {

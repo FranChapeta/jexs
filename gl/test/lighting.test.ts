@@ -1,11 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { PICTURE_UNITS, SCENE_LAYOUT } from "../src/gl/lighting.js";
-import { FRAG_3D_SRC, SCENE_FIELDS } from "../src/gl/shaders.js";
+import { FRAG_3D_SRC, SCENE_FIELDS, VERT_3D_INST_SRC, bend } from "../src/gl/shaders.js";
 import { createScene } from "./scene.js";
 
 test("no two kinds of picture are read from one texture unit, which would keep everything from being drawn", () => {
-  const pictures = [...FRAG_3D_SRC.matchAll(/uniform (?:\w+ )?\w*sampler\w+ (\w+);/g)].map(([, name]) => name);
+  const pictures = [...(bend(VERT_3D_INST_SRC) + FRAG_3D_SRC).matchAll(/uniform (?:\w+ )?\w*sampler\w+ (\w+);/g)].map(([, name]) => name);
   assert.deepEqual(pictures.sort(), Object.keys(PICTURE_UNITS).sort());
   assert.equal(new Set(Object.values(PICTURE_UNITS)).size, pictures.length);
 });

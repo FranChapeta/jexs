@@ -33,6 +33,7 @@ import {
   FLAG_HIDDEN, FLAG_PHYSICS, FLAG_FIXED, FLAG_POOLED, FLAG_TRIGGER, FLAG_CCD, FLAG_PINNED, FLAG_FIXED_ROTATION,
   DIRTY_TRANSFORM, DIRTY_VISUAL, DIRTY_TEXT, DIRTY_Z,
 } from "../EntityStore.js";
+import { fitParts, passLooks } from "../parts.js";
 import { wakeAround } from "../sleep.js";
 import type { JexsNodeSchema, JexsPropertySchema, Step } from "@jexs/core";
 
@@ -64,9 +65,10 @@ export const SHARED_SIBLING: P = {
 const ENTITY_FIELDS: Record<string, P> = {
   group:    { type: "string", description: "Collision group name (default `\"default\"`)." },
   mask:     { type: "array", items: { type: "string" }, description: "Collision groups this entity is tested against (default `[\"default\"]`)." },
-  mesh:     { type: ["string", "null"], description: "Id of a mesh registered in the store, or `null` for none. An entity of `type: \"mesh\"` also collides as it; any other type draws it and collides as its own shape, as big as the mesh." },
+  mesh:     { type: ["string", "null"], description: "Id of a mesh registered in the store, or `null` for none. An entity of `type: \"mesh\"` also collides as it; any other type draws it and collides as its own shape, as big as the mesh. The mesh of a whole file gives the entity all that is in it as parts: entities attached to it and named after both, such as `boat/motor` or the bone `anna/head`, in the group `parts`. Move or change those with `$entityUpdate`. The entity's color, picture, shader and such count for all of them, a ray that hits one hits the entity, and it collides as one body, as the file was made." },
   vertices: { type: "array", items: { type: "number" }, description: "Flat vertex list, for the `line`, `line-strip` and `points` types." },
-  parent:   { type: "string", description: "Id of a parent entity: this entity's transform becomes relative to it. It never collides with its parent, and with `fixed: true` or `mass: 0` it is part of a parent that moves: what it hits stops the parent. Pass an empty value to detach." },
+  skeleton: { type: ["string", "null"], description: "Id of an entity whose bones this one's mesh follows, as the clothes on a body do, in place of its own. Attach it to that one with `parent` for it to be in the same place. `null` gives it its own." },
+  parent:   { type: "string", description: "Id of a parent entity, which may be a part of another, such as the bone `anna/hand.R`: this entity's transform becomes relative to it. It never collides with its parent, and with `fixed: true` or `mass: 0` it is part of a parent that moves: what it hits stops the parent. Pass an empty value to detach." },
 
   translation: point("Position `[x, y, z]` (default `[0, 0, 0]`), or `[x, y]` to leave z as it is (0 on a new entity). This is the position field; there is no `x`/`y`."),
   scale:       point("Size `[sx, sy, sz]` (default `[1, 1, 1]`), or `[sx, sy]` to leave the depth as it is (0, flat, on a new entity). This is the size field; there is no `w`/`h`. A mesh already has a size, which this multiplies: `[1, 1, 1]` is the size it was modeled at, and `[sx, sy]` keeps its depth."),
@@ -536,6 +538,7 @@ export class EntityNode extends Node {
 
     const meta = store.meta[slot]!;
     if (meshId)                         meta.meshId       = meshId;
+    if (r["skeleton"])                  meta.skeleton     = String(r["skeleton"]);
     if (r["texture"])                   meta.textureName  = String(r["texture"]);
     if (r["normalMap"])                 meta.normalMap    = String(r["normalMap"]);
     if (r["normalScale"] != null)       meta.normalScale  = Number(r["normalScale"]);
@@ -576,6 +579,7 @@ export class EntityNode extends Node {
     if (r["parent"] !== undefined) {
       store.setParent(id, r["parent"] ? String(r["parent"]) : undefined);
     }
+    fitParts(store, id);
 
     store.onChange?.();
     return null;
@@ -749,6 +753,7 @@ export class EntityNode extends Node {
         case "group":       meta.group       = String(v); store.repackCollision(slot); break;
         case "mask":        meta.mask        = v as string[]; store.repackCollision(slot); break;
         case "mesh":        meta.meshId      = v ? String(v) : undefined; meta.dirty |= DIRTY_VISUAL; store.repackCollision(slot); break;
+        case "skeleton":    meta.skeleton    = v ? String(v) : undefined; meta.dirty |= DIRTY_VISUAL; break;
         case "texture":     meta.textureName = v ? String(v) : undefined; meta.dirty |= DIRTY_VISUAL; break;
         case "normalMap":   meta.normalMap   = v ? String(v) : undefined; meta.dirty |= DIRTY_VISUAL; break;
         case "normalScale": meta.normalScale = v == null ? undefined : Number(v); meta.dirty |= DIRTY_VISUAL; break;
@@ -794,6 +799,8 @@ export class EntityNode extends Node {
     }
 
     if (meta.dirty & DIRTY_TRANSFORM) store.invalidateWorldTransform(slot);
+    if ("mesh" in def || "skeleton" in def) fitParts(store, id);
+    passLooks(store, id, Object.keys(def));
     store.onChange?.();
     return null;
   }
@@ -873,6 +880,7 @@ export class EntityNode extends Node {
     if (prop === "mask")      return meta.mask as unknown as unknown;
     if (prop === "vertices")  return (meta.vertices ?? null) as unknown;
     if (prop === "mesh")      return meta.meshId ?? null;
+    if (prop === "skeleton")  return meta.skeleton ?? null;
     if (prop === "texture")   return meta.textureName ?? null;
     if (prop === "normalMap") return meta.normalMap ?? null;
     if (prop === "normalScale") return meta.normalScale ?? 1.0;

@@ -52,6 +52,24 @@ Adding something under an id in use replaces it: an entity (with its children), 
 ]
 ```
 
+## Whole files
+
+Register a parsed file as one mesh, and an entity with it gets everything in the file, bones included:
+
+```json
+[
+  { "$meshRegister": "boat", "scene": { "$parseGLB": { "$var": "buf" } } },
+  { "$entityAdd": "boat1", "mesh": "boat" },
+  { "$entityUpdate": "boat1/motor", "ry": 20 },
+  { "$entityAdd": "lamp", "type": "sphere", "parent": "boat1/mast" }
+]
+```
+
+- Each thing in the file is an entity named after both, in the group `parts`. They go when the entity is removed.
+- With `"type": "mesh"` the entity collides as the triangles of all of it, and with any other type as its own shape around it. Either way it is one body.
+- A ray that hits a part hits the entity. It goes by the mesh as it is bent, and a body by the mesh as it was made.
+- The file's meshes are registered too, such as `boat/hull/0`, for a file that is a set of things to add one by one.
+
 ## On a worker
 
 With `"shared": true` on `$entityInit`, or on `$glInit`, a world steps on a worker thread, so a heavy step doesn't hold up the page or the server. It needs no headers and no setup, and collision handlers run on your thread as always. A step is worked out ahead of when it is due, so a velocity you set counts from the step after.

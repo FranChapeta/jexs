@@ -21,14 +21,17 @@ import { EntityNode, STORE_SIBLING } from "./EntityNode.js";
 import { computeBounds } from "../Bvh.js";
 import { readRig, readTransform } from "../gltfRig.js";
 import type { EntityStore } from "../EntityStore.js";
+import { fitAllParts, measureParts, mergeParts } from "../parts.js";
+import { makeBoxes } from "../skeleton.js";
 import { wakeAround } from "../sleep.js";
 import type {
-  MeshData, MeshEntry, MeshMaterial, MeshVersion, NodeData, Scene, Bounds, TextureWrap,
+  Bone, EntrySkin, MeshData, MeshEntry, MeshMaterial, MeshVersion, NodeData, Part, Scene, Bounds, TextureWrap,
 } from "../Mesh.js";
 import type { JexsNodeSchema, JexsPropertySchema } from "@jexs/core";
 
 /** The geometry `meshRegister` takes, as a parsed mesh carries it. `glRegisterMesh` takes the same. */
 export const MESH_SIBLINGS: Record<string, JexsPropertySchema> = {
+  scene: { $ref: "#/$defs/_scene", description: "A whole file as `$parseGLB` or `$parseGLTF` gives it, in place of `positions` and the others. An entity with this mesh gets everything in the file: its meshes with their materials, how they are placed, and their bones. Each is an entity named after both, such as `boat1/motor`. The file's meshes are registered too, each under this id and its own, such as `boat/hull/0`. `lod: true` counts for all of them." },
   bounds: {
     properties: {
       min: { $ref: "#/$defs/_vec", required: true, description: "The lowest corner, `[x, y, z]`." },
@@ -36,7 +39,7 @@ export const MESH_SIBLINGS: Record<string, JexsPropertySchema> = {
     },
     description: "The mesh's bounding box, `{ min, max }`: a box around its `positions` by default.",
   },
-  positions: { type: "array", items: { type: "number" }, description: "Vertex positions, three numbers (x, y, z) per vertex. Needed unless a mesh is registered under this id already." },
+  positions: { type: "array", items: { type: "number" }, description: "Vertex positions, three numbers (x, y, z) per vertex. Needed without a `scene`, unless a mesh is registered under this id already." },
   normals: { type: "array", items: { type: "number" }, description: "Per-vertex normals, three numbers per vertex (optional)." },
   uvs: { type: "array", items: { type: "number" }, description: "Per-vertex texture coordinates, two numbers per vertex (optional)." },
   indices: { type: "array", items: { type: "number" }, description: "Triangle vertex indices, three per triangle (optional)." },
@@ -57,6 +60,29 @@ export const MESH_SIBLINGS: Record<string, JexsPropertySchema> = {
       linear: { type: "boolean", description: "`false` keeps the textures' hard pixels, as pixel art needs. They are smoothed by default." },
     },
     description: "The mesh's textures, each a URL or an image as a blob, its base color and what its surface is like (optional).",
+  },
+  skin: {
+    properties: {
+      bones: {
+        type: "array",
+        required: true,
+        items: {
+          type: "object",
+          properties: {
+            name: { type: "string", required: true, description: "The bone's name." },
+            parent: { type: ["string", "null"], required: true, description: "The name of the bone it is on, or `null` at the top." },
+            translation: { type: "array", items: { type: "number" }, tuple: 3, required: true, description: "Its position relative to that one, `[x, y, z]`." },
+            rotation: { type: "array", items: { type: "number" }, tuple: 4, required: true, description: "Its rotation as a quaternion, `[x, y, z, w]`." },
+            scale: { type: "array", items: { type: "number" }, tuple: 3, required: true, description: "Its scale, `[x, y, z]`." },
+          },
+        },
+        description: "The bones at rest, each after the one it is on.",
+      },
+      inverseBind: { type: "array", items: { type: "number" }, description: "A matrix for each bone, 16 numbers column by column, that undoes the bone's place when the mesh was made. By default the mesh is made around bones that are all at the origin." },
+      indices: { type: "array", items: { type: "number" }, required: true, description: "The four bones each vertex follows, by their place in `bones`." },
+      weights: { type: "array", items: { type: "number" }, required: true, description: "How much the vertex follows each of the four, adding up to 1." },
+    },
+    description: "The skeleton the mesh bends with, as a parsed mesh has it (optional). Each entity with the mesh gets bones of its own to move, named after both, such as `anna/head`.",
   },
   lod: {
     type: ["boolean", "array"],
@@ -520,14 +546,15 @@ function parseGltfJson(
     // The lowest of a kind with a sign is one further from 0 than the highest
     return Float32Array.from(array, value => normalized ? Math.max(value / highest, -1) : value);
   };
-  const { animations, readSkin } = readRig(json, { raw, floats });
+  const { animations, names, skeletons, findSkins, readSkin } = readRig(json, { raw, floats });
 
   // Build MeshData per (mesh, primitive). A glTF "mesh" is a container of 1..N primitives,
   // and each primitive is one draw call (own material). We emit one MeshData per primitive
   // and remember which primitive ids came from which mesh container for the node traversal below.
   const meshDefs = (json.meshes as Array<Record<string, unknown>> | undefined) ?? [];
   const meshes: Record<string, MeshData> = {};
-  const meshIdToPrimIds: string[][] = [];
+  /** The ids of a mesh's primitives, by its index and that of the skin a node has it with. */
+  const primIdsBySkin = new Map<string, string[]>();
   // The images inside the file by index, each made once however many materials use it
   const pictures = new Map<number, Blob>();
 
@@ -535,7 +562,7 @@ function parseGltfJson(
     const meshDef = meshDefs[mi];
     const defName = (meshDef.name as string | undefined) ?? `mesh_${mi}`;
     const primitives = (meshDef.primitives as Array<Record<string, unknown>>) ?? [];
-    const primIds: string[] = [];
+    const skins = findSkins(mi);
 
     for (let pi = 0; pi < primitives.length; pi++) {
       const prim = primitives[pi];
@@ -557,13 +584,13 @@ function parseGltfJson(
       const bounds = boundsFromAccessor(accessors[attribs.POSITION], positions);
       const material = extractMaterialUris(json, prim.material as number | undefined, bufferBytes, pictures, basePath);
 
-      const id = `${name}/${defName}/${pi}`;
-      const data: MeshData = { id, positions, normals, uvs, indices, bounds, material, skin: readSkin(mi, attribs) };
-      meshes[id] = data;
-      primIds.push(id);
+      // One that nodes have with several skins is a mesh for each
+      skins.forEach((skin, i) => {
+        const id = `${name}/${defName}/${pi}${i > 0 ? `@${i}` : ""}`, key = `${mi} ${skin}`;
+        meshes[id] = { id, positions, normals, uvs, indices, bounds, material, skin: readSkin(skin, attribs) };
+        primIdsBySkin.set(key, [...primIdsBySkin.get(key) ?? [], id]);
+      });
     }
-
-    meshIdToPrimIds.push(primIds);
   }
 
   // Build entity-shaped node list from the default scene (or scene 0).
@@ -579,52 +606,32 @@ function parseGltfJson(
     : nodeDefs.map((_, i) => i);
 
   const nodes: NodeData[] = [];
+  const still: Pick<NodeData, "translation" | "rotation" | "scale"> = { translation: [0, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1, 1] };
+  nodes.push({ id: name, parent: null, type: "pivot", ...still, mesh: null });
 
-  function visit(nodeIdx: number, parent: string | null): void {
-    const def = nodeDefs[nodeIdx];
-    const baseName = (def.name as string | undefined) ?? `node_${nodeIdx}`;
-    const id = `${name}/${baseName}`;
-
-    const { translation, rotation, scale } = readTransform(def);
-    const primIds = def.mesh != null ? (meshIdToPrimIds[def.mesh as number] ?? []) : [];
-
-    if (primIds.length <= 1) {
-      // 0 prims → pivot, 1 prim → mesh row. Single row carries the node transform.
-      nodes.push({
-        id,
-        parent,
-        type: primIds.length === 1 ? "mesh" : "pivot",
-        translation, rotation, scale,
-        mesh: primIds[0] ?? null,
-      });
-    } else {
-      // Multi-primitive: emit a pivot row holding the transform, then N child rows
-      // with identity locals so they ride on the pivot's world transform.
-      nodes.push({
-        id,
-        parent,
-        type: "pivot",
-        translation, rotation, scale,
-        mesh: null,
-      });
-      for (let pi = 0; pi < primIds.length; pi++) {
-        nodes.push({
-          id: `${id}#prim${pi}`,
-          parent: id,
-          type: "mesh",
-          translation: [0, 0, 0],
-          rotation: [0, 0, 0, 1],
-          scale: [1, 1, 1],
-          mesh: primIds[pi],
-        });
-      }
-    }
-
-    const children = def.children as number[] | undefined;
-    if (children) for (const c of children) visit(c, id);
+  function visit(nodeIdx: number, parent: string): void {
+    const def = nodeDefs[nodeIdx], id = `${name}/${names[nodeIdx]}`, children = (def.children as number[] | undefined) ?? [];
+    const primIds = primIdsBySkin.get(`${def.mesh} ${def.skin}`) ?? [];
+    const bent = primIds.filter(prim => meshes[prim].skin), rigid = primIds.filter(prim => !meshes[prim].skin);
+    const isNode = bent.length === 0 || rigid.length > 0 || children.length > 0 || skeletons.some(({ boneIndex }) => boneIndex.has(nodeIdx));
+    if (isNode) addRows(id, parent, readTransform(def), rigid);
+    bent.forEach((mesh, i) => nodes.push({ id: isNode || bent.length > 1 ? `${id}#bent${i}` : id, parent: name, type: "mesh", ...still, mesh, skeleton: name }));
+    for (const child of children) visit(child, id);
   }
 
-  for (const r of rootIndices) visit(r, null);
+  function addRows(id: string, parent: string, transform: typeof still, primIds: string[]): void {
+    if (primIds.length <= 1) {
+      // 0 prims → pivot, 1 prim → mesh row. Single row carries the node transform.
+      nodes.push({ id, parent, type: primIds.length === 1 ? "mesh" : "pivot", ...transform, mesh: primIds[0] ?? null });
+      return;
+    }
+    // Multi-primitive: emit a pivot row holding the transform, then N child rows
+    // with identity locals so they ride on the pivot's world transform.
+    nodes.push({ id, parent, type: "pivot", ...transform, mesh: null });
+    primIds.forEach((mesh, pi) => nodes.push({ id: `${id}#prim${pi}`, parent: id, type: "mesh", ...still, mesh }));
+  }
+
+  for (const r of rootIndices) visit(r, name);
 
   return { meshes, nodes, animations };
 }
@@ -682,17 +689,18 @@ export class MeshNode extends Node {
         },
         nodes: {
           type: "array",
-          description: "One entry per thing to draw, parents first, so one `$foreach` over them with `$entityAdd` builds the scene.",
+          description: "One entry per thing in the file and per bone, parents first. The first is all of the file, with its name, and the others are named after it. Registering the scene as a mesh has `$entityAdd` add them all; a `$foreach` over them with `$entityAdd` does the same one by one.",
           items: {
             type: "object",
             properties: {
               id: { type: "string", description: "The node's id." },
-              parent: { type: ["string", "null"], description: "Its parent's id, or `null` at the top." },
+              parent: { type: ["string", "null"], description: "Its parent's id, or `null` for the first." },
               type: { type: "string", enum: ["mesh", "pivot"], description: "`mesh` to draw one, `pivot` to group its children." },
               translation: { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3, description: "Its position relative to its parent, `[x, y, z]`." },
               rotation: { type: "array", items: { type: "number" }, minItems: 4, maxItems: 4, description: "Its rotation as a quaternion, `[x, y, z, w]`." },
               scale: { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3, description: "Its scale, `[x, y, z]`." },
               mesh: { type: ["string", "null"], description: "The id of the mesh it draws, or `null` for a pivot." },
+              skeleton: { type: "string", description: "For a mesh that bends, the id of the entry that its bones are named after: the first." },
             },
           },
         },
@@ -760,8 +768,9 @@ export class MeshNode extends Node {
       type: "string",
       output: "string",
       outputDescription: "The mesh's id.",
-      markdownDescription: "Registers a parsed mesh in the entity store's `meshes` map. It replaces the one with the same id,\nfor the entities that use it too; registering the same data again does nothing. `glRegisterMesh` does this\nand uploads the geometry to the GPU.",
+      markdownDescription: "Registers a parsed mesh in the entity store's `meshes` map. It replaces the one with the same id,\nfor the entities that use it too; registering the same data again does nothing. `glRegisterMesh` does this\nand uploads the geometry to the GPU. With a `scene` it takes everything in a file at once.",
       examples: [
+        "{ \"$meshRegister\": \"boat\", \"scene\": { \"$parseGLB\": { \"$var\": \"buf\" } } }",
         "{ \"$foreach\": { \"$values\": { \"$var\": \"scene.meshes\" } }, \"item\": \"m\", \"do\": {\n    \"$meshRegister\": { \"$var\": \"m.id\" },\n    \"bounds\":    { \"$var\": \"m.bounds\" },\n    \"positions\": { \"$var\": \"m.positions\" },\n    \"normals\":   { \"$var\": \"m.normals\" },\n    \"uvs\":       { \"$var\": \"m.uvs\" },\n    \"indices\":   { \"$var\": \"m.indices\" },\n    \"material\":  { \"$var\": \"m.material\" }\n} }",
       ],
       siblings: MESH_SIBLINGS,
@@ -851,8 +860,8 @@ function hash(data: Float32Array | Uint16Array | Uint32Array): string {
 
 /** What tells the vertices and indices of a mesh from others, worked out once. */
 function findPrint(entry: MeshEntry): string {
-  const { positions, normals, uvs, indices } = entry;
-  return entry.print ??= [positions, normals, uvs, indices].map(data => data ? hash(data) : "").join(", ");
+  const { positions, normals, uvs, indices, skin } = entry;
+  return entry.print ??= [positions, normals, uvs, indices, skin?.follows?.indices, skin?.follows?.weights].map(data => data ? hash(data) : "").join(", ");
 }
 
 /** Let go of the vertices and indices of a mesh, which a renderer has now and gives the triangles of with `restore`. */
@@ -860,28 +869,47 @@ export function releaseMesh(entry: MeshEntry, restore: NonNullable<MeshEntry["re
   findPrint(entry);
   entry.restore = restore;
   entry.positions = entry.normals = entry.uvs = entry.indices = undefined;
+  if (entry.skin) entry.skin.follows = undefined;
 }
 
 /** Whether two meshes have the same vertices and indices. */
 function isSameShape(a: MeshEntry, b: MeshEntry): boolean {
   if (!a.positions || !b.positions) return findPrint(a) === findPrint(b);
-  return isSame([a.positions, a.normals, a.uvs, a.indices], [b.positions, b.normals, b.uvs, b.indices]);
+  return isSame([a.positions, a.normals, a.uvs, a.indices, a.skin?.follows], [b.positions, b.normals, b.uvs, b.indices, b.skin?.follows]);
 }
 
 /** Have a store hold the mesh these resolved siblings describe, in place of the one with its id unless that is the same. Gives the one it holds. */
 export function registerMesh(store: EntityStore, id: string, r: Record<string, unknown>): MeshEntry {
   const known = store.meshes.get(id);
-  if (known && r.positions == null) return known;
-  const entry = buildMeshEntry(r);
+  if (known && r.positions == null && !isObject(r.scene)) return known;
+  const entry = isObject(r.scene) ? registerScene(store, id, r.scene, r.lod === true) : buildMeshEntry(r);
   if (!known) {
     store.meshes.set(id, entry);
+    fitAllParts(store, id);
     return entry;
   }
-  const { bounds, material, lod } = known;
-  if (isSame([bounds, material, lod], [entry.bounds, entry.material, entry.lod]) && isSameShape(known, entry)) return known;
+  const looks = ({ bounds, material, lod, skin, parts }: MeshEntry) => [bounds, material, lod, skin?.bones, skin?.inverseBind, parts];
+  const hasSameMeshes = known.meshes?.size === entry.meshes?.size && [...entry.meshes ?? []].every(([mesh, of]) => known.meshes?.get(mesh) === of);
+  if (hasSameMeshes && isSame(looks(known), looks(entry)) && isSameShape(known, entry)) return known;
 
   changeMesh(store, id, known, entry);
   return entry;
+}
+
+/** Have a store hold the meshes of a parsed file under this id, and give the mesh that is all of it. */
+function registerScene(store: EntityStore, id: string, { meshes: found, nodes }: Record<string, unknown>, lod: boolean): MeshEntry {
+  if (!isObject(found) || !Array.isArray(nodes) || !isObject(nodes[0])) throw new Error("A mesh's `scene` needs `meshes` and `nodes`, as `$parseGLB` gives them");
+  const rows: NodeData[] = nodes, root = rows[0].id;
+  const nameOf = (of: string) => of.startsWith(`${root}/`) ? of.slice(root.length + 1) : of;
+  const meshes = new Map(Object.entries(found).filter(([, mesh]) => isObject(mesh)).map(([mesh, data]) => {
+    const own = `${id}/${nameOf(mesh)}`;
+    return [own, registerMesh(store, own, { ...data as object, lod })] as const;
+  }));
+  const parts = rows.slice(1).map(({ id: row, parent, translation, rotation, scale, mesh, skeleton }): Part => ({
+    name: nameOf(row), parent: parent === root || parent === null ? null : nameOf(parent), translation, rotation, scale,
+    ...mesh ? { mesh: `${id}/${nameOf(mesh)}`, bends: skeleton !== undefined } : {},
+  }));
+  return { bounds: measureParts(store, parts), parts, meshes, restore: () => mergeParts(store, parts) };
 }
 
 /** Have a mesh of a store be another, or none. */
@@ -892,6 +920,11 @@ function changeMesh(store: EntityStore, id: string, old: MeshEntry, entry: MeshE
   if (entry) store.meshes.set(id, entry);
   else store.meshes.delete(id);
   wake();
+  fitAllParts(store, id);
+  for (const mesh of old.meshes?.keys() ?? []) {
+    const gone = entry?.meshes?.has(mesh) ? undefined : store.meshes.get(mesh);
+    if (gone) changeMesh(store, mesh, gone, null);
+  }
   store.onMeshReplaced?.(entry, old);
   store.onChange?.();
 }
@@ -910,9 +943,22 @@ export function buildMeshEntry(r: Record<string, unknown>): MeshEntry {
     normals: floats(r.normals),
     uvs: floats(r.uvs),
     indices: indices(r.indices),
+    skin: isObject(r.skin) ? readSkin(r.skin, positions) : undefined,
     material: r.material as MeshMaterial | undefined,
     lod: Array.isArray(r.lod) ? readVersions(r.lod) : r.lod === true,
   };
+}
+
+/** The skeleton of a mesh with these vertices. */
+function readSkin(r: Record<string, unknown>, positions: Float32Array): EntrySkin {
+  const bones = r.bones as Bone[], weights = floats(r.weights), followed = indices(r.indices), needed = positions.length / 3 * 4;
+  if (!Array.isArray(bones) || weights?.length !== needed || followed?.length !== needed) {
+    throw new Error("A mesh's `skin` needs `bones`, and `indices` and `weights` with four numbers for each of its vertices");
+  }
+  const follows = { indices: Uint16Array.from(followed), weights };
+  if (follows.indices.some(bone => bone >= bones.length)) throw new Error("A mesh's `skin` has `indices` over the number of its `bones`");
+  const inverseBind = floats(r.inverseBind) ?? Float32Array.from({ length: bones.length * 16 }, (_, i) => i % 16 % 5 === 0 ? 1 : 0);
+  return { bones, inverseBind, follows, boxes: makeBoxes(positions, { bones, inverseBind, ...follows }) };
 }
 
 /** The versions of a mesh that are given for it, the one for where it is tallest first. */

@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EntityStore, STRIDE, F_FLAGS, F_TX, F_U, FLAG_VISIBLE } from "@jexs/physics";
+import { BoneTable } from "../src/gl/boneTable.js";
 import { Casters } from "../src/gl/depthMaps.js";
 import { inSight, placeModels, viewPlanes } from "../src/gl/entity3d.js";
 import { collectLights, createLights } from "../src/gl/lightCells.js";
@@ -105,7 +106,7 @@ function createInstance(store: EntityStore, camera: object) {
     models: new Float32Array(0), spheres: new Float32Array(0), distances: new Float32Array(0), placed: new Float64Array(0), placedBounds: [],
     textures: new Map([["leaves", LEAVES], ["poster", POSTER]]), geoVBOs: new Map(), instanceBuf: card.gl.createBuffer(), instanceData: new Float32Array(0),
     prog3dBuf: card.gl.createBuffer(), shadow: null, shadowCascadeSplits: new Float32Array(3), shadowLightVP: new Float32Array(48),
-    shadowFbo: null, shadowTex: null, shadowSize: 0, shadowDrawn: [], casters: new Casters(), shadowPass: null,
+    shadowFbo: null, shadowTex: null, shadowSize: 0, shadowDrawn: [], casters: new Casters(), bones: new BoneTable({} as WebGL2RenderingContext), shadowPass: null,
   } as unknown as GlInstance;
   /** Draw a frame's shadow maps, and give how many draws and clears that took. */
   const draw = () => {
