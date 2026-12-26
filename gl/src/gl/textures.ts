@@ -6,8 +6,9 @@
 
 import type { TextureWrap } from "@jexs/physics";
 import type { CreateProgram, GlInstance, TextureInfo } from "./types.js";
-import { createProgram } from "./program.js";
+import { createProgram, setBlendMode } from "./program.js";
 import { CUT_EDGE } from "./shaders.js";
+import { runInSlice } from "./uploads.js";
 
 type Picture = ImageBitmap | HTMLImageElement | HTMLCanvasElement;
 
@@ -61,6 +62,8 @@ void main() {
 }`;
 
 interface Copier { program: WebGLProgram; fbo: WebGLFramebuffer; vao: WebGLVertexArrayObject; at: (name: string) => WebGLUniformLocation | null }
+/** How many copies a texture has that `smoothTexture` made, itself included. The card would be waited for to tell. */
+const _levels = new WeakMap<WebGLTexture, number>();
 const _copiers = new WeakMap<WebGL2RenderingContext, Copier | null>();
 
 function findCopier(gl: WebGL2RenderingContext, createProgram: CreateProgram): Copier | null {
@@ -83,10 +86,23 @@ function makeTexture(gl: WebGL2RenderingContext): WebGLTexture | null {
   return tex;
 }
 
+/** The most samples along a slant a card can take, once asked for, as it is waited for then. */
+const _slants = new WeakMap<WebGL2RenderingContext, number>();
+
 /** Have the bound texture stay sharp along a surface that is seen at a slant. */
 export function smoothSlants(gl: WebGL2RenderingContext): void {
   const slanted = gl.getExtension("EXT_texture_filter_anisotropic");
-  if (slanted) gl.texParameterf(gl.TEXTURE_2D, slanted.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(SLANTED, gl.getParameter(slanted.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+  if (!slanted) return;
+  const most: number = _slants.get(gl) ?? gl.getParameter(slanted.MAX_TEXTURE_MAX_ANISOTROPY_EXT);
+  _slants.set(gl, most);
+  gl.texParameterf(gl.TEXTURE_2D, slanted.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(SLANTED, most));
+}
+
+/** Have the bound texture be read from its smaller copies, and blended between its pixels. */
+function smoothBound(gl: WebGL2RenderingContext): void {
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  smoothSlants(gl);
 }
 
 /** Have a texture go on past its edges, across and down. */
@@ -98,23 +114,27 @@ export function setWrap(gl: WebGL2RenderingContext, tex: WebGLTexture, [across, 
   gl.bindTexture(gl.TEXTURE_2D, null);
 }
 
-/** Upload a picture as a texture of hard pixels, or a smooth one. */
-export function uploadPicture(gl: WebGL2RenderingContext, picture: Picture, smooth: boolean, createProgram: CreateProgram): WebGLTexture | null {
+/** Upload a picture as a texture of hard pixels, or a smooth one. The card makes the smaller copies of one that is `solid`: all colors in it are seen. */
+export function uploadPicture(gl: WebGL2RenderingContext, picture: Picture, smooth: boolean, createProgram: CreateProgram, solid = false): WebGLTexture | null {
   const unit = gl.getParameter(gl.ACTIVE_TEXTURE);
   gl.activeTexture(gl.TEXTURE0);
   const bound = gl.getParameter(gl.TEXTURE_BINDING_2D), tex = makeTexture(gl);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, picture);
+  if (smooth && solid) {
+    gl.generateMipmap(gl.TEXTURE_2D);
+    smoothBound(gl);
+  }
   gl.bindTexture(gl.TEXTURE_2D, bound);
   gl.activeTexture(unit);
-  if (!smooth || !tex) return tex;
+  if (!smooth || solid || !tex) return tex;
   const smoothed = smoothTexture(gl, tex, picture.width, picture.height, 1, 1, 0, createProgram);
   if (smoothed) gl.deleteTexture(tex);
   return smoothed ?? tex;
 }
 
 /** Make a texture of a picture, a smooth one unless told not to. */
-export function createTexture(gl: WebGL2RenderingContext, picture: Picture, smooth = true): WebGLTexture | null {
-  return uploadPicture(gl, picture, smooth, createProgram);
+export function createTexture(gl: WebGL2RenderingContext, picture: Picture, smooth = true, solid = false): WebGLTexture | null {
+  return uploadPicture(gl, picture, smooth, createProgram, solid);
 }
 
 /** Have a texture that holds distances and not colors blended between its pixels, but not read from smaller copies, which mean nothing. */
@@ -175,9 +195,7 @@ function smoothTexture(
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST_MIPMAP_NEAREST);
   const smooth = makeTexture(gl);
   gl.texStorage2D(gl.TEXTURE_2D, levels, gl.RGBA8, w, h);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-  smoothSlants(gl);
+  smoothBound(gl);
 
   gl.useProgram(copier.program);
   gl.bindVertexArray(copier.vao);
@@ -201,17 +219,19 @@ function smoothTexture(
   gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
   gl.deleteTexture(copies);
   goBack();
+  if (smooth) _levels.set(smooth, levels);
   return smooth;
 }
 
 /**
  * Get ready to draw something else than what is being drawn. Gives what puts all of that back as it was.
+ * That goes by what the browser knows without asking the card, which would be waited for: where colors are written
+ * and how they are blended is as it always is between passes.
  * The second unit is left empty: a shadow map there, which the copier can't read, would have the card refuse to draw.
  */
 function stepAside(gl: WebGL2RenderingContext): () => void {
   const program = gl.getParameter(gl.CURRENT_PROGRAM), vao = gl.getParameter(gl.VERTEX_ARRAY_BINDING), fbo = gl.getParameter(gl.FRAMEBUFFER_BINDING);
-  const viewport = gl.getParameter(gl.VIEWPORT), mask = gl.getParameter(gl.COLOR_WRITEMASK), unit = gl.getParameter(gl.ACTIVE_TEXTURE);
-  const blend = [gl.BLEND_SRC_RGB, gl.BLEND_DST_RGB, gl.BLEND_SRC_ALPHA, gl.BLEND_DST_ALPHA].map(factor => gl.getParameter(factor));
+  const viewport = gl.getParameter(gl.VIEWPORT), unit = gl.getParameter(gl.ACTIVE_TEXTURE);
   const on = [gl.BLEND, gl.DEPTH_TEST, gl.SCISSOR_TEST, gl.CULL_FACE, gl.STENCIL_TEST].filter(cap => gl.isEnabled(cap));
   gl.activeTexture(gl.TEXTURE1);
   const bound1 = gl.getParameter(gl.TEXTURE_BINDING_2D);
@@ -219,7 +239,6 @@ function stepAside(gl: WebGL2RenderingContext): () => void {
   gl.activeTexture(gl.TEXTURE0);
   const bound0 = gl.getParameter(gl.TEXTURE_BINDING_2D);
   for (const cap of on) gl.disable(cap);
-  gl.colorMask(true, true, true, true);
 
   return () => {
     gl.activeTexture(gl.TEXTURE1);
@@ -230,9 +249,7 @@ function stepAside(gl: WebGL2RenderingContext): () => void {
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
     gl.bindVertexArray(vao);
     gl.useProgram(program);
-    gl.colorMask(mask[0], mask[1], mask[2], mask[3]);
     gl.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
-    gl.blendFuncSeparate(blend[0], blend[1], blend[2], blend[3]);
     gl.disable(gl.BLEND);
     for (const cap of on) gl.enable(cap);
   };
@@ -241,15 +258,15 @@ function stepAside(gl: WebGL2RenderingContext): () => void {
 /**
  * Have the smaller copies of a picture that shapes are cut out by show as much of it as the picture
  * does. What is thin gets less solid the smaller it is, and would go missing once under the cutoff.
+ * How much they show is told by the card, a frame or two later so as not to wait for it, and they stay as they are until then.
  */
-export function keepCoverage(gl: WebGL2RenderingContext, texture: TextureInfo, cutoff: number): void {
-  const copier = _copiers.get(gl);
-  if (texture.cutoff !== undefined || !copier) return;
+export function keepCoverage(inst: GlInstance, texture: TextureInfo, cutoff: number): void {
+  const { gl } = inst, copier = _copiers.get(gl);
+  if (texture.cutoff !== undefined || texture.solid || !copier) return;
   texture.cutoff = cutoff;
   const goBack = stepAside(gl), looked = makeTexture(gl);
   gl.bindTexture(gl.TEXTURE_2D, texture.tex);
-  // One of hard pixels has none
-  const levels: number = Math.max(1, gl.getTexParameter(gl.TEXTURE_2D, gl.TEXTURE_IMMUTABLE_LEVELS));
+  const levels = _levels.get(texture.tex) ?? 1;
   gl.useProgram(copier.program);
   gl.bindVertexArray(copier.vao);
   gl.bindFramebuffer(gl.FRAMEBUFFER, copier.fbo);
@@ -258,7 +275,7 @@ export function keepCoverage(gl: WebGL2RenderingContext, texture: TextureInfo, c
   gl.uniform1i(copier.at("u_level"), -2);
 
   // Every copy as it is drawn, blended between its pixels, where what is thin is less solid again. One above
-  // another, to be read at once: the card is waited for each time
+  // another, to be read at once
   gl.bindTexture(gl.TEXTURE_2D, looked);
   gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, LOOKED_AT, LOOKED_AT * levels);
   gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, looked, 0);
@@ -268,12 +285,51 @@ export function keepCoverage(gl: WebGL2RenderingContext, texture: TextureInfo, c
     gl.uniform1f(copier.at("u_alpha"), -1 - level);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
-  const pixels = new Uint8Array(LOOKED_AT * LOOKED_AT * levels * 4);
-  gl.readPixels(0, 0, LOOKED_AT, LOOKED_AT * levels, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+  const size = LOOKED_AT * LOOKED_AT * levels * 4, read = gl.createBuffer();
+  gl.bindBuffer(gl.PIXEL_PACK_BUFFER, read);
+  gl.bufferData(gl.PIXEL_PACK_BUFFER, size, gl.STREAM_READ);
+  gl.readPixels(0, 0, LOOKED_AT, LOOKED_AT * levels, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+  gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+  const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
+  gl.deleteTexture(looked);
+  goBack();
+  gl.flush();
+
+  const finish = () => {
+    if (inst.destroyed) return;
+    if (sync && gl.clientWaitSync(sync, 0, 0) === gl.TIMEOUT_EXPIRED) {
+      setTimeout(look, 4);
+      return;
+    }
+    const pixels = new Uint8Array(size), names = [...inst.textures].filter(([, info]) => info.tex === texture.tex).map(([name]) => name);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, read);
+    // It may have been freed meanwhile
+    if (names.length > 0) gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, pixels);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    gl.deleteBuffer(read);
+    gl.deleteSync(sync);
+    if (names.length === 0 || !thicken(gl, copier, texture, cutoff, levels, pixels)) return;
+    // As another, for shadows that are kept to be drawn again with it
+    for (const name of names) inst.textures.set(name, { ...texture });
+    inst.store.onChange?.();
+  };
+  const look = () => void runInSlice(finish).catch(error => { console.error("[GL] The smaller copies of a texture stay thinner than it:", error); });
+  look();
+}
+
+/** Multiply the alpha of the smaller copies of a picture, for as much of each to show as of the first by what was read of them. Gives whether any was changed. */
+function thicken(gl: WebGL2RenderingContext, copier: Copier, texture: TextureInfo, cutoff: number, levels: number, pixels: Uint8Array): boolean {
+  const goBack = stepAside(gl);
+  // What is drawn to can't be there to be read as well
   gl.bindTexture(gl.TEXTURE_2D, null);
+  gl.useProgram(copier.program);
+  gl.bindVertexArray(copier.vao);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, copier.fbo);
+  gl.uniform1i(copier.at("u_level"), -2);
   gl.enable(gl.BLEND);
 
-  let whole = 0;
+  let whole = 0, isChanged = false;
   for (let level = 0; level < levels; level++) {
     const counts = new Array<number>(256).fill(0), first = LOOKED_AT * LOOKED_AT * level * 4;
     for (let i = 3; i < LOOKED_AT * LOOKED_AT * 4; i += 4) counts[pixels[first + i]]++;
@@ -289,6 +345,7 @@ export function keepCoverage(gl: WebGL2RenderingContext, texture: TextureInfo, c
       if (shown(middle) < whole) least = middle;
       else by = middle;
     }
+    isChanged = true;
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture.tex, level);
     gl.viewport(0, 0, Math.max(1, texture.w >> level), Math.max(1, texture.h >> level));
     // Blending multiplies what is there by up to 1, or adds up to as much again
@@ -301,6 +358,7 @@ export function keepCoverage(gl: WebGL2RenderingContext, texture: TextureInfo, c
     }
   }
   gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
-  gl.deleteTexture(looked);
+  setBlendMode(gl, undefined);
   goBack();
+  return isChanged;
 }

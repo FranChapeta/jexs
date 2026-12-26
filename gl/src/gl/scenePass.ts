@@ -373,7 +373,7 @@ export class ScenePass {
   /** Whether an entity is cut out by its picture with smooth edges. One that fades is blended instead. */
   private isSmoothCut(meta: EntityMeta, cutoff: number, picture: TextureInfo | undefined, alpha: number): boolean {
     if (!picture || !(cutoff > 0)) return false;
-    keepCoverage(this.inst.gl, picture, cutoff);
+    keepCoverage(this.inst, picture, cutoff);
     return this.smoothCuts && alpha >= 1 && (meta.blend ?? "normal") === "normal";
   }
 

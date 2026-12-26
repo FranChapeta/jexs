@@ -83,6 +83,8 @@ A texture with clear parts can be drawn in two ways in 3D:
 
 An imported mesh is cut out, blended or solid as its material says.
 
+Save pictures without clear parts in a file that has no alpha, such as a JPEG or a WebP without it: they load faster.
+
 ## What hides what
 
 In 3D, what is nearer hides what is behind it. Two fields of an entity change that:

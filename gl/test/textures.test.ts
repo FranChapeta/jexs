@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { isSolidPicture } from "../src/gl/pictureFile.js";
 import { keepCoverage, setTexture, uploadPicture } from "../src/gl/textures.js";
+import { takeTurn } from "../src/gl/uploads.js";
 import type { GlInstance } from "../src/gl/types.js";
 import { createScene } from "./scene.js";
 
@@ -9,7 +11,7 @@ test("a picture is freed when another is loaded under its name", async t => {
   const { run, calls } = await createScene(t, {}, undefined, { texParameteri: (...args: unknown[]) => answers.texParameteri(...args) });
   const picture = { width: 8, height: 8, close: () => {} };
   const stubs = {
-    fetch: async () => ({ ok: true, blob: async () => ({}) }),
+    fetch: async (src: string) => ({ ok: true, blob: async () => new Blob([new Uint8Array(src === "photo.jpg" ? [0xff, 0xd8, 0xff] : [])]) }),
     createImageBitmap: async () => picture,
     Image: class { width = 8; height = 8; onload = () => {}; set src(_: string) { setImmediate(() => this.onload()); } },
   };
@@ -28,6 +30,12 @@ test("a picture is freed when another is loaded under its name", async t => {
   assert.equal(await added({ $glTexture: "wood", src: "a.png" }), 1);
   assert.equal(await added({ $glTexture: "wood", src: "b.png" }), 0);
   assert.equal(await added({ $glTexture: "stone", src: "a.png" }), 1);
+
+  // One that can't be seen through needs only what the card makes of it
+  await added({ $glTexture: "photo", src: "photo.jpg" });
+  assert.deepEqual([calls.filter(call => call === "createTexture").length, calls.includes("generateMipmap"), calls.includes("drawArrays")], [1, true, false]);
+  await added({ $glTexture: "photo", src: "photo.jpg", linear: false });
+  assert.ok(!calls.includes("generateMipmap"));
 
   const wraps: unknown[] = [];
   answers.texParameteri = (_, what, how) => { if (String(what).startsWith("TEXTURE_WRAP")) wraps.push(how); };
@@ -55,18 +63,19 @@ test("a font goes on with the picture that takes the place of its own, and a cam
   assert.deepEqual(freed, [first], "the camera frees its picture");
 });
 
-test("a picture that comes while shadows are on is made smooth and keeps its coverage without the shadow map in the way", () => {
+test("a picture that comes while shadows are on is made smooth and keeps its coverage without the shadow map in the way", async () => {
   const shadowMap = { shadowMap: true }, scene = { scene: true }, bound: unknown[] = [scene, shadowMap];
-  let unit = 0, draws = 0;
+  let unit = 0, draws = 0, polls = 0;
   const calls: Record<string, unknown> = {
     TEXTURE0: 0, TEXTURE1: 1,
     createTexture: () => ({}), createFramebuffer: () => ({}), createVertexArray: () => ({}), getExtension: () => null,
     activeTexture: (next: number) => { unit = next; },
     bindTexture: (_: unknown, texture: unknown) => { bound[unit] = texture; },
     getParameter: (what: unknown) => what === "ACTIVE_TEXTURE" ? unit : what === "TEXTURE_BINDING_2D" ? bound[unit] : [0, 0, 0, 0],
-    getTexParameter: () => 2,
-    // The smaller of the two copies is less solid
-    readPixels: (...args: unknown[]) => { const pixels = args[6] as Uint8Array; pixels.fill(255, 0, pixels.length / 2).fill(90, pixels.length / 2); },
+    fenceSync: () => ({}),
+    clientWaitSync: () => ++polls < 3 ? "TIMEOUT_EXPIRED" : "ALREADY_SIGNALED",
+    // The two smaller copies of the three are less solid
+    getBufferSubData: (...args: unknown[]) => { const pixels = args[2] as Uint8Array; pixels.fill(255, 0, pixels.length / 3).fill(90, pixels.length / 3); },
     drawArrays: () => {
       draws++;
       assert.ok(!bound.includes(shadowMap), `draw ${draws} has the shadow map bound`);
@@ -79,7 +88,70 @@ test("a picture that comes while shadows are on is made smooth and keeps its cov
   assert.ok(tex && smoothed > 0);
   assert.deepEqual([bound, unit], [[scene, shadowMap], 0], "all is back as it was");
 
-  keepCoverage(gl, { tex, w: 4, h: 4 }, 0.5);
-  assert.ok(draws > smoothed + 2, "the smaller copy is made more solid");
+  const leaf = { tex, w: 4, h: 4 }, textures = new Map([["leaf", leaf], ["gone", { ...leaf, tex: {} }]]);
+  let asked = 0;
+  const inst = { gl, textures, store: { onChange: () => { asked++; } } } as unknown as GlInstance;
+  keepCoverage(inst, leaf, 0.5);
+  keepCoverage(inst, leaf, 0.5);
+  assert.equal(draws, smoothed + 3, "each copy is looked at, once");
   assert.deepEqual([bound, unit], [[scene, shadowMap], 0], "all is back as it was");
+  /** Until the card has told, and what is done then is. */
+  const settle = async () => {
+    while (polls < 3) await new Promise(done => setTimeout(done, 1));
+    await new Promise(done => setTimeout(done, 5));
+  };
+  await settle();
+  assert.ok(polls >= 3 && draws > smoothed + 4, "the smaller copies are made more solid once the card has told");
+  assert.deepEqual([bound, unit, asked], [[scene, shadowMap], 0, 1], "all is back as it was");
+  assert.notEqual(textures.get("leaf"), leaf, "shadows that are kept are drawn again");
+
+  // One that is freed before that
+  const last = { ...leaf, cutoff: undefined };
+  polls = 0;
+  textures.set("leaf", last);
+  keepCoverage(inst, last, 0.5);
+  textures.delete("leaf");
+  const before = draws;
+  await settle();
+  assert.deepEqual([draws, asked], [before, 1]);
+});
+
+test("the file of a picture tells whether it can be seen through", async () => {
+  const text = (value: string) => [...value].map(letter => letter.charCodeAt(0));
+  const webp = (kind: string, ...more: number[]) => [...text("RIFF"), 0, 0, 0, 0, ...text("WEBP"), ...text(kind), 0, 0, 0, 0, ...more];
+  const chunk = (name: string, ...data: number[]) => [0, 0, 0, data.length, ...text(name), ...data, 0, 0, 0, 0];
+  const png = (color: number, ...chunks: number[][]) => [0x89, ...text("PNG"), 13, 10, 26, 10, ...chunk("IHDR", 0, 0, 0, 1, 0, 0, 0, 1, 8, color, 0, 0, 0), ...chunks.flat()];
+  const pixels = chunk("IDAT", 1, 2, 3);
+  const cases: [string, boolean, number[]][] = [
+    ["a JPEG", true, [0xff, 0xd8, 0xff, 0xe0]],
+    ["a WebP of a photo", true, webp("VP8 ")],
+    ["a WebP that says it is clear", false, webp("VP8X", 0x10)],
+    ["a WebP with only a color profile", true, webp("VP8X", 0x20)],
+    ["a WebP without loss that is clear", false, webp("VP8L", 0x2f, 0, 0, 0, 0x10)],
+    ["a WebP without loss that is solid", true, webp("VP8L", 0x2f, 0xff, 0xff, 0xff, 0x0f)],
+    ["a PNG of colors", true, png(2, chunk("gAMA", 0, 0, 0, 1), pixels)],
+    ["a PNG of colors, one of which is clear", false, png(2, chunk("tRNS", 0, 0, 0, 0, 0, 0), pixels)],
+    ["a PNG with alpha", false, png(6, pixels)],
+    ["a PNG with a palette", false, png(3, pixels)],
+    ["something else", false, text("<svg></svg>")],
+    ["nothing", false, []],
+  ];
+  for (const [name, solid, bytes] of cases) assert.equal(await isSolidPicture(new Blob([new Uint8Array(bytes)])), solid, name);
+});
+
+test("pictures wait for their turn to be decoded, and one that fails gives up its place", async () => {
+  let open = 0, most = 0;
+  const load = (i: number) => takeTurn(async () => {
+    most = Math.max(most, ++open);
+    await new Promise(done => setTimeout(done, 1));
+    if (i % 5 === 0) { open--; throw new Error(`no ${i}`); }
+    return i;
+  }, picture => {
+    open--;
+    if (i % 7 === 0) throw new Error(`not ${i}`);
+    return picture * 2;
+  });
+  const made = await Promise.allSettled(Array.from({ length: 40 }, (_, i) => load(i)));
+  assert.ok(most > 1 && most <= 8, `${most} at once`);
+  assert.deepEqual(made.map(result => result.status === "fulfilled" ? result.value : null), Array.from({ length: 40 }, (_, i) => i % 5 && i % 7 ? i * 2 : null));
 });

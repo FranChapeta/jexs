@@ -346,7 +346,7 @@ export function findSolid(inst: GlInstance, slot: number, clearCutoff = 0): type
   _solid.mode = _solid.own ? entityDrawMode(gl, meta) : gl.TRIANGLES;
   _solid.cutoff = told ?? (shown?.clear ? clearCutoff : 0);
   _solid.picture = _solid.cutoff > 0 ? shown : undefined;
-  if (_solid.picture && told) keepCoverage(gl, _solid.picture, told);
+  if (_solid.picture && told) keepCoverage(inst, _solid.picture, told);
   const at = slot * STRIDE + F_U;
   _solid.rect = mesh || !_solid.picture ? WHOLE : store.data.subarray(at, at + 4);
   return _solid;

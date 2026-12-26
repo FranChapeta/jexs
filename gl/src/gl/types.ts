@@ -153,6 +153,8 @@ export interface TextureInfo {
   float?: boolean;
   /** Whether it can be seen through anywhere. Only looked at where it matters. */
   clear?: boolean;
+  /** Whether its file says that no part of it can be. */
+  solid?: boolean;
   /** What `keepCoverage` made its smaller copies for. */
   cutoff?: number;
   /** Whether it is drawn anew in place, as a camera's is. */

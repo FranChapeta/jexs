@@ -73,14 +73,14 @@ export class Casters {
 
       if (found) {
         const { shape, mode, picture, rect, cutoff } = found;
-        let same = shapes[slot] === shape && pictures[slot] === picture?.tex && !picture?.live && numbers[at + 21] === mode;
+        let same = shapes[slot] === shape && pictures[slot] === picture && !picture?.live && numbers[at + 21] === mode;
         for (let i = 0; same && i < 16; i++) same = numbers[at + i] === models[m + i];
         if (same && picture) same = numbers[at + 20] === cutoff && [0, 1, 2, 3].every(i => numbers[at + 16 + i] === rect[i]);
         if (same) continue;
       }
       if (shapes[slot]) change(oldSpheres, slot);
       shapes[slot] = found?.shape;
-      pictures[slot] = found?.picture?.tex;
+      pictures[slot] = found?.picture;
       if (!found) continue;
       change(spheres, slot);
       for (let i = 0; i < 16; i++) numbers[at + i] = models[m + i];

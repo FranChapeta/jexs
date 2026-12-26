@@ -20,9 +20,11 @@ import { emitGpuParticles, initGpuParticleProgram, hasActiveParticles, removeSpe
 import { updateTrails } from "../gl/trails.js";
 import { SsaoPass } from "../gl/ssao.js";
 import { renderTextTexture } from "../gl/textRendering.js";
-import { createTexture, setTexture, setWrap, smoothDistances, smoothFrames } from "../gl/textures.js";
+import { createTexture, keepCoverage, setTexture, setWrap, smoothDistances, smoothFrames } from "../gl/textures.js";
 import { parseMsdfFont, entityTextLayout } from "../gl/msdfText.js";
 import { decodeHdr } from "../gl/hdr.js";
+import { isSolidPicture } from "../gl/pictureFile.js";
+import { takeTurn } from "../gl/uploads.js";
 import { Culling } from "../gl/culling.js";
 import { eyeOf, makeVersions, simplify } from "../gl/levels.js";
 import { init3dProgram } from "../gl/setup3d.js";
@@ -1115,33 +1117,48 @@ export class GlNode extends Node {
         })
         .catch((e) => { console.error("[GL] Failed to load HDR texture:", src, e); return null; });
     }
-    return GlNode.loadTextureSource(src).then((source) => {
-      if (!source) { console.error("[GL] Failed to load texture:", src); return null; }
-      const tex = createTexture(inst.gl, source, linear == null || toBooleanValue(linear));
-      if (tex) put({ tex, w: source.width, h: source.height, clear: !!inst.mode3d && hasClearPart(source) });
-      if ("close" in source) source.close(); // free the ImageBitmap after upload
-      inst.dirty = true;
-      GlNode.scheduleRender(inst);
+    return GlNode.loadPicture(inst, src, linear == null || toBooleanValue(linear), inst.mode3d, put).then((loaded) => {
+      if (!loaded) console.error("[GL] Failed to load texture:", src);
       return null;
     });
   }
 
   /**
-   * Load an image to a GPU-uploadable source. Prefers `fetch` + `createImageBitmap`
-   * so the DECODE happens off the main thread (the browser threads it internally);
-   * only the `texImage2D` upload is main-thread (GL is thread-affine). Falls back
-   * to `new Image()` where `createImageBitmap` is unavailable.
+   * Load a picture and make a texture of it for `put`, unless it isn't needed anymore when its turn comes. It is decoded
+   * off the main thread where the browser can. With `findClear` the texture tells whether it can be seen through.
+   * Gives whether there was a picture.
    */
-  private static loadTextureSource(src: string | Blob, options?: ImageBitmapOptions): Promise<ImageBitmap | HTMLImageElement | null> {
+  private static async loadPicture(
+    inst: GlInstance, src: string | Blob, smooth: boolean, findClear: boolean, put: (info: TextureInfo) => void,
+    isNeeded = () => true, options?: ImageBitmapOptions,
+  ): Promise<boolean> {
+    let file = src instanceof Blob ? src : null, solid = false;
     if (typeof createImageBitmap === "function" && typeof fetch === "function") {
-      const blob = src instanceof Blob ? Promise.resolve(src) : fetch(src, { mode: "cors" })
-        .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(`HTTP ${r.status}`))));
-      return blob
-        // Colors as they are in the file: blending is what applies alpha to them
-        .then((blob) => createImageBitmap(blob, { premultiplyAlpha: "none", ...options }))
-        .catch(() => GlNode.loadImageElement(src));
+      try {
+        if (typeof src === "string") {
+          const response = await fetch(src, { mode: "cors" });
+          file = response.ok ? await response.blob() : null;
+        }
+        solid = !!file && await isSolidPicture(file);
+      } catch {
+        file = null;
+      }
     }
-    return GlNode.loadImageElement(src);
+    const decode = () => file && typeof createImageBitmap === "function"
+      // Colors as they are in the file: blending is what applies alpha to them
+      ? createImageBitmap(file, { premultiplyAlpha: "none", ...options }).catch(() => GlNode.loadImageElement(src))
+      : GlNode.loadImageElement(src);
+    return takeTurn(decode, source => {
+      if (source && !inst.destroyed && isNeeded()) {
+        const { width: w, height: h } = source, tex = createTexture(inst.gl, source, smooth, solid);
+        if (tex) put({ tex, w, h, solid, clear: findClear && !solid && hasClearPart(source) });
+        inst.dirty = true;
+        GlNode.scheduleRender(inst);
+      }
+      // The browser frees it only some time later
+      if (source && "close" in source) source.close();
+      return !!source;
+    });
   }
 
   private static loadImageElement(src: string | Blob): Promise<HTMLImageElement | null> {
@@ -1290,28 +1307,19 @@ export class GlNode extends Node {
 
   /** Load a texture of a mesh's material, once however many meshes share it. Gives the name it will have. */
   private static loadMeshTexture(inst: GlInstance, picture: string | Blob, { wrap, linear, baseColorUri, alphaCutoff }: MeshMaterial = {}): string {
-    const { gl } = inst;
     const blended = picture === baseColorUri && alphaCutoff === undefined;
     // Meshes may read one picture in different ways
     const name = [pictureName(picture), ...wrap ?? [], ...linear === false ? ["hard"] : [], ...blended ? ["blended"] : []].join(" ");
     if (inst.textures.has(name) || inst.loading.has(name)) return name;
     inst.loading.add(name);
-    // A glTF image is its numbers, whatever color profile it carries
-    GlNode.loadTextureSource(picture, { colorSpaceConversion: "none" }).then((source) => {
-      if (!inst.loading.delete(name)) {
-        // Its mesh was replaced meanwhile
-        if (source && "close" in source) source.close();
-        return;
-      }
-      if (!source) { console.error("[GL] Failed to load mesh texture:", name); return; }
-      const tex = createTexture(gl, source, linear !== false);
-      if (tex) {
-        setWrap(gl, tex, wrap ?? ["repeat", "repeat"]);
-        inst.textures.set(name, { tex, w: source.width, h: source.height, clear: blended && hasClearPart(source) });
-      }
-      if ("close" in source) source.close(); // free the ImageBitmap after upload
-      inst.dirty = true;
-      GlNode.scheduleRender(inst);
+    const put = (info: TextureInfo) => {
+      setWrap(inst.gl, info.tex, wrap ?? ["repeat", "repeat"]);
+      inst.textures.set(name, info);
+      if (alphaCutoff) keepCoverage(inst, info, alphaCutoff);
+    };
+    // Its mesh may be replaced meanwhile. A glTF image is its numbers, whatever color profile it carries
+    void GlNode.loadPicture(inst, picture, linear !== false, blended, put, () => inst.loading.delete(name), { colorSpaceConversion: "none" }).then((loaded) => {
+      if (!loaded && inst.loading.delete(name)) console.error("[GL] Failed to load mesh texture:", name);
     });
     return name;
   }
