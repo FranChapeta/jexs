@@ -1,7 +1,8 @@
 /**
  * Physics on a worker thread. The store stays this thread's: the worker is given a
  * copy of its bodies, steps that, and hands it back. It is one buffer that goes back
- * and forth, so nothing is copied on the way and no memory is shared.
+ * and forth, so nothing is copied on the way and no memory is shared. What physics has
+ * nothing to do with stays here, however much of it there is.
  *
  * What is changed here while the worker steps stands, over what the worker made of
  * it. `WorkerWorld` is this thread's side, and `physicsJob` the worker's, which
@@ -46,15 +47,27 @@ function viewSlots(buffer: ArrayBuffer): Slots {
   };
 }
 
-/** Copy what a step reads of a store. */
-function copySlots({ count, ...store }: Slots & { count: number }, to: Slots): void {
-  to.data.set(store.data.subarray(0, count * STRIDE));
-  to.motion.set(store.motion.subarray(0, count));
-  to.groupId.set(store.groupId.subarray(0, count));
-  to.maskBits.set(store.maskBits.subarray(0, count));
-  to.meshIndex.set(store.meshIndex.subarray(0, count));
-  to.sleepFrames.set(store.sleepFrames.subarray(0, count));
-  to.shapeType.set(store.shapeType.subarray(0, count));
+/** Copy what a step reads of these slots of a store, one after another. */
+function copySlots(store: EntityStore, slots: number[], to: Slots): void {
+  for (let i = 0, end = 0; i < slots.length; i = end) {
+    // Those that are next to each other in both go at once
+    for (end = i + 1; end < slots.length && slots[end] === slots[end - 1] + 1;) end++;
+    const from = slots[i], many = end - i;
+    copyRun(store.data, from, to.data, i, many, STRIDE);
+    copyRun(store.motion, from, to.motion, i, many);
+    copyRun(store.groupId, from, to.groupId, i, many);
+    copyRun(store.maskBits, from, to.maskBits, i, many);
+    copyRun(store.meshIndex, from, to.meshIndex, i, many);
+    copyRun(store.sleepFrames, from, to.sleepFrames, i, many);
+    copyRun(store.shapeType, from, to.shapeType, i, many);
+  }
+}
+
+/** Copy `many` slots of `each` numbers. */
+function copyRun(from: Slots[keyof Slots], a: number, to: Slots[keyof Slots], b: number, many: number, each = 1): void {
+  // For a few numbers, a view of them costs more than copying them
+  if (many * each > 100) to.set(from.subarray(a * each, (a + many) * each), b * each);
+  else for (let k = 0; k < many * each; k++) to[b * each + k] = from[a * each + k];
 }
 
 /** What the worker is given for a batch of steps. */
@@ -80,11 +93,11 @@ const LINK = 3;
 const isMeshBody = (store: EntityStore, slot: number): boolean =>
   store.meshIndex[slot] !== -1 && (store.data[slot * STRIDE + F_FLAGS] & FLAG_PHYSICS) !== 0;
 
-/** Who is attached to whom in a store, with the entities of its joints and the bodies with a mesh: what the worker has to know more of than its numbers. */
-function readLinks(store: EntityStore, joints: Constraint[]): number[] {
+/** Who is attached to whom among these slots, with the entities of the joints and the bodies with a mesh: what the worker has to know more of than its numbers. */
+function readLinks(store: EntityStore, slots: number[], joints: Constraint[]): number[] {
   const links: number[] = [];
   const add = (slot: number, parent: number): void => { links.push(slot, parent, Number(store.meta[slot]?.type === "pivot")); };
-  for (let slot = 0; slot < store.count; slot++) {
+  for (const slot of slots) {
     const parent = findParent(store, slot);
     if (parent === -1) {
       if (isMeshBody(store, slot)) add(slot, -1);
@@ -147,6 +160,9 @@ const STEPPED = [F_TX, F_TY, F_TZ, F_VX, F_VY, F_VZ, F_WX, F_WY, F_WZ];
 /** Numbers kept of what the worker was given for a slot: those fields, the rotation, the flags and how long it was at rest. */
 const KEPT = STEPPED.length + 6, K_Q = STEPPED.length, K_FLAGS = K_Q + 4, K_REST = K_Q + 5;
 
+/** What `WorkerWorld.places` has for a slot the worker isn't given, and for one that has no place there yet. */
+const LEFT_OUT = -1, NO_PLACE = -2;
+
 /** Numbers each world's job on the shared worker. */
 let nextJob = 0;
 
@@ -155,9 +171,16 @@ export class WorkerWorld {
   /** How many steps the worker was given and `take` hasn't been called for, or 0. */
   steps = 0;
   private stepped: Stepped | null = null;
-  /** The entities by the slot they had when the worker was given them, and what they were then. */
-  private entities: (EntityMeta | null)[] = [];
+  /**
+   * The entities the worker has, by the slot each has there: the bodies, what they are attached to and what joints hold.
+   * Each keeps its place, by which the worker knows what pressed on what in the step before.
+   */
+  private readonly entities: EntityMeta[] = [];
+  /** The slots they have here, or -1, and what they were when the worker was given them. */
+  private slots: number[] = [];
   private given = new Float64Array(0);
+  /** The place on the worker of each slot here. */
+  private places = new Int32Array(0);
   /** The joints the worker has. */
   private joints: Constraint[] = [];
   /** The meshes it has, by their `meshIndex`, and whether that is with their triangles. */
@@ -186,24 +209,59 @@ export class WorkerWorld {
 
   /** Give the worker the bodies and joints as they are now, to step. A joint whose entity is gone is dropped from `joints`. */
   give(steps: number, joints: Constraint[]): void {
-    const { store } = this, { count, width, height, drawn3d } = store;
-    const bytes = store.capacity * SLOT_BYTES;
-    const buffer = this.spare.byteLength === bytes ? this.spare : new ArrayBuffer(bytes);
-    copySlots(store, viewSlots(buffer));
-    if (this.given.length < count * KEPT) this.given = new Float64Array(store.capacity * KEPT);
-    keepSlots(store, this.given);
-    this.entities = store.meta.slice(0, count);
-    this.steps = steps;
-    store.disturbed = [];
+    const { store } = this, { width, height, drawn3d } = store;
     for (let i = joints.length - 1; i >= 0; i--) {
       if (store.slot(joints[i].entityA) === -1 || store.slot(joints[i].entityB) === -1) joints.splice(i, 1);
     }
+    this.findPlaces(joints);
+    const { slots, places } = this, count = slots.length;
+    let room = 64;
+    while (room < count) room *= 2;
+    const bytes = room * SLOT_BYTES, buffer = this.spare.byteLength === bytes ? this.spare : new ArrayBuffer(bytes);
+    copySlots(store, slots, viewSlots(buffer));
+    if (this.given.length < count * KEPT) this.given = new Float64Array(room * KEPT);
+    keepSlots(store, slots, this.given);
+    this.steps = steps;
+    store.disturbed = [];
     const isSame = joints.length === this.joints.length && joints.every((joint, i) => joint === this.joints[i]);
     if (!isSame) this.joints = joints.slice();
-    const holds = readHolds(joints, id => store.slot(id));
-    const links = readLinks(store, joints), meshes = this.readMeshes(links);
+    const holds = readHolds(joints, id => places[store.slot(id)]);
+    const links = readLinks(store, slots, joints), meshes = this.readMeshes(links);
+    for (let at = 0; at < links.length; at += LINK) {
+      links[at] = places[links[at]];
+      if (links[at + 1] !== -1) links[at + 1] = places[links[at + 1]];
+    }
     const batch: Batch = { buffer, links, meshes, joints: isSame ? null : joints, holds, steps, count, width, height, drawn3d };
     this.job.run(batch, [buffer, holds.buffer]);
+  }
+
+  /** Take in which entities the worker is to have now. The last takes the place of one that goes, as in a store, and new ones come after. */
+  private findPlaces(joints: Constraint[]): void {
+    const { store, entities, slots } = this, { data, count } = store;
+    if (this.places.length < count) this.places = new Int32Array(store.capacity);
+    const places = this.places.fill(LEFT_OUT);
+    const add = (slot: number): void => {
+      for (let i = slot; i !== -1 && places[i] === LEFT_OUT; i = findParent(store, i)) places[i] = NO_PLACE;
+    };
+    for (let slot = 0; slot < count; slot++) if (data[slot * STRIDE + F_FLAGS] & FLAG_PHYSICS) add(slot);
+    for (const { entityA, entityB } of joints) { add(store.slot(entityA)); add(store.slot(entityB)); }
+
+    for (let i = 0; i < entities.length;) {
+      const slot = findEntity(store, entities[i], slots[i]);
+      if (slot !== -1 && places[slot] === NO_PLACE) {
+        places[slot] = i;
+        slots[i++] = slot;
+        continue;
+      }
+      const last = entities.pop(), lastSlot = slots.pop();
+      if (i < entities.length && last && lastSlot !== undefined) { entities[i] = last; slots[i] = lastSlot; }
+    }
+    for (let slot = 0; slot < count; slot++) {
+      const meta = store.meta[slot];
+      if (places[slot] !== NO_PLACE || !meta) continue;
+      places[slot] = entities.push(meta) - 1;
+      slots.push(slot);
+    }
   }
 
   /** What the worker is to be given of the meshes in `links`: the box of each, and its triangles if a body collides as them. */
@@ -227,14 +285,14 @@ export class WorkerWorld {
     const { store, stepped, entities } = this;
     if (!stepped) return [];
     const was = this.given, now = viewSlots(stepped.buffer);
-    const slots = entities.map((meta, slot) => meta ? findEntity(store, meta, slot) : -1);
+    const slots = this.slots = entities.map((meta, i) => findEntity(store, meta, this.slots[i]));
     snapshotPlaces(store);
     /** The groups that fell asleep with one that was changed or removed since, so they are not at rest. */
     const restless = new Set<number>();
     for (let i = 0; i < slots.length; i++) {
       const from = i * STRIDE, slot = slots[i], before = was[i * KEPT + K_FLAGS], asleep = now.data[from + F_FLAGS] & FLAG_SLEEPING;
-      // A step does nothing to one that is fixed, or that slept through it
-      if (!(before & FLAG_PHYSICS) || now.data[from + F_INV_MASS] === 0 || (asleep && before & FLAG_SLEEPING)) continue;
+      // A step does nothing to one that is fixed, for which no flags were kept, or that slept through it
+      if (!(before & FLAG_PHYSICS) || (asleep && before & FLAG_SLEEPING)) continue;
       const stands = slot !== -1 && (store.data[slot * STRIDE + F_FLAGS] & FLAG_PHYSICS) !== 0 && takeBody(store, slot, was, now, i);
       if (!stands && asleep) restless.add(now.data[from + F_ISLAND]);
     }
@@ -256,7 +314,6 @@ export class WorkerWorld {
     }
     this.spare = stepped.buffer;
     this.stepped = store.disturbed = null;
-    this.entities = [];
     this.steps = 0;
     return contacts;
   }
@@ -267,20 +324,21 @@ export class WorkerWorld {
   }
 }
 
-/** Keep what `takeBody` compares. */
-function keepSlots(store: EntityStore, given: Float64Array): void {
+/** Keep what `takeBody` compares of these slots. */
+function keepSlots(store: EntityStore, slots: number[], given: Float64Array): void {
   const d = store.data;
-  for (let i = 0; i < store.count; i++) {
-    const b = i * STRIDE, k = i * KEPT;
-    if (!(d[b + F_FLAGS] & FLAG_PHYSICS)) { given[k + K_FLAGS] = 0; continue; }
+  for (let i = 0; i < slots.length; i++) {
+    const b = slots[i] * STRIDE, k = i * KEPT;
+    // Nothing is taken for what a step doesn't move
+    if (!(d[b + F_FLAGS] & FLAG_PHYSICS) || d[b + F_INV_MASS] === 0) { given[k + K_FLAGS] = 0; continue; }
     for (let f = 0; f < STEPPED.length; f++) given[k + f] = d[b + STEPPED[f]];
     for (let q = 0; q < 4; q++) given[k + K_Q + q] = d[b + F_QX + q];
     given[k + K_FLAGS] = d[b + F_FLAGS];
-    given[k + K_REST] = store.sleepFrames[i];
+    given[k + K_REST] = store.sleepFrames[slots[i]];
   }
 }
 
-/** The slot an entity has now that had `slot`, or -1 if it is gone. */
+/** The slot an entity has here now that had `slot`, or -1 if it is gone. */
 function findEntity(store: EntityStore, meta: EntityMeta, slot: number): number {
   if (slot < store.count && store.meta[slot] === meta) return slot;
   const moved = store.slot(meta.id);
@@ -288,7 +346,7 @@ function findEntity(store: EntityStore, meta: EntityMeta, slot: number): number 
 }
 
 /**
- * Take what the steps made of the body that had slot `i`, but for what has been changed here since the worker
+ * Take what the steps made of the body that has slot `i` on the worker, but for what has been changed here since the worker
  * was given it. Gives whether nothing has.
  */
 function takeBody(store: EntityStore, slot: number, was: Float64Array, now: Slots, i: number): boolean {

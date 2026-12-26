@@ -1278,7 +1278,7 @@ test("a threaded world collides with meshes as one on this thread does, and is s
   await add("fast", 5, 5, 6, { vz: -60 });
   await add("crate", 4, 3, 1.5, { type: "quad", rotation: [0.2, 0.1, 0, 0.97] });
   await add("gem", 6, 2, 1.5, { type: "mesh", mesh: "gem", scale: [1, 1, 1], spinX: 90 });
-  await add("rock", 2, 5, 1.5, { mesh: "gem", scale: [0.8, 0.8, 0.8] });
+  await add("rock", 2, 5, 1.5, { mesh: "picture", scale: [0.8, 0.8, 0.8] });
   await add("cart", 6, 6, 1.5, { type: "quad" });
   await add("horn", 0, 0, 1, { type: "mesh", mesh: "gem", parent: "cart", fixed: true, scale: [0.5, 0.5, 0.5] });
   await both({ "$entityAdd": "sign", type: "mesh", mesh: "picture", parent: "cart" });
@@ -1309,6 +1309,47 @@ test("a threaded world collides with meshes as one on this thread does, and is s
   await tick(); await tick();
   const last = gate.sent.flatMap(message => (message as { data?: { meshes?: unknown[] } }).data?.meshes ?? []);
   assert.equal(last.length, 5, "and the one that came late");
+});
+
+test("a threaded world sends only what physics needs, and does what one on this thread does", async (t) => {
+  const sign = (id: string, more: object = {}) => ({ "$entityAdd": id, translation: [0, 0], scale: [10, 10], ...more });
+  const { tick, both, gate, store, other } = await threadedWorld(t, { gravity: [0, 300] }, [
+    // Between things physics has nothing to do with: a pile, a shelf on a cart that isn't a body, and a lamp that hangs from a hook that isn't one
+    sign("sky"), box("floor", { fixed: true, translation: [0, 100], scale: [400, 20] }),
+    ...Array.from({ length: 6 }, (_, i) => [box(`crate${i}`, { translation: [100 + i, 80 - i * 21], scale: [20, 20] }), sign(`tree${i}`)]).flat(),
+    sign("cart", { translation: [200, 50] }), box("shelf", { parent: "cart", fixed: true, translation: [0, 0], scale: [40, 5] }), sign("flag", { parent: "crate3" }),
+    box("ball", { translation: [210, 20], scale: [8, 8] }),
+    sign("hook", { translation: [300, 0] }), box("lamp", { translation: [330, 0], mask: [] }),
+  ]);
+  await both({ "$jointAdd": "rope", type: "distance", a: "hook", b: "lamp" });
+  const same = async (steps: number, when: string) => {
+    for (let i = 0; i < steps; i++) {
+      await tick();
+      for (const id of other.idToSlot.keys()) {
+        const read = (from: EntityStore) => [F_TX, F_TY, F_QX + 2, F_VX, F_VX + 1].map(f => from.data[from.slot(id) * STRIDE + f]);
+        assert.deepEqual(read(store), read(other), `${id}, ${when}, step ${i}`);
+      }
+    }
+  };
+  const countSent = () => (gate.sent.at(-1) as { data: { count: number } }).data.count;
+  await tick();
+  await same(60, "as they fall");
+  assert.equal(countSent(), 12, "10 bodies, the cart and the hook");
+
+  await both({ "$entityRemove": "tree2" });
+  await both({ "$entityUpdate": "sky", x: 5 });
+  await both(sign("cloud"));
+  await same(30, "with other scenery");
+  assert.equal(countSent(), 12);
+
+  // One that is no longer a body, and one that becomes one
+  await both({ "$entityUpdate": "ball", physics: false });
+  await tick(); await tick();
+  assert.equal(countSent(), 11);
+  await both({ "$entityUpdate": "tree0", physics: true, translation: [0, 0] });
+  await tick(); await tick();
+  assert.equal(countSent(), 12);
+  assert.ok(store.data[store.slot("tree0") * STRIDE + F_VX + 1] > 0, "it falls");
 });
 
 test("a threaded world holds joints as one on this thread does", async (t) => {
