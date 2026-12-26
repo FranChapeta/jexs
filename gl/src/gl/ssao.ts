@@ -10,12 +10,15 @@ import { drawSolids, gatherSolids } from "./entity3d.js";
 
 type Buffer = NonNullable<ReturnType<typeof createFBO>>;
 
-/** The depth of a view, and two pictures half as wide and tall, for each to be blurred into the other. */
+/**
+ * The depth of a view, and two pictures for each to be blurred into the other. All are half as wide and tall as the
+ * view, which is enough for what is blurred, and faster to draw.
+ */
 interface Buffers {
   width: number;
   height: number;
   depth: { fbo: WebGLFramebuffer | null; tex: WebGLTexture };
-  halves: [Buffer, Buffer];
+  pictures: [Buffer, Buffer];
 }
 
 export class SsaoPass {
@@ -36,7 +39,7 @@ export class SsaoPass {
 
   /** What the last `render` made, as the red of a picture. */
   get tex(): WebGLTexture | null {
-    return this.buffers?.halves[0].tex ?? null;
+    return this.buffers?.pictures[0].tex ?? null;
   }
 
   delete(): void {
@@ -50,19 +53,18 @@ export class SsaoPass {
   private deleteBuffers(): void {
     const { inst: { gl }, buffers } = this;
     if (!buffers) return;
-    for (const { fbo, tex } of [buffers.depth, ...buffers.halves]) {
+    for (const { fbo, tex } of [buffers.depth, ...buffers.pictures]) {
       gl.deleteFramebuffer(fbo);
       gl.deleteTexture(tex);
     }
     this.buffers = null;
   }
 
-  /** The buffers for a view of this size. */
+  /** The buffers of this size. */
   private findBuffers(width: number, height: number): Buffers | null {
     if (this.buffers?.width === width && this.buffers.height === height) return this.buffers;
     this.deleteBuffers();
-    const { gl } = this.inst, half = [width, height].map(size => Math.max(1, size >> 1));
-    const a = createFBO(gl, half[0], half[1]), b = createFBO(gl, half[0], half[1]);
+    const { gl } = this.inst, a = createFBO(gl, width, height), b = createFBO(gl, width, height);
     if (!a || !b) return null;
 
     const tex = gl.createTexture(), fbo = gl.createFramebuffer();
@@ -74,15 +76,15 @@ export class SsaoPass {
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, tex, 0);
     gl.drawBuffers([gl.NONE]);
-    return this.buffers = { width, height, depth: { fbo, tex }, halves: [a, b] };
+    return this.buffers = { width, height, depth: { fbo, tex }, pictures: [a, b] };
   }
 
   /** Work out the occlusion of the view the scene is about to be drawn in. It leaves the state as it was, but for the viewport. */
   render(): void {
-    const { inst } = this, { gl, ssao, vpWidth: width, vpHeight: height } = inst;
+    const { inst } = this, { gl, ssao } = inst, [width, height] = [inst.vpWidth, inst.vpHeight].map(size => Math.max(1, size >> 1));
     const buffers = this.findBuffers(width, height);
     if (!buffers || !ssao) return;
-    const { depth, halves: [a, b] } = buffers;
+    const { depth, pictures: [a, b] } = buffers;
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, depth.fbo);
     gl.viewport(0, 0, width, height);
@@ -97,7 +99,6 @@ export class SsaoPass {
     gl.disable(gl.DEPTH_TEST);
     // They have a depth in what is otherwise how see-through a picture is
     gl.disable(gl.BLEND);
-    gl.viewport(0, 0, Math.max(1, width >> 1), Math.max(1, height >> 1));
     this.drawPass(this.sample, depth.tex, a, at => {
       gl.uniform2f(at("u_texelSize"), 1 / width, 1 / height);
       gl.uniform1f(at("u_radius"), ssao.radius);
