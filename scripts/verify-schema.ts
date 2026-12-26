@@ -317,6 +317,10 @@ const cases: Case[] = [
   { label: "query create is not an op, table create is (FAIL)", schemaRef: "$defs/exprFlat", expectValid: false,
     expr: { $queryCreate: "users" } },
 
+  { label: "glRegisterMesh with other meshes for where it is small (valid)", schemaRef: "$defs/exprFlat", expectValid: true,
+    expr: { "$glRegisterMesh": "oak", positions: { $var: "oak" }, lod: [{ mesh: "oak-mid", below: 0.4 }, { mesh: { $var: "flat" }, below: 0.1 }] } },
+  { label: "glRegisterMesh with a list of names for lod (invalid)", schemaRef: "$defs/exprFlat", expectValid: false,
+    expr: { "$glRegisterMesh": "oak", positions: { $var: "oak" }, lod: ["oak-mid"] } },
   { label: "glRegisterMesh with bounds from vector ops (valid)", schemaRef: "$defs/exprFlat", expectValid: true,
     expr: { "$glRegisterMesh": "lake", positions: { $var: "lake" }, bounds: { min: { $vectorSub: [{ $var: "w" }, [1, 1, 1]] }, max: [1, 1, 1] } } },
   // glCamera: follow-mode offsets belong to their mode, shake tuning to `shake`.

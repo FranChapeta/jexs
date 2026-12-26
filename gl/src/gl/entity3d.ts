@@ -8,7 +8,7 @@ import type { DepthPass, DepthProgram } from "./depthPass.js";
 import { keepCoverage } from "./textures.js";
 import { mat4Billboard, mat4ModelQuat, mat4Multiply, turnInPlace, _projM, _viewM } from "./math.js";
 import { setCameraMatrices } from "./camera.js";
-import { pickLevel, settleVersions } from "./levels.js";
+import { pickLevel, settleVersions, type Eye } from "./levels.js";
 import { CUBE_VERTS, FLAT_QUAD_VERTS, SHAPE_3D, SHAPE_FLAT, getRoundedCubeVerts } from "./geometry.js";
 import { COPY_ATTRIBS, INST_STRIDE, MESH_STRIDE, MESH_STRIDE_BYTES, MODEL_ATTRIBS, VERTEX_ATTRIBS } from "./shaders.js";
 
@@ -17,9 +17,10 @@ export function isOutline(meta: EntityMeta): boolean {
   return meta.type === "line" || meta.type === "line-strip" || meta.type === "points";
 }
 
-/** Whether an entity casts shadows: all do that aren't emissive, unless told. */
-export function castsShadow(meta: EntityMeta | null | undefined): boolean {
-  return !!(meta?.castShadow ?? !meta?.emissive);
+/** Whether an entity casts shadows: all do that aren't emissive, unless told, or too far away to be drawn. */
+export function castsShadow({ store, beyond }: GlInstance, slot: number): boolean {
+  const meta = store.meta[slot];
+  return !beyond[slot] && !!(meta?.castShadow ?? !meta?.emissive);
 }
 
 /** Have room for where every entity is. */
@@ -32,26 +33,46 @@ export function makeSlotRoom(inst: GlInstance): void {
   inst.placed = new Float64Array(count * 2 * PLACED).fill(NaN);
   inst.placedBounds = [];
   inst.levels = new Uint8Array(count * 2);
+  inst.gone = new Float32Array(count * 2);
+  inst.beyond = new Uint8Array(count * 2);
+}
+
+/** Over which part of the distance it is drawn to an entity fades out. */
+const FADE = 0.1;
+
+/** How much of a placed entity is gone for an eye, as it is no longer drawn at `far` from it. */
+function findGone({ spheres }: GlInstance, slot: number, far: number, { x, y, z, ortho }: Pick<Eye, "x" | "y" | "z" | "ortho">): number {
+  if (ortho) return 0;
+  const s = slot * 4, away = Math.hypot(spheres[s] - x, spheres[s + 1] - y, spheres[s + 2] - z);
+  return Math.min(Math.max((away / far - 1 + FADE) / FADE, 0), 1);
 }
 
 /** Work out where every entity is this frame: its model matrix, whether it is in view and how far away. */
 export function placeModels(inst: GlInstance): void {
   makeSlotRoom(inst);
-  const { store, spheres, distances, placed } = inst;
+  const { store, spheres, distances, placed, camera: cam, gone, beyond, eyes } = inst;
+  const eye = { x: cam.x + cam.shakeX, y: cam.y + cam.shakeY, z: cam.z, ortho: cam.ortho };
   setCameraMatrices(inst);
   const planes = viewPlanes(mat4Multiply(_projM, _viewM)), picked: MeshVersions[] = [];
   for (let slot = 0; slot < store.count; slot++) {
     const s = slot * 4;
     distances[slot] = Infinity;
+    gone[slot] = beyond[slot] = 0;
     if (!(store.data[slot * STRIDE + F_FLAGS] & FLAG_VISIBLE)) {
       spheres[s + 3] = -Infinity;
       placed[slot * PLACED] = NaN;
       continue;
     }
     updateModel(inst, slot);
-    const versions = gpuMesh(store, store.meta[slot])?.versions;
+    const meta = store.meta[slot], far = meta?.drawDistance;
+    if (far !== undefined) {
+      gone[slot] = findGone(inst, slot, far, eye);
+      beyond[slot] = gone[slot] === 1 && eyes.every(other => findGone(inst, slot, far, other) === 1) ? 1 : 0;
+      if (beyond[slot]) continue;
+    }
+    const versions = gpuMesh(store, meta)?.versions;
     if (versions && pickLevel(inst, slot, versions)) picked.push(versions);
-    if (store.meta[slot]?.castShadow === "only" || !inSight(spheres, slot, planes)) continue;
+    if (gone[slot] === 1 || meta?.castShadow === "only" || !inSight(spheres, slot, planes)) continue;
     distances[slot] = -(_viewM[2] * spheres[s] + _viewM[6] * spheres[s + 1] + _viewM[10] * spheres[s + 2] + _viewM[14]);
   }
   picked.forEach(settleVersions);

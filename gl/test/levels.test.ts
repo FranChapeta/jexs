@@ -136,3 +136,55 @@ test("a mesh with lod is drawn simpler from afar, and all of its versions are fr
   assert.ok(gpuOf("later")?.versions);
   assert.equal(gone?.versions, undefined);
 });
+
+test("a mesh is drawn as the ones given for how tall it is, which stay when it goes", async t => {
+  const { run, frame, store } = await createScene(t, { perspective: true });
+  const register = (id: string, size: number, more: object = {}) =>
+    run({ $glRegisterMesh: id, positions: [-size, -size, 0, size, -size, 0, 0, size, 0], ...more });
+  const vaosOf = (id: string) => (store.meshes.get(id)?.gpu as GpuMesh).vaos.length;
+  // The one for the smallest is registered later, and the list is in no order
+  await register("mid", 1.1);
+  await register("oak", 1, { lod: [{ mesh: "flat", below: 0.1 }, { mesh: "mid", below: 0.5 }] });
+  await run({ $entityAdd: "e", type: "mesh", mesh: "oak", translation: [0, 0, 0], scale: [1, 1, 1] });
+  // The ball around it is 2 * sqrt(2) tall, and at 90 degrees the view is twice as tall as it is far
+  const drawnAt = async (part: number) => {
+    await run({ $glCamera: true, x: 0, y: 0, z: Math.SQRT2 / part, lookAt: [0, 0, 0], fov: 90, far: 5000 });
+    const before = store.meshes.size, was = ["oak", "mid", "flat"].slice(0, before).map(vaosOf);
+    frame();
+    return ["oak", "mid", "flat"].slice(0, before).findIndex((id, i) => vaosOf(id) > was[i]);
+  };
+  assert.equal(await drawnAt(0.6), 0);
+  assert.equal(await drawnAt(0.4), 1);
+  await register("flat", 0.9);
+  assert.equal(await drawnAt(0.05), 2);
+
+  // Nothing of the others goes with it, and those that go are left out
+  await register("oak", 2);
+  assert.ok(vaosOf("mid") > 0 && vaosOf("flat") > 0);
+  await register("oak", 1, { lod: [{ mesh: "mid", below: 0.5 }] });
+  await run({ $meshRemove: "mid" });
+  assert.equal((store.meshes.get("oak")?.gpu as GpuMesh).versions?.meshes.length, 1);
+});
+
+test("an entity fades out toward the distance it is drawn to, and casts no shadow past it", async t => {
+  const { run, frame, uploads } = await createScene(t, { perspective: true });
+  await run({ $entityAdd: "sun", type: "light", directional: true, dirX: 0, dirY: -1, dirZ: 0, castShadow: true });
+  for (const [id, x] of [["near", 0], ["far", 1]]) await run({ $entityAdd: id, type: "quad", translation: [x, 0, 0], scale: [1, 1, 1] });
+  await run({ $entityUpdate: "far", drawDistance: 20 });
+  assert.equal(await run({ $entityGet: "far", prop: "drawDistance" }), 20);
+  /** How many cast a shadow, and how much is gone of each that is drawn: the last of the 28 numbers of a copy has that. */
+  const look = async (z: number) => {
+    await run({ $glCamera: true, x: 1.5, y: 0.5, z: z + 0.5, lookAt: [1.5, 0.5, 0], fov: 90, far: 500 });
+    frame();
+    const lists = uploads.get("ARRAY_BUFFER") ?? [], gone = lists.flatMap(list => list.length === 28 || list.length === 56
+      ? Array.from({ length: list.length / 28 }, (_, i) => list[i * 28 + 27] % 1) : []);
+    return { shadows: Math.max(...lists.map(({ length }) => length === 16 || length === 32 ? length / 16 : 0)), gone: gone.sort() };
+  };
+  assert.deepEqual(await look(10), { shadows: 2, gone: [0, 0] });
+  const { shadows, gone: [none, half] } = await look(19);
+  assert.deepEqual([shadows, none], [2, 0]);
+  assert.ok(Math.abs(half - 0.5) < 0.05, String(half));
+  assert.deepEqual(await look(21), { shadows: 1, gone: [0] });
+  await run({ $entityUpdate: "far", drawDistance: null });
+  assert.deepEqual(await look(22), { shadows: 2, gone: [0, 0] });
+});

@@ -45,12 +45,14 @@ export interface GpuMesh {
   versions?: MeshVersions;
 }
 
-/** What a mesh can be drawn as: itself, or simpler versions that have its vertices and indices of their own. */
+/** What a mesh can be drawn as: itself, or simpler versions, which are other meshes or have its vertices and indices of their own. */
 export interface MeshVersions {
   /** The mesh, and then each version simpler than the one before it. */
   meshes: GpuMesh[];
-  /** How far each is from the mesh, in the units of its positions. */
+  /** How far each is from the mesh, in the units of its positions. For other meshes, the view's height over how tall it is where each starts. */
   errors: number[];
+  /** Whether they are other meshes. */
+  given: boolean;
   /** How many entities each would do for in this frame, and all of them together. */
   copies: number[];
   picked: number;
@@ -327,6 +329,9 @@ export interface GlInstance {
   placedBounds: (Bounds | undefined)[];
   /** Which version of its mesh would do for each entity, by its place among the `versions` of that. */
   levels: Uint8Array;
+  /** How much of each entity is gone as it is too far away, all of it at 1, and whether it is for every camera. */
+  gone: Float32Array;
+  beyond: Uint8Array;
   /** The cameras that see the scene in this frame. */
   eyes: Eye[];
   ambientColor: [number, number, number];

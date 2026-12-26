@@ -117,6 +117,7 @@ const ENTITY_FIELDS: Record<string, P> = {
   billboard:    { type: "boolean", description: "Keep the entity turned to face the camera." },
   depthTest:    { type: "boolean", description: "`false` draws the entity over the rest of a 3D scene, whatever is in front of it, as a marker or a name tag is (default `true`). Of several, the nearer hide the others. It still casts a shadow, unless `castShadow` is `false`." },
   depthBias:    { type: "number", description: "Settles which of two surfaces in the same place is seen in 3D, where they would flicker: `-1` puts the entity over the other, as a poster on a wall or a line on a road is, and `1` under it (default `0`). Of several, the lowest is on top. It moves nothing, and has no effect on the `line`, `line-strip` and `points` types." },
+  drawDistance: { type: ["number", "null"], description: "How far from the camera the entity is still drawn in 3D: it fades out over the last tenth of that, and past it is neither drawn nor casts a shadow, as grass and small things far away needn't. `null`, the default, draws it at any distance. It still collides, and is hit by rays. It has no effect on a `light` or in ortho, and what has a `shader` goes at once." },
   outline:      { type: ["object", "boolean", "null"], description: "Draw a line around the entity in 3D, as what is selected or can be picked up has: `{ color, width, depthTest }` (defaults `[1, 1, 1, 1]`, 3, `true`), or `true` for the defaults. `width` is in pixels of the page, however far the entity is, and `depthTest: false` shows the line through what is in front of it. All that is attached to the entity is within the line too, so a `pivot` can have one around a group, unless it has an `outline` of its own, `false` for none. `null` goes back to that. Entities with the same line share it where they meet on the screen. Text drawn with `msdf` and the `line`, `line-strip` and `points` types have none." },
 
   // A `light` entity's own inputs, which `collectLights` reads per frame.
@@ -549,6 +550,7 @@ export class EntityNode extends Node {
     if (r["billboard"]    !== undefined) meta.billboard   = !!r["billboard"];
     if (r["depthTest"]    != null)       meta.depthTest   = toBooleanValue(r["depthTest"]);
     if (r["depthBias"]    != null)       meta.depthBias   = Number(r["depthBias"]);
+    if (r["drawDistance"] != null)       meta.drawDistance = Number(r["drawDistance"]);
     if (r["outline"]      != null)       meta.outline     = parseOutline(r["outline"]);
     if (r["directional"]  !== undefined) meta.directional = toBooleanValue(r["directional"]);
     if (isObject(r["shadow"]))           meta.shadow      = r["shadow"];
@@ -761,6 +763,7 @@ export class EntityNode extends Node {
         case "billboard":   meta.billboard = !!v; meta.dirty |= DIRTY_VISUAL; break;
         case "depthTest":   meta.depthTest = v == null || toBooleanValue(v); meta.dirty |= DIRTY_VISUAL; break;
         case "depthBias":   meta.depthBias = Number(v ?? 0); meta.dirty |= DIRTY_VISUAL; break;
+        case "drawDistance": meta.drawDistance = v == null ? undefined : Number(v); meta.dirty |= DIRTY_VISUAL; break;
         case "outline":     meta.outline = v == null ? undefined : parseOutline(v); meta.dirty |= DIRTY_VISUAL; break;
         // Read fresh from the store each frame, so no dirty flag.
         case "directional": meta.directional = toBooleanValue(v); break;
@@ -876,6 +879,7 @@ export class EntityNode extends Node {
     if (prop === "alphaCutoff") return meta.alphaCutoff ?? null;
     if (prop === "depthTest") return meta.depthTest ?? true;
     if (prop === "depthBias") return meta.depthBias ?? 0;
+    if (prop === "drawDistance") return meta.drawDistance ?? null;
     if (prop === "outline")   return meta.outline ?? null;
     if (prop === "lineWidth") return meta.lineWidth ?? null;
     if (prop === "shader")    return meta.shader ?? null;

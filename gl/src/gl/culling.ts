@@ -190,8 +190,8 @@ export class Culling {
 
   /** Whether nothing behind an entity can be seen through it. */
   private canHide(slot: number, meta: EntityMeta): boolean {
-    const { store } = this.inst, d = store.data, b = slot * STRIDE;
-    if (!(d[b + F_FLAGS] & FLAG_VISIBLE) || meta.shader || meta.text?.msdf || meta.vertices || meta.billboard || isOutline(meta)) return false;
+    const { store, gone } = this.inst, d = store.data, b = slot * STRIDE;
+    if (!(d[b + F_FLAGS] & FLAG_VISIBLE) || gone[slot] > 0 || meta.shader || meta.text?.msdf || meta.vertices || meta.billboard || isOutline(meta)) return false;
     if (meta.depthTest === false || meta.depthBias || meta.castShadow === "only" || (meta.blend ?? "normal") !== "normal") return false;
     const mesh = meshOf(this.inst, slot);
     if (meta.meshId ? !mesh : meta.type === "light" || meta.type === "pivot") return false;

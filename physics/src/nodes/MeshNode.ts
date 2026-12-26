@@ -22,7 +22,7 @@ import { computeBounds } from "../Bvh.js";
 import type { EntityStore } from "../EntityStore.js";
 import { wakeAround } from "../sleep.js";
 import type {
-  MeshData, MeshEntry, MeshMaterial, NodeData, Scene, Bounds, TextureWrap,
+  MeshData, MeshEntry, MeshMaterial, MeshVersion, NodeData, Scene, Bounds, TextureWrap,
 } from "../Mesh.js";
 import type { JexsNodeSchema, JexsPropertySchema } from "@jexs/core";
 
@@ -58,8 +58,15 @@ export const MESH_SIBLINGS: Record<string, JexsPropertySchema> = {
     description: "The mesh's textures, each a URL or an image as a blob, its base color and what its surface is like (optional).",
   },
   lod: {
-    type: "boolean",
-    description: "Draw simpler versions of the mesh where it is small on the screen, as soon as they are made in the background (default `false`). Which one goes by how much of the difference could be seen: less than a pixel. Collisions and rays always go by the mesh itself. For meshes with many triangles that are seen from afar.",
+    type: ["boolean", "array"],
+    items: {
+      type: "object",
+      properties: {
+        mesh: { type: "string", required: true, description: "The id of the simpler mesh, registered before or after this one. It has a material of its own, and is to be about as large." },
+        below: { type: "number", required: true, description: "How tall this mesh is on the screen when the simpler one takes over, as a part of the view's height: `0.25` for a quarter of it. It goes by the ball around the mesh." },
+      },
+    },
+    description: "Draw simpler versions of the mesh where it is small on the screen (default `false`). `true` has them made in the background, each used only where it is less than a pixel off: for meshes with many triangles that are seen from afar. A list has other meshes used, for what can't be simplified by itself, such as grass, leaves, or a tree that becomes a flat picture. Collisions and rays always go by the mesh itself.",
   },
   store: STORE_SIBLING,
 };
@@ -874,7 +881,12 @@ export function buildMeshEntry(r: Record<string, unknown>): MeshEntry {
     uvs: floats(r.uvs),
     indices: indices(r.indices),
     material: r.material as MeshMaterial | undefined,
-    lod: r.lod === true,
+    lod: Array.isArray(r.lod) ? readVersions(r.lod) : r.lod === true,
   };
+}
+
+/** The versions of a mesh that are given for it, the one for where it is tallest first. */
+function readVersions(list: unknown[]): MeshVersion[] {
+  return list.filter(isObject).map(({ mesh, below }) => ({ mesh: String(mesh), below: Number(below) })).sort((a, b) => b.below - a.below);
 }
 

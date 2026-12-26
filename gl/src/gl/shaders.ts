@@ -341,7 +341,9 @@ varying vec3 v_worldPos;
 varying float v_emissive;
 varying float v_viewZ;
 varying float v_front;
+varying float v_gone;
 void main() {
+  v_gone = 0.0;
   vec4 worldPos = u_model * vec4(a_position, 1.0);
   v_worldPos = worldPos.xyz;
   vec3 at = (u_view * worldPos).xyz;
@@ -417,6 +419,7 @@ varying vec3 v_worldPos;
 varying float v_emissive;
 varying float v_viewZ;
 varying float v_front; // whether the front of a shape counts as its front: 1, or -1 when it is mirrored. 0 if its normal faces the viewer already
+varying float v_gone; // how much of what is far away is gone
 
 ${TO_SCREEN}
 vec3 toLinear(vec3 c) {
@@ -545,6 +548,14 @@ void main() {
     if (base.a < 0.01) discard;
 #endif
   }
+#ifdef HOLES
+  // Gone a pixel at a time, spread evenly over each 4 by 4 of them, for what fades to be drawn along with the solids
+  if (v_gone > 0.0) {
+    ivec2 at = ivec2(gl_FragCoord.xy) & 3;
+    const int order[16] = int[16](0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5);
+    if ((float(order[at.y * 4 + at.x]) + 0.5) / 16.0 < v_gone) discard;
+  }
+#endif
   // Emissive: its color is what it shows, whatever the light
   if (v_emissive > 0.5) {
     gl_FragColor = vec4(toScreen(fogged(toLinear(base.rgb))), base.a);
@@ -658,6 +669,7 @@ varying vec3 v_worldPos;
 varying float v_emissive;
 varying float v_viewZ;
 varying float v_front;
+varying float v_gone;
 void main() {
   mat4 model = mat4(a_model0, a_model1, a_model2, a_model3);
   vec4 worldPos = model * vec4(a_position, 1.0);
@@ -668,7 +680,8 @@ void main() {
   v_front = determinant(m3) < 0.0 ? -1.0 : 1.0;
   v_uv = a_uvRect.xy + a_uv * a_uvRect.zw;
   v_color = a_color;
-  float ew = a_extra.w;
+  float ew = floor(a_extra.w);
+  v_gone = a_extra.w - ew;
   v_emissive = step(1.5, ew);
   v_useTexture = ew - v_emissive * 2.0;
   v_viewZ = -(u_view * worldPos).z;

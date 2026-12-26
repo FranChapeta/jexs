@@ -99,6 +99,13 @@ export interface BVH {
   nodeCount: number;
 }
 
+/** Another registered mesh that one is drawn as where it is small. */
+export interface MeshVersion {
+  mesh: string;
+  /** How tall the mesh is on the screen where this starts, as a part of the view's height. */
+  below: number;
+}
+
 /** A registered mesh in `EntityStore.meshes`. */
 export interface MeshEntry {
   bounds: Bounds;
@@ -121,8 +128,8 @@ export interface MeshEntry {
   minTriEdge?: number;
   /** Cached material URIs (same shape as MeshData.material). */
   material?: MeshMaterial;
-  /** Whether a renderer is to draw simpler versions of it where it is small. */
-  lod?: boolean;
+  /** Whether a renderer is to draw simpler versions of it where it is small, or which, the finest first. */
+  lod?: boolean | MeshVersion[];
   /**
    * GPU upload handle (set by GL during meshRegister).
    * Type-erased here so this file stays env-agnostic; gl/src/gl/types.ts defines `GpuMesh`

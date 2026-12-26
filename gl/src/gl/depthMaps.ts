@@ -67,7 +67,7 @@ export class Casters {
       if (!this.known && fresh.length === 0) return;
       const m = slot * 16, s = slot * 4, at = slot * KEPT;
       // The sphere of one that is hidden has no size
-      const casts = slot < store.count && spheres[s + 3] !== -Infinity && castsShadow(store.meta[slot]);
+      const casts = slot < store.count && spheres[s + 3] !== -Infinity && castsShadow(inst, slot);
       const found = casts ? findSolid(inst, slot) : null;
       if (!found && !shapes[slot]) continue;
 
@@ -114,7 +114,7 @@ export function drawParts(inst: GlInstance, pass: DepthPass, parts: MapPart[], w
   for (let first = 0; first < changed.length; first += 3) {
     const some = changed.slice(first, first + 3);
     const solids = gatherSolids(inst, slot => {
-      if (!castsShadow(store.meta[slot])) return 0;
+      if (!castsShadow(inst, slot)) return 0;
       let views = 0;
       for (let i = 0; i < some.length; i++) if (inSight(spheres, slot, some[i].planes)) views |= 1 << i;
       return views;

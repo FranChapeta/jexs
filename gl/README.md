@@ -71,6 +71,31 @@ With `"lod": true` on `$glRegisterMesh`, a mesh is drawn as simpler versions of 
 
 It is worth it for meshes with thousands of triangles that are seen from afar, or many times at once. Grass and leaves stay as they are: they are made of so many small parts that a simpler version would have fewer of them, and look bare.
 
+For those, make the simpler meshes yourself and give them as a list. Each takes over where the mesh gets smaller on the screen than `below`, a part of the view's height:
+
+```json
+[
+  { "$glRegisterMesh": "oak-mid", "positions": { "$var": "mid.positions" }, "indices": { "$var": "mid.indices" } },
+  { "$glRegisterMesh": "oak-flat", "positions": { "$var": "flat.positions" }, "uvs": { "$var": "flat.uvs" }, "material": { "$var": "flat.material" } },
+  {
+    "$glRegisterMesh": "oak",
+    "positions": { "$var": "oak.positions" },
+    "indices": { "$var": "oak.indices" },
+    "lod": [{ "mesh": "oak-mid", "below": 0.4 }, { "mesh": "oak-flat", "below": 0.1 }]
+  }
+]
+```
+
+Entities only name the first, `"mesh": "oak"`. Each mesh has a material of its own, so the last one can be a flat picture of the rest. The change is seen where they look different: give each a `below` at which they don't.
+
+What doesn't have to be seen from afar at all, such as grass or small stones, can have a `drawDistance`:
+
+```json
+{ "$entityAdd": "grass-1", "type": "mesh", "mesh": "grass", "translation": [4, 0, -9], "drawDistance": 60 }
+```
+
+It fades out over the last tenth of that, and past it is neither drawn nor casts a shadow. It still collides.
+
 ## Leaves and fences
 
 A texture with clear parts can be drawn in two ways in 3D:

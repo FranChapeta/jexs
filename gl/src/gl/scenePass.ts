@@ -59,7 +59,7 @@ interface Look {
   cutoff: number;
   /** Whether it is cut out with smooth edges. */
   smoothCut: boolean;
-  /** Whether its picture may have parts that aren't there. */
+  /** Whether parts of it may not be there, by its picture or as it fades out. */
   holes: boolean;
   normalMap: WebGLTexture | null;
   normalScale: number;
@@ -280,7 +280,8 @@ export class ScenePass {
     _look.cutoff = shader || !picture ? -1 : findCutoff(meta, mesh) ?? -1;
     _look.smoothCut = this.isSmoothCut(meta, _look.cutoff, picture, d[b + F_CA] * d[b + F_OPACITY] * (mesh?.color[3] ?? 1));
     // Where it isn't known whether a picture can be seen through, it may be
-    _look.holes = !!picture && _look.cutoff !== 0 && (_look.cutoff > 0 || picture.clear !== false);
+    _look.holes = !!picture && _look.cutoff !== 0 && (_look.cutoff > 0 || picture.clear !== false)
+      || inst.gone[slot] > 0;
     // A custom shader isn't given a normal map
     const normalName = shader ? undefined : meta.normalMap ?? mesh?.normalMap;
     _look.normalMap = (normalName && inst.textures.get(normalName)?.tex) || null;
@@ -393,7 +394,7 @@ export class ScenePass {
     const now = this.look;
     if (look === now) return;
     // The default shader is told per copy whether to show the picture, a custom one per draw
-    if (now && !look.picture && !look.shader && look.shape === now.shape && !now.shader && look.blend === now.blend
+    if (now && !look.picture && !look.shader && (!look.holes || now.holes) && look.shape === now.shape && !now.shader && look.blend === now.blend
       && look.normalMap === now.normalMap && look.normalScale === now.normalScale && look.depthBias === now.depthBias) return;
     this.flush();
     this.useDepthBias(look.depthBias);
@@ -402,7 +403,7 @@ export class ScenePass {
 
   /** Take in an entity with this look as a copy. */
   private write(slot: number, { shape, picture }: Look): void {
-    const { store, models } = this.inst, d = store.data, b = slot * STRIDE, meta = store.meta[slot];
+    const { store, models, gone } = this.inst, d = store.data, b = slot * STRIDE, meta = store.meta[slot];
     if (!meta) return;
     const mesh = shape instanceof Float32Array ? undefined : shape, tint = mesh?.color ?? WHITE;
     const o = this.data, m = slot * 16;
@@ -415,7 +416,8 @@ export class ScenePass {
     o[at++] = mesh ? 1 : d[b + F_UW]; o[at++] = mesh ? 1 : d[b + F_UH];
     // One over its size along each axis squared, a parent's included, for its normals
     for (let col = m; col < m + 12; col += 4) o[at++] = 1 / (models[col] ** 2 + models[col + 1] ** 2 + models[col + 2] ** 2 || 1);
-    o[at++] = (picture ? 1 : 0) + (meta.emissive ? 2 : 0);
+    // Whole numbers for what it is, and how much of it is gone between them
+    o[at++] = (picture ? 1 : 0) + (meta.emissive ? 2 : 0) + gone[slot] * 0.99;
     this.written = at;
     this.copies++;
   }

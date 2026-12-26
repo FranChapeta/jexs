@@ -10,52 +10,61 @@ const OFF = 1;
 /** One goes to a simpler version only once that is off by less than this part of what it may be, or it would go back and forth at the edge. */
 const SURE = 0.8;
 
+/** The same for versions that are other meshes, which are to start about where they are told. */
+const SURE_GIVEN = 0.95;
+
 /** How many triangles a version has to save for a draw of its own, which costs the card about as much as they do. */
 const WORTH_DRAWING = 10_000;
 
 /** How long the worker is kept when it has nothing to do, in ms. */
 const IDLE_MS = 10_000;
 
-/** Where a camera is, and how many pixels tall something of size 1 is at a distance of 1, or in ortho at any. */
+/** Where a camera is, and how tall something of size 1 is at a distance of 1, or in ortho at any: as a part of its view, and in pixels. */
 export interface Eye {
   x: number;
   y: number;
   z: number;
   near: number;
   ortho: boolean;
+  tall: number;
   pixels: number;
 }
 
 export function eyeOf({ x, y, z, shakeX, shakeY, near, fov, ortho }: GlCamera, height: number): Eye {
-  return { x: x + shakeX, y: y + shakeY, z, near, ortho, pixels: height / (ortho ? fov : 2 * Math.tan(fov * Math.PI / 360)) };
+  const tall = 1 / (ortho ? fov : 2 * Math.tan(fov * Math.PI / 360));
+  return { x: x + shakeX, y: y + shakeY, z, near, ortho, tall, pixels: height * tall };
 }
 
-export function makeVersions(meshes: GpuMesh[], errors: number[]): MeshVersions {
-  return { meshes, errors, copies: meshes.map(() => 0), picked: 0, drawn: meshes.map((_, i) => i) };
+export function makeVersions(meshes: GpuMesh[], errors: number[], given = false): MeshVersions {
+  return { meshes, errors, given, copies: meshes.map(() => 0), picked: 0, drawn: meshes.map((_, i) => i) };
 }
 
 /**
  * Pick the version of its mesh that does for an entity that is placed: the simplest one that no camera sees the
- * difference of. It is the same one for all of them and for the lights, for shadows to fit and not to be drawn again for each.
- * Gives whether it is the first of its mesh in this frame.
+ * difference of, or that is given for how tall it is to the camera that sees it tallest. It is the same one for all of them and for the lights, for shadows to fit and not to be drawn again for each.
+ * Gives whether it is the first of its mesh in this frame, for `settleVersions`. Those that are given stay as picked.
  */
 export function pickLevel({ eyes, levels, spheres, models }: GlInstance, slot: number, versions: MeshVersions): boolean {
-  const { errors, copies } = versions;
-  const s = slot * 4, m = slot * 16;
+  const { errors, copies, given } = versions;
+  const s = slot * 4, m = slot * 16, sure = given ? SURE_GIVEN : SURE;
   let fine = Infinity;
   for (let i = 0; i < eyes.length; i++) {
     const eye = eyes[i], x = spheres[s] - eye.x, y = spheres[s + 1] - eye.y, z = spheres[s + 2] - eye.z;
-    const away = eye.ortho ? 1 : Math.max(eye.near, Math.sqrt(x * x + y * y + z * z) - spheres[s + 3]);
-    fine = Math.min(fine, away * OFF / eye.pixels);
+    const away = eye.ortho ? 1 : Math.max(eye.near, Math.sqrt(x * x + y * y + z * z) - (given ? 0 : spheres[s + 3]));
+    fine = Math.min(fine, given ? away / eye.tall : away * OFF / eye.pixels);
   }
-  let size = 0;
-  for (let i = m; i < m + 12; i += 4) size = Math.max(size, models[i] * models[i] + models[i + 1] * models[i + 1] + models[i + 2] * models[i + 2]);
-  fine /= Math.sqrt(size);
+  if (given) fine /= 2 * spheres[s + 3];
+  else {
+    let size = 0;
+    for (let i = m; i < m + 12; i += 4) size = Math.max(size, models[i] * models[i] + models[i + 1] * models[i + 1] + models[i + 2] * models[i + 2]);
+    fine /= Math.sqrt(size);
+  }
 
   let level = Math.min(levels[slot], errors.length - 1);
   while (level > 0 && errors[level] > fine) level--;
-  while (level + 1 < errors.length && errors[level + 1] < fine * SURE) level++;
+  while (level + 1 < errors.length && errors[level + 1] < fine * sure) level++;
   levels[slot] = level;
+  if (given) return false;
   copies[level]++;
   return versions.picked++ === 0;
 }

@@ -336,7 +336,7 @@ export class GlNode extends Node {
       type: "string",
       output: "string",
       outputDescription: "The mesh's id.",
-      markdownDescription: "Uploads an imported mesh's geometry to the GPU and stores the handle on\n`MeshEntry.gpu` (interleaved layout: pos3 + normal3 + uv2 = 32 bytes/vert).\nIt replaces the mesh with the same id, for the entities that use it too, and frees what that one had\non the GPU. Uploading the same data again does nothing.\n\nRegisters it in the physics EntityStore as well, so the separate `meshRegister` step can be skipped. If a baseColor texture URI is\npresent on the material, a texture load is also kicked off.\n\nWith `lod: true`, simpler versions of it are made in the background and drawn where it is small.",
+      markdownDescription: "Uploads an imported mesh's geometry to the GPU and stores the handle on\n`MeshEntry.gpu` (interleaved layout: pos3 + normal3 + uv2 = 32 bytes/vert).\nIt replaces the mesh with the same id, for the entities that use it too, and frees what that one had\non the GPU. Uploading the same data again does nothing.\n\nRegisters it in the physics EntityStore as well, so the separate `meshRegister` step can be skipped. If a baseColor texture URI is\npresent on the material, a texture load is also kicked off.\n\nWith `lod`, simpler versions of it are drawn where it is small, made in the background or given.",
       examples: [
         "{ \"$foreach\": { \"$values\": { \"$var\": \"scene.meshes\" } }, \"item\": \"m\", \"do\": {\n    \"$glRegisterMesh\": { \"$var\": \"m.id\" },\n    \"bounds\":    { \"$var\": \"m.bounds\" },\n    \"positions\": { \"$var\": \"m.positions\" },\n    \"normals\":   { \"$var\": \"m.normals\" },\n    \"uvs\":       { \"$var\": \"m.uvs\" },\n    \"indices\":   { \"$var\": \"m.indices\" },\n    \"material\":  { \"$var\": \"m.material\" }\n} }",
       ],
@@ -818,7 +818,7 @@ export class GlNode extends Node {
       prog3dBuf: null, geoVBOs: new Map(), instanceBuf: null,
       instanceData: new Float32Array(0),
       models: new Float32Array(0), spheres: new Float32Array(0), distances: new Float32Array(0),
-      placed: new Float64Array(0), placedBounds: [], levels: new Uint8Array(0), eyes: [],
+      placed: new Float64Array(0), placedBounds: [], levels: new Uint8Array(0), gone: new Float32Array(0), beyond: new Uint8Array(0), eyes: [],
       ambientColor: [1, 1, 1],
       ambient: 0.3,
       shininess: 32,
@@ -903,6 +903,7 @@ export class GlNode extends Node {
       if (!old.gpu) return;
       if (entry) GlNode.uploadMesh(inst, entry);
       GlNode.freeMesh(inst, old.gpu as GpuMesh);
+      GlNode.linkVersions(inst);
     };
     store.onStep = () => {
       inst.stepped = true;
@@ -1187,15 +1188,32 @@ export class GlNode extends Node {
   glRegisterMesh(id: string, r: Readonly<Record<string, unknown>>, context: Context): unknown {
     const inst = GlNode.getInstance(context, r.store);
     const entry = registerMesh(inst.store, id, r);
-    if (!entry.gpu) GlNode.uploadMesh(inst, entry);
+    if (!entry.gpu) {
+      GlNode.uploadMesh(inst, entry);
+      GlNode.linkVersions(inst);
+    }
     return id;
+  }
+
+  /** Have the meshes that are drawn as others where they are small find those that are on the card now. */
+  private static linkVersions({ store: { meshes } }: GlInstance): void {
+    const gpuOf = (entry: MeshEntry | undefined) => entry?.gpu as GpuMesh | undefined;
+    for (const entry of meshes.values()) {
+      const gpu = gpuOf(entry);
+      if (!gpu || !Array.isArray(entry.lod)) continue;
+      const found = entry.lod.flatMap(({ mesh, below }) => {
+        const simpler = gpuOf(meshes.get(mesh));
+        return simpler ? [{ simpler, from: 1 / below }] : [];
+      });
+      gpu.versions = makeVersions([gpu, ...found.map(({ simpler }) => simpler)], [0, ...found.map(({ from }) => from)], true);
+    }
   }
 
   /** Free what a mesh has on the card, and those of its pictures that only it used. */
   private static freeMesh(inst: GlInstance, mesh: GpuMesh): void {
     const { gl, store, textures, loading } = inst;
     // Its buffers are kept for as long as a layout reads them
-    for (const { vaos, ibo } of mesh.versions?.meshes ?? [mesh]) {
+    for (const { vaos, ibo } of mesh.versions && !mesh.versions.given ? mesh.versions.meshes : [mesh]) {
       for (const vao of vaos) gl.deleteVertexArray(vao);
       if (ibo) gl.deleteBuffer(ibo);
     }
@@ -1267,7 +1285,7 @@ export class GlNode extends Node {
 
     inst.dirty = true;
     GlNode.scheduleRender(inst);
-    if (entry.lod) void GlNode.addLevels(inst, entry, gpu);
+    if (entry.lod === true) void GlNode.addLevels(inst, entry, gpu);
   }
 
   /** Put the indices of a mesh or of a version of one on the card, if it has any, not read by any pass yet. */
