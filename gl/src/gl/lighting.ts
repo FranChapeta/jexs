@@ -46,14 +46,16 @@ export class SceneBlock {
   private readonly ints = new Int32Array(this.data.buffer);
   private readonly buffer: WebGLBuffer | null;
 
-  /** Have `programs` read it, and each of their pictures from its unit. */
-  constructor(private readonly gl: WebGL2RenderingContext, programs: WebGLProgram[]) {
+  constructor(private readonly gl: WebGL2RenderingContext) {
     this.buffer = gl.createBuffer();
-    for (const program of programs) {
-      gl.useProgram(program);
-      bindScene(gl, program);
-      for (const [name, unit] of Object.entries(PICTURE_UNITS)) gl.uniform1i(gl.getUniformLocation(program, name), unit);
-    }
+  }
+
+  /** Have a program read it, and each of the pictures from its unit. */
+  bind(program: WebGLProgram): void {
+    const { gl } = this;
+    gl.useProgram(program);
+    bindScene(gl, program);
+    for (const [name, unit] of Object.entries(PICTURE_UNITS)) gl.uniform1i(gl.getUniformLocation(program, name), unit);
   }
 
   delete(): void {

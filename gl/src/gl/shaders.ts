@@ -33,6 +33,9 @@ export const VERTEX_ATTRIBS = ["a_position", "a_normal", "a_color", "a_uv", "a_u
 /** The uniforms a custom 3D shader reads about its entity, by where `readPerCopy` has them come in as attributes. */
 export const COPY_ATTRIBS = { u_model: 5, u_color: 9 };
 
+/** Where the default 3D shader reads the rest of what is told of a copy, in each of its versions. */
+export const PART_ATTRIBS = { a_uvRect: 10, a_extra: 11 };
+
 /** Take what is about the entity out of the uniforms of a GLSL source without comments, with `declare` writing what each becomes. */
 function takeCopyUniforms(src: string, declare: (type: string, name: string) => string): string {
   return src.replace(/\buniform\s+((?:(?:lowp|mediump|highp)\s+)?(?:mat4|vec4))\s+([^;]+);/g, (whole, type: string, list: string) => {
@@ -371,6 +374,10 @@ export const CUT_EDGE = 1 / 16;
 
 // The colors of the lights and the fog come in linear light. An entity's color and
 // its texture are as the screen shows them.
+//
+// `HOLES` is for pictures that aren't solid all over: a program that may leave pixels out has the card
+// work out what is hidden too. `LIGHT_SHADOWS` is for shadows of point and spot lights, which slow all
+// of these lights down. `SMOOTH_CUTS` is for a target with several samples a pixel.
 export const FRAG_3D_SRC = `
 precision highp float;
 precision highp int;
@@ -495,6 +502,7 @@ uint readCells(int at) {
   return texelFetch(u_lightCells, ivec2(at % ${CELL_ROW}, at / ${CELL_ROW}), 0).r;
 }
 
+#ifdef LIGHT_SHADOWS
 // How much of a light toward l and dist away reaches the pixel, by the tile its shadows are in
 float lightShadow(int tile, vec3 normal, vec3 l, float dist) {
   vec4 place = u_tiles[tile];
@@ -510,6 +518,7 @@ float lightShadow(int tile, vec3 normal, vec3 l, float dist) {
   }
   return seen / 9.0;
 }
+#endif
 
 void main() {
   vec4 base = v_color;
@@ -517,15 +526,19 @@ void main() {
   if (v_useTexture > 0.5) {
     vec4 picture = texture2D(u_texture, v_uv);
     if (u_alphaCutoff == 0.0) picture.a = 1.0;
+#ifdef HOLES
 #ifdef SMOOTH_CUTS
     // The edge is a pixel wide, however large or small the picture is
     else if (u_alphaCutoff > 0.0) picture.a = clamp((picture.a - u_alphaCutoff) / max(fwidth(picture.a), ${CUT_EDGE}) + 0.5, 0.0, 1.0);
 #else
     else if (u_alphaCutoff > 0.0) picture.a = step(u_alphaCutoff, picture.a);
 #endif
+#endif
     base *= picture;
+#ifdef HOLES
     // What is clear hides nothing behind it
     if (base.a < 0.01) discard;
+#endif
   }
   // Emissive: its color is what it shows, whatever the light
   if (v_emissive > 0.5) {
@@ -605,7 +618,9 @@ void main() {
       if (cosA < cosC) continue;
       // The soft rim takes up at most half of a narrow cone, so its middle is fully lit
       atten *= smoothstep(cosC, min(cosC + 0.15, (cosC + 1.0) * 0.5), cosA);
+#ifdef LIGHT_SHADOWS
       if (aim.w > 0.0) atten *= lightShadow(int(aim.w) - 1, facing, plD, dist);
+#endif
     }
     lit += plColor.rgb * dot(n, plD) * atten;
     shine += plColor.rgb * highlight(n, viewDir, plD, f0, a2) * atten;

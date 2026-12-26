@@ -3,7 +3,7 @@
 import {
   STRIDE, F_SZ, F_CR, F_CG, F_CB, F_CA, F_U, F_V, F_UW, F_UH, F_OPACITY, type EntityMeta,
 } from "@jexs/physics";
-import type { CreateProgram, CustomShader, GlInstance, GpuMesh, TextureInfo } from "./types.js";
+import type { CustomShader, GlInstance, GpuMesh, TextureInfo } from "./types.js";
 import { setCameraMatrices } from "./camera.js";
 import {
   drawCopies, entityColor, entityDrawMode, entityGeometry, findCutoff, instanceRoom, isOutline, meshOf, pictureOf, shapeBuffer, sortNearest,
@@ -12,7 +12,7 @@ import { CUBE_VERTS } from "./geometry.js";
 import { uploadLights } from "./lightCells.js";
 import { PICTURE_UNITS, SceneBlock, surfaceUniform } from "./lighting.js";
 import { _projM, _viewM, bindTex } from "./math.js";
-import { setBlendMode } from "./program.js";
+import { finishProgram, setBlendMode, startProgram, type ProgramBuild } from "./program.js";
 import {
   COPY_ATTRIBS, FRAG_3D_SRC, INST_STRIDE_BYTES, MESH_STRIDE, MESH_STRIDE_BYTES, MODEL_ATTRIBS, STRIDE_3D, STRIDE_3D_BYTES, VERTEX_ATTRIBS,
   VERT_3D_INST_SRC, VERT_3D_SRC,
@@ -40,6 +40,9 @@ function findPlaces(gl: WebGL2RenderingContext, program: WebGLProgram): EntityPr
   };
 }
 
+/** The fragment shader with the parts of these names in it, see `FRAG_3D_SRC`. */
+const fragWith = (parts: string[]): string => parts.map(part => `#define ${part}\n`).join("") + FRAG_3D_SRC;
+
 const WHITE = [1, 1, 1, 1];
 
 /** The vertices of an entity drawn on its own. It grows as needed. */
@@ -56,6 +59,8 @@ interface Look {
   cutoff: number;
   /** Whether it is cut out with smooth edges. */
   smoothCut: boolean;
+  /** Whether its picture may have parts that aren't there. */
+  holes: boolean;
   normalMap: WebGLTexture | null;
   normalScale: number;
   depthBias: number;
@@ -67,13 +72,13 @@ interface Look {
 
 /** What an entity looks like, before it is known whether there is a look like it. The next entity's is written over it. */
 const _look: Look = {
-  shape: CUBE_VERTS, shader: undefined, picture: null, blend: undefined, cutoff: -1, smoothCut: false,
+  shape: CUBE_VERTS, shader: undefined, picture: null, blend: undefined, cutoff: -1, smoothCut: false, holes: false,
   normalMap: null, normalScale: 1, depthBias: 0, used: false, slots: [[], []],
 };
 
 function isSame(a: Look, b: Look): boolean {
   return a.shape === b.shape && a.shader === b.shader && a.picture === b.picture && a.blend === b.blend && a.cutoff === b.cutoff
-    && a.smoothCut === b.smoothCut && a.normalMap === b.normalMap && a.normalScale === b.normalScale && a.depthBias === b.depthBias;
+    && a.smoothCut === b.smoothCut && a.holes === b.holes && a.normalMap === b.normalMap && a.normalScale === b.normalScale && a.depthBias === b.depthBias;
 }
 
 /** Entities to be drawn over one another as they are far from the camera. */
@@ -110,8 +115,16 @@ export class ScenePass {
   private vw = 0;
   private vh = 0;
   private texture: WebGLTexture | null = null;
-  /** Whether the program of copies is in use and the buffer of what is told of them bound. */
-  private ready = false;
+  /** The program of copies that is in use, with the buffer of what is told of them bound. */
+  private using: EntityProgram | null = null;
+  /** Programs of copies that do less, by which of `HOLES` and `LIGHT_SHADOWS` they have. The one with both draws until they are made. */
+  private readonly lighter = new Map<string, { build: ProgramBuild | null; made: EntityProgram | null }>();
+  /** Tells whether a program is made without waiting for it. Where nothing does, all is drawn by the ones with all parts. */
+  private readonly progress: KHR_parallel_shader_compile | null;
+  /** Whether any point or spot light casts shadows in this frame. */
+  private lightShadows = false;
+  /** Whether what is being drawn hides all that is behind it, but for the holes of its picture. */
+  private hiding = false;
   /** How copies of each shape are read: by the default program, and by custom ones, which have all at the same places. */
   private readonly layouts = new WeakMap<Shape, [WebGLVertexArrayObject?, WebGLVertexArrayObject?]>();
   /** What the uniforms that differ between looks were last given. */
@@ -124,33 +137,64 @@ export class ScenePass {
   /** What is told of each, and how much of that is written. */
   private data: Float32Array;
   private written = 0;
+  /** What every program is told of the scene. */
+  private readonly block: SceneBlock;
 
   private constructor(
     private readonly inst: GlInstance,
     /** The program of what is drawn on its own, and that of copies. */
     private readonly single: EntityProgram,
     private readonly copied: EntityProgram,
-    /** What both are told of the scene. */
-    private readonly block: SceneBlock,
     /** Whether a pixel has the samples it takes for what is cut out by its picture to have smooth edges. */
     private readonly smoothCuts: boolean,
   ) {
+    const { gl } = inst;
     this.data = inst.instanceData;
+    this.progress = gl.getExtension("KHR_parallel_shader_compile");
+    this.block = new SceneBlock(gl);
+    for (const { program } of [single, copied]) this.block.bind(program);
   }
 
   /** The pass of a scene in 3D, or null where its programs couldn't be made. */
-  static create(inst: GlInstance, createProgram: CreateProgram): ScenePass | null {
-    const { gl } = inst, smoothCuts = gl.getParameter(gl.SAMPLES) > 0, frag = (smoothCuts ? "#define SMOOTH_CUTS\n" : "") + FRAG_3D_SRC;
-    const single = createProgram(gl, VERT_3D_SRC, frag), copied = single && createProgram(gl, VERT_3D_INST_SRC, frag);
-    if (!single || !copied) return null;
-    return new ScenePass(inst, findPlaces(gl, single), findPlaces(gl, copied), new SceneBlock(gl, [single, copied]), smoothCuts);
+  static create(inst: GlInstance): ScenePass | null {
+    const { gl } = inst, smoothCuts = gl.getParameter(gl.SAMPLES) > 0;
+    const frag = fragWith(["HOLES", "LIGHT_SHADOWS", ...smoothCuts ? ["SMOOTH_CUTS"] : []]);
+    const [single, copied] = [VERT_3D_SRC, VERT_3D_INST_SRC].map(vert => startProgram(gl, vert, frag)).map(build => finishProgram(gl, build));
+    return single && copied && new ScenePass(inst, findPlaces(gl, single), findPlaces(gl, copied), smoothCuts);
   }
 
   delete(): void {
     const { gl } = this.inst;
-    gl.deleteProgram(this.single.program);
-    gl.deleteProgram(this.copied.program);
+    const lighter = [...this.lighter.values()].map(({ build, made }) => build?.program ?? made?.program);
+    for (const program of [this.single.program, this.copied.program, ...lighter]) if (program) gl.deleteProgram(program);
     this.block.delete();
+  }
+
+  /** The program to draw copies with that does the least, of those that are made. */
+  private findCopied(holes: boolean): EntityProgram {
+    const { lightShadows, smoothCuts } = this;
+    if (!this.progress || (holes && lightShadows)) return this.copied;
+    // It has one of the two at the most
+    const key = holes ? "HOLES" : lightShadows ? "LIGHT_SHADOWS" : "";
+    let lighter = this.lighter.get(key);
+    if (!lighter) {
+      const parts = [key, holes && smoothCuts ? "SMOOTH_CUTS" : ""].filter(part => part);
+      this.lighter.set(key, lighter = { build: startProgram(this.inst.gl, VERT_3D_INST_SRC, fragWith(parts)), made: null });
+    }
+    return lighter.made ?? this.copied;
+  }
+
+  /** Take in the lighter programs that were made since the last frame. */
+  private finishLighter(): void {
+    const { inst: { gl }, progress } = this;
+    for (const lighter of this.lighter.values()) {
+      if (!progress || !lighter.build || !gl.getProgramParameter(lighter.build.program, progress.COMPLETION_STATUS_KHR)) continue;
+      const program = finishProgram(gl, lighter.build);
+      lighter.build = null;
+      if (!program) continue;
+      lighter.made = findPlaces(gl, program);
+      this.block.bind(program);
+    }
   }
 
   /** Start a frame of `vw` by `vh`, whose lights and shadows are known. */
@@ -169,6 +213,8 @@ export class ScenePass {
 
     gl.enable(gl.DEPTH_TEST);
     uploadLights(inst);
+    this.lightShadows = inst.lights.shadows.used.length > 0;
+    this.finishLighter();
     setCameraMatrices(inst);
     this.block.upload(inst);
   }
@@ -225,6 +271,8 @@ export class ScenePass {
     // One without a picture isn't cut out
     _look.cutoff = shader || !picture ? -1 : findCutoff(meta, mesh) ?? -1;
     _look.smoothCut = this.isSmoothCut(meta, _look.cutoff, picture, d[b + F_CA] * d[b + F_OPACITY] * (mesh?.color[3] ?? 1));
+    // Where it isn't known whether a picture can be seen through, it may be
+    _look.holes = !!picture && _look.cutoff !== 0 && (_look.cutoff > 0 || picture.clear !== false);
     // A custom shader isn't given a normal map
     const normalName = shader ? undefined : meta.normalMap ?? mesh?.normalMap;
     _look.normalMap = (normalName && inst.textures.get(normalName)?.tex) || null;
@@ -263,17 +311,21 @@ export class ScenePass {
   /** Draw the entities of a layer, those that are nearer over the others. */
   private drawLayer({ at, solids, inOrder, seeThrough }: Layer): void {
     const { gl, distances } = this.inst;
-    this.ready = false;
+    this.using = null;
     setBlendMode(gl, undefined);
     for (const slots of inOrder) for (const slot of slots) this.draw(slot);
 
     // The nearest solids first, for the pixels they cover not to be worked out for what is behind them,
     // and those that look the same together
+    this.flush();
+    this.hiding = true;
     for (const { slots } of solids) sortNearest(slots[at], distances);
     for (const look of solids.sort((a, b) => distances[a.slots[at][0]] - distances[b.slots[at][0]])) {
       this.useLook(look);
       for (const slot of look.slots[at]) this.write(slot, look);
     }
+    this.flush();
+    this.hiding = false;
 
     let writes = true;
     for (const { slot, solid } of seeThrough.sort((a, b) => distances[b.slot] - distances[a.slot])) {
@@ -365,16 +417,16 @@ export class ScenePass {
     const { inst, look } = this, { gl } = inst;
     this.look = null;
     if (!look || this.copies === 0) return;
-    const { shape, shader, picture, blend, smoothCut } = look;
+    const { shape, shader, picture, blend, smoothCut, holes } = look, copied = shader ? null : this.findCopied(holes || !this.hiding);
     if (shader) {
       this.useShader(shader);
       gl.vertexAttrib1f(this.single.attribs.a_useTexture, picture ? 1 : 0);
-    } else {
-      if (!this.ready) gl.useProgram(this.copied.program);
-      this.useMaps(look);
+    } else if (copied) {
+      if (copied !== this.using) gl.useProgram(copied.program);
+      this.useMaps(look, copied);
     }
-    if (!this.ready) gl.bindBuffer(gl.ARRAY_BUFFER, inst.instanceBuf);
-    this.ready = !shader;
+    if (!this.using) gl.bindBuffer(gl.ARRAY_BUFFER, inst.instanceBuf);
+    this.using = copied;
     this.useLayout(shape, shader ? 1 : 0);
     gl.bufferData(gl.ARRAY_BUFFER, this.data.subarray(0, this.written), gl.DYNAMIC_DRAW);
 
@@ -442,7 +494,7 @@ export class ScenePass {
     }
 
     gl.bindVertexArray(null);
-    this.ready = false;
+    this.using = null;
     if (shader) this.useShaderAlone(shader, slot, color);
     else this.useProgramAlone(slot, meta, cutoff);
     gl.bindBuffer(gl.ARRAY_BUFFER, inst.prog3dBuf);
@@ -509,9 +561,9 @@ export class ScenePass {
     gl.activeTexture(gl.TEXTURE0);
   }
 
-  /** Give the default program what it doesn't read per copy. */
-  private useMaps({ shape, cutoff, normalMap, normalScale }: Look): void {
-    const { inst, copied: { at } } = this, { gl } = inst, mesh = shape instanceof Float32Array ? undefined : shape;
+  /** Give a program of copies what it doesn't read per copy. */
+  private useMaps({ shape, cutoff, normalMap, normalScale }: Look, { at }: EntityProgram): void {
+    const { inst } = this, { gl } = inst, mesh = shape instanceof Float32Array ? undefined : shape;
     this.tell(at.u_alphaCutoff, cutoff);
     this.useNormalMap(at, normalMap, normalScale);
     // A mesh with a picture of its glow has none until that is loaded, or it would light up all over

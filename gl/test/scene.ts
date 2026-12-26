@@ -9,15 +9,20 @@ type Draw = Map<string, unknown[]>;
 /** What was written to buffers, by what they are bound as. */
 type Uploads = Map<unknown, Float32Array[]>;
 
-/** A WebGL that does nothing but note the names of its calls, what each draw is given and what is uploaded. */
-function createGl(calls: string[], draws: Draw[], uploads: Uploads): object {
-  const uniforms = new Map<unknown, Draw>();
+/**
+ * A WebGL that does nothing but note the names of its calls, what each draw is given and with which shaders, and what
+ * is uploaded. With `progress` it can tell whether a program is made, which each is from when that is `made`.
+ */
+function createGl(calls: string[], draws: Draw[], shaders: string[], uploads: Uploads, progress?: { made: boolean }): object {
+  const uniforms = new Map<unknown, Draw>(), sources = new Map<unknown, string>();
   let program: unknown = null;
   const members: Record<string, unknown> = {
-    getProgramParameter: (_program: unknown, name: unknown) => name === "LINK_STATUS" ? true : 0,
+    shaderSource: (shader: unknown, source: string) => { sources.set(shader, source); },
+    attachShader: (to: unknown, shader: unknown) => { sources.set(to, (sources.get(to) ?? "") + sources.get(shader)); },
+    getProgramParameter: (_program: unknown, name: unknown) => name === "LINK_STATUS" ? true : name === "COMPLETION" ? progress?.made : 0,
     getShaderParameter: () => true,
-    getExtension: () => null,
-    getParameter: () => 16,
+    getExtension: (name: string) => name === "KHR_parallel_shader_compile" && progress ? { COMPLETION_STATUS_KHR: "COMPLETION" } : null,
+    getParameter: (name: unknown) => name === "MAX_VIEWPORT_DIMS" ? [4096, 4096] : 16,
     checkFramebufferStatus: () => "FRAMEBUFFER_COMPLETE",
     getUniformLocation: (_program: unknown, name: string) => ({ name }),
     useProgram: (next: unknown) => { program = next; },
@@ -35,7 +40,10 @@ function createGl(calls: string[], draws: Draw[], uploads: Uploads): object {
           if (typeof at === "object" && at && "name" in at) given.set(String(at.name), values.flat());
         }
         if (key === "bufferData" && args[1] instanceof Float32Array) uploads.set(args[0], [...uploads.get(args[0]) ?? [], args[1].slice()]);
-        if (key.startsWith("draw") && key !== "drawBuffers") draws.push(new Map(given));
+        if (key.startsWith("draw") && key !== "drawBuffers") {
+          draws.push(new Map(given));
+          shaders.push(sources.get(program) ?? "");
+        }
         const answer = members[key];
         return typeof answer === "function" ? answer(...args) : key.startsWith("create") ? {} : undefined;
       };
@@ -44,8 +52,9 @@ function createGl(calls: string[], draws: Draw[], uploads: Uploads): object {
 }
 
 /** A scene whose clock is moved by hand. `frame` runs the frame that was asked for, and gives whether the scene was drawn in it. */
-export async function createScene(t: TestContext, init: object = {}) {
-  const calls: string[] = [], draws: Draw[] = [], uploads: Uploads = new Map(), gl = createGl(calls, draws, uploads);
+export async function createScene(t: TestContext, init: object = {}, progress?: { made: boolean }) {
+  const calls: string[] = [], draws: Draw[] = [], shaders: string[] = [], uploads: Uploads = new Map();
+  const gl = createGl(calls, draws, shaders, uploads, progress);
   let now = 1000, next: ((time: number) => void) | null = null;
   class HTMLCanvasElement {
     clientWidth = 100; clientHeight = 100; width = 100; height = 100;
@@ -78,9 +87,10 @@ export async function createScene(t: TestContext, init: object = {}) {
   const store = EntityNode.getStore(context, undefined);
   return {
     store,
-    /** The calls of the last frame, what it drew and what it uploaded. */
+    /** The calls of the last frame, what it drew and with which shaders, and what it uploaded. */
     calls,
     draws,
+    shaders,
     uploads,
     run: (step: object) => resolve(step, context),
     wait: (ms: number) => { now += ms; },
@@ -88,7 +98,7 @@ export async function createScene(t: TestContext, init: object = {}) {
     frame: () => {
       const run = next;
       next = null;
-      calls.length = draws.length = 0;
+      calls.length = draws.length = shaders.length = 0;
       uploads.clear();
       run?.(now += 16);
       return calls.includes("clear");

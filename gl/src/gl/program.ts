@@ -1,42 +1,51 @@
 /** Compiling shaders into programs. */
 
-import { COPY_ATTRIBS, MODEL_ATTRIBS, VERTEX_ATTRIBS, upgradeFrag, upgradeVert } from "./shaders.js";
+import { COPY_ATTRIBS, MODEL_ATTRIBS, PART_ATTRIBS, VERTEX_ATTRIBS, upgradeFrag, upgradeVert } from "./shaders.js";
+
+/** A program on its way. */
+export interface ProgramBuild {
+  program: WebGLProgram;
+  shaders: WebGLShader[];
+}
 
 /** Make a program, with what every vertex and copy carries at the same places as in all others. Gives null, and says why, if it can't be. */
 export function createProgram(gl: WebGL2RenderingContext, vertSrc: string, fragSrc: string): WebGLProgram | null {
-  const vert = compileShader(gl, gl.VERTEX_SHADER, vertSrc.includes("#version") ? vertSrc : upgradeVert(vertSrc));
-  const frag = compileShader(gl, gl.FRAGMENT_SHADER, fragSrc.includes("#version") ? fragSrc : upgradeFrag(fragSrc));
-  if (!vert || !frag) return null;
-
-  const prog = gl.createProgram()!;
-  gl.attachShader(prog, vert);
-  gl.attachShader(prog, frag);
-  VERTEX_ATTRIBS.forEach((name, location) => gl.bindAttribLocation(prog, location, name));
-  for (const [name, location] of Object.entries(COPY_ATTRIBS)) gl.bindAttribLocation(prog, location, name);
-  // A copy's matrix is in the same place whether a program reads it whole or by its columns
-  MODEL_ATTRIBS.forEach((name, column) => gl.bindAttribLocation(prog, COPY_ATTRIBS.u_model + column, name));
-  gl.linkProgram(prog);
-
-  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-    console.error("[GL] Program link error:", gl.getProgramInfoLog(prog));
-    return null;
-  }
-
-  gl.deleteShader(vert);
-  gl.deleteShader(frag);
-  return prog;
+  return finishProgram(gl, startProgram(gl, vertSrc, fragSrc));
 }
 
-function compileShader(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader | null {
+/** Have a program made while this thread goes on. Those started before the first is finished are made at the same time. */
+export function startProgram(gl: WebGL2RenderingContext, vertSrc: string, fragSrc: string): ProgramBuild {
+  const program = gl.createProgram()!;
+  const shaders = [
+    startShader(gl, gl.VERTEX_SHADER, vertSrc.includes("#version") ? vertSrc : upgradeVert(vertSrc)),
+    startShader(gl, gl.FRAGMENT_SHADER, fragSrc.includes("#version") ? fragSrc : upgradeFrag(fragSrc)),
+  ];
+  for (const shader of shaders) gl.attachShader(program, shader);
+  VERTEX_ATTRIBS.forEach((name, location) => gl.bindAttribLocation(program, location, name));
+  for (const [name, location] of Object.entries({ ...COPY_ATTRIBS, ...PART_ATTRIBS })) gl.bindAttribLocation(program, location, name);
+  // A copy's matrix is in the same place whether a program reads it whole or by its columns
+  MODEL_ATTRIBS.forEach((name, column) => gl.bindAttribLocation(program, COPY_ATTRIBS.u_model + column, name));
+  gl.linkProgram(program);
+  return { program, shaders };
+}
+
+/** Give a program that was started, once it is made, or null, saying why, if it can't be. */
+export function finishProgram(gl: WebGL2RenderingContext, { program, shaders }: ProgramBuild): WebGLProgram | null {
+  const linked = gl.getProgramParameter(program, gl.LINK_STATUS);
+  if (!linked) {
+    const failed = shaders.filter(shader => !gl.getShaderParameter(shader, gl.COMPILE_STATUS));
+    for (const shader of failed) console.error("[GL] Shader compile error:", gl.getShaderInfoLog(shader));
+    if (failed.length === 0) console.error("[GL] Program link error:", gl.getProgramInfoLog(program));
+    gl.deleteProgram(program);
+  }
+  for (const shader of shaders) gl.deleteShader(shader);
+  return linked ? program : null;
+}
+
+function startShader(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader {
   const shader = gl.createShader(type)!;
   gl.shaderSource(shader, src);
   gl.compileShader(shader);
-
-  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-    console.error("[GL] Shader compile error:", gl.getShaderInfoLog(shader));
-    gl.deleteShader(shader);
-    return null;
-  }
   return shader;
 }
 

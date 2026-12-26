@@ -36,3 +36,47 @@ test("each look is drawn with its own surface in every frame, and its vertices a
     assert.ok(!calls.includes("vertexAttribDivisor"));
   }
 });
+
+/** The parts that the shaders of the copies drawn in the last frame have, once each. */
+const drawnParts = (shaders: string[]): string[] => [...new Set(shaders.filter(source => source.includes("a_extra"))
+  .map(source => [...source.matchAll(/#define (HOLES|LIGHT_SHADOWS)\b/g)].map(([, part]) => part).join(" ")))].sort();
+
+const ball = (id: string, more: object = {}) => ({ $entityAdd: id, type: "sphere", translation: [0, 0, 0], scale: [1, 1, 1], ...more });
+
+test("copies are drawn by a program without what they don't need, once it is made", async t => {
+  const progress = { made: false }, { run, frame, shaders, calls } = await createScene(t, { perspective: true }, progress);
+  let moved = 0;
+  const next = async (step: object = { $glCamera: true, x: moved += 0.1 }) => { await run(step); frame(); return drawnParts(shaders); };
+  await run({ $glCamera: true, x: 0, y: 0, z: 20, lookAt: [0, 0, 0] });
+  await run({ $glCamera: "view", x: 0, y: 0, z: 20, lookAt: [0, 0, 0], width: 16, height: 16 });
+
+  assert.deepEqual(await next(ball("plain")), ["HOLES LIGHT_SHADOWS"]);
+  assert.ok(calls.includes("linkProgram"));
+  assert.deepEqual(await next(), ["HOLES LIGHT_SHADOWS"]);
+  assert.ok(!calls.includes("linkProgram"), "it is asked for once");
+  progress.made = true;
+  assert.deepEqual(await next(), [""]);
+
+  // A picture that is made solid has no holes, and one that isn't known to be solid may have some
+  await next(ball("solid", { texture: "view", alphaCutoff: 0 }));
+  assert.deepEqual(await next(), [""]);
+  await next(ball("screen", { texture: "view" }));
+  assert.deepEqual(await next(), ["", "HOLES"]);
+  await run({ $entityRemove: "screen" });
+  assert.deepEqual(await next(), [""]);
+  await next(ball("glass", { color: [1, 1, 1, 0.5] }));
+  assert.deepEqual(await next(), ["", "HOLES"]);
+
+  // A light that casts shadows
+  await next({ $entityAdd: "lamp", type: "light", translation: [0, 5, 0], radius: 20, coneAngle: 60, dirX: 0, dirY: -1, dirZ: 0, castShadow: true });
+  assert.deepEqual(await next(), ["HOLES LIGHT_SHADOWS", "LIGHT_SHADOWS"]);
+});
+
+test("where a program can't be asked whether it is made, no other is", async t => {
+  const { run, frame, shaders, calls } = await createScene(t, { perspective: true });
+  await run({ $glCamera: true, x: 0, y: 0, z: 20, lookAt: [0, 0, 0] });
+  await run(ball("plain"));
+  frame();
+  assert.deepEqual(drawnParts(shaders), ["HOLES LIGHT_SHADOWS"]);
+  assert.ok(!calls.includes("linkProgram"));
+});
