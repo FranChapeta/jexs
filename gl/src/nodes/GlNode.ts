@@ -1924,7 +1924,11 @@ export class GlNode extends Node {
       // A physics step is drawn only when that puts something elsewhere.
       if (inst.dirty || inst.stepped) {
         const moved = store.computeRenderPositions(inst.camera.follow ? store.slot(inst.camera.follow) : -1);
-        if (inst.stepped && moved) inst.dirty = true;
+        if (inst.stepped) {
+          if (moved) inst.dirty = true;
+          // Physics that steps before this in a frame can't ask for the next one, as this one was still to come
+          GlNode.scheduleRender(inst);
+        }
         inst.stepped = false;
       }
       const willRender = inst.dirty;

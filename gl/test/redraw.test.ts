@@ -18,6 +18,22 @@ test("a physics step that moves nothing isn't drawn", async t => {
   assert.equal(frame(), false);
 });
 
+test("a scene is drawn in every frame physics moves something in, and is left alone once it stops", async t => {
+  const { store, run, frame, isAsked } = await createScene(t);
+  await run(box);
+  frame();
+  store.onStep?.();
+  for (let i = 0; i < 5; i++) {
+    // Physics takes its turn in a frame before the scene does
+    store.data[store.slot("box") * STRIDE + F_TX] += 1;
+    store.onStep?.();
+    assert.equal(frame(), true);
+    assert.equal(isAsked(), true, "the next frame is asked for before physics steps in it");
+  }
+  assert.equal(frame(), false);
+  assert.equal(isAsked(), false);
+});
+
 test("what is removed during a step is gone from the scene after it", async t => {
   const { store, run, frame } = await createScene(t);
   await run(box);
