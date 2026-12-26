@@ -174,7 +174,7 @@ export function buildBvh(
   }
   flatten(root);
 
-  return { min, max, left, start: startArr, count: countArr, triIndices: triRefs, nodeCount };
+  return { positions, indices, min, max, left, start: startArr, count: countArr, triIndices: triRefs, nodeCount };
 }
 
 /** Per-triangle vertex fetch helper. */

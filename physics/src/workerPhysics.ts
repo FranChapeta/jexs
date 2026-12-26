@@ -15,12 +15,15 @@ import {
 import { physicsStep, snapshotPlaces, FIXED_DT, type PhysicsConfig, type Contact } from "./nodes/Physics.js";
 import { wakeJoined, type Constraint } from "./constraints.js";
 import { findParent } from "./family.js";
-import type { MeshEntry } from "./Mesh.js";
+import type { MeshEntry, Triangles } from "./Mesh.js";
+import { readTriangles } from "./collision.js";
 import { wakeIslands, wakeNear } from "./sleep.js";
 import { startJob, type TaskWorkerLike, type JobSetup } from "@jexs/core";
 
 /** All physics worlds share one worker. */
 const PHYSICS_WORKER_KEY = "physics";
+
+const NO_TRIANGLES: Triangles = { positions: new Float32Array(0) };
 
 /** The arrays of a store that go to the worker, side by side in one buffer. */
 type Slots = Pick<EntityStore,
@@ -279,8 +282,8 @@ export class WorkerWorld {
       if (had?.entry === entry && (had.whole || !whole)) continue;
       this.meshes.set(index, { id, entry, whole });
       // Copied on their own, as they may be a part of a whole file, which would all be sent
-      const positions = whole ? entry.positions.slice() : new Float32Array(0);
-      meshes.push([index, { bounds: entry.bounds, positions, indices: whole ? entry.indices?.slice() : undefined }]);
+      const { positions, indices } = whole ? readTriangles(entry) : NO_TRIANGLES;
+      meshes.push([index, { bounds: entry.bounds, positions: positions.slice(), indices: indices?.slice() }]);
     }
     return meshes;
   }

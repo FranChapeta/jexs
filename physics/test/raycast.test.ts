@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { EntityStore, rayEntity, raycastBvh, buildBvh, computeBounds, rayTriangle, type EntityType } from "../src/index.js";
+import { EntityStore, rayEntity, raycastBvh, buildBvh, computeBounds, rayTriangle, registerMesh, releaseMesh, type EntityType } from "../src/index.js";
 import { makeSolid, raySolid, readSolid } from "../src/shapes.js";
 import { worldToMeshLocal } from "../src/collision.js";
 
@@ -85,4 +85,24 @@ test("a ray meets an entity where it meets its shape, however that is turned, si
     }
   }
   assert.ok(hits > 1000, `${hits} hits`);
+});
+
+test("a mesh whose renderer is gone has nothing to be hit", () => {
+  const store = new EntityStore(), entry = registerMesh(store, "m", { positions: [0, 0, 0, 1, 0, 0, 0, 1, 0] });
+  releaseMesh(entry, () => null);
+  const slot = store.add("e", "mesh" as EntityType, "", [], undefined, { translation: [0, 0, 0], scale: [1, 1, 1] });
+  store.meta[slot]!.meshId = "m";
+  assert.equal(rayEntity(store, slot, 0.2, 0.2, 5, 0, 0, -1), -1);
+});
+
+test("a mesh that was let go of is told from others, wherever its numbers are in a file", () => {
+  const store = new EntityStore(), positions = [0, 0, 0, 1, 0, 0, 0, 1, 0];
+  const entry = registerMesh(store, "m", { positions, indices: [0, 1, 2] });
+  releaseMesh(entry, () => null);
+  const shifted = new Uint16Array(new Uint16Array([9, 0, 1, 2]).buffer, 2, 3);
+  assert.equal(registerMesh(store, "m", { positions, indices: shifted }), entry);
+  for (const other of [{ positions: positions.with(8, 0.5), indices: [0, 1, 2] }, { positions, indices: [0, 2, 1] }, { positions }, { positions, indices: new Uint32Array([0, 1, 2]) }]) {
+    const next = registerMesh(Object.assign(new EntityStore(), { meshes: new Map([["m", entry]]) }), "m", other);
+    assert.notEqual(next, entry, JSON.stringify(other));
+  }
 });

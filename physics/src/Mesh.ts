@@ -82,7 +82,14 @@ export interface Scene {
 }
 
 /** Flat-array BVH over triangles. See physics/src/Bvh.ts for builder + traversal. */
-export interface BVH {
+/** The triangles of a mesh: where its corners are, three numbers each, and which make up each triangle, or every three in a row. */
+export interface Triangles {
+  positions: Float32Array;
+  indices?: Uint16Array | Uint32Array | null;
+}
+
+/** A tree of the triangles of a mesh, which it holds. */
+export interface BVH extends Triangles {
   /** Per-node AABB min (3 floats per node). */
   min: Float32Array;
   /** Per-node AABB max (3 floats per node). */
@@ -109,14 +116,18 @@ export interface MeshVersion {
 /** A registered mesh in `EntityStore.meshes`. */
 export interface MeshEntry {
   bounds: Bounds;
-  /** Three numbers per vertex. Read by the physics and by GL upload. */
-  positions: Float32Array;
+  /** Three numbers per vertex. This and the three below are absent once a renderer has them and gives them back with `restore`. */
+  positions?: Float32Array;
   /** Per-vertex normals. Kept for GL upload; not needed by physics narrow-phase. */
   normals?: Float32Array;
   /** Per-vertex texture coords. Kept for GL upload. */
   uvs?: Float32Array;
-  /** Triangle indices. If null, positions are non-indexed (every 3 verts = 1 triangle). */
+  /** Triangle indices. If absent, positions are non-indexed (every 3 verts = 1 triangle). */
   indices?: Uint16Array | Uint32Array;
+  /** Gives the triangles back from where a renderer has them, or null if it no longer does. It takes a while. */
+  restore?: () => Triangles | null;
+  /** What tells its vertices and indices from others once they are let go of. */
+  print?: string;
   /** Built lazily for collision; shared across all entities referencing this id. */
   bvh?: BVH;
   /**

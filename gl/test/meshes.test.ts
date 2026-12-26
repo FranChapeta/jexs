@@ -95,3 +95,34 @@ test("a picture that only a replaced mesh had is freed, and not one that others 
   await settle();
   assert.ok(!calls.includes("createTexture"));
 });
+
+test("a mesh is only kept on the card, and comes back from there once for what goes by its triangles", async t => {
+  const reads: number[] = [];
+  const { run, frame, calls, store } = await createScene(t, { perspective: true }, undefined, {
+    getBufferSubData: (_target: unknown, _from: number, to: Float32Array | Uint16Array) => {
+      reads.push(to.length);
+      if (to instanceof Float32Array) [0, 0, 0, 1, 0, 0, 0, 1, 0].forEach((x, i) => { to[Math.floor(i / 3) * 8 + i % 3] = x; });
+      else to.set([0, 1, 2]);
+    },
+  });
+  await run(mesh(1));
+  const rock = store.meshes.get("rock");
+  assert.deepEqual([rock?.positions, rock?.indices], [undefined, undefined]);
+  await run({ $entityAdd: "e", type: "mesh", mesh: "rock", translation: [0, 0, 0], scale: [1, 1, 1] });
+  frame();
+  assert.deepEqual(reads, []);
+
+  const hits = () => run({ $glRaycast: true, from: [0.2, 0.2, 5], dir: [0, 0, -1] });
+  const [hit] = await hits() as { distance: number }[];
+  assert.ok(Math.abs(hit.distance - 5) < 1e-6);
+  assert.deepEqual(reads, [24, 3]);
+  await hits();
+  assert.equal(reads.length, 2);
+
+  // What it was is still known
+  calls.length = 0;
+  await run(mesh(1));
+  assert.deepEqual(calls, []);
+  await run(mesh(1, { normals: [0, 0, 1, 0, 0, 1, 0, 0, 1] }));
+  assert.ok(calls.includes("bufferData"));
+});

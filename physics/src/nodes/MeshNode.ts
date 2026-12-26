@@ -838,6 +838,46 @@ function isSame(a: unknown, b: unknown): boolean {
   return x.length === y.size && x.every(([key, value]) => y.has(key) && isSame(value, y.get(key)));
 }
 
+/** What tells a list of numbers from others, but for one in 2^64. */
+function hash(data: Float32Array | Uint16Array | Uint32Array): string {
+  const { buffer, byteOffset, byteLength } = data;
+  let bits: Uint32Array;
+  // Read by four bytes, for which they have to start and end at a fourth
+  if (byteOffset % 4 === 0 && byteLength % 4 === 0) bits = new Uint32Array(buffer, byteOffset, byteLength / 4);
+  else {
+    bits = new Uint32Array(Math.ceil(byteLength / 4));
+    new Uint8Array(bits.buffer).set(new Uint8Array(buffer, byteOffset, byteLength));
+  }
+  let a = 0x9e3779b9 | 0, b = 0x85ebca6b | 0;
+  for (let i = 0; i < bits.length; i++) {
+    const word = bits[i] | 0;
+    a = Math.imul(a ^ word, 0xcc9e2d51);
+    a = a << 15 | a >>> 17;
+    b = Math.imul(b ^ word, 0x1b873593);
+    b = b << 13 | b >>> 19;
+  }
+  return `${data.constructor.name} ${data.length} ${a >>> 0} ${b >>> 0}`;
+}
+
+/** What tells the vertices and indices of a mesh from others, worked out once. */
+function findPrint(entry: MeshEntry): string {
+  const { positions, normals, uvs, indices } = entry;
+  return entry.print ??= [positions, normals, uvs, indices].map(data => data ? hash(data) : "").join(", ");
+}
+
+/** Let go of the vertices and indices of a mesh, which a renderer has now and gives the triangles of with `restore`. */
+export function releaseMesh(entry: MeshEntry, restore: NonNullable<MeshEntry["restore"]>): void {
+  findPrint(entry);
+  entry.restore = restore;
+  entry.positions = entry.normals = entry.uvs = entry.indices = undefined;
+}
+
+/** Whether two meshes have the same vertices and indices. */
+function isSameShape(a: MeshEntry, b: MeshEntry): boolean {
+  if (!a.positions || !b.positions) return findPrint(a) === findPrint(b);
+  return isSame([a.positions, a.normals, a.uvs, a.indices], [b.positions, b.normals, b.uvs, b.indices]);
+}
+
 /** Have a store hold the mesh these resolved siblings describe, in place of the one with its id unless that is the same. Gives the one it holds. */
 export function registerMesh(store: EntityStore, id: string, r: Record<string, unknown>): MeshEntry {
   const known = store.meshes.get(id);
@@ -847,8 +887,8 @@ export function registerMesh(store: EntityStore, id: string, r: Record<string, u
     store.meshes.set(id, entry);
     return entry;
   }
-  const { bounds, positions, normals, uvs, indices, material, lod } = known;
-  if (isSame({ bounds, positions, normals, uvs, indices, material, lod }, entry)) return known;
+  const { bounds, material, lod } = known;
+  if (isSame([bounds, material, lod], [entry.bounds, entry.material, entry.lod]) && isSameShape(known, entry)) return known;
 
   changeMesh(store, id, known, entry);
   return entry;

@@ -17,7 +17,7 @@ import {
 } from "./EntityStore.js";
 import type { Contact } from "./nodes/Physics.js";
 import { buildBvh, queryAabb, readTriangle } from "./Bvh.js";
-import type { MeshEntry } from "./Mesh.js";
+import type { BVH, MeshEntry, Triangles } from "./Mesh.js";
 import { rotateVecByQuat } from "./quat.js";
 import { findBody, findParent, readVelocity } from "./family.js";
 import { addPoints, thin, type ContactPoint } from "./manifold.js";
@@ -95,14 +95,19 @@ function slidesInto(store: EntityStore, flat: number, wall: number): boolean {
 const _triBuf = new Float32Array(9);
 const _triCandidates: number[] = [];
 
-/**
- * Lazy BVH build. The mesh entry holds positions + indices from `meshRegister`;
- * the BVH is built the first time collision queries it.
- */
-export function ensureBvh(entry: MeshEntry): void {
-  if (entry.bvh) return;
-  entry.bvh = buildBvh(entry.positions, entry.indices ?? null);
-  entry.minTriEdge = computeMinTriEdge(entry.positions, entry.indices ?? null);
+const NONE: Triangles = { positions: new Float32Array(0) };
+
+/** The triangles of a mesh, wherever they are. None if a renderer had them and is gone. */
+export function readTriangles({ bvh, positions, indices, restore }: MeshEntry): Triangles {
+  return bvh ?? (positions ? { positions, indices } : restore?.() ?? NONE);
+}
+
+/** The tree of a mesh's triangles, built the first time something has to do with them. */
+export function findBvh(entry: MeshEntry): BVH {
+  if (entry.bvh) return entry.bvh;
+  const { positions, indices = null } = readTriangles(entry);
+  entry.minTriEdge = computeMinTriEdge(positions, indices);
+  return entry.bvh = buildBvh(positions, indices);
 }
 
 /**
@@ -162,8 +167,7 @@ const _local = new Float64Array(6);
  */
 function touchMesh(store: EntityStore, slotM: number, slotO: number, solid: Solid, entry: MeshEntry, dt: number): Touch | null {
   _leaves.length = 0;
-  ensureBvh(entry);
-  if (!entry.bvh) return null;
+  const bvh = findBvh(entry);
 
   const [tx, ty, tz, wsx, wsy, wsz, qx, qy, qz, qw] = store.getWorldTransform(slotM);
   const sx = wsx || 1e-6, sy = wsy || 1e-6, sz = wsz || 1e-6;
@@ -190,14 +194,14 @@ function touchMesh(store: EntityStore, slotM: number, slotO: number, solid: Soli
     }
   }
   _triCandidates.length = 0;
-  queryAabb(entry.bvh, _local[0], _local[1], _local[2], _local[3], _local[4], _local[5], _triCandidates);
+  queryAabb(bvh, _local[0], _local[1], _local[2], _local[3], _local[4], _local[5], _triCandidates);
 
   const mirrored = sx * sy * sz < 0;
   let best: Touch | null = null;
   // On a mesh's edge every way out may be a little back from its triangle: the least so then
   let aside: Touch | null = null, leastBack = -0.5;
   for (const triangle of _triCandidates) {
-    readTriangle(entry.positions, entry.indices ?? null, triangle, _triBuf);
+    readTriangle(bvh.positions, bvh.indices, triangle, _triBuf);
     const v = _face.corners, c = _face.center.fill(0);
     for (let i = 0; i < 9; i += 3) {
       const [x, y, z] = rotateVecByQuat(_triBuf[i] * sx, _triBuf[i + 1] * sy, _triBuf[i + 2] * sz, qx, qy, qz, qw);

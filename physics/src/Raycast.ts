@@ -9,7 +9,7 @@ import { EntityStore, STRIDE, F_TX, F_FLAGS, FLAG_PHYSICS, FLAG_VISIBLE } from "
 import type { MeshEntry } from "./Mesh.js";
 import { raycastBvh } from "./Bvh.js";
 import { FLAT_DEPTH, makeSolid, raySolid, readSolid } from "./shapes.js";
-import { ensureBvh, worldToMeshLocal } from "./collision.js";
+import { findBvh, worldToMeshLocal } from "./collision.js";
 
 // ─── Ray-AABB intersection ──────────────────────────────────────────────────
 
@@ -93,13 +93,13 @@ export function rayEntity(
   // Descend the mesh's BVH with the ray in the mesh's local space. Its direction is
   // scaled with it, not normalized again, so a distance along it is one along the
   // world ray.
-  ensureBvh(entry);
+  const bvh = findBvh(entry);
   const [tx, ty, tz, wsx, wsy, wsz, qx, qy, qz, qw] = store.getWorldTransform(slot);
   const sx = wsx || 1e-6, sy = wsy || 1e-6, sz = wsz || 1e-6;
   const [lox, loy, loz] = worldToMeshLocal(ox, oy, oz, tx, ty, tz, sx, sy, sz, -qx, -qy, -qz, qw);
   const [ldx, ldy, ldz] = worldToMeshLocal(dx, dy, dz, 0, 0, 0, sx, sy, sz, -qx, -qy, -qz, qw);
   const out = { t: Infinity };
-  const hit = raycastBvh(entry.bvh!, entry.positions, entry.indices ?? null, lox, loy, loz, ldx, ldy, ldz, Infinity, out);
+  const hit = raycastBvh(bvh, bvh.positions, bvh.indices, lox, loy, loz, ldx, ldy, ldz, Infinity, out);
   return hit < 0 ? -1 : out.t;
 }
 

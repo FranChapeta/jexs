@@ -26,6 +26,7 @@ import { isSolidPicture } from "../gl/pictureFile.js";
 import { takeTurn } from "../gl/uploads.js";
 import { Culling } from "../gl/culling.js";
 import { eyeOf, makeVersions, simplify } from "../gl/levels.js";
+import type { Geometry } from "../gl/simplify.js";
 import { init3dProgram } from "../gl/setup3d.js";
 import { drawFrame } from "../gl/frame.js";
 import { fitCanvas } from "../gl/resolution.js";
@@ -34,7 +35,7 @@ import { createProgram } from "../gl/program.js";
 import { readPerCopy, readScene, VERT_SRC, FRAG_SRC, GPU_PARTICLE_INST_STRIDE } from "../gl/shaders.js";
 import { FlatBatch, RECORD, writeTile } from "../gl/flatBatch.js";
 import { unprojectRay, toScreen, _projM, _viewM } from "../gl/math.js";
-import { rayEntity, raycastStore, EntityNode, STORE_SIBLING, SHARED_SIBLING, MESH_SIBLINGS, registerMesh, resolveRotation, type MeshEntry, type MeshMaterial, type TextureWrap } from "@jexs/physics";
+import { rayEntity, raycastStore, EntityNode, STORE_SIBLING, SHARED_SIBLING, MESH_SIBLINGS, registerMesh, releaseMesh, resolveRotation, type MeshEntry, type MeshMaterial, type TextureWrap, type Triangles } from "@jexs/physics";
 import type { CameraPicture, FrameTarget, GlCamera, GpuMesh, TextureInfo } from "../gl/types.js";
 import { SPACE_DIMS, toVec, type JexsNodeSchema, type JexsPropertySchema } from "@jexs/core";
 
@@ -1230,12 +1231,10 @@ export class GlNode extends Node {
     }
   }
 
-  /** Put a mesh on the card, and load its pictures. */
+  /** Put a mesh on the card, and load its pictures. Its vertices and indices are only kept there. */
   private static uploadMesh(inst: GlInstance, entry: MeshEntry): void {
-    const gl = inst.gl;
-    const positions = entry.positions;
-    const normals = entry.normals;
-    const uvs = entry.uvs;
+    const gl = inst.gl, { positions, normals, uvs } = entry;
+    if (!positions) return;
     const vertexCount = positions.length / 3;
 
     const interleaved = new Float32Array(vertexCount * 8); // pos3 + normal3 + uv2
@@ -1285,7 +1284,9 @@ export class GlNode extends Node {
 
     inst.dirty = true;
     GlNode.scheduleRender(inst);
-    if (entry.lod === true) void GlNode.addLevels(inst, entry, gpu);
+    const release = () => releaseMesh(entry, () => GlNode.readBack(inst, gpu));
+    if (entry.lod === true) void GlNode.addLevels(inst, entry, { ...entry, positions }, gpu).then(release);
+    else release();
   }
 
   /** Put the indices of a mesh or of a version of one on the card, if it has any, not read by any pass yet. */
@@ -1300,11 +1301,25 @@ export class GlNode extends Node {
     return { ibo, vaos: [], indexCount: indices?.length ?? 0, indexType: indices instanceof Uint32Array ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT };
   }
 
+  /** The triangles of a mesh from the card, which has to finish what it is doing first. */
+  private static readBack({ gl, destroyed }: GlInstance, { vbo, vertCount, ibo, indexCount, indexType }: GpuMesh): Triangles | null {
+    if (destroyed || gl.isContextLost()) return null;
+    const read = <T extends Float32Array | Uint16Array | Uint32Array>(from: WebGLBuffer, to: T): T => {
+      gl.bindBuffer(gl.COPY_READ_BUFFER, from);
+      gl.getBufferSubData(gl.COPY_READ_BUFFER, 0, to);
+      gl.bindBuffer(gl.COPY_READ_BUFFER, null);
+      return to;
+    };
+    const vertices = read(vbo, new Float32Array(vertCount * 8)), positions = new Float32Array(vertCount * 3);
+    for (let i = 0; i < vertCount; i++) for (let k = 0; k < 3; k++) positions[i * 3 + k] = vertices[i * 8 + k];
+    return { positions, indices: ibo && read(ibo, indexType === gl.UNSIGNED_INT ? new Uint32Array(indexCount) : new Uint16Array(indexCount)) };
+  }
+
   /** Have a mesh drawn as simpler versions of itself where it is small, once they are made. */
-  private static async addLevels(inst: GlInstance, entry: MeshEntry, gpu: GpuMesh): Promise<void> {
+  private static async addLevels(inst: GlInstance, entry: MeshEntry, geometry: Geometry, gpu: GpuMesh): Promise<void> {
     const isKept = () => !inst.destroyed && [...inst.store.meshes.values()].includes(entry);
     try {
-      const levels = await simplify(entry, isKept);
+      const levels = await simplify(geometry, isKept);
       if (!levels?.length || !isKept()) return;
       const simpler = levels.map(({ indices }) => ({ ...gpu, ...GlNode.uploadIndices(inst.gl, indices) }));
       gpu.versions = makeVersions([gpu, ...simpler], [0, ...levels.map(({ error }) => error)]);
