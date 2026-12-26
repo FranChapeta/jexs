@@ -1,128 +1,161 @@
 /**
- * Flat entities drawn in one go, in the order they are added. Their corners are put in
- * place here, and each says which of the pictures at hand it shows, so neither another
- * shape nor another picture takes another draw. Nor does MSDF text, whose picture is an
- * atlas of its font's letters that holds how far each pixel is from their edges.
+ * Flat entities drawn in one go, in the order they are added. Each is a record of where it is, how
+ * it looks and what kind of shape it has, whose corners the vertex shader puts in place, and says which of
+ * the pictures at hand it shows, so neither another shape nor another picture takes another draw. Nor does
+ * MSDF text, whose picture is an atlas of its font's letters that holds how far each pixel is from their edges.
  */
 
-import type { FlatShape } from "./geometry.js";
 import type { MsdfFont, TextLayout } from "./msdfText.js";
 import type { CreateProgram } from "./types.js";
 
 /** How many pictures one draw can show: what every WebGL2 device has room for. */
 const PICTURES = 16;
 
+/** What kinds of shape there are, by what a record says of its own. */
+const KINDS = { quad: 0, triangle: 1, circle: 2, letter: 3, strip: 4 };
+/** Above how many pictures a record's kind is, in the one number that holds both. */
+const KIND = 32;
+
+// A quad is two triangles, and the second of a triangle is all in one place. A circle is cut out
+// of a quad a little larger than it is, for its edge to fade on all sides
 const VERT = `
-attribute vec2 a_position;
+attribute vec4 a_axes;
+attribute vec2 a_place;
 attribute vec4 a_color;
-attribute vec2 a_uv;
-attribute float a_useTexture;
+attribute vec4 a_uvRect;
+attribute float a_look;
 uniform mat3 u_projection;
+varying vec2 v_corner;
 varying vec2 v_uv;
 varying vec4 v_color;
-varying float v_picture;
+flat varying int v_kind;
+flat varying int v_picture;
 void main() {
-  v_uv = a_uv;
+  int look = int(a_look), at = gl_VertexID;
+  v_kind = look / ${KIND};
+  v_picture = look - v_kind * ${KIND};
+  vec2 corner = vec2(at == 1 || at == 3 || at == 4, at == 2 || at == 4 || at == 5);
+  if (v_kind == ${KINDS.triangle}) corner = at == 0 ? vec2(0.5, 0.0) : vec2(at == 1, 1.0);
+  if (v_kind == ${KINDS.circle}) corner += (corner - 0.5) / 8.0;
+  v_corner = corner;
+  v_uv = a_uvRect.xy + corner * a_uvRect.zw;
   v_color = a_color;
-  v_picture = a_useTexture;
-  vec3 pos = u_projection * vec3(a_position, 1.0);
+  if (v_kind == ${KINDS.strip}) v_color.a *= mix(a_uvRect.x, a_uvRect.y, corner.x);
+  vec3 pos = u_projection * vec3(a_axes.xy * corner.x + a_axes.zw * corner.y + a_place, 1.0);
   gl_Position = vec4(pos.xy, 0.0, 1.0);
 }`;
 
 // A picture can only be named by a constant, and how small it is drawn has to be read
 // before branching, where the pixels next to this one take the same way. The edges of
-// letters fade over one pixel of the screen, whatever size they end up at
+// letters and circles fade over one pixel of the screen, whatever size they end up at
 const FRAG = `
 precision highp float;
 uniform sampler2D u_pictures[${PICTURES}];
 uniform vec2 u_ranges[${PICTURES}];
+uniform bool u_fadeColor;
+varying vec2 v_corner;
 varying vec2 v_uv;
 varying vec4 v_color;
-varying float v_picture;
+flat varying int v_kind;
+flat varying int v_picture;
 void main() {
-  int picture = int(abs(v_picture) + 0.5);
   vec2 dx = dFdx(v_uv), dy = dFdy(v_uv);
+  float away = length(v_corner - 0.5) - 0.5, pixel = length(vec2(dFdx(away), dFdy(away)));
   vec4 color = vec4(1.0);
-${Array.from({ length: PICTURES }, (_, i) => `  ${i > 0 ? "else " : ""}if (picture == ${i + 1}) color = textureGrad(u_pictures[${i}], v_uv, dx, dy);`).join("\n")}
-  if (v_picture < 0.0) {
+${Array.from({ length: PICTURES }, (_, i) => `  ${i > 0 ? "else " : ""}if (v_picture == ${i + 1}) color = textureGrad(u_pictures[${i}], v_uv, dx, dy);`).join("\n")}
+  float there = 1.0;
+  if (v_kind == ${KINDS.letter}) {
     float inside = max(min(color.r, color.g), min(max(color.r, color.g), color.b)) - 0.5;
-    float range = dot(u_ranges[picture - 1], inversesqrt(dx * dx + dy * dy)) / 2.0;
-    color = vec4(1.0, 1.0, 1.0, clamp(inside * max(range, 1.0) + 0.5, 0.0, 1.0));
+    float range = dot(u_ranges[v_picture - 1], inversesqrt(dx * dx + dy * dy)) / 2.0;
+    there = clamp(inside * max(range, 1.0) + 0.5, 0.0, 1.0);
+    color = vec4(1.0);
+  } else if (v_kind == ${KINDS.circle}) {
+#ifdef SMOOTH_EDGES
+    there = clamp(0.5 - away / max(pixel, 1e-6), 0.0, 1.0);
+#else
+    there = away <= 0.0 ? 1.0 : 0.0;
+#endif
   }
-  gl_FragColor = color * v_color;
+  color *= v_color;
+  gl_FragColor = vec4(u_fadeColor ? color.rgb * there : color.rgb, color.a * there);
 }`;
 
 /**
- * The numbers of a corner: its place, its color, its place in the picture, and which picture that is,
- * from 1, or 0 for none. Below 0, the picture is an atlas of letters.
+ * The numbers of a record: its x and y axes, where its first corner is, its color, the part of its picture it
+ * shows, and what `KINDS` and pictures it has, the latter from 1, or 0 for none. A strip has how solid it is at its ends
+ * for a part.
  */
-export const CORNER = 9;
-const CORNER_BYTES = CORNER * 4;
+export const RECORD = 15;
+const FIELDS = [["a_axes", 4], ["a_place", 2], ["a_color", 4], ["a_uvRect", 4], ["a_look", 1]] as const;
+
+/** A tile of a map, with the part `uv` of its only picture. */
+export function writeTile(records: Float32Array, at: number, x: number, y: number, w: number, h: number, uv: ArrayLike<number>): void {
+  records.set([w, 0, 0, h, x, y, 1, 1, 1, 1, uv[0], uv[1], uv[2], uv[3], 1], at * RECORD);
+}
 
 /** How many frames in a row have to need less than a quarter of the room there is for it to be given back. */
 const SPARE_FRAMES = 120;
-const LEAST_CORNERS = 4096;
+const LEAST_RECORDS = 1024;
 
 export class FlatBatch {
-  private readonly corners: WebGLBuffer;
-  private readonly indexes: WebGLBuffer;
+  private readonly buffer: WebGLBuffer;
+  private readonly layout: WebGLVertexArrayObject;
+  /** The buffer that `layout` reads. */
+  private read: WebGLBuffer | null = null;
   /** What is bound where no picture is. */
   private readonly blank: WebGLTexture;
   private readonly attribs: { at: number; size: number }[];
   private readonly uProjection: WebGLUniformLocation | null;
   private readonly uRanges: WebGLUniformLocation | null;
+  private readonly uFadeColor: WebGLUniformLocation | null;
   /** How far the distances in each picture reach, in parts of it across and down, where it is an atlas of letters. */
   private readonly ranges = new Float32Array(PICTURES * 2);
 
-  private data = new Float32Array(LEAST_CORNERS * CORNER);
-  private order = new Uint32Array(LEAST_CORNERS * 3);
-  private cornerCount = 0;
-  private indexCount = 0;
+  private data = new Float32Array(LEAST_RECORDS * RECORD);
+  private count = 0;
   private pictures: WebGLTexture[] = [];
   /** What this frame has bound so far. */
   private bound: (WebGLTexture | undefined)[] = [];
-  /** The most corners a draw of this frame had, and for how many frames that was few. */
+  /** The most records a draw of this frame had, and for how many frames that was few. */
   private most = 0;
   private spare = 0;
 
   private constructor(private readonly gl: WebGL2RenderingContext, private readonly program: WebGLProgram) {
-    this.corners = gl.createBuffer()!;
-    this.indexes = gl.createBuffer()!;
+    this.buffer = gl.createBuffer()!;
+    this.layout = gl.createVertexArray();
     this.blank = gl.createTexture()!;
     gl.bindTexture(gl.TEXTURE_2D, this.blank);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 255, 255, 255]));
     gl.bindTexture(gl.TEXTURE_2D, null);
-    this.attribs = [["a_position", 2], ["a_color", 4], ["a_uv", 2], ["a_useTexture", 1]].map(([name, size]) => (
-      { at: gl.getAttribLocation(program, String(name)), size: Number(size) }
-    ));
+    this.attribs = FIELDS.map(([name, size]) => ({ at: gl.getAttribLocation(program, name), size }));
     this.uProjection = gl.getUniformLocation(program, "u_projection");
     this.uRanges = gl.getUniformLocation(program, "u_ranges");
+    this.uFadeColor = gl.getUniformLocation(program, "u_fadeColor");
     gl.useProgram(program);
     gl.uniform1iv(gl.getUniformLocation(program, "u_pictures"), Array.from({ length: PICTURES }, (_, i) => i));
   }
 
   static create(gl: WebGL2RenderingContext, createProgram: CreateProgram): FlatBatch | null {
-    const program = createProgram(gl, VERT, FRAG);
+    const program = createProgram(gl, VERT, (gl.getParameter(gl.SAMPLES) > 0 ? "#define SMOOTH_EDGES\n" : "") + FRAG);
     return program && new FlatBatch(gl, program);
   }
 
   destroy(): void {
     const { gl } = this;
     gl.deleteProgram(this.program);
-    gl.deleteBuffer(this.corners);
-    gl.deleteBuffer(this.indexes);
+    gl.deleteBuffer(this.buffer);
+    gl.deleteVertexArray(this.layout);
     gl.deleteTexture(this.blank);
   }
 
   /** Start a frame. What was bound since the last one is unknown. */
   open(): void {
     this.bound.length = 0;
-    if (this.most * 4 * CORNER < this.data.length && this.data.length > LEAST_CORNERS * CORNER) this.spare++;
+    if (this.most * 4 * RECORD < this.data.length && this.data.length > LEAST_RECORDS * RECORD) this.spare++;
     else this.spare = 0;
     if (this.spare > SPARE_FRAMES) {
       this.spare = 0;
-      this.data = new Float32Array(Math.max(LEAST_CORNERS, this.most * 2) * CORNER);
-      this.order = new Uint32Array(this.data.length / CORNER * 3);
+      this.data = new Float32Array(Math.max(LEAST_RECORDS, this.most * 2) * RECORD);
     }
     this.most = 0;
   }
@@ -142,80 +175,57 @@ export class FlatBatch {
     const which = this.pick(atlas), range = font.distanceRange || 2;
     this.ranges[which * 2 - 2] = range / font.scaleW;
     this.ranges[which * 2 - 1] = range / font.scaleH;
-    this.makeRoom(quads.length * 4, quads.length * 6);
-    const { data, order } = this, r = color[0], g = color[1], b = color[2], a = color[3];
-    let at = this.cornerCount * CORNER;
+    this.makeRoom(quads.length);
     for (const { x, y, w, h, u0, v0, u1, v1 } of quads) {
-      const first = this.cornerCount;
-      for (let i = 0; i < 4; i++, at += CORNER) {
-        const right = i & 1, low = i >> 1, cx = x + w * right, cy = y + h * low;
-        data[at] = m[0] * cx + m[3] * cy + m[6];
-        data[at + 1] = m[1] * cx + m[4] * cy + m[7];
-        data[at + 2] = r; data[at + 3] = g; data[at + 4] = b; data[at + 5] = a;
-        data[at + 6] = right ? u1 : u0;
-        data[at + 7] = low ? v1 : v0;
-        data[at + 8] = -which;
-      }
-      order[this.indexCount++] = first; order[this.indexCount++] = first + 1; order[this.indexCount++] = first + 2;
-      order[this.indexCount++] = first + 2; order[this.indexCount++] = first + 1; order[this.indexCount++] = first + 3;
-      this.cornerCount += 4;
+      this.write(
+        m[0] * w, m[1] * w, m[3] * h, m[4] * h, m[0] * x + m[3] * y + m[6], m[1] * x + m[4] * y + m[7],
+        color, u0, v0, u1 - u0, v1 - v0, KINDS.letter * KIND + which,
+      );
     }
   }
 
   /** Add a shape, put in place by the mat3 `m`, that shows the part `uv` of a picture. */
-  add(shape: FlatShape, m: Float32Array, color: ArrayLike<number>, uv: ArrayLike<number>, picture: WebGLTexture | null): void {
-    const { corners, indexes } = shape, count = corners.length / 2;
-    const which = picture ? this.pick(picture) : 0;
-    this.makeRoom(count, indexes.length);
-    const { data, order, cornerCount } = this, r = color[0], g = color[1], b = color[2], a = color[3];
-    for (let i = 0, at = cornerCount * CORNER; i < count; i++, at += CORNER) {
-      const x = corners[i * 2], y = corners[i * 2 + 1];
-      data[at] = m[0] * x + m[3] * y + m[6];
-      data[at + 1] = m[1] * x + m[4] * y + m[7];
-      data[at + 2] = r; data[at + 3] = g; data[at + 4] = b; data[at + 5] = a;
-      data[at + 6] = uv[0] + x * uv[2];
-      data[at + 7] = uv[1] + y * uv[3];
-      data[at + 8] = which;
-    }
-    for (let i = 0; i < indexes.length; i++) order[this.indexCount + i] = cornerCount + indexes[i];
-    this.cornerCount += count;
-    this.indexCount += indexes.length;
+  add(kind: "quad" | "triangle" | "circle", m: Float32Array, color: ArrayLike<number>, uv: ArrayLike<number>, picture: WebGLTexture | null): void {
+    this.makeRoom(1);
+    this.write(
+      m[0], m[1], m[3], m[4], m[6], m[7],
+      color, uv[0], uv[1], uv[2], uv[3], KINDS[kind] * KIND + (picture ? this.pick(picture) : 0),
+    );
   }
 
-  /** Add four corners in place, `[x, y]` each, the first two with one color and the last two with another. */
-  addStrip(corners: ArrayLike<number>, from: ArrayLike<number>, to: ArrayLike<number>): void {
-    this.makeRoom(4, 6);
-    const { data, order, cornerCount } = this;
-    for (let i = 0; i < 4; i++) {
-      const at = (cornerCount + i) * CORNER, color = i < 2 ? from : to;
-      data[at] = corners[i * 2]; data[at + 1] = corners[i * 2 + 1];
-      for (let k = 0; k < 4; k++) data[at + 2 + k] = color[k];
-      data.fill(0, at + 6, at + CORNER);
-    }
-    order.set([cornerCount, cornerCount + 1, cornerCount + 2, cornerCount + 1, cornerCount + 3, cornerCount + 2], this.indexCount);
-    this.cornerCount += 4;
-    this.indexCount += 6;
+  /** Add a line `width` wide from one place to another, whose color is multiplied by how solid each of its ends is. */
+  addStrip(x0: number, y0: number, x1: number, y1: number, width: number, color: ArrayLike<number>, solid0: number, solid1: number): void {
+    const dx = x1 - x0, dy = y1 - y0, by = width / (Math.sqrt(dx * dx + dy * dy) || 1), ax = -dy * by, ay = dx * by;
+    this.makeRoom(1);
+    this.write(dx, dy, ax, ay, x0 - ax / 2, y0 - ay / 2, color, solid0, solid1, 0, 0, KINDS.strip * KIND);
   }
 
-  private makeRoom(corners: number, indexes: number): void {
-    const needed = (this.cornerCount + corners) * CORNER, neededOrder = this.indexCount + indexes;
-    if (needed > this.data.length) {
-      const more = new Float32Array(needed * 2);
-      more.set(this.data);
-      this.data = more;
-    }
-    if (neededOrder > this.order.length) {
-      const more = new Uint32Array(neededOrder * 2);
-      more.set(this.order);
-      this.order = more;
-    }
+  private write(
+    xx: number, xy: number, yx: number, yy: number, x: number, y: number,
+    color: ArrayLike<number>, u: number, v: number, uw: number, vh: number, look: number,
+  ): void {
+    const { data } = this, at = this.count++ * RECORD;
+    data[at] = xx; data[at + 1] = xy; data[at + 2] = yx; data[at + 3] = yy;
+    data[at + 4] = x; data[at + 5] = y;
+    data[at + 6] = color[0]; data[at + 7] = color[1]; data[at + 8] = color[2]; data[at + 9] = color[3];
+    data[at + 10] = u; data[at + 11] = v; data[at + 12] = uw; data[at + 13] = vh;
+    data[at + 14] = look;
   }
 
-  /** Get ready to draw corners from a buffer. */
-  private use(corners: WebGLBuffer, projection: Float32Array, pictures: WebGLTexture[]): void {
+  private makeRoom(records: number): void {
+    const needed = (this.count + records) * RECORD;
+    if (needed <= this.data.length) return;
+    const more = new Float32Array(needed * 2);
+    more.set(this.data);
+    this.data = more;
+  }
+
+  /** Get ready to draw records from a buffer. */
+  private use(records: WebGLBuffer, projection: Float32Array, pictures: WebGLTexture[], fadeColor: boolean): void {
     const { gl, bound } = this;
     gl.useProgram(this.program);
     gl.uniformMatrix3fv(this.uProjection, false, projection);
+    gl.uniform1i(this.uFadeColor, fadeColor ? 1 : 0);
     // All get one, as nothing is drawn while any still has what is being drawn to. The
     // first is bound anew each time: whatever else draws binds its own there
     for (let i = 0; i < PICTURES; i++) {
@@ -226,39 +236,40 @@ export class FlatBatch {
       bound[i] = picture;
     }
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindBuffer(gl.ARRAY_BUFFER, corners);
+    gl.bindBuffer(gl.ARRAY_BUFFER, records);
+    gl.bindVertexArray(this.layout);
+    if (this.read === records) return;
+    this.read = records;
     let offset = 0;
     for (const { at, size } of this.attribs) {
       gl.enableVertexAttribArray(at);
-      gl.vertexAttribPointer(at, size, gl.FLOAT, false, CORNER_BYTES, offset);
+      gl.vertexAttribPointer(at, size, gl.FLOAT, false, RECORD * 4, offset);
+      gl.vertexAttribDivisor(at, 1);
       offset += size * 4;
     }
   }
 
-  /** Draw what was added. Returns how many draws that took. */
-  flush(projection: Float32Array): number {
-    if (this.indexCount === 0) return 0;
+  /**
+   * Draw what was added. Returns how many draws that took. `fadeColor` is for a blend mode where the color of
+   * what isn't there counts whatever its alpha.
+   */
+  flush(projection: Float32Array, fadeColor = false): number {
+    if (this.count === 0) return 0;
     const { gl } = this;
-    this.use(this.corners, projection, this.pictures);
+    this.use(this.buffer, projection, this.pictures, fadeColor);
     gl.uniform2fv(this.uRanges, this.ranges);
-    gl.bufferData(gl.ARRAY_BUFFER, this.data.subarray(0, this.cornerCount * CORNER), gl.DYNAMIC_DRAW);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.indexes);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, this.order.subarray(0, this.indexCount), gl.DYNAMIC_DRAW);
-    gl.drawElements(gl.TRIANGLES, this.indexCount, gl.UNSIGNED_INT, 0);
-    this.most = Math.max(this.most, this.cornerCount);
-    this.cornerCount = this.indexCount = 0;
-    this.pictures.length = 0;
+    gl.bufferData(gl.ARRAY_BUFFER, this.data.subarray(0, this.count * RECORD), gl.DYNAMIC_DRAW);
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.count);
+    gl.bindVertexArray(null);
+    this.most = Math.max(this.most, this.count);
+    this.count = this.pictures.length = 0;
     return 1;
   }
 
-  /** Draw triangles whose corners are in a buffer of their own, their only picture being the first. */
-  drawBuffer(corners: WebGLBuffer, count: number, picture: WebGLTexture | null, projection: Float32Array): void {
-    this.use(corners, projection, picture ? [picture] : []);
-    this.gl.drawArrays(this.gl.TRIANGLES, 0, count);
-  }
-
-  /** Let go of what only this draws with. */
-  release(): void {
-    for (const { at } of this.attribs.slice(1)) this.gl.disableVertexAttribArray(at);
+  /** Draw records that are in a buffer of their own, their only picture being the first. */
+  drawBuffer(records: WebGLBuffer, count: number, picture: WebGLTexture | null, projection: Float32Array): void {
+    this.use(records, projection, picture ? [picture] : [], false);
+    this.gl.drawArraysInstanced(this.gl.TRIANGLES, 0, 6, count);
+    this.gl.bindVertexArray(null);
   }
 }

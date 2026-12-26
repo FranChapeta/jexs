@@ -4,7 +4,7 @@ import {
   STRIDE, F_SX, F_SY, F_CR, F_CG, F_CB, F_CA, F_U, F_V, F_UW, F_UH, F_OPACITY, type EntityMeta,
 } from "@jexs/physics";
 import type { GlInstance } from "./types.js";
-import { CIRCLE_VERTS, FLAT_SHAPES, QUAD_VERTS, TRI_VERTS, flatShape } from "./geometry.js";
+import { CIRCLE_VERTS, QUAD_VERTS, TRI_VERTS, flatShape } from "./geometry.js";
 import { bindTex } from "./math.js";
 import { entityTextLayout } from "./msdfText.js";
 import { setBlendMode } from "./program.js";
@@ -80,9 +80,9 @@ export class FlatPass {
   /** Draw the tilemaps and trails, which are under all entities. */
   drawGround(): void {
     const { inst } = this;
-    for (const { vertCount, vbo, textureName } of inst.tilemaps.values()) {
-      if (vertCount === 0) continue;
-      inst.batch.drawBuffer(vbo, vertCount, inst.textures.get(textureName)?.tex ?? null, this.projCam);
+    for (const { tiles, vbo, textureName } of inst.tilemaps.values()) {
+      if (tiles === 0) continue;
+      inst.batch.drawBuffer(vbo, tiles, inst.textures.get(textureName)?.tex ?? null, this.projCam);
       inst.metricsDrawCalls++;
     }
     inst.metricsDrawCalls += renderTrails(inst, this.projCam, this.projBase);
@@ -114,7 +114,7 @@ export class FlatPass {
     this.join(pinned, meta.blend, picture);
     this.place(slot, meta, d[b + F_SX], d[b + F_SY]);
     this.readLook(slot);
-    inst.batch.add(FLAT_SHAPES[flatShape(meta.type)], _place, _color, _uv, picture);
+    inst.batch.add(flatShape(meta.type), _place, _color, _uv, picture);
   }
 
   /** Draw an entity's MSDF text after what is before it. */
@@ -131,7 +131,7 @@ export class FlatPass {
   flush(): void {
     const { gl, batch } = this.inst;
     setBlendMode(gl, this.blend);
-    const draws = batch.flush(this.pinned ? this.projBase : this.projCam);
+    const draws = batch.flush(this.pinned ? this.projBase : this.projCam, this.blend === "multiply" || this.blend === "screen");
     if (this.blend) setBlendMode(gl, undefined);
     if (draws === 0) return;
     this.inst.metricsDrawCalls += draws;
@@ -181,7 +181,6 @@ export class FlatPass {
   private drawAlone(slot: number, meta: EntityMeta, pinned: boolean): void {
     const { inst } = this, { gl, store } = inst, d = store.data, b = slot * STRIDE;
     if (!this.alone) {
-      inst.batch.release();
       this.useProgram();
       gl.uniform1i(inst.uTexture, 0);
       this.alone = true;

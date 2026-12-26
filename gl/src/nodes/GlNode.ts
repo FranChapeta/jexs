@@ -26,7 +26,7 @@ import { init3dProgram } from "../gl/setup3d.js";
 import { drawFrame } from "../gl/frame.js";
 import { createProgram } from "../gl/program.js";
 import { readPerCopy, VERT_SRC, FRAG_SRC, GPU_PARTICLE_INST_STRIDE } from "../gl/shaders.js";
-import { FlatBatch, CORNER } from "../gl/flatBatch.js";
+import { FlatBatch, RECORD, writeTile } from "../gl/flatBatch.js";
 import { unprojectRay, toScreen, _projM, _viewM } from "../gl/math.js";
 import { rayEntity, raycastStore, EntityNode, STORE_SIBLING, MESH_SIBLINGS, buildMeshEntry, type MeshMaterial } from "@jexs/physics";
 import type { CameraPicture, FrameTarget, GlCamera, GpuMesh } from "../gl/types.js";
@@ -1383,14 +1383,14 @@ export class GlNode extends Node {
     const existing = inst.tilemaps.get(name);
     const vbo = existing?.vbo ?? inst.gl.createBuffer();
     if (!vbo) return null;
-    const { vertData, vertCount } = GlNode.buildTilemapVBO(data, tileW, tileH, atlas.frames);
+    const records = GlNode.buildTiles(data, tileW, tileH, atlas.frames), tiles = records.length / RECORD;
     const gl = inst.gl;
     gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-    gl.bufferData(gl.ARRAY_BUFFER, vertData, gl.STATIC_DRAW);
-    inst.tilemaps.set(name, { vbo, vertCount, textureName: atlas.texture, z, dirty: false, data, atlas: atlasName, tileW, tileH });
+    gl.bufferData(gl.ARRAY_BUFFER, records, gl.STATIC_DRAW);
+    inst.tilemaps.set(name, { vbo, tiles, textureName: atlas.texture, z, dirty: false, data, atlas: atlasName, tileW, tileH });
     inst.dirty = true;
     GlNode.scheduleRender(inst);
-    return vertCount / 6;
+    return tiles;
   }
 
   // { "$glTilemapSet": "level1", "x": 3, "y": 2, "tile": 5 }
@@ -1405,11 +1405,11 @@ export class GlNode extends Node {
       tm.data[ty][tx] = tile;
       const atlas = inst.atlases.get(tm.atlas);
       if (atlas) {
-        const { vertData, vertCount } = GlNode.buildTilemapVBO(tm.data, tm.tileW, tm.tileH, atlas.frames);
+        const records = GlNode.buildTiles(tm.data, tm.tileW, tm.tileH, atlas.frames);
         const gl = inst.gl;
         gl.bindBuffer(gl.ARRAY_BUFFER, tm.vbo);
-        gl.bufferData(gl.ARRAY_BUFFER, vertData, gl.STATIC_DRAW);
-        tm.vertCount = vertCount;
+        gl.bufferData(gl.ARRAY_BUFFER, records, gl.STATIC_DRAW);
+        tm.tiles = records.length / RECORD;
       }
       inst.dirty = true;
       GlNode.scheduleRender(inst);
@@ -1417,50 +1417,12 @@ export class GlNode extends Node {
     return null;
   }
 
-  private static buildTilemapVBO(data: number[][], tileW: number, tileH: number, frames: [number, number, number, number][]): { vertData: Float32Array; vertCount: number } {
-    // Count non-empty tiles
-    let count = 0;
-    for (let r = 0; r < data.length; r++) {
-      for (let c = 0; c < data[r].length; c++) {
-        if (data[r][c] > 0) count++;
-      }
-    }
-    const vertData = new Float32Array(count * 6 * CORNER); // 6 corners per tile
-    let offset = 0;
-
-    const emitVert = (x: number, y: number, u: number, v: number) => {
-      vertData[offset++] = x;   // position x
-      vertData[offset++] = y;   // position y
-      vertData[offset++] = 1;   // r
-      vertData[offset++] = 1;   // g
-      vertData[offset++] = 1;   // b
-      vertData[offset++] = 1;   // a
-      vertData[offset++] = u;   // tex u
-      vertData[offset++] = v;   // tex v
-      vertData[offset++] = 1;   // useTex
-    };
-
-    for (let r = 0; r < data.length; r++) {
-      for (let c = 0; c < data[r].length; c++) {
-        const tileIdx = data[r][c];
-        if (tileIdx <= 0) continue;
-        const frame = frames[tileIdx] ?? frames[0];
-        if (!frame) continue;
-        const x0 = c * tileW, y0 = r * tileH;
-        const x1 = x0 + tileW, y1 = y0 + tileH;
-        const [fu, fv, fuW, fvH] = frame;
-        const u1 = fu + fuW, v1 = fv + fvH;
-        // Triangle 1: top-left, top-right, bottom-left
-        emitVert(x0, y0, fu, fv);
-        emitVert(x1, y0, u1, fv);
-        emitVert(x0, y1, fu, v1);
-        // Triangle 2: top-right, bottom-right, bottom-left
-        emitVert(x1, y0, u1, fv);
-        emitVert(x1, y1, u1, v1);
-        emitVert(x0, y1, fu, v1);
-      }
-    }
-    return { vertData: vertData.subarray(0, offset), vertCount: count * 6 };
+  /** The tiles of a map that aren't empty, as records of the batch. */
+  private static buildTiles(data: number[][], tileW: number, tileH: number, frames: [number, number, number, number][]): Float32Array {
+    const placed = data.flatMap((row, y) => row.flatMap((tile, x) => tile > 0 ? [{ x, y, frame: frames[tile] ?? frames[0] }] : [])).filter(({ frame }) => frame);
+    const records = new Float32Array(placed.length * RECORD);
+    placed.forEach(({ x, y, frame }, i) => writeTile(records, i, x * tileW, y * tileH, tileW, tileH, frame));
+    return records;
   }
 
   // ── glTrail — attach a trail to an entity ─────────────────────────────

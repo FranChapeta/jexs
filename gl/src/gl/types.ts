@@ -229,7 +229,7 @@ export interface GlInstance {
   loading: Set<string>; // names of the mesh textures on their way
   textCache: Map<string, { tex: WebGLTexture; w: number; h: number }>;
   atlases: Map<string, { texture: string; frames: [number, number, number, number][] }>;
-  tilemaps: Map<string, { vbo: WebGLBuffer; vertCount: number; textureName: string; z: number; dirty: boolean; data: number[][]; atlas: string; tileW: number; tileH: number }>;
+  tilemaps: Map<string, { vbo: WebGLBuffer; tiles: number; textureName: string; z: number; dirty: boolean; data: number[][]; atlas: string; tileW: number; tileH: number }>;
   shaders: Map<string, CustomShader>;
   /** Registered MSDF fonts (atlas texture + parsed metrics), keyed by glFont name.
    *  glText with `font` matching a key renders via the MSDF path (crisp at any

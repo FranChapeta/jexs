@@ -28,21 +28,14 @@ export function updateTrails(inst: GlInstance): boolean {
 export function renderTrails({ trails, store, batch }: GlInstance, projCam: Float32Array, projBase: Float32Array): number {
   let drawCalls = 0;
   for (const trail of trails.values()) {
-    const segs = trail.count - 1, hw = trail.width * 0.5;
-    const [cr, cg, cb, ca] = trail.color;
+    const segs = trail.count - 1;
     const oldest = (trail.head - trail.count + trail.length) % trail.length;
     for (let i = 0; i < segs; i++) {
       const i0 = ((oldest + i) % trail.length) * 2;
       const i1 = ((oldest + i + 1) % trail.length) * 2;
-      const x0 = trail.points[i0], y0 = trail.points[i0 + 1];
-      const x1 = trail.points[i1], y1 = trail.points[i1 + 1];
-
-      const dx = x1 - x0, dy = y1 - y0;
-      const len = Math.sqrt(dx * dx + dy * dy) || 1;
-      const nx = -dy / len * hw, ny = dx / len * hw;
       batch.addStrip(
-        [x0 + nx, y0 + ny, x0 - nx, y0 - ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny],
-        [cr, cg, cb, ca * (i / segs)], [cr, cg, cb, ca * ((i + 1) / segs)],
+        trail.points[i0], trail.points[i0 + 1], trail.points[i1], trail.points[i1 + 1],
+        trail.width, trail.color, i / segs, (i + 1) / segs,
       );
     }
     drawCalls += batch.flush(store.isPinned(store.slot(trail.entityId)) ? projBase : projCam);
