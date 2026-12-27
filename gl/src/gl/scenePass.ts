@@ -6,7 +6,7 @@ import {
 import type { CustomShader, GlInstance, GpuMesh, TextureInfo } from "./types.js";
 import { setCameraMatrices } from "./camera.js";
 import {
-  cullSide, drawCopies, entityColor, entityDrawMode, entityGeometry, findCutoff, findSeeThrough, findUnseen, instanceRoom, isOutline, meshOf, pictureOf, shapeBuffer, skinOf, sortNearest,
+  cullSide, drawCopies, entityColor, entityDrawMode, entityGeometry, findCutoff, findSeeThrough, findShapeBuffers, findUnseen, instanceRoom, isOutline, meshOf, pictureOf, skinOf, sortNearest,
 } from "./entity3d.js";
 import { bindFollows } from "./boneTable.js";
 import { bindVertices } from "./vertices.js";
@@ -556,8 +556,9 @@ export class ScenePass {
     const mesh = shape instanceof Float32Array ? null : shape;
     if (!known) {
       mesh?.vaos.push(layout.vao);
-      bindVertices(gl, shape instanceof Float32Array ? shapeBuffer(inst, shape) : shape.vbo, mesh, true);
-      if (mesh) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.ibo);
+      const { vbo, ibo } = shape instanceof Float32Array ? findShapeBuffers(inst, shape) : shape;
+      bindVertices(gl, vbo, mesh, true);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
       if (mesh) bindFollows(gl, mesh);
       gl.bindBuffer(gl.ARRAY_BUFFER, inst.instanceBuf);
     }

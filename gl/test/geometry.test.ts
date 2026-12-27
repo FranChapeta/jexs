@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { getRoundedCubeVerts, SHAPE_3D, SHAPE_FLAT } from "../src/gl/geometry.js";
+import { getRoundedCubeVerts, SHAPE_3D, SHAPE_FLAT, shareVertices } from "../src/gl/geometry.js";
 import { MESH_STRIDE } from "../src/gl/shaders.js";
 
 test("the triangles of every shape go around counterclockwise as seen from where their normals point", () => {
@@ -14,5 +14,18 @@ test("the triangles of every shape go around counterclockwise as seen from where
       // Those at the tip of a round shape are flat
       assert.ok(along > -1e-9, `${name}, triangle ${at / 3 / MESH_STRIDE}`);
     }
+  }
+});
+
+test("a shape whose triangles share their vertices has the same triangles, and no vertex twice", () => {
+  for (const [name, verts] of Object.entries({ ...SHAPE_3D, ...SHAPE_FLAT, rounded: getRoundedCubeVerts(0.1) })) {
+    const { vertices, indices } = shareVertices(verts), read = (i: number) => vertices.subarray(i * MESH_STRIDE, (i + 1) * MESH_STRIDE);
+    assert.equal(indices.length, verts.length / MESH_STRIDE, name);
+    indices.forEach((index, i) => {
+      const corner = verts.subarray(i * MESH_STRIDE, (i + 1) * MESH_STRIDE);
+      assert.ok(read(index).every((v, k) => v === corner[k]), `${name}, corner ${i}`);
+    });
+    const count = vertices.length / MESH_STRIDE;
+    assert.equal(new Set(Array.from({ length: count }, (_, i) => read(i).join())).size, count, name);
   }
 });

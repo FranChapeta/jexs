@@ -333,7 +333,8 @@ export interface GlInstance {
   // 3D mode
   mode3d: boolean;
   prog3dBuf: WebGLBuffer | null;
-  geoVBOs: Map<Float32Array, WebGLBuffer>;
+  /** The vertices and indices of the built-in shapes drawn so far. */
+  shapeBuffers: Map<Float32Array, { vbo: WebGLBuffer; ibo: WebGLBuffer }>;
   instanceBuf: WebGLBuffer | null;
   instanceData: Float32Array;
   /** The model matrix of each visible entity in 3D this frame, 16 numbers for every slot. */

@@ -147,8 +147,9 @@ test("in ortho, moving aside uncovers nothing, and looking another way anything"
  * away everywhere, once it has `made` the picture.
  */
 async function createWall(t: TestContext, init: object = {}) {
-  const card = { distance: 5, made: true, pictures: 0, wait: () => {} };
+  const corners = 600_000, card = { distance: 5, made: true, pictures: 0, drawn: false, wait: () => {} };
   const scene = await createScene(t, { perspective: true, cameraZ: 0, ...init }, undefined, {
+    drawElementsInstanced: (_mode: number, count: number) => { card.drawn ||= count === corners; },
     fenceSync: () => { card.pictures++; return {}; },
     clientWaitSync: () => card.made ? "ALREADY_SIGNALED" : "TIMEOUT_EXPIRED",
     getBufferSubData: (_target: unknown, _from: number, cells: Uint8Array) => {
@@ -158,15 +159,15 @@ async function createWall(t: TestContext, init: object = {}) {
     },
   });
   await scene.run({ $glCamera: true, x: 0, y: 0, z: 0, lookAt: [0, 0, -1] });
-  await scene.run({ $glRegisterMesh: "big", positions: [0, 0, 0, 1, 0, 0, 0, 1, 1], normals: [0, 0, 1, 0, 0, 1, 0, 0, 1], indices: new Uint16Array(600_000) });
+  await scene.run({ $glRegisterMesh: "big", positions: [0, 0, 0, 1, 0, 0, 0, 1, 1], normals: [0, 0, 1, 0, 0, 1, 0, 0, 1], indices: new Uint16Array(corners) });
   await scene.run({ $entityAdd: "wall", type: "quad", translation: [-20, -20, -5], scale: [40, 40, 0.1] });
   await scene.run({ $entityAdd: "big", type: "mesh", mesh: "big", translation: [0, 0, -20], scale: [1, 1, 1] });
-  const count = (call: string) => scene.calls.filter(name => name === call).length;
-  /** Whether the mesh is drawn in the next frame, which is asked for whether or not anything changed. Only it has indices. */
+  /** Whether the mesh is drawn in the next frame, which is asked for whether or not anything changed. */
   const isDrawn = () => {
     scene.store.onChange?.();
+    card.drawn = false;
     scene.frame();
-    return count("drawElementsInstanced") > 0;
+    return card.drawn;
   };
   return { ...scene, card, isDrawn };
 }

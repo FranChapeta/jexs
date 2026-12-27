@@ -9,7 +9,7 @@ import { keepCoverage } from "./textures.js";
 import { mat4Billboard, mat4ModelQuat, mat4Multiply, turnInPlace, _projM, _viewM } from "./math.js";
 import { setCameraMatrices } from "./camera.js";
 import { eyeOf, pickLevel, settleVersions, type Eye } from "./levels.js";
-import { CUBE_VERTS, FLAT_QUAD_VERTS, SHAPE_3D, SHAPE_FLAT, getRoundedCubeVerts } from "./geometry.js";
+import { CUBE_VERTS, FLAT_QUAD_VERTS, SHAPE_3D, SHAPE_FLAT, getRoundedCubeVerts, shareVertices } from "./geometry.js";
 import { bindFollows } from "./boneTable.js";
 import { BONE_ATTRIBS, COPY_ATTRIBS, INST_STRIDE, MESH_STRIDE, MODEL_ATTRIBS } from "./shaders.js";
 import { bindVertices } from "./vertices.js";
@@ -285,17 +285,20 @@ export function entityDrawMode(gl: WebGL2RenderingContext, meta: EntityMeta): nu
   }
 }
 
-/** The buffer of a built-in shape's vertices, made when it is first drawn. */
-export function shapeBuffer(inst: GlInstance, verts: Float32Array): WebGLBuffer {
+/** The buffers of a built-in shape, made when it is first drawn. */
+export function findShapeBuffers(inst: GlInstance, verts: Float32Array): { vbo: WebGLBuffer; ibo: WebGLBuffer } {
   const { gl } = inst;
-  let buf = inst.geoVBOs.get(verts);
-  if (!buf) {
-    buf = gl.createBuffer()!;
-    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-    gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW);
-    inst.geoVBOs.set(verts, buf);
+  let buffers = inst.shapeBuffers.get(verts);
+  if (!buffers) {
+    const { vertices, indices } = shareVertices(verts);
+    buffers = { vbo: gl.createBuffer(), ibo: gl.createBuffer() };
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffers.vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffers.ibo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
+    inst.shapeBuffers.set(verts, buffers);
   }
-  return buf;
+  return buffers;
 }
 
 let _keys = new BigUint64Array(0), _words = new Uint32Array(0), _floats = new Float32Array(0);
@@ -329,10 +332,12 @@ export function instanceRoom(inst: GlInstance): Float32Array {
   return inst.instanceData;
 }
 
-/** Draw `copies` of a shape whose attributes and indices are set. */
-export function drawCopies(gl: WebGL2RenderingContext, shape: Float32Array | GpuMesh, mode: number, copies: number): void {
+/** Draw `copies` of a shape whose attributes and indices are set. One that is an entity's `own` vertices has no indices. */
+export function drawCopies(gl: WebGL2RenderingContext, shape: Float32Array | GpuMesh, mode: number, copies: number, own = false): void {
   if (shape instanceof Float32Array) {
-    gl.drawArraysInstanced(mode, 0, shape.length / MESH_STRIDE, copies);
+    const corners = shape.length / MESH_STRIDE;
+    if (own) gl.drawArraysInstanced(mode, 0, corners, copies);
+    else gl.drawElementsInstanced(mode, corners, gl.UNSIGNED_SHORT, 0, copies);
   } else if (shape.ibo) {
     gl.drawElementsInstanced(mode, shape.indexCount, shape.indexType, 0, copies);
   } else {
@@ -494,7 +499,7 @@ export function drawSolids(
 function drawWith(inst: GlInstance, solids: Solids[], view: number, pass: DepthPass, at: DepthProgram["at"]): void {
   const { gl } = inst;
   for (const solid of solids) {
-    const { shape, mode, starts, picture, rect, cutoff, unseen } = solid;
+    const { shape, own, mode, starts, picture, rect, cutoff, unseen } = solid;
     useLayout(inst, pass, solid, view);
     cullSide(gl, unseen);
     if (picture) {
@@ -502,7 +507,7 @@ function drawWith(inst: GlInstance, solids: Solids[], view: number, pass: DepthP
       gl.uniform4f(at.u_uvRect, rect[0], rect[1], rect[2], rect[3]);
       gl.uniform1f(at.u_alphaCutoff, cutoff);
     }
-    drawCopies(gl, shape, mode, starts[view + 3] - starts[view]);
+    drawCopies(gl, shape, mode, starts[view + 3] - starts[view], own);
   }
   cullSide(gl, 0);
   gl.bindVertexArray(null);
@@ -522,8 +527,9 @@ function useLayout(inst: GlInstance, pass: DepthPass, { shape, own, starts, firs
     if (!(shape instanceof Float32Array)) shape.vaos.push(layout.vao);
     gl.bindVertexArray(layout.vao);
     const mesh = shape instanceof Float32Array ? null : shape;
-    bindVertices(gl, shape instanceof Float32Array ? own ? inst.prog3dBuf : shapeBuffer(inst, shape) : shape.vbo, mesh, false);
-    if (mesh) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.ibo);
+    const { vbo, ibo } = !(shape instanceof Float32Array) ? shape : own ? { vbo: inst.prog3dBuf, ibo: null } : findShapeBuffers(inst, shape);
+    bindVertices(gl, vbo, mesh, false);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
     for (const column of COLUMNS) {
       gl.enableVertexAttribArray(column);
       gl.vertexAttribDivisor(column, 1);

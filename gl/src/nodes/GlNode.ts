@@ -829,7 +829,7 @@ export class GlNode extends Node {
       blur: null, transition: null,
       tweens: [],
       mode3d: !!(r.perspective || r.mode3d),
-      prog3dBuf: null, geoVBOs: new Map(), instanceBuf: null,
+      prog3dBuf: null, shapeBuffers: new Map(), instanceBuf: null,
       instanceData: new Float32Array(0),
       models: new Float32Array(0), spheres: new Float32Array(0), distances: new Float32Array(0),
       placed: new Float64Array(0), placedBounds: [], levels: new Uint8Array(0), gone: new Float32Array(0), beyond: new Uint8Array(0), eyes: [],
@@ -1876,7 +1876,10 @@ export class GlNode extends Node {
     inst.scenePass?.delete();
     if (inst.prog3dBuf) gl.deleteBuffer(inst.prog3dBuf);
     if (inst.instanceBuf) gl.deleteBuffer(inst.instanceBuf);
-    for (const buf of inst.geoVBOs.values()) gl.deleteBuffer(buf);
+    for (const { vbo, ibo } of inst.shapeBuffers.values()) {
+      gl.deleteBuffer(vbo);
+      gl.deleteBuffer(ibo);
+    }
     if (inst.metricsEl) inst.metricsEl.remove();
     giveUpContext(inst.canvas, gl);
     // One made for a container goes, and the next `glInit` makes another

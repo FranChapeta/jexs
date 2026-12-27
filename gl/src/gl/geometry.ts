@@ -350,6 +350,24 @@ export function getRoundedCubeVerts(borderRadius: number): Float32Array {
   return geo;
 }
 
+/**
+ * The vertices of a shape with none twice, and for each corner of its triangles which of them it is, for the card to
+ * work out a corner that triangles share only once.
+ */
+export function shareVertices(verts: Float32Array): { vertices: Float32Array; indices: Uint16Array } {
+  const known = new Map<string, number>(), vertices: number[] = [];
+  const indices = Uint16Array.from({ length: verts.length / 8 }, (_, i) => {
+    const vertex = verts.subarray(i * 8, i * 8 + 8), key = vertex.join();
+    let index = known.get(key);
+    if (index === undefined) {
+      known.set(key, index = known.size);
+      vertices.push(...vertex);
+    }
+    return index;
+  });
+  return { vertices: new Float32Array(vertices), indices };
+}
+
 // ─── Shape lookup table ─────────────────────────────────────────────────────
 // Maps meta.type to [3D geometry, flat geometry]
 export const SHAPE_3D: Record<string, Float32Array> = {

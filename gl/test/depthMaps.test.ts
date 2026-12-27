@@ -79,7 +79,7 @@ function createCard() {
       if (at === VERTEX_ATTRIBS.indexOf("a_position")) layout.vertices = buffer;
       if (at === COPY_ATTRIBS.u_model) Object.assign(layout, { matrices: buffer, first: offset / 4 });
     },
-    drawArraysInstanced: (mode: number, _: number, vertices: number, copies: number) => {
+    drawElementsInstanced: (mode: number, vertices: number, _: number, __: number, copies: number) => {
       count.draws++;
       const [x, y, size] = port, key = `${nameThing(frame)} ${x} ${y} ${size}`;
       let part = parts.get(key);
@@ -110,7 +110,7 @@ function createInstance(store: EntityStore, camera: object) {
   const inst = {
     gl: card.gl, store, vpWidth: 1600, vpHeight: 900, camera, drawnTo: null, lightsDirty: true, lightSlots: [], lights: createLights(),
     models: new Float32Array(0), spheres: new Float32Array(0), distances: new Float32Array(0), placed: new Float64Array(0), placedBounds: [],
-    textures: new Map([["leaves", LEAVES], ["poster", POSTER]]), geoVBOs: new Map(), instanceBuf: card.gl.createBuffer(), instanceData: new Float32Array(0),
+    textures: new Map([["leaves", LEAVES], ["poster", POSTER]]), shapeBuffers: new Map(), instanceBuf: card.gl.createBuffer(), instanceData: new Float32Array(0),
     prog3dBuf: card.gl.createBuffer(), shadow: null, shadowCascadeSplits: new Float32Array(3), shadowLightVP: new Float32Array(48),
     shadowFbo: null, shadowTex: null, shadowSize: 0, shadowDrawn: [], casters: new Casters(), bones: new BoneTable({} as WebGL2RenderingContext), shadowPass: null,
     depthPrograms: new DepthPrograms(card.gl, DEPTH_VERT_SRC, DEPTH_FRAG_SRC, ["u_viewProjection"]),

@@ -131,7 +131,7 @@ test("the back of triangles is left out where it isn't seen, and nothing after t
     enable: (cap: unknown) => { if (cap === "CULL_FACE") side = "BACK"; },
     disable: (cap: unknown) => { if (cap === "CULL_FACE") side = "none"; },
     cullFace: (which: unknown) => { side = which === 1 ? "FRONT" : "BACK"; },
-    drawArraysInstanced: () => { sides.push(side); },
+    drawElementsInstanced: () => { sides.push(side); },
     drawArrays: () => { sides.push(side); },
   });
   const next = async (...steps: object[]) => {
