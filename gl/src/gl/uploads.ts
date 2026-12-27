@@ -13,7 +13,7 @@ let _decoded = 0, _isRunning = false;
 const _waiting: (() => void)[] = [], _uploads: (() => void)[] = [];
 
 /** Decode a picture once there is room for it, and have `upload` make something of it when it is its turn. Gives what that gives. */
-export async function takeTurn<Picture, Made>(decode: () => Promise<Picture>, upload: (picture: Picture) => Made): Promise<Made> {
+export async function takeTurn<Picture, Made>(decode: () => Promise<Picture>, upload: (picture: Picture) => Made | Promise<Made>): Promise<Made> {
   if (_decoded < MOST_DECODED) _decoded++;
   // The place of the one before is handed on
   else await new Promise<void>(done => { _waiting.push(done); });

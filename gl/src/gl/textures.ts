@@ -5,9 +5,11 @@
  */
 
 import type { TextureWrap } from "@jexs/physics";
+import { compressTexture, type Holds } from "./compress.js";
 import type { CreateProgram, GlInstance, TextureInfo } from "./types.js";
 import { createProgram, setBlendMode } from "./program.js";
 import { CUT_EDGE } from "./shaders.js";
+import { stepAside } from "./stepAside.js";
 import { runInSlice } from "./uploads.js";
 
 type Picture = ImageBitmap | HTMLImageElement | HTMLCanvasElement;
@@ -224,46 +226,17 @@ function smoothTexture(
 }
 
 /**
- * Get ready to draw something else than what is being drawn. Gives what puts all of that back as it was.
- * That goes by what the browser knows without asking the card, which would be waited for: where colors are written
- * and how they are blended is as it always is between passes.
- * The second unit is left empty: a shadow map there, which the copier can't read, would have the card refuse to draw.
- */
-function stepAside(gl: WebGL2RenderingContext): () => void {
-  const program = gl.getParameter(gl.CURRENT_PROGRAM), vao = gl.getParameter(gl.VERTEX_ARRAY_BINDING), fbo = gl.getParameter(gl.FRAMEBUFFER_BINDING);
-  const viewport = gl.getParameter(gl.VIEWPORT), unit = gl.getParameter(gl.ACTIVE_TEXTURE);
-  const on = [gl.BLEND, gl.DEPTH_TEST, gl.SCISSOR_TEST, gl.CULL_FACE, gl.STENCIL_TEST].filter(cap => gl.isEnabled(cap));
-  gl.activeTexture(gl.TEXTURE1);
-  const bound1 = gl.getParameter(gl.TEXTURE_BINDING_2D);
-  gl.bindTexture(gl.TEXTURE_2D, null);
-  gl.activeTexture(gl.TEXTURE0);
-  const bound0 = gl.getParameter(gl.TEXTURE_BINDING_2D);
-  for (const cap of on) gl.disable(cap);
-
-  return () => {
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, bound1);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, bound0);
-    gl.activeTexture(unit);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-    gl.bindVertexArray(vao);
-    gl.useProgram(program);
-    gl.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
-    gl.disable(gl.BLEND);
-    for (const cap of on) gl.enable(cap);
-  };
-}
-
-/**
  * Have the smaller copies of a picture that shapes are cut out by show as much of it as the picture
  * does. What is thin gets less solid the smaller it is, and would go missing once under the cutoff.
  * How much they show is told by the card, a frame or two later so as not to wait for it, and they stay as they are until then.
  */
 export function keepCoverage(inst: GlInstance, texture: TextureInfo, cutoff: number): void {
   const { gl } = inst, copier = _copiers.get(gl);
-  if (texture.cutoff !== undefined || texture.solid || !copier) return;
+  if (texture.cutoff !== undefined || texture.solid || texture.compressed || !copier) return;
   texture.cutoff = cutoff;
+  // It can only be drawn to until it is compressed
+  const { loose } = texture;
+  texture.loose = false;
   const goBack = stepAside(gl), looked = makeTexture(gl);
   gl.bindTexture(gl.TEXTURE_2D, texture.tex);
   const levels = _levels.get(texture.tex) ?? 1;
@@ -309,10 +282,16 @@ export function keepCoverage(inst: GlInstance, texture: TextureInfo, cutoff: num
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
     gl.deleteBuffer(read);
     gl.deleteSync(sync);
-    if (names.length === 0 || !thicken(gl, copier, texture, cutoff, levels, pixels)) return;
-    // As another, for shadows that are kept to be drawn again with it
-    for (const name of names) inst.textures.set(name, { ...texture });
-    inst.store.onChange?.();
+    if (names.length === 0) return;
+    let kept = texture;
+    if (thicken(gl, copier, texture, cutoff, levels, pixels)) {
+      // As another, for shadows that are kept to be drawn again with it
+      kept = { ...texture };
+      for (const name of names) inst.textures.set(name, kept);
+      inst.store.onChange?.();
+    }
+    kept.loose = loose;
+    void compressPicture(inst, kept, "clear");
   };
   const look = () => void runInSlice(finish).catch(error => { console.error("[GL] The smaller copies of a texture stay thinner than it:", error); });
   look();
@@ -361,4 +340,44 @@ function thicken(gl: WebGL2RenderingContext, copier: Copier, texture: TextureInf
   setBlendMode(gl, undefined);
   goBack();
   return isChanged;
+}
+
+/** How many bytes of pictures may wait to be compressed before no more are to be loaded. */
+const MOST_WHOLE = 2 ** 28;
+
+let _whole = 0;
+
+/**
+ * Have the card keep a picture compressed from now on, if it may be, once that is made. One that is being changed by
+ * `keepCoverage` is after that. What loads pictures waits for what this gives, for not too many to be whole at once.
+ */
+export async function compressPicture(inst: GlInstance, texture: TextureInfo, holds: Holds): Promise<void> {
+  if (!texture.loose) return;
+  texture.loose = false;
+  const size = texture.w * texture.h * 4;
+  _whole += size;
+  const work = replaceWhole(inst, texture, holds).finally(() => { _whole -= size; });
+  if (_whole > MOST_WHOLE) await work;
+}
+
+async function replaceWhole(inst: GlInstance, texture: TextureInfo, holds: Holds): Promise<void> {
+  const { gl } = inst, { tex: whole, w, h, wrap = ["clamp", "clamp"] } = texture;
+  const sharing = () => [...inst.textures.values()].filter(({ tex }) => tex === whole);
+  // It may have been freed meanwhile, or be the letters of a font, whose edges have to be exact
+  const isWanted = () => !inst.destroyed && sharing().length > 0 && ![...inst.msdfFonts.values()].some(({ tex }) => tex === whole);
+  try {
+    const tex = await compressTexture(gl, whole, w, h, holds, isWanted);
+    if (!tex) return;
+    if (!isWanted()) {
+      gl.deleteTexture(tex);
+      return;
+    }
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    smoothBound(gl);
+    setWrap(gl, tex, wrap);
+    for (const info of sharing()) Object.assign(info, { tex, compressed: true });
+    gl.deleteTexture(whole);
+  } catch (error) {
+    console.error("[GL] A texture could not be compressed, and is kept as it is:", error);
+  }
 }

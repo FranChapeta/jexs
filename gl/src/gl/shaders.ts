@@ -614,7 +614,9 @@ void main() {
     float most = max(dot(T, T), dot(B, B));
     // Where the picture isn't laid out there is no telling which way it goes
     if (most > 0.0) {
-      vec3 mapN = texture2D(u_normalMap, v_uv).xyz * 2.0 - 1.0;
+      // How far it points out follows from the other two, which are all that a compressed one has
+      vec3 mapN = vec3(texture2D(u_normalMap, v_uv).xy * 2.0 - 1.0, 0.0);
+      mapN.z = sqrt(max(1.0 - dot(mapN.xy, mapN.xy), 0.0));
       // Its green points up the picture, and v goes down it. A bump is a dent from behind
       mapN.xy *= vec2(u_normalScale, -u_normalScale) * side;
       n = normalize(mat3(T * inversesqrt(most), B * inversesqrt(most), n) * mapN);

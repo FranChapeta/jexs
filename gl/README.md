@@ -23,7 +23,7 @@ A single `GlNode` exposes the full renderer through JSON keys:
 | `glCamera` `glCameraRemove` | Move / orient / look-at the camera, follow an entity, shake. With a name, a camera of its own whose picture is a texture |
 | `glSettings` | Change how the scene is drawn while it runs: resolution, ambient light, sky, fog, bloom, blur, FXAA and SSAO |
 | `glRegisterMesh` | Upload an imported mesh (typically from `parseGLB`) to the GPU for instanced rendering, in place of the one with the same id. `$meshRemove` frees it again |
-| `glTexture` `glAtlas` `glFont` | Load textures, sprite atlases and bitmap fonts. Images are smoothed; `"linear": false` keeps the hard pixels of pixel art, and `"wrap": ["repeat", "repeat"]` has a texture go on past its edges |
+| `glTexture` `glAtlas` `glFont` | Load textures, sprite atlases and bitmap fonts. Images are smoothed; `"linear": false` keeps the hard pixels of pixel art, and `"wrap": ["repeat", "repeat"]` has a texture go on past its edges. In 3D the graphics card keeps them [compressed](#compressed-textures) |
 | `glFrame` | Set a static atlas frame on an entity |
 | `glText` | Render bitmap text |
 | `glShader` | Bind a custom shader. In 3D, `"scene": true` has it read the lights and the fog of the scene |
@@ -148,6 +148,21 @@ A texture with clear parts can be drawn in two ways in 3D:
 An imported mesh is cut out, blended or solid as its material says.
 
 Save pictures without clear parts in a file that has no alpha, such as a JPEG or a WebP without it: they load faster.
+
+## Compressed textures
+
+The graphics card keeps textures compressed in 3D, in a quarter of the memory or less. This happens by itself: a model's as they are loaded, and those of `$glTexture` once a 3D entity has them. The files stay ordinary pictures, and nothing has to be converted.
+
+| | Colors | Normal maps |
+|---|---|---|
+| Computers | BC7 | BC5 |
+| Phones | ETC2 | EAC |
+
+It can hardly be told from the picture. These stay exact:
+
+- One with `"compress": false`. Use it for a picture that is both shown and a `normalMap`, as only two of the colors of a normal map are kept, and for one that holds numbers and not colors.
+- One with `"linear": false`, the frames of `$glAtlas`, text, and all that is 2D.
+- One with a side that is under 64 pixels, or that isn't a multiple of 4. Save pictures for models with sides that are.
 
 ## What hides what
 

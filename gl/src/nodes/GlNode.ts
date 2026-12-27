@@ -20,7 +20,7 @@ import { SNAPSHOT_FORMATS, encodePicture, findMostPixels, readFrame, sizeSnapsho
 import { emitGpuParticles, initGpuParticleProgram, hasActiveParticles, removeSpentBursts } from "../gl/particleSystem.js";
 import { updateTrails } from "../gl/trails.js";
 import { renderTextTexture } from "../gl/textRendering.js";
-import { createTexture, keepCoverage, setTexture, setWrap, smoothDistances, smoothFrames } from "../gl/textures.js";
+import { compressPicture, createTexture, keepCoverage, setTexture, setWrap, smoothDistances, smoothFrames } from "../gl/textures.js";
 import { parseMsdfFont, entityTextLayout } from "../gl/msdfText.js";
 import { decodeHdr } from "../gl/hdr.js";
 import { isSolidPicture } from "../gl/pictureFile.js";
@@ -43,6 +43,7 @@ import { SPACE_DIMS, toVec, type JexsNodeSchema, type JexsPropertySchema } from 
 /** How long without a frame has a scene count as at rest, in ms. */
 const REST_MS = 100;
 
+const REPEATED: TextureWrap[] = ["repeat", "repeat"];
 const WHITE: [number, number, number, number] = [1, 1, 1, 1];
 
 /** The canvases `glInit` made itself, for a selector that names a container. */
@@ -327,6 +328,10 @@ export class GlNode extends Node {
           items: { type: "string", enum: ["repeat", "clamp", "mirror"] },
           tuple: 2,
           description: "How the image goes on past its edges, across and down: `clamp` to its last pixel (the default), `repeat` or `mirror`. For an entity whose `uv` is larger than the image, or a shader that reads past it.",
+        },
+        compress: {
+          type: "boolean",
+          description: "Have the graphics card keep the image compressed, in a quarter of the memory or less, once a 3D entity has it (default `true`). `false` keeps it exact, as for one that is both shown and a `normalMap`. One with a side under 64 pixels or not a multiple of 4 always is.",
         },
         hdr: {
           type: "boolean",
@@ -1091,11 +1096,12 @@ export class GlNode extends Node {
 
   // ── glTexture ──────────────────────────────────────────────────────────
 
-  glTexture(name: string, { src: srcV, linear, hdr, wrap, store }: Readonly<Record<string, unknown>>, context: Context): unknown {
+  glTexture(name: string, { src: srcV, linear, hdr, wrap, compress, store }: Readonly<Record<string, unknown>>, context: Context): unknown {
     const inst = GlNode.getInstance(context, store);
     const src = String(srcV);
     const put = (info: TextureInfo) => {
-      if (wrap) setWrap(inst.gl, info.tex, wrap as TextureWrap[]);
+      if (wrap) setWrap(inst.gl, info.tex, info.wrap = wrap as TextureWrap[]);
+      if (compress != null && !toBooleanValue(compress)) info.loose = false;
       setTexture(inst, name, info);
     };
     // HDR path: fetch bytes, decode Radiance .hdr to float pixels, upload an
@@ -1125,7 +1131,7 @@ export class GlNode extends Node {
    * Gives whether there was a picture.
    */
   private static async loadPicture(
-    inst: GlInstance, src: string | Blob, smooth: boolean, findClear: boolean, put: (info: TextureInfo) => void,
+    inst: GlInstance, src: string | Blob, smooth: boolean, findClear: boolean, put: (info: TextureInfo) => void | Promise<void>,
     isNeeded = () => true, options?: ImageBitmapOptions,
   ): Promise<boolean> {
     let file = src instanceof Blob ? src : null, solid = false;
@@ -1144,15 +1150,16 @@ export class GlNode extends Node {
       // Colors as they are in the file: blending is what applies alpha to them
       ? createImageBitmap(file, { premultiplyAlpha: "none", ...options }).catch(() => GlNode.loadImageElement(src))
       : GlNode.loadImageElement(src);
-    return takeTurn(decode, source => {
+    return takeTurn(decode, async source => {
       if (source && !inst.destroyed && isNeeded()) {
         const { width: w, height: h } = source, tex = createTexture(inst.gl, source, smooth, solid);
-        if (tex) put({ tex, w, h, solid, clear: findClear && !solid && hasClearPart(source) });
+        const work = tex && put({ tex, w, h, solid, clear: findClear && !solid && hasClearPart(source), loose: smooth && inst.mode3d });
         inst.dirty = true;
         GlNode.scheduleRender(inst);
-      }
-      // The browser frees it only some time later
-      if (source && "close" in source) source.close();
+        // The browser frees it only some time later
+        if ("close" in source) source.close();
+        await work;
+      } else if (source && "close" in source) source.close();
       return !!source;
     });
   }
@@ -1342,16 +1349,17 @@ export class GlNode extends Node {
   }
 
   /** Load a texture of a mesh's material, once however many meshes share it. Gives the name it will have. */
-  private static loadMeshTexture(inst: GlInstance, picture: string | Blob, { wrap, linear, baseColorUri, alphaCutoff }: MeshMaterial = {}): string {
+  private static loadMeshTexture(inst: GlInstance, picture: string | Blob, { wrap, linear, baseColorUri, normalUri, alphaCutoff }: MeshMaterial = {}): string {
     const blended = picture === baseColorUri && alphaCutoff === undefined;
     // Meshes may read one picture in different ways
     const name = [pictureName(picture), ...wrap ?? [], ...linear === false ? ["hard"] : [], ...blended ? ["blended"] : []].join(" ");
     if (inst.textures.has(name) || inst.loading.has(name)) return name;
     inst.loading.add(name);
     const put = (info: TextureInfo) => {
-      setWrap(inst.gl, info.tex, wrap ?? ["repeat", "repeat"]);
+      setWrap(inst.gl, info.tex, info.wrap = wrap ?? REPEATED);
       inst.textures.set(name, info);
       if (alphaCutoff) keepCoverage(inst, info, alphaCutoff);
+      return compressPicture(inst, info, picture === normalUri ? "normals" : picture === baseColorUri && !info.solid ? "clear" : "solid");
     };
     // Its mesh may be replaced meanwhile. A glTF image is its numbers, whatever color profile it carries
     void GlNode.loadPicture(inst, picture, linear !== false, blended, put, () => inst.loading.delete(name), { colorSpaceConversion: "none" }).then((loaded) => {

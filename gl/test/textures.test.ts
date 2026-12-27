@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { isSolidPicture } from "../src/gl/pictureFile.js";
 import { keepCoverage, setTexture, uploadPicture } from "../src/gl/textures.js";
@@ -154,4 +154,74 @@ test("pictures wait for their turn to be decoded, and one that fails gives up it
   const made = await Promise.allSettled(Array.from({ length: 40 }, (_, i) => load(i)));
   assert.ok(most > 1 && most <= 8, `${most} at once`);
   assert.deepEqual(made.map(result => result.status === "fulfilled" ? result.value : null), Array.from({ length: 40 }, (_, i) => i % 5 && i % 7 ? i * 2 : null));
+});
+
+/** A scene in 3D on a card that reads these formats. */
+async function createCompressed(t: TestContext, formats: Record<string, object>) {
+  const names = ["fetch", "createImageBitmap"], before = names.map(name => Object.getOwnPropertyDescriptor(globalThis, name));
+  const stubs = [async () => ({ ok: true, blob: async () => new Blob([new Uint8Array([0xff, 0xd8, 0xff])]) }), async (_: Blob) => ({ width: 128, height: 64, close: () => {} })];
+  names.forEach((name, i) => Object.defineProperty(globalThis, name, { value: stubs[i], configurable: true, writable: true }));
+  t.after(() => names.forEach((name, i) => { if (before[i]) Object.defineProperty(globalThis, name, before[i]); else Reflect.deleteProperty(globalThis, name); }));
+  const made = new Set<unknown>();
+  const scene = await createScene(t, { perspective: true }, undefined, {
+    getExtension: (name: string) => formats[name] ?? null, fenceSync: () => ({}), clientWaitSync: () => "ALREADY_SIGNALED",
+    compressedTexSubImage2D: (...args: unknown[]) => { made.add(args[6]); },
+  });
+  /** Draw a frame, and check which formats are made once there are as many, or in a while for none. */
+  const expect = async (formats: string[], why?: string) => {
+    scene.frame();
+    const end = Date.now() + (formats.length > 0 ? 10_000 : 60);
+    while (Date.now() < end && (formats.length === 0 || made.size < formats.length)) await new Promise(done => setTimeout(done, 5));
+    assert.deepEqual([...made].sort(), formats, why);
+    made.clear();
+  };
+  return { ...scene, expect };
+}
+
+const COMPUTER = { EXT_texture_compression_bptc: { COMPRESSED_RGBA_BPTC_UNORM_EXT: "BC7" }, EXT_texture_compression_rgtc: { COMPRESSED_RED_GREEN_RGTC2_EXT: "BC5" } };
+const PHONE = { WEBGL_compressed_texture_etc: { COMPRESSED_RGB8_ETC2: "ETC2", COMPRESSED_RGBA8_ETC2_EAC: "ETC2 clear", COMPRESSED_RG11_EAC: "EAC" } };
+
+for (const [kind, formats, color, normals] of [["a computer", COMPUTER, "BC7", "BC5"], ["a phone", PHONE, "ETC2", "EAC"]] as const) {
+  test(`${kind} compresses a texture by what a 3D entity has it for`, async t => {
+    const { run, expect } = await createCompressed(t, formats);
+    const box = { type: "quad", translation: [0, 0, -5], scale: [1, 1, 1] };
+    await run({ $glTexture: "wood", src: "a.jpg" });
+    await expect([], "not before it is known what it is for");
+    await run({ $entityAdd: "crate", ...box, texture: "wood" });
+    await expect([color]);
+    await expect([], "only once");
+
+    await run({ $glTexture: "bumps", src: "b.jpg" });
+    await run({ $entityUpdate: "crate", normalMap: "bumps" });
+    await expect([normals]);
+
+    // Only two of its colors would be kept
+    await run({ $glTexture: "both", src: "c.jpg" });
+    await run({ $entityAdd: "poster", ...box, translation: [0, 0, 500], texture: "both" });
+    await run({ $entityUpdate: "crate", normalMap: "both" });
+    await expect([]);
+
+    for (const exact of [{ compress: false }, { linear: false }]) {
+      await run({ $glTexture: "exact", src: "d.jpg", ...exact });
+      await run({ $entityUpdate: "crate", texture: "exact", normalMap: null });
+      await expect([], JSON.stringify(exact));
+    }
+  });
+}
+
+test("the pictures of a material are compressed as they are loaded", async t => {
+  const mesh = {
+    $glRegisterMesh: "wall", positions: [0, 0, 0, 1, 0, 0, 0, 1, 0], uvs: [0, 0, 1, 0, 0, 1],
+    material: { baseColorUri: "a.jpg", normalUri: "b.jpg", metallicRoughnessUri: "c.jpg" },
+  };
+  const { run, expect } = await createCompressed(t, COMPUTER);
+  await run(mesh);
+  await expect(["BC5", "BC7"]);
+});
+
+test("a card without a format for them keeps textures as they are", async t => {
+  const { run, expect } = await createCompressed(t, {});
+  await run({ $glTexture: "wood", src: "a.jpg" });
+  await run({ $entityAdd: "crate", type: "quad", translation: [0, 0, -5], scale: [1, 1, 1], texture: "wood" });
+  await expect([]);
 });

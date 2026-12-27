@@ -2,7 +2,7 @@
  * GL engine type definitions.
  */
 
-import { EntityStore, type Bounds, type EntrySkin } from "@jexs/physics";
+import { EntityStore, type Bounds, type EntrySkin, type TextureWrap } from "@jexs/physics";
 import { Context } from "@jexs/core";
 import type { MsdfFont } from "./msdfText.js";
 import type { EquirectSkyProgram } from "./skybox.js";
@@ -169,6 +169,11 @@ export interface TextureInfo {
   cutoff?: number;
   /** Whether it is drawn anew in place, as a camera's is. */
   live?: boolean;
+  /** Whether it may be compressed once it is known what it is for, and isn't yet. */
+  loose?: boolean;
+  compressed?: boolean;
+  /** How it goes on past its edges, across and down. It is clamped when absent. */
+  wrap?: TextureWrap[];
 }
 
 /** What a frame is drawn to: the canvas, a snapshot or the picture of a camera. */

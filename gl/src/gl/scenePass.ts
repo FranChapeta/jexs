@@ -18,7 +18,7 @@ import {
   BONE_ATTRIBS, COPY_ATTRIBS, FRAG_3D_SRC, INST_STRIDE_BYTES, MESH_STRIDE, MESH_STRIDE_BYTES, MODEL_ATTRIBS, STRIDE_3D, STRIDE_3D_BYTES, VERTEX_ATTRIBS,
   PART_ATTRIBS, VERT_3D_INST_SRC, VERT_3D_SRC, bend,
 } from "./shaders.js";
-import { keepCoverage } from "./textures.js";
+import { compressPicture, keepCoverage } from "./textures.js";
 
 type Shape = Float32Array | GpuMesh;
 
@@ -307,7 +307,11 @@ export class ScenePass {
       || inst.gone[slot] > 0;
     // A custom shader isn't given a normal map
     const normalName = shader ? undefined : meta.normalMap ?? mesh?.normalMap;
-    _look.normalMap = (normalName && inst.textures.get(normalName)?.tex) || null;
+    const normals = normalName ? inst.textures.get(normalName) : undefined;
+    _look.normalMap = normals?.tex ?? null;
+    if (picture?.loose) void compressPicture(inst, picture, picture.solid || picture.clear === false ? "solid" : "clear");
+    // Only two of its colors are kept, which doesn't do for one that is also shown
+    if (normals?.loose && !inst.store.meta.some(other => other?.textureName === normalName)) void compressPicture(inst, normals, "normals");
     _look.normalScale = _look.normalMap ? meta.normalScale ?? mesh?.normalScale ?? 1 : 1;
     _look.depthBias = meta.depthBias ?? 0;
 
