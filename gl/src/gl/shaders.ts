@@ -935,6 +935,7 @@ uniform float u_bias;
 uniform float u_intensity;
 uniform mat4 u_projection;
 uniform float u_far;
+uniform float u_reach; // from how far away on there is none
 varying vec2 v_uv;
 
 // Where what is seen at a place of the view is, from the camera. In perspective w is -z, and in ortho 1
@@ -949,7 +950,7 @@ void main() {
   vec3 place = readPlace(v_uv);
   float away = clamp(-place.z / u_far, 0.0, 1.0) * 255.0;
   vec2 kept = vec2(floor(away) / 255.0, fract(away));
-  if (away >= 254.7) { gl_FragColor = vec4(1.0, kept, 1.0); return; }
+  if (away >= 254.7 || -place.z >= u_reach) { gl_FragColor = vec4(1.0, kept, 1.0); return; }
   vec3 normal = normalize(cross(readPlace(v_uv + vec2(u_texelSize.x, 0.0)) - place, readPlace(v_uv + vec2(0.0, u_texelSize.y)) - place));
 
   // Turned by another angle at each pixel
@@ -970,7 +971,9 @@ void main() {
     float around = smoothstep(0.0, 1.0, u_radius / abs(place.z - seen));
     if (seen >= at.z + u_bias) occlusion += around;
   }
-  gl_FragColor = vec4(1.0 - occlusion / 16.0 * u_intensity, kept, 1.0);
+  // It fades out over the last quarter of the way there
+  float shown = min((1.0 + place.z / u_reach) * 4.0, 1.0);
+  gl_FragColor = vec4(1.0 - occlusion / 16.0 * u_intensity * shown, kept, 1.0);
 }`;
 
 /** Blur that along rows or columns, with what is about as far as the pixel. */

@@ -113,7 +113,7 @@ const SETTING_SIBLINGS: Record<string, P> = {
   blur: { type: "number", description: "Blur the whole picture by this many pixels, or `0` for none." },
   ssao: {
     type: ["boolean", "object"],
-    description: "Darken creases and where things meet in 3D: `true` for the defaults, or `{ radius, bias, intensity }`: how far it looks, in world units (0.5), how much nearer than a surface something has to be to darken it (0.025), and how dark it gets (1.5).",
+    description: "Darken creases and where things meet in 3D: `true` for the defaults, or `{ radius, bias, intensity }`: how far it looks, in world units (0.5), how much nearer than a surface something has to be to darken it (0.025), and how dark it gets (1.5). It fades out where the radius is only some pixels on the screen, so a larger one is seen from further away and takes longer.",
   },
   resolution:  { type: "number", description: "The most lines to draw the scene with, such as 1080 or 720, which are then stretched over the canvas. `0`, the default, is as many as the screen has there, which is also the most it can be. Where things are and how big they look stays the same." },
   renderScale: { type: "number", description: "The share of the `resolution` to draw the scene with on each side, from 0.1 to 2 (default 1). Under 1 it is faster and less sharp, and over 1 it is smoother and slower." },

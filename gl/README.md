@@ -310,7 +310,7 @@ A frame has 16.7 ms at 60 frames a second. When it is slow but the card takes fa
 | Cameras | The pictures of the cameras with a name | Their number and size |
 | Culling | Finding what is hidden behind something else | The size of the canvas. Where little is hidden, it is only looked for now and then |
 | Shadows | What the sun and the spot lights see | The lights with `castShadow`, their `resolution`, and the shapes near them. A spot light's are drawn again only when it or a shape in it changes, the sun's also when the camera moves |
-| SSAO | `ssao` | The shapes in view, whose depth it draws first, and the size of the canvas |
+| SSAO | `ssao` | The shapes in view, whose depth it draws first, as far away as its `radius` is more than some pixels on the screen, and the size of the canvas |
 | Scene | All that is drawn, and in 2D the only one | The size of the canvas, the shapes, and what is see-through |
 | Particles | `$glParticle` | How many there are and how big on the screen |
 | Outlines | `outline` | How many different ones there are, and their width |

@@ -8,6 +8,9 @@ import { _projM, _viewM, mat4Multiply } from "./math.js";
 import { setCameraMatrices } from "./camera.js";
 import { drawSolids, findSeeThrough, gatherSolids } from "./entity3d.js";
 
+/** Under how many pixels of its pictures the radius is too small for the occlusion to be seen. */
+const SMALLEST = 6;
+
 type Buffer = NonNullable<ReturnType<typeof createFBO>>;
 
 /**
@@ -91,11 +94,13 @@ export class SsaoPass {
     gl.enable(gl.DEPTH_TEST);
     gl.clear(gl.DEPTH_BUFFER_BIT);
     setCameraMatrices(inst);
-    const view = mat4Multiply(_projM, _viewM);
+    const view = mat4Multiply(_projM, _viewM), { distances, spheres, camera } = inst;
+    // From how far away on it can't be seen. In ortho nothing gets smaller
+    const reach = camera.ortho ? Infinity : ssao.radius * _projM[5] * height / 2 / SMALLEST;
     // What is drawn over the scene isn't in it, nor what is see-through, which would darken itself and not what is seen behind it
     const solids = gatherSolids(inst, slot => {
       const meta = inst.store.meta[slot];
-      return !meta || inst.distances[slot] === Infinity || meta.depthTest === false || findSeeThrough(inst, slot, meta) ? 0 : 1;
+      return !meta || distances[slot] === Infinity || distances[slot] - spheres[slot * 4 + 3] > reach || meta.depthTest === false || findSeeThrough(inst, slot, meta) ? 0 : 1;
     });
     drawSolids(inst, solids, 0, this.depth, at => gl.uniformMatrix4fv(at.u_viewProjection, false, view));
 
@@ -107,7 +112,8 @@ export class SsaoPass {
       gl.uniform1f(at("u_radius"), ssao.radius);
       gl.uniform1f(at("u_bias"), ssao.bias);
       gl.uniform1f(at("u_intensity"), ssao.intensity);
-      gl.uniform1f(at("u_far"), inst.camera.far);
+      gl.uniform1f(at("u_far"), camera.far);
+      gl.uniform1f(at("u_reach"), Math.min(reach, camera.far * 2));
       gl.uniformMatrix4fv(at("u_projection"), false, _projM);
     });
     this.drawPass(this.blur, a.tex, b, at => gl.uniform2i(at("u_step"), 1, 0));
