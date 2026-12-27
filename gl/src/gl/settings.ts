@@ -30,6 +30,7 @@ function readSkybox(value: unknown): GlInstance["envSky"] {
 export function readSettings(inst: GlInstance, r: Readonly<Record<string, unknown>>): void {
   if (r.resolution !== undefined) inst.resolution = Number(r.resolution) || 0;
   if (r.renderScale !== undefined) inst.renderScale = Math.min(Math.max(Number(r.renderScale), 0.1), 2);
+  if (r.distanceScale !== undefined) inst.distanceScale = Math.min(Math.max(Number(r.distanceScale), 0.1), 10);
   if (r.ambient !== undefined) inst.ambient = Number(r.ambient);
   if (r.ambientColor !== undefined) inst.ambientColor = readColor(r.ambientColor);
   if (r.shininess !== undefined) inst.shininess = Number(r.shininess);

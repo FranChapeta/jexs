@@ -41,10 +41,10 @@ export function makeVersions(meshes: GpuMesh[], errors: number[], given = false)
 
 /**
  * Pick the version of its mesh that does for an entity that is placed: the simplest one that no camera sees the
- * difference of, or that is given for how tall it is to the camera that sees it tallest. It is the same one for all of them and for the lights, for shadows to fit and not to be drawn again for each.
+ * difference of, or that is given for how tall it is to the camera that sees it tallest, both by the `distanceScale`. It is the same one for all of them and for the lights, for shadows to fit and not to be drawn again for each.
  * Gives whether it is the first of its mesh in this frame, for `settleVersions`. Those that are given stay as picked.
  */
-export function pickLevel({ eyes, levels, spheres, models }: GlInstance, slot: number, versions: MeshVersions): boolean {
+export function pickLevel({ eyes, levels, spheres, models, distanceScale }: GlInstance, slot: number, versions: MeshVersions): boolean {
   const { errors, copies, given } = versions;
   const s = slot * 4, m = slot * 16, sure = given ? SURE_GIVEN : SURE;
   let fine = Infinity;
@@ -59,6 +59,9 @@ export function pickLevel({ eyes, levels, spheres, models }: GlInstance, slot: n
     for (let i = m; i < m + 12; i += 4) size = Math.max(size, models[i] * models[i] + models[i + 1] * models[i + 1] + models[i + 2] * models[i + 2]);
     fine /= Math.sqrt(size);
   }
+
+  // The same as if all were nearer, or further away
+  fine /= distanceScale;
 
   let level = Math.min(levels[slot], errors.length - 1);
   while (level > 0 && errors[level] > fine) level--;

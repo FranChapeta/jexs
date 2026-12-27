@@ -21,7 +21,7 @@ A single `GlNode` exposes the full renderer through JSON keys:
 | `glInit` | Set up the WebGL2 context on a canvas selector, with a clear color, depth test and an `onFrame` loop |
 | `glDestroy` | Tear down the context |
 | `glCamera` `glCameraRemove` | Move / orient / look-at the camera, follow an entity, shake. With a name, a camera of its own whose picture is a texture |
-| `glSettings` | Change how the scene is drawn while it runs: resolution, ambient light, sky, fog, bloom, blur, FXAA and SSAO |
+| `glSettings` | Change how the scene is drawn while it runs: resolution, how far things keep their detail, ambient light, sky, fog, bloom, blur, FXAA and SSAO |
 | `glRegisterMesh` | Upload an imported mesh (typically from `parseGLB`) to the GPU for instanced rendering, in place of the one with the same id. `$meshRemove` frees it again |
 | `glTexture` `glAtlas` `glFont` | Load textures, sprite atlases and bitmap fonts. Images are smoothed; `"linear": false` keeps the hard pixels of pixel art, and `"wrap": ["repeat", "repeat"]` has a texture go on past its edges. In 3D the graphics card keeps them [compressed](#compressed-textures) |
 | `glFrame` | Set a static atlas frame on an entity |
@@ -135,6 +135,14 @@ What doesn't have to be seen from afar at all, such as grass or small stones, ca
 ```
 
 It fades out over the last tenth of that, and past it is neither drawn nor casts a shadow. It still collides.
+
+For a slower device, or as a setting of a game, `distanceScale` changes all of these distances at once. It is on `$glInit`, or at any time on `$glSettings`:
+
+```json
+{ "$glSettings": true, "distanceScale": 0.5 }
+```
+
+At `0.5` the grass above goes at 30, and meshes with `lod` get simpler at half the distance. Those that are made by themselves may then be off by two pixels, not one. What has neither is drawn as before, as far as the `far` of the camera.
 
 ## Leaves and fences
 

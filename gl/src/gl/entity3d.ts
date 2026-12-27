@@ -58,7 +58,7 @@ function findGone({ spheres }: GlInstance, slot: number, far: number, { x, y, z,
 /** Work out where every entity is this frame: its model matrix, whether it is in view and how far away. */
 export function placeModels(inst: GlInstance): void {
   makeSlotRoom(inst);
-  const { store, spheres, distances, placed, camera: cam, gone, beyond, eyes } = inst;
+  const { store, spheres, distances, placed, camera: cam, gone, beyond, eyes, distanceScale } = inst;
   const eye = { x: cam.x + cam.shakeX, y: cam.y + cam.shakeY, z: cam.z, ortho: cam.ortho };
   setCameraMatrices(inst);
   const planes = viewPlanes(mat4Multiply(_projM, _viewM)), picked: MeshVersions[] = [], bent: number[] = [];
@@ -74,8 +74,8 @@ export function placeModels(inst: GlInstance): void {
       continue;
     }
     updateModel(inst, slot);
-    const far = meta?.drawDistance;
-    if (far !== undefined) {
+    if (meta?.drawDistance !== undefined) {
+      const far = meta.drawDistance * distanceScale;
       gone[slot] = findGone(inst, slot, far, eye);
       beyond[slot] = gone[slot] === 1 && eyes.every(other => findGone(inst, slot, far, other) === 1) ? 1 : 0;
       if (beyond[slot]) continue;

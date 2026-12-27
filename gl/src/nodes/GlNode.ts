@@ -116,6 +116,7 @@ const SETTING_SIBLINGS: Record<string, P> = {
   },
   resolution:  { type: "number", description: "The most lines to draw the scene with, such as 1080 or 720, which are then stretched over the canvas. `0`, the default, is as many as the screen has there, which is also the most it can be. Where things are and how big they look stays the same." },
   renderScale: { type: "number", description: "The share of the `resolution` to draw the scene with on each side, from 0.1 to 2 (default 1). Under 1 it is faster and less sharp, and over 1 it is smoother and slower." },
+  distanceScale: { type: "number", description: "How far away things keep their detail in 3D, from 0.1 to 10 (default 1): the `drawDistance` of every entity is multiplied by it, and so is how far away meshes with `lod` get simpler. At 0.5 that is half as far, which is faster. It doesn't change the `far` of the camera, nor the fog." },
 };
 
 
@@ -292,7 +293,7 @@ export class GlNode extends Node {
     glSettings: {
       type: "boolean",
       output: "null",
-      markdownDescription: "Changes how the scene is drawn while it runs: its resolution, ambient light, sky, fog and effects. `$glInit` takes the same settings to start with. What isn't given stays as it is, and it is the same for all cameras.",
+      markdownDescription: "Changes how the scene is drawn while it runs: its resolution, how far things keep their detail, ambient light, sky, fog and effects. `$glInit` takes the same settings to start with. What isn't given stays as it is, and it is the same for all cameras.",
       examples: [
         "{ \"$glSettings\": true, \"renderScale\": 0.75, \"bloom\": false }",
         "{ \"$glSettings\": true, \"fogColor\": [0.5, 0.5, 0.6], \"fogNear\": 20, \"fogFar\": 80, \"ssao\": { \"radius\": 0.7 } }",
@@ -794,6 +795,7 @@ export class GlNode extends Node {
       pageHeight,
       resolution: 0,
       renderScale: 1,
+      distanceScale: 1,
       canvasViewHeight: pageHeight,
       target: canvasTarget(canvas),
       camera: createCamera(store.drawn3d),

@@ -260,6 +260,8 @@ export interface GlInstance {
   /** The most lines to draw, or 0 for as many as the page has, and the share of them that is drawn. */
   resolution: number;
   renderScale: number;
+  /** What the distances are multiplied by at which entities are left out, and drawn as simpler meshes. */
+  distanceScale: number;
   /** How tall the view on the canvas is on the page. Blurs and lines have their size in the pixels of that, whatever is drawn to. */
   canvasViewHeight: number;
   /** The camera the scene is drawn through: the canvas's, except while another draws. */

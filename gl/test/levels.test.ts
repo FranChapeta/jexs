@@ -60,7 +60,7 @@ const gpu = (triangles: number) => ({ ibo: {}, indexCount: triangles * 3 }) as G
 test("the version that is picked is off by less than a pixel for every camera, and doesn't go back and forth", () => {
   // Off by 0.01, one pixel of 200 at 90 degrees is at a distance of 1
   const versions = makeVersions([gpu(900), gpu(300), gpu(100)], [0, 0.01, 0.1]);
-  const inst = { eyes: [], levels: new Uint8Array(1), spheres: new Float32Array([0, 0, 0, 0]), models: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]) } as unknown as GlInstance;
+  const inst = { eyes: [], distanceScale: 1, levels: new Uint8Array(1), spheres: new Float32Array([0, 0, 0, 0]), models: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]) } as unknown as GlInstance;
   const at = (...eyes: GlCamera[]) => {
     inst.eyes = eyes.map(eye => eyeOf(eye, 200));
     pickLevel(inst, 0, versions);
@@ -73,11 +73,30 @@ test("the version that is picked is off by less than a pixel for every camera, a
   assert.equal(at(camera(0.9)), 0);
   assert.equal(at(camera(100)), 2);
   assert.equal(at(camera(100), camera(1.1)), 1, "another camera is near");
+  inst.distanceScale = 0.1;
+  assert.equal(at(camera(1.3)), 2, "all is as if it were ten times as far");
+  inst.distanceScale = 10;
+  assert.equal(at(camera(9)), 0, "or as near");
+  assert.equal(at(camera(14)), 1);
+  inst.distanceScale = 1;
   inst.models[5] = 20;
   assert.equal(at(camera(15)), 0, "20 times as tall, it is off by as much more");
   inst.models[5] = 1;
   assert.equal(at(camera(100, { ortho: true, fov: 1 })), 0, "how far doesn't matter in ortho");
   assert.equal(at(camera(1, { ortho: true, fov: 100 })), 2);
+});
+
+test("a version that is given takes over nearer or further away by the scale of distances", () => {
+  // For less than half of the view, which one of size 1 is from a distance of 1 on at 90 degrees
+  const versions = makeVersions([gpu(900), gpu(300)], [0, 2], true);
+  const pickedAt = (away: number, distanceScale: number) => {
+    const inst = { eyes: [eyeOf(camera(away), 200)], distanceScale, levels: new Uint8Array(1), spheres: new Float32Array([0, 0, 0, 0.5]) } as unknown as GlInstance;
+    pickLevel(inst, 0, versions);
+    return inst.levels[0];
+  };
+  assert.deepEqual([pickedAt(0.9, 1), pickedAt(1.1, 1)], [0, 1]);
+  assert.deepEqual([pickedAt(0.45, 0.5), pickedAt(0.55, 0.5)], [0, 1]);
+  assert.deepEqual([pickedAt(1.8, 2), pickedAt(2.2, 2)], [0, 1]);
 });
 
 test("a version that a few use is drawn as the next finer one, but not one that all do", () => {
@@ -185,6 +204,12 @@ test("an entity fades out toward the distance it is drawn to, and casts no shado
   assert.deepEqual([shadows, none], [2, 0]);
   assert.ok(Math.abs(half - 0.5) < 0.05, String(half));
   assert.deepEqual(await look(21), { shadows: 1, gone: [0] });
+  await run({ $glSettings: true, distanceScale: 1.5 });
+  assert.deepEqual(await look(21), { shadows: 2, gone: [0, 0] });
+  assert.deepEqual(await look(31), { shadows: 1, gone: [0] });
+  await run({ $glSettings: true, distanceScale: { $var: "missing" } });
+  assert.deepEqual(await look(21), { shadows: 2, gone: [0, 0] }, "it stays as it is");
+  assert.equal(await run({ $entityGet: "far", prop: "drawDistance" }), 20);
   await run({ $entityUpdate: "far", drawDistance: null });
   assert.deepEqual(await look(22), { shadows: 2, gone: [0, 0] });
 });
