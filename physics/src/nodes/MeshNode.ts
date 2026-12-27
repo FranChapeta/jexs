@@ -25,77 +25,95 @@ import { fitAllParts, measureParts, mergeParts } from "../parts.js";
 import { makeBoxes } from "../skeleton.js";
 import { wakeAround } from "../sleep.js";
 import type {
-  Bone, EntrySkin, MeshData, MeshEntry, MeshMaterial, MeshVersion, NodeData, Part, Scene, Bounds, TextureWrap,
+  Bone, EntrySkin, MeshAnimation, MeshData, MeshEntry, MeshMaterial, MeshVersion, NodeData, Part, Scene, Bounds, TextureWrap,
 } from "../Mesh.js";
-import type { JexsNodeSchema, JexsPropertySchema } from "@jexs/core";
+import type { JexsMethodSchema, JexsNodeSchema } from "@jexs/core";
 
-/** The geometry `meshRegister` takes, as a parsed mesh carries it. `glRegisterMesh` takes the same. */
-export const MESH_SIBLINGS: Record<string, JexsPropertySchema> = {
-  scene: { $ref: "#/$defs/_scene", description: "A whole file as `$parseGLB` or `$parseGLTF` gives it, in place of `positions` and the others. An entity with this mesh gets everything in the file: its meshes with their materials, how they are placed, and their bones. Each is an entity named after both, such as `boat1/motor`. The file's meshes are registered too, each under this id and its own, such as `boat/hull/0`. `lod: true` counts for all of them." },
-  bounds: {
-    properties: {
-      min: { $ref: "#/$defs/_vec", required: true, description: "The lowest corner, `[x, y, z]`." },
-      max: { $ref: "#/$defs/_vec", required: true, description: "The highest corner, `[x, y, z]`." },
-    },
-    description: "The mesh's bounding box, `{ min, max }`: a box around its `positions` by default.",
-  },
-  positions: { type: "array", items: { type: "number" }, description: "Vertex positions, three numbers (x, y, z) per vertex. Needed without a `scene`, unless a mesh is registered under this id already." },
-  normals: { type: "array", items: { type: "number" }, description: "Per-vertex normals, three numbers per vertex (optional)." },
-  uvs: { type: "array", items: { type: "number" }, description: "Per-vertex texture coordinates, two numbers per vertex (optional)." },
-  indices: { type: "array", items: { type: "number" }, description: "Triangle vertex indices, three per triangle (optional)." },
-  material: {
-    properties: {
-      baseColorUri: { type: ["string", "object"], description: "The base color texture." },
-      normalUri: { type: ["string", "object"], description: "The normal map." },
-      normalScale: { type: "number", description: "How strongly the normal map perturbs the surface (default 1)." },
-      metallicRoughnessUri: { type: ["string", "object"], description: "The metallic-roughness texture: its green is how rough the surface is, and its blue how metallic." },
-      roughnessFactor: { type: "number", description: "How rough the surface is, from 0 for a mirror to 1 for chalk: the rougher, the wider and fainter its highlights. Multiplies the metallic-roughness texture, and is 1 by default with one. Without either, the scene's `shininess` says." },
-      metallicFactor: { type: "number", description: "How metallic the surface is, from 0 to 1. Metal reflects light in its own color. Multiplies the metallic-roughness texture, and is 1 by default with one and 0 without." },
-      occlusionUri: { type: ["string", "object"], description: "The occlusion texture." },
-      emissiveUri: { type: ["string", "object"], description: "The emissive texture: where the surface glows, and in what color." },
-      emissiveFactor: { type: "array", items: { type: "number" }, tuple: 3, description: "The color the surface glows in, whatever light reaches it: `[r, g, b]` in linear light, over 1 for a strong glow. Multiplies the emissive texture, and is white by default with one." },
-      baseColorFactor: { type: "array", items: { type: "number" }, tuple: 4, description: "The color its base color texture is multiplied by, or its whole color without one: `[r, g, b, a]` from 0 to 1, in linear light as glTF has it." },
-      alphaCutoff: { type: "number", description: "Cuts the surface out by its base color texture, as leaves are: what is less solid than this, from 0 to 1, isn't there, and the rest is solid. `0` makes all of it solid. Without it, the surface is as see-through as the texture." },
-      wrap: { type: "array", items: { type: "string", enum: ["repeat", "clamp", "mirror"] }, tuple: 2, description: "How the textures go on past their edges, across and down: `repeat` (the default), `clamp` to the last pixel, or `mirror`." },
-      linear: { type: "boolean", description: "`false` keeps the textures' hard pixels, as pixel art needs. They are smoothed by default." },
-    },
-    description: "The mesh's textures, each a URL or an image as a blob, its base color and what its surface is like (optional).",
-  },
-  skin: {
-    properties: {
-      bones: {
-        type: "array",
-        required: true,
-        items: {
-          type: "object",
+/** What `meshRegister` takes besides the id: a whole file, or one mesh as a parsed file carries it. `glRegisterMesh` takes the same. */
+export const MESH_INPUTS: Pick<JexsMethodSchema, "siblings" | "variants" | "exclusive"> = {
+  exclusive: true,
+  variants: {
+    // First, as a step's `lod` is checked at runtime by the first one that has it, and this one takes either kind
+    positions: {
+      type: "array", items: { type: "number" },
+      description: "Vertex positions, three numbers (x, y, z) per vertex.",
+      siblings: {
+        bounds: {
           properties: {
-            name: { type: "string", required: true, description: "The bone's name." },
-            parent: { type: ["string", "null"], required: true, description: "The name of the bone it is on, or `null` at the top." },
-            translation: { type: "array", items: { type: "number" }, tuple: 3, required: true, description: "Its position relative to that one, `[x, y, z]`." },
-            rotation: { type: "array", items: { type: "number" }, tuple: 4, required: true, description: "Its rotation as a quaternion, `[x, y, z, w]`." },
-            scale: { type: "array", items: { type: "number" }, tuple: 3, required: true, description: "Its scale, `[x, y, z]`." },
+            min: { $ref: "#/$defs/_vec", required: true, description: "The lowest corner, `[x, y, z]`." },
+            max: { $ref: "#/$defs/_vec", required: true, description: "The highest corner, `[x, y, z]`." },
           },
+          description: "The mesh's bounding box, `{ min, max }`: a box around its `positions` by default.",
         },
-        description: "The bones at rest, each after the one it is on.",
+        normals: { type: "array", items: { type: "number" }, description: "Per-vertex normals, three numbers per vertex (optional)." },
+        uvs: { type: "array", items: { type: "number" }, description: "Per-vertex texture coordinates, two numbers per vertex (optional)." },
+        indices: { type: "array", items: { type: "number" }, description: "Triangle vertex indices, three per triangle (optional)." },
+        material: {
+          properties: {
+            baseColorUri: { type: ["string", "object"], description: "The base color texture." },
+            normalUri: { type: ["string", "object"], description: "The normal map." },
+            normalScale: { type: "number", description: "How strongly the normal map perturbs the surface (default 1)." },
+            metallicRoughnessUri: { type: ["string", "object"], description: "The metallic-roughness texture: its green is how rough the surface is, and its blue how metallic." },
+            roughnessFactor: { type: "number", description: "How rough the surface is, from 0 for a mirror to 1 for chalk: the rougher, the wider and fainter its highlights. Multiplies the metallic-roughness texture, and is 1 by default with one. Without either, the scene's `shininess` says." },
+            metallicFactor: { type: "number", description: "How metallic the surface is, from 0 to 1. Metal reflects light in its own color. Multiplies the metallic-roughness texture, and is 1 by default with one and 0 without." },
+            occlusionUri: { type: ["string", "object"], description: "The occlusion texture." },
+            emissiveUri: { type: ["string", "object"], description: "The emissive texture: where the surface glows, and in what color." },
+            emissiveFactor: { type: "array", items: { type: "number" }, tuple: 3, description: "The color the surface glows in, whatever light reaches it: `[r, g, b]` in linear light, over 1 for a strong glow. Multiplies the emissive texture, and is white by default with one." },
+            baseColorFactor: { type: "array", items: { type: "number" }, tuple: 4, description: "The color its base color texture is multiplied by, or its whole color without one: `[r, g, b, a]` from 0 to 1, in linear light as glTF has it." },
+            alphaCutoff: { type: "number", description: "Cuts the surface out by its base color texture, as leaves are: what is less solid than this, from 0 to 1, isn't there, and the rest is solid. `0` makes all of it solid. Without it, the surface is as see-through as the texture." },
+            wrap: { type: "array", items: { type: "string", enum: ["repeat", "clamp", "mirror"] }, tuple: 2, description: "How the textures go on past their edges, across and down: `repeat` (the default), `clamp` to the last pixel, or `mirror`." },
+            linear: { type: "boolean", description: "`false` keeps the textures' hard pixels, as pixel art needs. They are smoothed by default." },
+          },
+          description: "The mesh's textures, each a URL or an image as a blob, its base color and what its surface is like (optional).",
+        },
+        skin: {
+          properties: {
+            bones: {
+              type: "array",
+              required: true,
+              items: {
+                type: "object",
+                properties: {
+                  name: { type: "string", required: true, description: "The bone's name." },
+                  parent: { type: ["string", "null"], required: true, description: "The name of the bone it is on, or `null` at the top." },
+                  translation: { type: "array", items: { type: "number" }, tuple: 3, required: true, description: "Its position relative to that one, `[x, y, z]`." },
+                  rotation: { type: "array", items: { type: "number" }, tuple: 4, required: true, description: "Its rotation as a quaternion, `[x, y, z, w]`." },
+                  scale: { type: "array", items: { type: "number" }, tuple: 3, required: true, description: "Its scale, `[x, y, z]`." },
+                },
+              },
+              description: "The bones at rest, each after the one it is on.",
+            },
+            inverseBind: { type: "array", items: { type: "number" }, description: "A matrix for each bone, 16 numbers column by column, that undoes the bone's place when the mesh was made. By default the mesh is made around bones that are all at the origin." },
+            indices: { type: "array", items: { type: "number" }, required: true, description: "The four bones each vertex follows, by their place in `bones`." },
+            weights: { type: "array", items: { type: "number" }, required: true, description: "How much the vertex follows each of the four, adding up to 1." },
+          },
+          description: "The skeleton the mesh bends with, as a parsed mesh has it (optional). Each entity with the mesh gets bones of its own to move, named after both, such as `anna/head`.",
+        },
+        lod: {
+          type: ["boolean", "array"],
+          items: {
+            type: "object",
+            properties: {
+              mesh: { type: "string", required: true, description: "The id of the simpler mesh, registered before or after this one. It has a material of its own, and is to be about as large." },
+              below: { type: "number", required: true, description: "How tall this mesh is on the screen when the simpler one takes over, as a part of the view's height: `0.25` for a quarter of it. It goes by the ball around the mesh." },
+            },
+          },
+          description: "Draw simpler versions of the mesh where it is small on the screen (default `false`). `true` has them made in the background, each used only where it is less than a pixel off: for meshes with many triangles that are seen from afar. A list has other meshes used, for what can't be simplified by itself, such as grass, leaves, or a tree that becomes a flat picture. Collisions and rays always go by the mesh itself.",
+        },
       },
-      inverseBind: { type: "array", items: { type: "number" }, description: "A matrix for each bone, 16 numbers column by column, that undoes the bone's place when the mesh was made. By default the mesh is made around bones that are all at the origin." },
-      indices: { type: "array", items: { type: "number" }, required: true, description: "The four bones each vertex follows, by their place in `bones`." },
-      weights: { type: "array", items: { type: "number" }, required: true, description: "How much the vertex follows each of the four, adding up to 1." },
     },
-    description: "The skeleton the mesh bends with, as a parsed mesh has it (optional). Each entity with the mesh gets bones of its own to move, named after both, such as `anna/head`.",
-  },
-  lod: {
-    type: ["boolean", "array"],
-    items: {
-      type: "object",
-      properties: {
-        mesh: { type: "string", required: true, description: "The id of the simpler mesh, registered before or after this one. It has a material of its own, and is to be about as large." },
-        below: { type: "number", required: true, description: "How tall this mesh is on the screen when the simpler one takes over, as a part of the view's height: `0.25` for a quarter of it. It goes by the ball around the mesh." },
+    scene: {
+      $ref: "#/$defs/_scene",
+      description: "A whole file as `$parseGLB` or `$parseGLTF` gives it. An entity with this mesh gets everything in the file: its meshes with their materials, how they are placed, and their bones. Each is an entity named after both, such as `boat1/motor`. The file's meshes are registered too, each under this id and its own, such as `boat/hull/0`.",
+      siblings: {
+        lod: { type: "boolean", description: "Draw simpler versions of each of its meshes where it is small on the screen (default `false`), made in the background: for those with many triangles that are seen from afar." },
       },
     },
-    description: "Draw simpler versions of the mesh where it is small on the screen (default `false`). `true` has them made in the background, each used only where it is less than a pixel off: for meshes with many triangles that are seen from afar. A list has other meshes used, for what can't be simplified by itself, such as grass, leaves, or a tree that becomes a flat picture. Collisions and rays always go by the mesh itself.",
   },
-  store: STORE_SIBLING,
+  siblings: {
+    animations: { map: true, description: "What an entity with the mesh can play, by name, each as `$parseGLB` gives it (optional). A `scene` brings its own, to which these are added, as those from other files made for the same skeleton. They go by the names of the bones. Given alone for a mesh that is registered already, they take the place of the ones it has." },
+    store: STORE_SIBLING,
+  },
 };
 
 // ─── glTF accessor constants ─────────────────────────────────────────────────
@@ -644,6 +662,27 @@ function randomName(): string {
 
 export class MeshNode extends Node {
   static schemaDefs = {
+    _animation: {
+      type: "object",
+      description: "A recorded movement, as `$parseGLB` gives it.",
+      properties: {
+        duration: { type: "number", description: "How long it takes, in seconds." },
+        tracks: {
+          type: "array",
+          description: "What moves, one entry for each bone's position, rotation or scale.",
+          items: {
+            type: "object",
+            properties: {
+              bone: { type: "string", description: "The name of the bone, or other node, that moves." },
+              path: { type: "string", enum: ["translation", "rotation", "scale"], description: "What of it changes." },
+              interpolation: { type: "string", enum: ["LINEAR", "STEP", "CUBICSPLINE"], description: "How it goes from one value to the next: evenly, all at once, or along a curve." },
+              times: { type: "array", items: { type: "number" }, description: "When it has each value, in seconds." },
+              values: { type: "array", items: { type: "number" }, description: "The values: three numbers for each time, or four for a rotation. A curve has three values for each, the middle one its own and the others the slopes before and after." },
+            },
+          },
+        },
+      },
+    },
     _scene: {
       type: "object",
       description: "A parsed glTF scene, as `$parseGLB` and `$parseGLTF` give it: each mesh's geometry for `$meshRegister` or `$glRegisterMesh`, and a node list for `$entityAdd`.",
@@ -707,26 +746,7 @@ export class MeshNode extends Node {
         animations: {
           type: "object",
           description: "The file's animations by name.",
-          additionalProperties: {
-            type: "object",
-            properties: {
-              duration: { type: "number", description: "How long it takes, in seconds." },
-              tracks: {
-                type: "array",
-                description: "What moves, one entry for each bone's position, rotation or scale.",
-                items: {
-                  type: "object",
-                  properties: {
-                    bone: { type: "string", description: "The name of the bone, or other node, that moves." },
-                    path: { type: "string", enum: ["translation", "rotation", "scale"], description: "What of it changes." },
-                    interpolation: { type: "string", enum: ["LINEAR", "STEP", "CUBICSPLINE"], description: "How it goes from one value to the next: evenly, all at once, or along a curve." },
-                    times: { type: "array", items: { type: "number" }, description: "When it has each value, in seconds." },
-                    values: { type: "array", items: { type: "number" }, description: "The values: three numbers for each time, or four for a rotation. A curve has three values for each, the middle one its own and the others the slopes before and after." },
-                  },
-                },
-              },
-            },
-          },
+          additionalProperties: { $ref: "#/$defs/_animation" },
         },
       },
     },
@@ -773,7 +793,7 @@ export class MeshNode extends Node {
         "{ \"$meshRegister\": \"boat\", \"scene\": { \"$parseGLB\": { \"$var\": \"buf\" } } }",
         "{ \"$foreach\": { \"$values\": { \"$var\": \"scene.meshes\" } }, \"item\": \"m\", \"do\": {\n    \"$meshRegister\": { \"$var\": \"m.id\" },\n    \"bounds\":    { \"$var\": \"m.bounds\" },\n    \"positions\": { \"$var\": \"m.positions\" },\n    \"normals\":   { \"$var\": \"m.normals\" },\n    \"uvs\":       { \"$var\": \"m.uvs\" },\n    \"indices\":   { \"$var\": \"m.indices\" },\n    \"material\":  { \"$var\": \"m.material\" }\n} }",
       ],
-      siblings: MESH_SIBLINGS,
+      ...MESH_INPUTS,
     },
     meshRemove: {
       type: "string",
@@ -881,8 +901,14 @@ function isSameShape(a: MeshEntry, b: MeshEntry): boolean {
 /** Have a store hold the mesh these resolved siblings describe, in place of the one with its id unless that is the same. Gives the one it holds. */
 export function registerMesh(store: EntityStore, id: string, r: Record<string, unknown>): MeshEntry {
   const known = store.meshes.get(id);
-  if (known && r.positions == null && !isObject(r.scene)) return known;
+  const given = [isObject(r.scene) ? r.scene.animations : undefined, r.animations].filter(isObject);
+  const animations = given.length > 0 ? readAnimations(Object.assign({}, ...given)) : undefined;
+  if (known && r.positions == null && !isObject(r.scene)) {
+    if (animations) changeAnimations(store, id, known, animations);
+    return known;
+  }
   const entry = isObject(r.scene) ? registerScene(store, id, r.scene, r.lod === true) : buildMeshEntry(r);
+  entry.animations = animations;
   if (!known) {
     store.meshes.set(id, entry);
     fitAllParts(store, id);
@@ -890,10 +916,35 @@ export function registerMesh(store: EntityStore, id: string, r: Record<string, u
   }
   const looks = ({ bounds, material, lod, skin, parts }: MeshEntry) => [bounds, material, lod, skin?.bones, skin?.inverseBind, parts];
   const hasSameMeshes = known.meshes?.size === entry.meshes?.size && [...entry.meshes ?? []].every(([mesh, of]) => known.meshes?.get(mesh) === of);
-  if (hasSameMeshes && isSame(looks(known), looks(entry)) && isSameShape(known, entry)) return known;
+  if (hasSameMeshes && isSame(looks(known), looks(entry)) && isSameShape(known, entry)) {
+    if (animations) changeAnimations(store, id, known, animations);
+    return known;
+  }
 
   changeMesh(store, id, known, entry);
   return entry;
+}
+
+/** Have a mesh have other animations. What plays goes on with the one of its name. */
+function changeAnimations(store: EntityStore, id: string, entry: MeshEntry, animations: Record<string, MeshAnimation>): void {
+  entry.animations = animations;
+  fitAllParts(store, id);
+  store.onChange?.();
+}
+
+/** Animations as they are played: their numbers in typed arrays, whether they came from a parser or were written. */
+function readAnimations(given: Record<string, MeshAnimation>): Record<string, MeshAnimation> {
+  return Object.fromEntries(Object.entries(given).map(([name, animation]) => {
+    if (!Array.isArray(animation?.tracks)) throw new Error(`The animation '${name}' needs \`tracks\`, as \`$parseGLB\` gives them`);
+    const tracks = animation.tracks.map(track => {
+      const times = floats(track.times) ?? new Float32Array(0), values = floats(track.values) ?? new Float32Array(0);
+      const needed = times.length * (track.path === "rotation" ? 4 : 3) * (track.interpolation === "CUBICSPLINE" ? 3 : 1);
+      if (values.length < needed) throw new Error(`The animation '${name}' has too few \`values\` for the ${track.path} of '${track.bone}'`);
+      return times === track.times && values === track.values ? track : { ...track, times, values };
+    });
+    if (animation.duration !== undefined && tracks.every((track, i) => track === animation.tracks[i])) return [name, animation];
+    return [name, { duration: animation.duration ?? tracks.reduce((longest, { times }) => Math.max(longest, times[times.length - 1] ?? 0), 0), tracks }];
+  }));
 }
 
 /** Have a store hold the meshes of a parsed file under this id, and give the mesh that is all of it. */

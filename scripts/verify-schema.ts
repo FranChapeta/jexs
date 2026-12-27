@@ -270,6 +270,28 @@ const cases: Case[] = [
   { label: "jointAdd hinge with a restLength (FAIL)", schemaRef: "$defs/exprFlat", expectValid: false,
     expr: { "$jointAdd": "j", type: "hinge", a: "x", b: "y", restLength: 10 } },
 
+  // A mesh is a whole file or one of its own, and each has its options.
+  { label: "meshRegister with a scene (valid)", schemaRef: "$defs/exprFlat", expectValid: true,
+    expr: { "$meshRegister": "m", scene: { "$parseGLB": { "$var": "buf" } }, lod: true, animations: { "$var": "moves" } } },
+  { label: "glRegisterMesh with only animations (valid)", schemaRef: "$defs/exprFlat", expectValid: true,
+    expr: { "$glRegisterMesh": "m", animations: { "$var": "moves" } } },
+  { label: "glRegisterMesh with a scene and positions (FAIL)", schemaRef: "$defs/exprFlat", expectValid: false,
+    expr: { "$glRegisterMesh": "m", scene: { "$var": "s" }, positions: [0, 0, 0] } },
+  { label: "meshRegister with a scene and other meshes for lod (FAIL)", schemaRef: "$defs/exprFlat", expectValid: false,
+    expr: { "$meshRegister": "m", scene: { "$var": "s" }, lod: [{ mesh: "a", below: 0.5 }] } },
+  { label: "entityUpdate animation (valid)", schemaRef: "$defs/exprFlat", expectValid: true,
+    expr: { "$entityUpdate": "a", animation: { name: { "$var": "n" }, loop: true, fade: 0.2, onEnd: [{ "$entityRemove": "a" }] } } },
+  { label: "entityUpdate animation with an unknown option (FAIL)", schemaRef: "$defs/exprFlat", expectValid: false,
+    expr: { "$entityUpdate": "a", animation: { name: "walk", repeat: true } } },
+  { label: "entityUpdate animation from a variable (valid)", schemaRef: "$defs/exprFlat", expectValid: true,
+    expr: { "$entityUpdate": "a", animation: { "$var": "walk" } } },
+  { label: "entityUpdate animation as a text (FAIL)", schemaRef: "$defs/exprFlat", expectValid: false,
+    expr: { "$entityUpdate": "a", animation: "walk" } },
+  { label: "entityUpdate animation with a text for loop (FAIL)", schemaRef: "$defs/exprFlat", expectValid: false,
+    expr: { "$entityUpdate": "a", animation: { name: null, loop: "yes" } } },
+  { label: "entityAdd animation null (valid)", schemaRef: "$defs/exprFlat", expectValid: true,
+    expr: { "$entityAdd": "a", animation: null } },
+
   // glText: `size` is the MSDF path's, typed under `msdf`.
   { label: "glText msdf with a non-number size (FAIL)", schemaRef: "$defs/exprFlat", expectValid: false,
     expr: { "$glText": "t", text: "hi", msdf: "roboto", size: "big" } },

@@ -12,6 +12,7 @@
  * Draw order is tracked in a separate index array.
  */
 
+import type { Playing } from "./animate.js";
 import type { MeshEntry, Part } from "./Mesh.js";
 import { rotateVecByQuat } from "./quat.js";
 
@@ -120,6 +121,8 @@ export interface EntityMeta {
   model?: boolean;
   /** The entity it is a part of. */
   owner?: string;
+  /** The animation of its mesh that moves its parts, see `setAnimation`. */
+  animation?: Playing;
   textureName?: string;
   normalMap?: string;
   normalScale?: number;
@@ -279,6 +282,9 @@ export class EntityStore {
    * rendering, BVH + positions/indices for collision. Populated via MeshNode `meshRegister`.
    */
   meshes: Map<string, MeshEntry> = new Map();
+
+  /** Those whose animation has something to do, see `playAnimations`. */
+  playing = new Set<EntityMeta>();
 
   /** Previous positions for fixed-timestep interpolation (3 floats per entity: x, y, z). */
   prevPositions: Float64Array;
@@ -593,7 +599,7 @@ export class EntityStore {
     // With every field from the start, all are laid out alike, which makes them faster to read
     this.meta[slot] = {
       id, type, group, mask, vertices, dirty: 0, children: [], worldTransform: null, drawnTransform: null, drawnFrame: -1, custom: {},
-      parent: undefined, meshId: undefined, skeleton: undefined, parts: undefined, model: undefined, owner: undefined, textureName: undefined, normalMap: undefined, normalScale: undefined, alphaCutoff: undefined,
+      parent: undefined, meshId: undefined, skeleton: undefined, parts: undefined, model: undefined, owner: undefined, animation: undefined, textureName: undefined, normalMap: undefined, normalScale: undefined, alphaCutoff: undefined,
       lineWidth: undefined, shader: undefined, blend: undefined, borderRadius: undefined, emissive: undefined,
       castShadow: undefined, billboard: undefined, depthTest: undefined, depthBias: undefined, drawDistance: undefined, outline: undefined, anim: undefined, text: undefined,
       directional: undefined, shadow: undefined, radius: undefined, coneAngle: undefined, dirX: undefined, dirY: undefined, dirZ: undefined,
@@ -678,6 +684,7 @@ export class EntityStore {
       slot = movedSlot;
     }
 
+    if (meta) this.playing.delete(meta);
     const last = this.count - 1;
     this.idToSlot.delete(id);
 
@@ -744,6 +751,7 @@ export class EntityStore {
       return true;
     }
 
+    this.playing.delete(meta);
     this.setParent(id, undefined);
     for (const childId of meta.children.slice()) this.remove(childId);
 
@@ -762,6 +770,7 @@ export class EntityStore {
     this.order.length = 0;
     this.slotToOrderIdx.length = 0;
     this.pool.clear();
+    this.playing.clear();
     this.deferredRemovals.length = 0;
     this.deferringRemovals = false;
   }
@@ -962,6 +971,8 @@ export class EntityStore {
     if (visible === ((flags & FLAG_VISIBLE) !== 0)) return;
     this.data[slot * STRIDE + F_FLAGS] = flags ^ FLAG_VISIBLE;
     meta.dirty |= DIRTY_VISUAL;
+    // Its parts weren't moved while it was hidden
+    if (visible && meta.animation) this.playing.add(meta);
     for (const childId of meta.children) this.updateVisible(this.slot(childId));
   }
 

@@ -80,6 +80,18 @@ test("an entity with the mesh of a whole file is drawn as its parts, which bend 
   assert.equal(bones.length, 1);
 });
 
+test("a scene is drawn for as long as an animation plays in it", async t => {
+  const { run, frame, bones } = await createPeople(t);
+  await run({ $glRegisterMesh: "strip", animations: { nod: { tracks: [{ bone: "chest", path: "translation", interpolation: "LINEAR", times: [0, 1], values: [0, 1, 0, 0, 2, 0] }] } } });
+  await run(person("anna", 0, { animation: { name: "nod" } }));
+  // The chest goes up by what it moves from where the mesh has it
+  let drawn = 0;
+  while (frame() && drawn < 500) drawn++;
+  assert.ok(drawn > 10 && drawn < 500, `drawn ${drawn} times`);
+  assert.equal(bones.at(-1)?.[19], 1);
+  assert.equal(new Set(bones.map(pose => pose[19])).size, bones.length);
+});
+
 test("a custom shader bends a mesh too, by a program made once", async t => {
   const { run, frame, shaders, calls } = await createPeople(t);
   await run({

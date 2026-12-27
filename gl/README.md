@@ -83,6 +83,23 @@ People and animals in a GLB file bend with a skeleton. Its bones come with the r
 ]
 ```
 
+A file's animations come with it too, and `animation` plays them by name:
+
+```json
+[
+  { "$entityUpdate": "anna", "animation": { "name": "walk", "loop": true, "fade": 0.3 } },
+  { "$entityUpdate": "anna", "animation": { "name": "wave", "fade": 0.2, "onEnd": [
+    { "$entityUpdate": "anna", "animation": { "name": "idle", "loop": true, "fade": 0.3 } }
+  ] } },
+  { "$entityUpdate": "anna", "animation": { "speed": 1.5 } },
+  { "$entityGet": "anna", "prop": "animation" }
+]
+```
+
+- Without `loop` it plays once and stays as it ended. `fade` goes over to it from whatever pose the entity is in.
+- Naming the one that plays already changes nothing about where it is, so a step that runs every frame can say it each time. `offset` puts it somewhere else.
+- It moves only what it has tracks for. The rest, such as a head that looks at something, is yours to move.
+- `animations` on `$glRegisterMesh` adds those of other files made for the same skeleton, such as `{ "$var": "moves.animations" }` of a parsed one.
 - `skeleton` has a mesh follow the bones of another entity, for clothes and hair from other files. They go by the names of the bones.
 - Shadows, outlines, SSAO and rays go by the mesh as it is bent, and so do custom shaders. Collisions go by the mesh as it was made: for a person, a simpler shape does better.
 - Many entities with one mesh are drawn at once, whatever each one's bones are doing.

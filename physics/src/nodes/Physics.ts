@@ -16,6 +16,7 @@ import {
   FLAG_PHYSICS, FLAG_SLEEPING, FLAG_CCD, FLAG_FIXED_ROTATION,
   SHAPE_MESH,
 } from "../EntityStore.js";
+import { playAnimations } from "../animate.js";
 import { raycastStore } from "../Raycast.js";
 import { SPACE_DIMS, toVec } from "@jexs/core";
 import { EntityNode, STORE_SIBLING } from "./EntityNode.js";
@@ -793,7 +794,9 @@ export class PhysicsNode extends Node {
   physicsStep(_value: unknown, { dt, store }: Readonly<Record<string, unknown>>, context: Context): unknown {
     const world = this.worlds.get(EntityNode.getStore(context, store));
     if (!world) return null;
-    const contacts = physicsStep(world.store, world.config, dt != null ? Number(dt) : 1 / 60, world.constraints);
+    const time = dt != null ? Number(dt) : 1 / 60;
+    if (!world.store.onStep) playAnimations(world.store, time);
+    const contacts = physicsStep(world.store, world.config, time, world.constraints);
     // Read now: `contacts` is a shared scratch array that another world's step
     // may refill before async handlers finish.
     const count = contacts.length;
@@ -1109,6 +1112,8 @@ function startLoop(world: PhysicsWorld): void {
       : FIXED_DT;
     world.lastTime = time;
     world.accumulator += frameDt;
+    // A renderer plays them as it draws
+    if (!world.store.onStep) playAnimations(world.store, frameDt);
 
     const off = world.offload;
     if (off && off.steps > 0) {

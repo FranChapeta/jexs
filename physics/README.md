@@ -68,6 +68,7 @@ Register a parsed file as one mesh, and an entity with it gets everything in the
 - Each thing in the file is an entity named after both, in the group `parts`. They go when the entity is removed.
 - With `"type": "mesh"` the entity collides as the triangles of all of it, and with any other type as its own shape around it. Either way it is one body.
 - A ray that hits a part hits the entity. It goes by the mesh as it is bent, and a body by the mesh as it was made.
+- Its animations play with `animation`: `{ "$entityUpdate": "anna", "animation": { "name": "walk", "loop": true } }`. A scene of `@jexs/gl` plays them as it is drawn, and a world without one as it steps.
 - The file's meshes are registered too, such as `boat/hull/0`, for a file that is a set of things to add one by one.
 
 ## On a worker

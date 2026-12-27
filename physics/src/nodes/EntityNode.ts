@@ -18,7 +18,7 @@
  * - { "$entityGet": id }               — full entity object
  */
 
-import { Node, Context, getResolver, isObject, isOwnedKey, toBooleanValue, toVec } from "@jexs/core";
+import { Node, Context, getResolver, isObject, isOwnedKey, isStep, resolve, runStepsDetached, toBooleanValue, toVec } from "@jexs/core";
 import {
   EntityStore, EntityMeta, OutlineLook, FIELD_OFFSETS,
   ENTITY_TYPES, BLEND_MODES,
@@ -33,6 +33,7 @@ import {
   FLAG_HIDDEN, FLAG_PHYSICS, FLAG_FIXED, FLAG_POOLED, FLAG_TRIGGER, FLAG_CCD, FLAG_PINNED, FLAG_FIXED_ROTATION,
   DIRTY_TRANSFORM, DIRTY_VISUAL, DIRTY_TEXT, DIRTY_Z,
 } from "../EntityStore.js";
+import { setAnimation } from "../animate.js";
 import { fitParts, passLooks } from "../parts.js";
 import { wakeAround } from "../sleep.js";
 import type { JexsNodeSchema, JexsPropertySchema, Step } from "@jexs/core";
@@ -68,6 +69,7 @@ const ENTITY_FIELDS: Record<string, P> = {
   mesh:     { type: ["string", "null"], description: "Id of a mesh registered in the store, or `null` for none. An entity of `type: \"mesh\"` also collides as it; any other type draws it and collides as its own shape, as big as the mesh. The mesh of a whole file gives the entity all that is in it as parts: entities attached to it and named after both, such as `boat/motor` or the bone `anna/head`, in the group `parts`. Move or change those with `$entityUpdate`. The entity's color, picture, shader and such count for all of them, a ray that hits one hits the entity, and it collides as one body, as the file was made." },
   vertices: { type: "array", items: { type: "number" }, description: "Flat vertex list, for the `line`, `line-strip` and `points` types." },
   skeleton: { type: ["string", "null"], description: "Id of an entity whose bones this one's mesh follows, as the clothes on a body do, in place of its own. Attach it to that one with `parent` for it to be in the same place. `null` gives it its own." },
+  animation: { $ref: "#/$defs/_play", lazy: true, description: "The animation of its mesh that the entity plays, as `{ name, loop, fade, speed, offset, onEnd }`, or `null` for none. It moves the parts it has tracks for, and the others are yours to move. `$entityGet` with the `prop` `animation` gives what plays: its `name`, `loop`, `speed`, `offset` and whether it has `ended`." },
   parent:   { type: "string", description: "Id of a parent entity, which may be a part of another, such as the bone `anna/hand.R`: this entity's transform becomes relative to it. It never collides with its parent, and with `fixed: true` or `mass: 0` it is part of a parent that moves: what it hits stops the parent. Pass an empty value to detach." },
 
   translation: point("Position `[x, y, z]` (default `[0, 0, 0]`), or `[x, y]` to leave z as it is (0 on a new entity). This is the position field; there is no `x`/`y`."),
@@ -227,6 +229,27 @@ function entityToObject(store: EntityStore, slot: number): Record<string, unknow
   return entry;
 }
 
+/** Have an entity play what a step's `animation` says, which is as it was written. */
+function animate(store: EntityStore, id: string, step: Step, context: Context): unknown {
+  const written = step.animation;
+  const { onEnd, ...options }: Record<string, unknown> = isObject(written) && !isStep(written) ? written : {};
+  return resolve(isStep(written) || written === null ? written : options, context, given => {
+    const meta = store.meta[store.slot(id)];
+    if (!meta || given === undefined) return null;
+    const { name, loop, fade, speed, offset } = isObject(given) ? given : { name: null };
+    setAnimation(store, meta, {
+      name: name == null ? name : String(name),
+      loop: loop == null ? undefined : toBooleanValue(loop),
+      fade: fade == null ? undefined : Number(fade),
+      speed: speed == null ? undefined : Number(speed),
+      offset: offset == null ? undefined : Number(offset),
+      onEnd: onEnd === undefined ? undefined : () => { void runStepsDetached(onEnd, context, { step, logAs: "Error in the `onEnd` of an animation:" }); },
+    });
+    store.onChange?.();
+    return null;
+  });
+}
+
 export class EntityNode extends Node {
 
   static schemaDefs = {
@@ -235,6 +258,21 @@ export class EntityNode extends Node {
     _point: {
       anyOf: [{ $ref: "#/$defs/_vec", minItems: 2, maxItems: 3 }],
       description: "A point in space, `[x, y]`, or `[x, y, z]` in 3D. A 2D point meets a 3D one at `z = 0`.",
+    },
+    _play: {
+      anyOf: [{ type: "null" }, {
+        type: "object",
+        properties: {
+          name:   { anyOf: [{ type: "null" }, { $ref: "#/$defs/strOrExpr" }], description: "The animation, by its name in the file. The one that plays already goes on, and one that has ended plays again. `null` goes back to the pose the mesh was made in. Without it, only the others that are given change." },
+          loop:   { $ref: "#/$defs/boolOrExpr", description: "Play it again and again (default `false`: once, staying as it ends)." },
+          fade:   { $ref: "#/$defs/numOrExpr", description: "Seconds to go over to it from the pose before (default `0`, at once)." },
+          speed:  { $ref: "#/$defs/numOrExpr", description: "How fast it plays (default `1`): `2` for twice as fast, `-1` for backwards, `0` to hold it." },
+          offset: { $ref: "#/$defs/numOrExpr", description: "Seconds into it to play from. `0` starts it over." },
+          onEnd:  { $ref: "#/$defs/steps", description: "Steps run when it gets to its end. Not run for one with `loop`, nor when another takes over." },
+        },
+        additionalProperties: false,
+      }],
+      description: "Which animation an entity plays, and how.",
     },
     _entity: {
       type: "object",
@@ -582,7 +620,7 @@ export class EntityNode extends Node {
     fitParts(store, id);
 
     store.onChange?.();
-    return null;
+    return "animation" in def ? animate(store, id, def, context) : null;
   }
 
   // ── entityRemove ────────────────────────────────────────────────────
@@ -639,7 +677,7 @@ export class EntityNode extends Node {
     if (Object.keys(def).some(key => MOTION_FIELDS.has(key))) wakeAround(store, slot);
 
     for (const key of Object.keys(def)) {
-      if (isOwnedKey(key) || key === "store") continue;
+      if (isOwnedKey(key) || key === "store" || key === "animation") continue;
       const v = r[key];
       switch (key) {
         case "translation": {
@@ -802,7 +840,7 @@ export class EntityNode extends Node {
     if ("mesh" in def || "skeleton" in def) fitParts(store, id);
     passLooks(store, id, Object.keys(def));
     store.onChange?.();
-    return null;
+    return "animation" in def ? animate(store, id, def, context) : null;
   }
 
   // ── entityClear ─────────────────────────────────────────────────────
@@ -881,6 +919,11 @@ export class EntityNode extends Node {
     if (prop === "vertices")  return (meta.vertices ?? null) as unknown;
     if (prop === "mesh")      return meta.meshId ?? null;
     if (prop === "skeleton")  return meta.skeleton ?? null;
+    if (prop === "animation") {
+      if (!meta.animation?.name) return null;
+      const { name, loop, speed, time, ended } = meta.animation;
+      return { name, loop, speed, offset: time ?? 0, ended };
+    }
     if (prop === "texture")   return meta.textureName ?? null;
     if (prop === "normalMap") return meta.normalMap ?? null;
     if (prop === "normalScale") return meta.normalScale ?? 1.0;

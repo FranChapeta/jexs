@@ -63,6 +63,7 @@ export function fitParts(store: EntityStore, id: string): void {
     store.repackCollision(slot);
   }
   if (isNew) passLooks(store, id);
+  if (meta.animation) store.playing.add(meta);
 }
 
 function replaceParts(store: EntityStore, id: string, old: Part[], parts: Part[]): void {

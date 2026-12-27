@@ -205,6 +205,8 @@ export interface MeshEntry {
   minTriEdge?: number;
   /** The skeleton it bends with, if it does. */
   skin?: EntrySkin;
+  /** What an entity with it can play, by name. */
+  animations?: Record<string, MeshAnimation>;
   /** For the mesh of a whole file, what an entity with it gets. It has no vertices, and `restore` puts those of its parts together. */
   parts?: Part[];
   /** The meshes that came with that, by id. */

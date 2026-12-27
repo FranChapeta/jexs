@@ -36,7 +36,7 @@ import { createProgram } from "../gl/program.js";
 import { bend, readPerCopy, readScene, VERT_SRC, FRAG_SRC, GPU_PARTICLE_INST_STRIDE } from "../gl/shaders.js";
 import { FlatBatch, RECORD, writeTile } from "../gl/flatBatch.js";
 import { unprojectRay, toScreen, _projM, _viewM } from "../gl/math.js";
-import { rayEntity, raycastStore, EntityNode, STORE_SIBLING, SHARED_SIBLING, MESH_SIBLINGS, registerMesh, releaseMesh, resolveRotation, type MeshEntry, type MeshMaterial, type TextureWrap, type Triangles } from "@jexs/physics";
+import { playAnimations, rayEntity, raycastStore, EntityNode, STORE_SIBLING, SHARED_SIBLING, MESH_INPUTS, registerMesh, releaseMesh, resolveRotation, type MeshEntry, type MeshMaterial, type TextureWrap, type Triangles } from "@jexs/physics";
 import type { CameraPicture, CustomShader, FrameTarget, GlCamera, GpuMesh, TextureInfo } from "../gl/types.js";
 import { SPACE_DIMS, toVec, type JexsNodeSchema, type JexsPropertySchema } from "@jexs/core";
 
@@ -343,7 +343,7 @@ export class GlNode extends Node {
         "{ \"$glRegisterMesh\": \"boat\", \"scene\": { \"$parseGLB\": { \"$fetch\": \"/models/boat.glb\" } } }",
         "{ \"$foreach\": { \"$values\": { \"$var\": \"scene.meshes\" } }, \"item\": \"m\", \"do\": {\n    \"$glRegisterMesh\": { \"$var\": \"m.id\" },\n    \"bounds\":    { \"$var\": \"m.bounds\" },\n    \"positions\": { \"$var\": \"m.positions\" },\n    \"normals\":   { \"$var\": \"m.normals\" },\n    \"uvs\":       { \"$var\": \"m.uvs\" },\n    \"indices\":   { \"$var\": \"m.indices\" },\n    \"material\":  { \"$var\": \"m.material\" }\n} }",
       ],
-      siblings: MESH_SIBLINGS,
+      ...MESH_INPUTS,
     },
     glAtlas: {
       type: "string",
@@ -1986,6 +1986,8 @@ export class GlNode extends Node {
 
       // Update tweens (animations are ticked inline during render)
       GlNode.tickTweensAndSchedule(inst, delta);
+      if (playAnimations(inst.store, delta)) inst.dirty = inst.lightsDirty = true;
+      if (inst.store.playing.size > 0) GlNode.scheduleRender(inst);
 
       // Update trail positions (auto-remove if entity gone)
       if (updateTrails(inst)) inst.dirty = true;
