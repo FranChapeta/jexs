@@ -143,9 +143,11 @@ A texture with clear parts can be drawn in two ways in 3D:
 | Way | How | For |
 |---|---|---|
 | Cut out | `"alphaCutoff": 0.5` | Leaves, grass, fences: each part is there or it isn't. Its shadow has the same holes, and any number of them can stand in front of each other |
-| Blended | Without it | Glass, smoke, soft edges: each part is as see-through as the texture. Drawn from the farthest to the nearest |
+| Blended | Without it | Glass, smoke, soft edges: each part is as see-through as the texture. Drawn from the farthest to the nearest, and casts no shadow |
 
 An imported mesh is cut out, blended or solid as its material says.
+
+All that is see-through is blended, such as water with an `opacity` of 0.6. It gets no `ssao`, and light goes through it as if it weren't there. `"castShadow": true` gives it the shadow of something solid, in the shape of its texture if that has clear parts.
 
 Save pictures without clear parts in a file that has no alpha, such as a JPEG or a WebP without it: they load faster.
 

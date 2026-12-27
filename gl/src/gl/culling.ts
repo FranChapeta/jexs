@@ -7,12 +7,12 @@
  * used anymore. Where little is found to be hidden, pictures are only taken now and then.
  */
 
-import { STRIDE, F_CA, F_FLAGS, F_OPACITY, FLAG_VISIBLE, DIRTY_TEXT, type EntityMeta } from "@jexs/physics";
+import { STRIDE, F_FLAGS, FLAG_VISIBLE, DIRTY_TEXT, type EntityMeta } from "@jexs/physics";
 import type { GlInstance } from "./types.js";
 import { setCameraMatrices } from "./camera.js";
 import { CELL, CoverMap, ENCODE_DISTANCE, NOTHING, type CoverView } from "./coverMap.js";
 import { DepthPass } from "./depthPass.js";
-import { drawSolids, findBounds, findCutoff, gatherSolids, inSight, isOutline, meshOf, pictureOf, viewPlanes } from "./entity3d.js";
+import { drawSolids, findBounds, findCutoff, findSeeThrough, gatherSolids, inSight, isOutline, meshOf, pictureOf, viewPlanes } from "./entity3d.js";
 import { countTriangles } from "./levels.js";
 import { DEPTH_FRAG_SRC, DEPTH_VERT_SRC, POST_VERT_SRC } from "./shaders.js";
 import { createFBO, drawFullscreenQuad, initPostQuad } from "./postProcess.js";
@@ -192,12 +192,12 @@ export class Culling {
   private canHide(slot: number, meta: EntityMeta): boolean {
     const { store, gone } = this.inst, d = store.data, b = slot * STRIDE;
     if (!(d[b + F_FLAGS] & FLAG_VISIBLE) || gone[slot] > 0 || meta.shader || meta.text?.msdf || meta.vertices || meta.billboard || isOutline(meta)) return false;
-    if (meta.depthTest === false || meta.depthBias || meta.castShadow === "only" || (meta.blend ?? "normal") !== "normal") return false;
+    if (meta.depthTest === false || meta.depthBias || meta.castShadow === "only") return false;
     const mesh = meshOf(this.inst, slot);
     // What bends is never still for long
     if (mesh?.skin) return false;
     if (meta.meshId ? !mesh : meta.type === "light" || meta.type === "pivot") return false;
-    if (d[b + F_CA] * d[b + F_OPACITY] * (mesh?.color[3] ?? 1) < 1) return false;
+    if (findSeeThrough(this.inst, slot, meta, mesh)) return false;
     const cutoff = findCutoff(meta, mesh), picture = pictureOf(this.inst, meta, mesh);
     return !picture || cutoff === 0 || (cutoff === undefined && picture.clear === false);
   }

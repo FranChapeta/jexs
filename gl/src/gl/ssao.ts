@@ -6,7 +6,7 @@ import { DEPTH_FRAG_SRC, DEPTH_VERT_SRC, POST_VERT_SRC, SSAO_BLUR_FRAG_SRC, SSAO
 import { DepthPass } from "./depthPass.js";
 import { _projM, _viewM, mat4Multiply } from "./math.js";
 import { setCameraMatrices } from "./camera.js";
-import { drawSolids, gatherSolids } from "./entity3d.js";
+import { drawSolids, findSeeThrough, gatherSolids } from "./entity3d.js";
 
 type Buffer = NonNullable<ReturnType<typeof createFBO>>;
 
@@ -92,8 +92,11 @@ export class SsaoPass {
     gl.clear(gl.DEPTH_BUFFER_BIT);
     setCameraMatrices(inst);
     const view = mat4Multiply(_projM, _viewM);
-    // What is drawn over the scene isn't in it
-    const solids = gatherSolids(inst, slot => inst.distances[slot] === Infinity || inst.store.meta[slot]?.depthTest === false ? 0 : 1);
+    // What is drawn over the scene isn't in it, nor what is see-through, which would darken itself and not what is seen behind it
+    const solids = gatherSolids(inst, slot => {
+      const meta = inst.store.meta[slot];
+      return !meta || inst.distances[slot] === Infinity || meta.depthTest === false || findSeeThrough(inst, slot, meta) ? 0 : 1;
+    });
     drawSolids(inst, solids, 0, this.depth, at => gl.uniformMatrix4fv(at.u_viewProjection, false, view));
 
     gl.disable(gl.DEPTH_TEST);

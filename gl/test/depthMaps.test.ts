@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { EntityStore, STRIDE, F_FLAGS, F_TX, F_U, FLAG_VISIBLE } from "@jexs/physics";
+import { EntityStore, STRIDE, F_FLAGS, F_CA, F_OPACITY, F_TX, F_U, FLAG_VISIBLE } from "@jexs/physics";
 import { BoneTable } from "../src/gl/boneTable.js";
 import { Casters } from "../src/gl/depthMaps.js";
 import { inSight, placeModels, viewPlanes } from "../src/gl/entity3d.js";
@@ -175,6 +175,41 @@ test("a shadow map is drawn again only when it would change, and only the part t
   expect(() => { store.data[store.slot("box10") * STRIDE + F_TX + 1] = -60; }, none, "one that moves where no light is");
   expect(() => { Object.assign(camera, { x: 3, z: 25 }); }, none, "the camera");
   expect(() => { store.data[store.slot("lamp0") * STRIDE + F_TX] += 0.1; }, once, "a light that moves");
+});
+
+test("what is see-through casts a shadow only when it is told to, in the shape of its picture", () => {
+  const { store, add, addLight, scene } = createScene();
+  scene.inst.textures.set("glass", { tex: {}, w: 1, h: 1, clear: true });
+  addLight("lamp", [0, 8, 0]);
+  const box = add("box", [-0.5, 0, -0.5]), at = store.slot("box") * STRIDE;
+  const cast = () => {
+    scene.draw();
+    return [...scene.read().values()].flat();
+  };
+  const [solid] = cast();
+  assert.ok(solid);
+  const set = (field: number, value: number) => { store.data[at + field] = value; };
+  const looks: [string, () => void, () => void][] = [
+    ["its opacity", () => set(F_OPACITY, 0.5), () => set(F_OPACITY, 1)],
+    ["its color", () => set(F_CA, 0.5), () => set(F_CA, 1)],
+    ["its blend", () => { box.blend = "additive"; }, () => { box.blend = "normal"; }],
+  ];
+  for (const [what, change, undo] of looks) {
+    change();
+    assert.deepEqual(cast(), [], what);
+    box.castShadow = true;
+    assert.deepEqual(cast(), [solid], what);
+    box.castShadow = undefined;
+    undo();
+    assert.deepEqual(cast(), [solid], `${what} undone`);
+  }
+  box.textureName = "glass";
+  assert.deepEqual(cast(), []);
+  box.castShadow = true;
+  assert.match(cast()[0], / 0\.5$/);
+  // One that is made solid isn't see-through
+  Object.assign(box, { castShadow: undefined, alphaCutoff: 0 });
+  assert.deepEqual(cast(), [solid]);
 });
 
 test("what is cut out by a picture that changes in place is drawn every time", () => {

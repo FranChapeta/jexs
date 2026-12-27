@@ -7,6 +7,9 @@ import type { GlInstance } from "./types.js";
 import type { DepthPass } from "./depthPass.js";
 import { castsShadow, drawSolids, findSolid, gatherSolids, inSight } from "./entity3d.js";
 
+/** What of a see-through picture casts a shadow, for one that is told to: what is more solid than this. */
+const CLEAR_CUTOFF = 0.5;
+
 /** A square of a shadow map, for what one view of the scene shows. */
 export interface MapPart {
   /** The view and projection matrix. */
@@ -68,7 +71,7 @@ export class Casters {
       const m = slot * 16, s = slot * 4, at = slot * KEPT;
       // The sphere of one that is hidden has no size
       const casts = slot < store.count && spheres[s + 3] !== -Infinity && castsShadow(inst, slot);
-      const found = casts ? findSolid(inst, slot) : null;
+      const found = casts ? findSolid(inst, slot, CLEAR_CUTOFF) : null;
       if (!found && !shapes[slot]) continue;
 
       if (found) {
@@ -119,7 +122,7 @@ export function drawParts(inst: GlInstance, pass: DepthPass, parts: MapPart[], w
       let views = 0;
       for (let i = 0; i < some.length; i++) if (inSight(spheres, slot, some[i].planes)) views |= 1 << i;
       return views;
-    });
+    }, CLEAR_CUTOFF);
     some.forEach(({ view, planes, x, y, size, drawn }, i) => {
       if (!all) {
         gl.enable(gl.SCISSOR_TEST);

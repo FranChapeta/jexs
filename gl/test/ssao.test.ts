@@ -27,3 +27,17 @@ test("the depth passes lay out a shape's vertices once, and go on from there whi
   frame();
   assert.ok(!draws.some(given => given.has("u_step")));
 });
+
+test("what is see-through isn't in the depth, and is drawn without occlusion", async t => {
+  const { run, frame, calls, shaders } = await createScene(t, { perspective: true, ssao: true });
+  await run({ $glCamera: true, x: 0, y: 5, z: 20, lookAt: [0, 0, 0] });
+  await run({ $entityAdd: "wall", type: "quad", translation: [0, 0, 0], scale: [1, 1, 1] });
+  await run({ $entityAdd: "pane", type: "sphere", translation: [0, 0, 3], scale: [1, 1, 1] });
+  const look = () => {
+    frame();
+    return { depths: shaders.filter(source => source.includes("u_viewProjection")).length, cleared: calls.includes("bufferSubData") };
+  };
+  assert.deepEqual(look(), { depths: 2, cleared: false });
+  await run({ $entityUpdate: "pane", opacity: 0.5 });
+  assert.deepEqual(look(), { depths: 1, cleared: true });
+});

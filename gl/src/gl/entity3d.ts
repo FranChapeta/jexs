@@ -1,7 +1,7 @@
 /** Where a 3D entity is drawn, and what shape it has. */
 
 import {
-  STRIDE, F_SX, F_SY, F_SZ, F_CR, F_FLAGS, F_U, F_OPACITY, FLAG_VISIBLE, type Bounds, type EntityMeta, type EntityStore,
+  STRIDE, F_SX, F_SY, F_SZ, F_CR, F_CA, F_FLAGS, F_U, F_OPACITY, FLAG_VISIBLE, type Bounds, type EntityMeta, type EntityStore,
 } from "@jexs/physics";
 import type { GlInstance, GpuMesh, MeshVersions, TextureInfo } from "./types.js";
 import type { DepthPass, DepthProgram } from "./depthPass.js";
@@ -18,10 +18,17 @@ export function isOutline(meta: EntityMeta): boolean {
   return meta.type === "line" || meta.type === "line-strip" || meta.type === "points";
 }
 
-/** Whether an entity casts shadows: all do that aren't emissive, unless told, or too far away to be drawn. */
-export function castsShadow({ store, beyond }: GlInstance, slot: number): boolean {
-  const meta = store.meta[slot];
-  return !beyond[slot] && !!(meta?.castShadow ?? !meta?.emissive);
+/** Whether an entity is see-through: all of it, or only the clear parts of its picture. One that is cut out by its picture isn't. */
+export function findSeeThrough(inst: GlInstance, slot: number, meta: EntityMeta, mesh = meshOf(inst, slot)): "all" | "parts" | null {
+  const d = inst.store.data, b = slot * STRIDE;
+  if (d[b + F_CA] * d[b + F_OPACITY] * (mesh?.color[3] ?? 1) < 1 || (meta.blend ?? "normal") !== "normal") return "all";
+  return findCutoff(meta, mesh) === undefined && pictureOf(inst, meta, mesh)?.clear ? "parts" : null;
+}
+
+/** Whether an entity casts shadows: all do that aren't emissive or see-through, unless told, or too far away to be drawn. */
+export function castsShadow(inst: GlInstance, slot: number): boolean {
+  const meta = inst.store.meta[slot];
+  return !!meta && !inst.beyond[slot] && !!(meta.castShadow ?? (!meta.emissive && !findSeeThrough(inst, slot, meta)));
 }
 
 /** Have room for where every entity is. */

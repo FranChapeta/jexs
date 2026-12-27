@@ -6,7 +6,7 @@ import {
 import type { CustomShader, GlInstance, GpuMesh, TextureInfo } from "./types.js";
 import { setCameraMatrices } from "./camera.js";
 import {
-  drawCopies, entityColor, entityDrawMode, entityGeometry, findCutoff, instanceRoom, isOutline, meshOf, pictureOf, shapeBuffer, skinOf, sortNearest,
+  drawCopies, entityColor, entityDrawMode, entityGeometry, findCutoff, findSeeThrough, instanceRoom, isOutline, meshOf, pictureOf, shapeBuffer, skinOf, sortNearest,
 } from "./entity3d.js";
 import { bindFollows } from "./boneTable.js";
 import { CUBE_VERTS } from "./geometry.js";
@@ -257,10 +257,9 @@ export class ScenePass {
       return;
     }
     // One that is see-through all over hides nothing, and a picture only where it is solid
-    const opacity = d[b + F_CA] * d[b + F_OPACITY] * (mesh?.color[3] ?? 1);
-    const solid = opacity >= 1 && (meta.blend ?? "normal") === "normal";
-    if (!solid || (findCutoff(meta, mesh) === undefined && pictureOf(inst, meta, mesh)?.clear)) {
-      seeThrough.push({ slot, solid });
+    const clear = findSeeThrough(inst, slot, meta, mesh);
+    if (clear) {
+      seeThrough.push({ slot, solid: clear === "parts" });
       return;
     }
     // The first of the flat shapes in one plane is the one that is seen
@@ -363,6 +362,8 @@ export class ScenePass {
     this.flush();
     this.hiding = false;
 
+    // The occlusion at a pixel is that of the solid behind it
+    if (seeThrough.length > 0) this.block.clearOcclusion();
     let writes = true;
     for (const { slot, solid } of seeThrough.sort((a, b) => distances[b.slot] - distances[a.slot])) {
       if (solid !== writes) {
