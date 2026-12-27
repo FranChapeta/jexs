@@ -1,6 +1,11 @@
 /**
- * How long the graphics card takes for a frame and each of its passes, in
- * milliseconds, in Chrome: `npm run bench:gpu`.
+ * How long the script and the graphics card take for a frame and each of its
+ * passes, in milliseconds, in Chrome: `npm run bench:gpu`.
+ *
+ * The card is given something else to do first in each frame, so the script is
+ * always ahead of it: what it takes is then only its work, without the time it
+ * waits for the script. `frame` is from one to the next with none of that. Where
+ * it is longer than both others, it is Chrome that takes long to pass the calls on.
  *
  * Name scenes to draw only those: `npm run bench:gpu -- shadows ssao`. With
  * `--pictures <folder>` it also saves how each looks, to compare with after a
@@ -17,6 +22,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { build } from "esbuild";
+import type { SceneTimes } from "./page.js";
 
 /** How long it may take in all before it gives up. */
 const MOST_TIME = 120_000;
@@ -56,14 +62,15 @@ function fail(why: string): never {
 }
 setTimeout(() => fail(`Not done after ${MOST_TIME / 1000} seconds.`), MOST_TIME);
 
-/** Print the middle of what each line of the metrics said. */
-function print(name: string, reads: string[]): void {
-  const lines = new Map<string, number[]>();
-  for (const read of reads) {
-    for (const [, label, value] of read.matchAll(/^\s*([\w ]+): ([\d.]+)/gm)) lines.set(label, [...lines.get(label) ?? [], Number(value)]);
+const printRow = (name: string, ...cells: string[]) => console.log(name.padEnd(14) + cells.map(cell => cell.padStart(8)).join(""));
+
+/** Print what a scene took, and each of its passes. */
+function print(name: string, { frame, script, card, draws, passes }: SceneTimes): void {
+  printRow(name, frame.toFixed(2), script.toFixed(2), card.toFixed(2), String(draws));
+  for (const [pass, times] of Object.entries(passes)) {
+    const cells = [times.script, times.card].map(cell => cell.toFixed(2));
+    if (cells.some(cell => cell !== "0.00")) printRow(`  ${pass}`, "", ...cells);
   }
-  const middle = ([label, values]: [string, number[]]) => `${label} ${values.sort((a, b) => a - b)[values.length >> 1]}`;
-  console.log(`${name.padEnd(10)} ${[...lines].filter(([label]) => label !== "Entities").map(middle).join(" | ")}`);
 }
 
 const server = createServer(async (request, response) => {
@@ -73,12 +80,17 @@ const server = createServer(async (request, response) => {
   if (request.method === "GET") {
     const isScript = url === "/page.js";
     response.setHeader("content-type", isScript ? "text/javascript" : "text/html");
+    // Without these the page's clock only goes by tenths of a millisecond
+    response.setHeader("cross-origin-opener-policy", "same-origin");
+    response.setHeader("cross-origin-embedder-policy", "require-corp");
     response.end(isScript ? script : `<!doctype html><meta charset="utf-8"><style>body { margin: 0 }</style><script type="module" src="/page.js"></script>`);
     return;
   }
   response.end();
-  if (kind === "card") console.log(body.toString());
-  else if (kind === "reads") print(name, JSON.parse(body.toString()));
+  if (kind === "card") {
+    console.log(body.toString());
+    printRow("scene", "frame", "script", "card", "draws");
+  } else if (kind === "times") print(name, JSON.parse(body.toString()));
   else if (kind === "picture" && pictures) writeFileSync(join(pictures, `${name}.png`), body);
   else if (kind === "failed") fail(body.toString());
   else if (kind === "done") process.exit(0);

@@ -3,15 +3,25 @@
 import { createResolver, coreNodes } from "@jexs/core";
 import { EntityNode, STRIDE, F_TX } from "@jexs/physics";
 import { GlNode } from "@jexs/gl";
+import { askFrame, timeCard, timeFrames, watchScenes } from "./timing.js";
 
-/** How long each scene is drawn before it is measured, and how many times it is read, twice a second. */
-const WARM_UP = 1000, READS = 5;
+/** How long each scene is drawn before it is measured, and then to know what the script and the card take. */
+const WARM_UP = 800, SCRIPT_TIME = 800, CARD_TIME = 1200;
 
 /** The same numbers in every run. */
 let seed = 7;
 const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
 
 type Step = Record<string, unknown>;
+
+/** What a scene took in milliseconds: from one frame to the next, and of that the script and the card. */
+export interface SceneTimes {
+  frame: number;
+  script: number;
+  card: number;
+  draws: number;
+  passes: Record<string, { script: number; card: number }>;
+}
 
 const init = (more: Step = {}): Step[] => [
   { $glInit: "#stage", perspective: true, metrics: true, clear: [0.1, 0.12, 0.16, 1], ...more },
@@ -103,12 +113,15 @@ async function draw(name: string): Promise<void> {
     if (name === "around") void resolve({ $glCamera: true, x: Math.sin(time / 500) * 34, z: Math.cos(time / 500) * 34 }, context);
     // A still scene isn't drawn again, so have it asked for every frame
     store.onChange?.();
-    requestAnimationFrame(ask);
+    askFrame(ask);
   };
   ask(0);
   await wait(WARM_UP);
-  const reads: string[] = [];
-  for (let i = 0; i < READS; i++) { await wait(500); reads.push(stage.innerText); }
+  // The script first, as it may have to wait for a card that is kept busy
+  const times = await timeFrames(SCRIPT_TIME);
+  const gl = stage.querySelector("canvas")?.getContext("webgl2");
+  if (!gl) throw new Error(`Nothing is drawn in "${name}"`);
+  const card = await timeCard(gl, times.frame, CARD_TIME), draws = Number(/Draw calls: (\d+)/.exec(stage.innerText)?.[1]);
   if (asked.has("pictures") && !["particles", "moving", "around"].includes(name)) {
     const picture = await resolve({ $glSnapshot: true }, context);
     if (picture instanceof Blob) await send(`/picture/${name}`, picture);
@@ -117,10 +130,13 @@ async function draw(name: string): Promise<void> {
   await resolve({ $glDestroy: true }, context);
   resolve.destroy();
   stage.remove();
-  await send(`/reads/${name}`, JSON.stringify(reads));
+  const passes = Object.fromEntries(Object.entries(times.passes).map(([pass, script]) => [pass, { script, card: card[pass] ?? 0 }]));
+  const took: SceneTimes = { frame: times.frame, script: times.script, card: Object.values(card).reduce((sum, time) => sum + time, 0), draws, passes };
+  await send(`/times/${name}`, JSON.stringify(took));
 }
 
 try {
+  watchScenes();
   await send("/card", readCard());
   const names = asked.getAll("scene");
   for (const name of names) if (!scenes[name]) throw new Error(`No scene "${name}". There are: ${Object.keys(scenes).join(", ")}`);
