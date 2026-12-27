@@ -1,4 +1,4 @@
-import { Node, Context, childContext, boundaryContext, ALLOWED_OPS } from "./Node.js";
+import { Node, Context, VarWriter, childContext, boundaryContext, ALLOWED_OPS } from "./Node.js";
 import { andThen, inOrder, isStep, restrictOps, runSteps } from "../Resolver.js";
 import { freezeData, getNestedValue, isObject, isPrototypeKey, toBooleanValue } from "../helpers.js";
 import type { JexsNodeSchema, Methods, Options, Run, StepCompiler } from "../schema.js";
@@ -87,14 +87,46 @@ export class VariablesNode extends Node implements Methods<typeof schema> {
 
   setVars(c: StepCompiler): Run {
     const vars = c.step.$setVars;
-    const flags = c.slots(["data", "readonly"]);
     // `$bubble`, the global write modifier, says where the values are written.
-    const bubble = c.value(c.step.$bubble ?? false);
+    const bubble = c.step.$bubble ?? false;
     // A step resolves to an object whose keys are all written at once.
-    if (isStep(vars)) return new SetVarsFrom(flags, bubble, c.value(vars));
+    if (isStep(vars)) return new SetVarsFrom(c.slots(["data", "readonly"]), c.value(bubble), c.value(vars));
     if (!isObject(vars)) throw new Error(`$setVars takes an object of names and values, got ${JSON.stringify(vars)}`);
-    const runs = c.fixed("data")?.value === true ? [] : c.values(Object.values(vars));
-    return new SetVars(flags, bubble, vars, Object.keys(vars), runs);
+    const keys = Object.keys(vars);
+    const data = c.fixed("data");
+    const readonly = c.fixed("readonly");
+    const runs = data?.value === true ? [] : c.values(Object.values(vars));
+    if (data && data.value !== true && readonly && typeof bubble === "boolean") {
+      return new WriteVars(keys.map(key => new VarWriter(key, bubble)), runs, readonly.value === true);
+    }
+    return new SetVars(c.slots(["data", "readonly"]), c.value(bubble), vars, keys, runs);
+  }
+}
+
+/** The common `$setVars`: a literal map without `data`, any `readonly` and `$bubble` written out. Written in order, so a later value can read an earlier one. */
+class WriteVars implements Run {
+  constructor(private readonly writers: readonly VarWriter[], private readonly runs: readonly Run[], private readonly readonly: boolean) {}
+  run(context: Context): unknown {
+    const { runs } = this;
+    for (let i = 0; i < runs.length; i++) {
+      const v = runs[i].run(context);
+      if (v instanceof Promise) return this.rest(context, i, v);
+      this.write(context, i, v);
+    }
+    return null;
+  }
+  /** The writes from `at` on, once its value, the first that waits, arrives. */
+  private async rest(context: Context, at: number, first: Promise<unknown>): Promise<null> {
+    const { runs } = this;
+    this.write(context, at, await first);
+    for (let i = at + 1; i < runs.length; i++) {
+      const v = runs[i].run(context);
+      this.write(context, i, v instanceof Promise ? await v : v);
+    }
+    return null;
+  }
+  private write(context: Context, at: number, value: unknown): void {
+    this.writers[at].write(context, this.readonly ? freezeData(value) : value);
   }
 }
 
@@ -126,7 +158,7 @@ class SetVarsFrom extends Writes {
   }
 }
 
-/** `$setVars` with a literal map: written in order, so a later value can read an earlier one. */
+/** `$setVars` with a literal map and flags `WriteVars` does not take, written in the same order. */
 class SetVars extends Writes {
   constructor(
     flags: Run<readonly unknown[]>,

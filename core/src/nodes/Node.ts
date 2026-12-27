@@ -212,7 +212,34 @@ export abstract class Node {
       (bubble ? bubbleTarget(context, varName) : context)[varName] = value;
       return;
     }
-    writeContextValue(bubble ? bubbleTarget(context, splitPath(varName)[0]) : context, varName, value);
+    const parts = splitPath(varName);
+    writeParts(bubble ? bubbleTarget(context, parts[0]) : context, varName, parts, parts.find(isPrototypeKey), value);
+  }
+}
+
+/**
+ * Writes one variable as `setContextValue` does, for a name a template writes
+ * out: its path is split and checked once. A name through a prototype key
+ * throws as it is written, not as the writer is made.
+ */
+export class VarWriter {
+  private readonly parts: readonly string[];
+  private readonly refused: string | undefined;
+  private readonly plain: boolean;
+  constructor(private readonly name: string, private readonly bubble: boolean) {
+    this.parts = splitPath(name);
+    this.refused = this.parts.find(isPrototypeKey);
+    this.plain = this.parts.length === 1 && this.refused === undefined;
+  }
+  write(context: Context, value: unknown): void {
+    const scope = this.bubble ? bubbleTarget(context, this.parts[0]) : context;
+    if (this.plain) {
+      try {
+        scope[this.name] = value;
+        return;
+      } catch { /* read-only here: the full path says why */ }
+    }
+    writeParts(scope, this.name, this.parts, this.refused, value);
   }
 }
 
@@ -241,18 +268,16 @@ function bubbleTarget(context: Context, name: string | symbol): Context {
 }
 
 /**
- * Write a single dot-path value into one context. A path through an object the
- * scope reads from its parent writes into that same object, as an assignment
- * through a shared reference does in JS. A path naming a prototype key throws,
- * since through one it would write the scope above a boundary, or the
- * prototype every object shares. Each object the path goes through holds the
- * one written, so a template kept compiled as any of them compiles anew.
+ * Write a single value into one context at `parts`, the dot-path `varName`
+ * split. A path through an object the scope reads from its parent writes into
+ * that same object, as an assignment through a shared reference does in JS. A
+ * path naming a prototype key (`refused`, if it has one) throws, since through
+ * one it would write the scope above a boundary, or the prototype every object
+ * shares. Each object the path goes through holds the one written, so a
+ * template kept compiled as any of them compiles anew.
  */
-function writeContextValue(context: Context, varName: string, value: unknown): void {
-  const parts = splitPath(varName);
-  for (const part of parts) {
-    if (isPrototypeKey(part)) throw new Error(`Cannot write "${varName}": "${part}" names the prototype, not a variable or its data`);
-  }
+function writeParts(context: Context, varName: string, parts: readonly string[], refused: string | undefined, value: unknown): void {
+  if (refused !== undefined) throw new Error(`Cannot write "${varName}": "${refused}" names the prototype, not a variable or its data`);
   let target: Record<string, unknown> = context;
   const last = parts.length - 1;
   for (let i = 0; i < last; i++) {

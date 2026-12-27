@@ -48,6 +48,13 @@ const kinds: Record<string, () => unknown> = {
   "$var \"user.profile.name\"": () => ({ $var: "user.profile.name" }),
   "$add [1, 2]": () => ({ $add: [1, 2] }),
   "$noop with $as": () => ({ $noop: true, $as: "out" }),
+  "$noop with $as, dotted": () => ({ $noop: true, $as: "made.at.path" }),
+  "$noop with $as, $bubble": () => ({ $noop: true, $as: "out", $bubble: true }),
+  "$setVars, 1 name": () => ({ $setVars: { out: { $var: "n" } } }),
+  "$setVars, 4 names": () => ({ $setVars: { o1: { $var: "n" }, o2: { $var: "n" }, o3: { $var: "n" }, o4: { $var: "n" } } }),
+  "$setVars, dotted": () => ({ $setVars: { "made.at.path": { $var: "n" } } }),
+  "$setVars, $bubble": () => ({ $setVars: { out: { $var: "n" } }, $bubble: true }),
+  "$setVars, readonly": () => ({ $setVars: { out: { $var: "n" } }, readonly: true }),
   "$vectorAdd [[1, 2, 3], [4, 5, 6]]": () => ({ $vectorAdd: [[1, 2, 3], [4, 5, 6]] }),
   "$vectorAdd [$var, $var]": () => ({ $vectorAdd: [{ $var: "a" }, { $var: "a" }] }),
   "$upper $var": () => ({ $upper: { $var: "s" } }),
@@ -76,7 +83,7 @@ for (const [label, make] of Object.entries(kinds)) {
 // A template built anew for every call, as one made at runtime would be: not
 // frozen, so walked as it is. Measured with the building included.
 console.log("fresh template per call:");
-for (const label of ["$gt [$var, 3]", "$if $var then/else", "$if $var then/else steps", "$replace [..] all, regex, flags", "$tag li, class, [text, $var]"]) {
+for (const label of ["$setVars, 1 name", "$setVars, 4 names", "$gt [$var, 3]", "$if $var then/else", "$if $var then/else steps", "$replace [..] all, regex, flags", "$tag li, class, [text, $var]"]) {
   const make = kinds[label];
   const each = (median(() => resolve({ v: Array.from({ length: K }, make) }, context), 40_000) - base) / K;
   console.log(`${label.padEnd(36)} ${each.toFixed(0).padStart(5)} ns each`);

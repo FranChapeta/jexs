@@ -12,7 +12,7 @@
  * what it runs is their compiled form directly.
  */
 
-import { ALLOWED_OPS, Node, childContext, type Context } from "./nodes/Node.js";
+import { ALLOWED_OPS, Node, VarWriter, childContext, type Context } from "./nodes/Node.js";
 import { isObject, isPrototypeKey, setOwn, splitPath, toBooleanValue } from "./helpers.js";
 import {
   type At, type Check, type Checker, type Plan, type Slot, arityError, checkGate, checkOutput, checker, coerce, isNothing, whenMissing,
@@ -196,33 +196,20 @@ class Catching implements Run {
 }
 
 /**
- * The common `$as`, written out and bubbling nowhere, stored without reading
- * the step again. A name with no path and no prototype key is one assignment;
- * a write that fails takes the full path, which says why.
+ * The common `$as`, its name and any `$bubble` written out, stored without
+ * reading the step again.
  */
 class Storing implements Run {
-  private readonly plain: boolean;
-  constructor(private readonly as: string, private readonly call: Run) {
-    this.plain = !as.includes(".") && !isPrototypeKey(as);
-  }
+  constructor(private readonly as: VarWriter, private readonly call: Run) {}
   run(context: Context): unknown {
     const r = this.call.run(context);
-    if (r instanceof Promise) return r.then(v => { this.store(context, v); return v; });
-    this.store(context, r);
+    if (r instanceof Promise) return r.then(v => { this.as.write(context, v); return v; });
+    this.as.write(context, r);
     return r;
-  }
-  private store(context: Context, v: unknown): void {
-    if (this.plain) {
-      try {
-        context[this.as] = v;
-        return;
-      } catch { /* read-only here: the full path says why */ }
-    }
-    Node.setContextValue(context, this.as, v);
   }
 }
 
-/** `$as` as an expression, or with `$bubble` (see `storeAs`). */
+/** `$as` or its `$bubble` as an expression (see `storeAs`). */
 class StoringAs implements Run {
   constructor(private readonly step: Record<string, unknown>, private readonly call: Run) {}
   run(context: Context): unknown {
@@ -510,7 +497,8 @@ function withGlobals(obj: Record<string, unknown>, call: Run): Run {
   }
   const run = obj.$catch === undefined ? call : new Catching(obj, call);
   if (obj.$as === undefined) return run;
-  if (typeof obj.$as === "string" && obj.$as !== "" && obj.$bubble === undefined) return new Storing(obj.$as, run);
+  const bubble = obj.$bubble ?? false;
+  if (typeof obj.$as === "string" && obj.$as !== "" && typeof bubble === "boolean") return new Storing(new VarWriter(obj.$as, bubble), run);
   return new StoringAs(obj, run);
 }
 
