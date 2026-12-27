@@ -33,8 +33,8 @@ export class DrawnPart {
   }
 }
 
-/** How many numbers `Casters` keeps for a slot: its model matrix, the part of its picture it shows, at what it is cut out, how it is drawn and how it is bent. */
-const KEPT = 23;
+/** How many numbers `Casters` keeps for a slot: its model matrix, the part of its picture it shows, at what it is cut out, how it is drawn, how it is bent and the side that isn't seen. */
+const KEPT = 24;
 
 /** What casts shadows, as last found. */
 export class Casters {
@@ -75,8 +75,8 @@ export class Casters {
       if (!found && !shapes[slot]) continue;
 
       if (found) {
-        const { shape, mode, picture, rect, cutoff } = found;
-        let same = shapes[slot] === shape && pictures[slot] === picture && !picture?.live && numbers[at + 21] === mode && numbers[at + 22] === (versions[slot] ?? 0);
+        const { shape, mode, picture, rect, cutoff, unseen } = found;
+        let same = shapes[slot] === shape && pictures[slot] === picture && !picture?.live && numbers[at + 21] === mode && numbers[at + 22] === (versions[slot] ?? 0) && numbers[at + 23] === unseen;
         for (let i = 0; same && i < 16; i++) same = numbers[at + i] === models[m + i];
         if (same && picture) same = numbers[at + 20] === cutoff && [0, 1, 2, 3].every(i => numbers[at + 16 + i] === rect[i]);
         if (same) continue;
@@ -94,6 +94,7 @@ export class Casters {
       numbers[at + 20] = found.cutoff;
       numbers[at + 21] = found.mode;
       numbers[at + 22] = versions[slot] ?? 0;
+      numbers[at + 23] = found.unseen;
     }
     shapes.length = pictures.length = store.count;
     this.known = true;

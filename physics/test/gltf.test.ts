@@ -82,6 +82,11 @@ test("a glTF material is solid, cut out or see-through as its alpha mode says", 
   assert.deepEqual(material?.baseColorFactor, [1, 0, 0, 1]);
 });
 
+test("a glTF material is double-sided when it says so", async () => {
+  assert.equal((await readMaterial({ materials: [{ doubleSided: true }] }))?.doubleSided, true);
+  assert.equal((await readMaterial({ materials: [{}] }))?.doubleSided, undefined);
+});
+
 test("an image inside the file is given as itself, once for all that use it", async () => {
   const image = new Uint8Array([1, 2, 3, 4]);
   const bytes = new Uint8Array(40);

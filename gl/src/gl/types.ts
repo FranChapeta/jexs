@@ -44,6 +44,7 @@ export interface GpuMesh {
   surfaceMap?: string;     // what the two are multiplied by: its green and its blue
   color: [number, number, number, number]; // the material's own, as the screen shows it
   alphaCutoff?: number;    // what of its texture isn't there, see `MeshMaterial`
+  doubleSided?: boolean;   // whether the back of its triangles is drawn too
   versions?: MeshVersions;
   /** For one that bends, the bones each vertex follows and how much, four short whole numbers of each. */
   follows?: WebGLBuffer;

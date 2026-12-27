@@ -12,7 +12,7 @@ import type { GlInstance } from "./types.js";
 import { setCameraMatrices } from "./camera.js";
 import { CELL, CoverMap, ENCODE_DISTANCE, NOTHING, type CoverView } from "./coverMap.js";
 import { DepthPass } from "./depthPass.js";
-import { drawSolids, findBounds, findCutoff, findSeeThrough, gatherSolids, inSight, isOutline, meshOf, pictureOf, viewPlanes } from "./entity3d.js";
+import { drawSolids, findBounds, findCutoff, findSeeThrough, findUnseen, gatherSolids, inSight, isOutline, meshOf, pictureOf, viewPlanes } from "./entity3d.js";
 import { countTriangles } from "./levels.js";
 import { DEPTH_FRAG_SRC, DEPTH_VERT_SRC, POST_VERT_SRC } from "./shaders.js";
 import { createFBO, drawFullscreenQuad, initPostQuad } from "./postProcess.js";
@@ -44,6 +44,8 @@ interface Cover {
   slot: number;
   meta: EntityMeta;
   shape: unknown;
+  /** The side of its triangles that isn't drawn. */
+  unseen: number;
   model: Float32Array;
 }
 
@@ -168,11 +170,12 @@ export class Culling {
   private isAsItWas(covers: Cover[], now: number): boolean {
     const { store, models } = this.inst;
     const changed = covers.filter(cover => {
-      const { meta, shape, model } = cover;
+      const { meta, shape, unseen, model } = cover;
       // Its slot is another's when something else is removed
       if (store.meta[cover.slot] !== meta) cover.slot = store.slot(meta.id);
       const { slot } = cover;
       if (slot === -1 || store.meta[slot] !== meta || shape !== this.findShape(meta) || !this.canHide(slot, meta)) return true;
+      if (unseen !== findUnseen(this.inst, slot, meta, meshOf(this.inst, slot))) return true;
       for (let i = 0; i < 16; i++) if (models[slot * 16 + i] !== model[i]) return true;
       return false;
     });
@@ -331,7 +334,7 @@ export class Culling {
       },
       covers: [...chosen].map(slot => {
         const meta = store.meta[slot]!;
-        return { slot, meta, shape: this.findShape(meta), model: models.slice(slot * 16, slot * 16 + 16) };
+        return { slot, meta, shape: this.findShape(meta), unseen: findUnseen(inst, slot, meta, meshOf(inst, slot)), model: models.slice(slot * 16, slot * 16 + 16) };
       }),
     };
     return true;

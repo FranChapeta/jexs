@@ -128,6 +128,8 @@ export interface EntityMeta {
   normalScale?: number;
   /** What of its picture is less solid than this isn't there in 3D, and the rest is solid. As its mesh's material says when absent. */
   alphaCutoff?: number;
+  /** Whether the back of its triangles is drawn too in 3D. As its mesh's material says when absent. */
+  doubleSided?: boolean;
   lineWidth?: number;
   shader?: string;
   blend?: BlendMode;

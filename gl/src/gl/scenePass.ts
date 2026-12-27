@@ -6,7 +6,7 @@ import {
 import type { CustomShader, GlInstance, GpuMesh, TextureInfo } from "./types.js";
 import { setCameraMatrices } from "./camera.js";
 import {
-  drawCopies, entityColor, entityDrawMode, entityGeometry, findCutoff, findSeeThrough, instanceRoom, isOutline, meshOf, pictureOf, shapeBuffer, skinOf, sortNearest,
+  cullSide, drawCopies, entityColor, entityDrawMode, entityGeometry, findCutoff, findSeeThrough, findUnseen, instanceRoom, isOutline, meshOf, pictureOf, shapeBuffer, skinOf, sortNearest,
 } from "./entity3d.js";
 import { bindFollows } from "./boneTable.js";
 import { bindVertices } from "./vertices.js";
@@ -68,6 +68,8 @@ interface Look {
   normalMap: WebGLTexture | null;
   normalScale: number;
   depthBias: number;
+  /** The side of its triangles that isn't drawn, see `findUnseen`. */
+  unseen: number;
   /** Whether anything had it in this frame. One that nothing did isn't kept. */
   used: boolean;
   /** The solids that have it, in the scene and in what nothing hides. */
@@ -77,12 +79,13 @@ interface Look {
 /** What an entity looks like, before it is known whether there is a look like it. The next entity's is written over it. */
 const _look: Look = {
   shape: CUBE_VERTS, shader: undefined, picture: null, blend: undefined, cutoff: -1, smoothCut: false, holes: false,
-  normalMap: null, normalScale: 1, depthBias: 0, used: false, slots: [[], []],
+  normalMap: null, normalScale: 1, depthBias: 0, unseen: 0, used: false, slots: [[], []],
 };
 
 function isSame(a: Look, b: Look): boolean {
   return a.shape === b.shape && a.shader === b.shader && a.picture === b.picture && a.blend === b.blend && a.cutoff === b.cutoff
-    && a.smoothCut === b.smoothCut && a.holes === b.holes && a.normalMap === b.normalMap && a.normalScale === b.normalScale && a.depthBias === b.depthBias;
+    && a.smoothCut === b.smoothCut && a.holes === b.holes && a.normalMap === b.normalMap && a.normalScale === b.normalScale && a.depthBias === b.depthBias
+    && a.unseen === b.unseen;
 }
 
 /** Entities to be drawn over one another as they are far from the camera. */
@@ -134,6 +137,7 @@ export class ScenePass {
   /** What the uniforms that differ between looks were last given. */
   private readonly told = new Map<WebGLUniformLocation | null, number[]>();
   private bias = 0;
+  private unseen = 0;
   /** The meshes that were told to be missing. */
   private readonly missing = new Set<string>();
 
@@ -228,7 +232,7 @@ export class ScenePass {
     this.over.clear();
     this.clearLooks();
     this.texture = null;
-    this.bias = 0;
+    this.bias = this.unseen = 0;
     this.look = null;
     this.copies = this.written = 0;
     this.data = instanceRoom(inst);
@@ -314,6 +318,7 @@ export class ScenePass {
     if (normals?.loose && !inst.store.meta.some(other => other?.textureName === normalName)) void compressPicture(inst, normals, "normals");
     _look.normalScale = _look.normalMap ? meta.normalScale ?? mesh?.normalScale ?? 1 : 1;
     _look.depthBias = meta.depthBias ?? 0;
+    _look.unseen = findUnseen(inst, slot, meta, mesh);
 
     const last = this.lastLooks[slot];
     if (last?.used && isSame(last, _look)) return last;
@@ -378,6 +383,7 @@ export class ScenePass {
     gl.bindVertexArray(null);
     gl.depthMask(true);
     this.useDepthBias(0);
+    this.leaveOut(0);
   }
 
   /** The shader an entity names, if there is one of that name. */
@@ -410,6 +416,7 @@ export class ScenePass {
     if (this.isAlone(slot, meta)) {
       this.flush();
       this.useDepthBias(meta.depthBias ?? 0);
+      this.leaveOut(0);
       this.drawAlone(slot, meta);
       return;
     }
@@ -424,9 +431,11 @@ export class ScenePass {
     if (look === now) return;
     // The default shader is told per copy whether to show the picture, a custom one per draw
     if (now && !look.picture && !look.shader && (!look.holes || now.holes) && look.shape === now.shape && !now.shader && look.blend === now.blend
-      && look.normalMap === now.normalMap && look.normalScale === now.normalScale && look.depthBias === now.depthBias) return;
+      && look.normalMap === now.normalMap && look.normalScale === now.normalScale && look.depthBias === now.depthBias
+      && look.unseen === now.unseen) return;
     this.flush();
     this.useDepthBias(look.depthBias);
+    this.leaveOut(look.unseen);
     this.look = look;
   }
 
@@ -656,5 +665,11 @@ export class ScenePass {
     if (bias === 0) gl.disable(gl.POLYGON_OFFSET_FILL);
     else gl.enable(gl.POLYGON_OFFSET_FILL);
     gl.polygonOffset(bias, bias);
+  }
+
+  /** Leave out this side of the triangles that are drawn next. What was taken in before is drawn already. */
+  private leaveOut(unseen: number): void {
+    if (unseen !== this.unseen) cullSide(this.inst.gl, unseen);
+    this.unseen = unseen;
   }
 }

@@ -91,14 +91,14 @@ test("null takes a look off an entity", async () => {
   const r = physicsResolver();
   try {
     const context: Context = {};
-    const look = { texture: "wood", normalMap: "bumps", normalScale: 2, alphaCutoff: 0.5, shader: "waves", mesh: "tree" };
+    const look = { texture: "wood", normalMap: "bumps", normalScale: 2, alphaCutoff: 0.5, doubleSided: true, shader: "waves", mesh: "tree" };
     const read = () => Promise.all(Object.keys(look).map(prop => r({ "$entityGet": "a", prop }, context)));
     await r({ "$entityInit": "#game" }, context);
     await r({ "$entityAdd": "a", ...look, castShadow: false }, context);
     assert.deepEqual(await read(), Object.values(look));
     const nothing = Object.fromEntries(Object.keys(look).map(prop => [prop, null]));
     await r({ "$entityUpdate": "a", ...nothing, castShadow: null }, context);
-    const cleared = [null, null, 1, null, null, null];
+    const cleared = [null, null, 1, null, null, null, null];
     assert.deepEqual(await read(), cleared);
     await r({ "$entityAdd": "a", ...nothing, castShadow: null }, context);
     assert.deepEqual(await read(), cleared);

@@ -61,6 +61,7 @@ export const MESH_INPUTS: Pick<JexsMethodSchema, "siblings" | "variants" | "excl
             emissiveFactor: { type: "array", items: { type: "number" }, tuple: 3, description: "The color the surface glows in, whatever light reaches it: `[r, g, b]` in linear light, over 1 for a strong glow. Multiplies the emissive texture, and is white by default with one." },
             baseColorFactor: { type: "array", items: { type: "number" }, tuple: 4, description: "The color its base color texture is multiplied by, or its whole color without one: `[r, g, b, a]` from 0 to 1, in linear light as glTF has it." },
             alphaCutoff: { type: "number", description: "Cuts the surface out by its base color texture, as leaves are: what is less solid than this, from 0 to 1, isn't there, and the rest is solid. `0` makes all of it solid. Without it, the surface is as see-through as the texture." },
+            doubleSided: { type: "boolean", description: "Draw the triangles from behind too, as thin things such as leaves, cloth and paper need (default `false`). The front of a triangle is the side its vertices go around counterclockwise on." },
             wrap: { type: "array", items: { type: "string", enum: ["repeat", "clamp", "mirror"] }, tuple: 2, description: "How the textures go on past their edges, across and down: `repeat` (the default), `clamp` to the last pixel, or `mirror`." },
             linear: { type: "boolean", description: "`false` keeps the textures' hard pixels, as pixel art needs. They are smoothed by default." },
           },
@@ -524,6 +525,7 @@ function extractMaterialUris(gltf: Record<string, unknown>, materialIdx: number 
   // One that isn't see-through is all solid, or cut out by its alpha, and then its color's alpha is part of that
   const blended = m.alphaMode === "BLEND";
   if (!blended) out.alphaCutoff = m.alphaMode === "MASK" ? Number(m.alphaCutoff ?? 0.5) / (color?.[3] || 1) : 0;
+  if (m.doubleSided) out.doubleSided = true;
   if (color) out.baseColorFactor = [color[0], color[1], color[2], blended ? color[3] : 1];
   const mrTex        = older ? undefined : pbr.metallicRoughnessTexture as Record<string, unknown> | undefined;
   out.metallicRoughnessUri = textureUri(mrTex?.index as number | undefined);

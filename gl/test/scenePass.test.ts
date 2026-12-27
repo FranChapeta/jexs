@@ -89,3 +89,28 @@ test("where a program can't be asked whether it is made, no other is", async t =
   assert.deepEqual(drawnParts(shaders), ["HOLES LIGHT_SHADOWS"]);
   assert.ok(!calls.includes("linkProgram"));
 });
+
+test("the back of triangles is left out where it isn't seen, and nothing after the scene is", async t => {
+  const sides: unknown[] = [];
+  let side: unknown = "none";
+  const { run, frame } = await createScene(t, { perspective: true, ssao: true }, undefined, {
+    enable: (cap: unknown) => { if (cap === "CULL_FACE") side = "BACK"; },
+    disable: (cap: unknown) => { if (cap === "CULL_FACE") side = "none"; },
+    cullFace: (which: unknown) => { side = which === 1 ? "FRONT" : "BACK"; },
+    drawArraysInstanced: () => { sides.push(side); },
+    drawArrays: () => { sides.push(side); },
+  });
+  const next = async (...steps: object[]) => {
+    for (const step of steps) await run(step);
+    sides.length = 0;
+    frame();
+    return sides.join(" ");
+  };
+  await run({ $glCamera: true, x: 0, y: 0, z: 3, lookAt: [0, 0, 0] });
+  // Once for the occlusion, which is then worked out by drawing a rectangle a few times, and once for the scene
+  const once = await next(ball("a"));
+  assert.match(once, /^BACK( none)+ BACK$/);
+  assert.equal(await next(ball("a", { scale: [-1, 1, 1] })), once.replaceAll("BACK", "FRONT"));
+  assert.equal(await next({ $entityUpdate: "a", doubleSided: true }), once.replaceAll("BACK", "none"));
+  assert.equal(await next({ $entityUpdate: "a", doubleSided: null }), once.replaceAll("BACK", "FRONT"));
+});

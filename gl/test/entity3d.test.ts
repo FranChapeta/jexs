@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EntityStore, STRIDE, F_TX, F_SX, F_QX, F_WZ, F_FLAGS, FLAG_VISIBLE } from "@jexs/physics";
 import { BoneTable } from "../src/gl/boneTable.js";
-import { findCutoff, placeModels } from "../src/gl/entity3d.js";
+import { findCutoff, findUnseen, placeModels } from "../src/gl/entity3d.js";
 import type { GlInstance, GpuMesh } from "../src/gl/types.js";
 
 test("an entity is cut out as it says, or else as its mesh's material does", () => {
@@ -137,4 +137,25 @@ test("an entity that hasn't moved isn't placed again", () => {
   placeModels(inst);
   assert.equal(inst.models[still * 16 + 12], 99);
   assert.notEqual(inst.models[moving * 16 + 12], 99);
+});
+
+test("only the front of triangles is drawn, unless the entity or its mesh is double-sided or it is flat", () => {
+  const store = new EntityStore(), inst = createInstance(store, { x: 0, y: 0 });
+  Object.assign(inst, { gl: { FRONT: 1, BACK: 2 } });
+  const add = (id: string, scale: number[], more: object = {}, rotation?: number[]) => {
+    Object.assign(store.meta[store.add(id, "quad", "", [], undefined, { translation: [0, 0, 0], scale, rotation })]!, more);
+  };
+  add("box", [1, 2, 3]);
+  add("turned", [1, 2, 3], {}, [20, 130, -70]);
+  add("mirrored", [-1, 2, 3]);
+  add("twice", [-1, -2, 3], {}, [20, 130, -70]);
+  add("flat", [1, 1, 0]);
+  add("own", [1, 1, 1], { vertices: [0, 0, 1, 0, 0, 1] });
+  add("both", [1, 1, 1], { doubleSided: true });
+  add("one", [1, 1, 1], { doubleSided: false });
+  placeModels(inst);
+  const find = (id: string, mesh?: object) => findUnseen(inst, store.slot(id), store.meta[store.slot(id)]!, mesh as GpuMesh | undefined);
+  assert.deepEqual(["box", "turned", "mirrored", "twice", "flat", "own", "both"].map(id => find(id)), [2, 2, 1, 2, 0, 0, 0]);
+  // A mesh is as its material says, and an entity goes before it
+  assert.deepEqual([find("flat", {}), find("box", { doubleSided: true }), find("one", { doubleSided: true }), find("both", {})], [2, 0, 2, 0]);
 });

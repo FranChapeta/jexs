@@ -37,6 +37,8 @@ export interface MeshMaterial {
   baseColorFactor?: [number, number, number, number];
   /** What of its base color texture is less solid than this isn't there, and the rest is solid: all of it at 0. As see-through as the texture is when absent. */
   alphaCutoff?: number;
+  /** Whether the back of its triangles is drawn too. */
+  doubleSided?: boolean;
   /** Along u and v. Both repeat when absent. */
   wrap?: [TextureWrap, TextureWrap];
   /** False for hard pixels. */

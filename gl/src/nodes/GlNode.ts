@@ -1255,7 +1255,7 @@ export class GlNode extends Node {
     // An entity's color is as the screen shows it, and a material's in linear light
     const [cr, cg, cb, ca] = entry.material?.baseColorFactor ?? WHITE;
     const {
-      baseColorUri, normalUri, normalScale, emissiveUri, emissiveFactor, metallicRoughnessUri, alphaCutoff,
+      baseColorUri, normalUri, normalScale, emissiveUri, emissiveFactor, metallicRoughnessUri, alphaCutoff, doubleSided,
       roughnessFactor = metallicRoughnessUri ? 1 : undefined, metallicFactor = metallicRoughnessUri ? 1 : 0,
     } = entry.material ?? {};
     const load = (picture: string | Blob | undefined, shown = hasUvs) =>
@@ -1264,7 +1264,7 @@ export class GlNode extends Node {
     // Every one has all of the fields, as they are read for each entity in each frame, which is slower for objects that differ in those
     const gpu: GpuMesh = {
       vbo, stride, vertCount: vertexCount, ...GlNode.uploadIndices(gl, entry.indices), color: [toScreen(cr), toScreen(cg), toScreen(cb), ca],
-      roughness: roughnessFactor, metalness: metallicFactor, alphaCutoff,
+      roughness: roughnessFactor, metalness: metallicFactor, alphaCutoff, doubleSided,
       texture: load(baseColorUri, true), normalMap: load(normalUri), normalScale, surfaceMap: load(metallicRoughnessUri),
       glow, glowMap: load(emissiveUri, hasUvs && glow?.some(c => c > 0)), versions: undefined,
       follows: undefined, skin: entry.skin,

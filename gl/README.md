@@ -161,6 +161,23 @@ All that is see-through is blended, such as water with an `opacity` of 0.6. It g
 
 Save pictures without clear parts in a file that has no alpha, such as a JPEG or a WebP without it: they load faster.
 
+## Both sides of a surface
+
+In 3D, only the front of each triangle is drawn: the side its vertices go around counterclockwise on. The inside of something solid is never seen, and leaving it out saves time.
+
+Something thin is seen from behind too, such as a leaf, a flag or a sheet of paper. So is a box or a sphere with the camera inside it. Those need `doubleSided`:
+
+```json
+[
+  { "$entityAdd": "flag", "mesh": "cloth", "translation": [0, 3, 0], "doubleSided": true },
+  { "$glRegisterMesh": "leaf", "positions": { "$var": "leaf.positions" }, "material": { "baseColorUri": "/leaf.webp", "doubleSided": true } }
+]
+```
+
+- An imported mesh has it where its file says so. Blender exports a material as two-sided unless **Backface Culling** is on, so turn that on for all that is solid.
+- `"doubleSided": false` on an entity draws only the front, whatever the material of its mesh says.
+- Shapes without depth, and those with their own `vertices`, always show both sides.
+
 ## Compressed textures
 
 The graphics card keeps textures compressed in 3D, in a quarter of the memory or less. This happens by itself: a model's as they are loaded, and those of `$glTexture` once a 3D entity has them. The files stay ordinary pictures, and nothing has to be converted.

@@ -42,10 +42,10 @@ function createCard() {
   const count = { draws: 0, clears: 0 };
   let frame: unknown = null, buffer: { data: Float32Array } | null = null, texture: unknown = null;
   let layout: { vertices: typeof buffer; matrices: typeof buffer; first: number } = { vertices: null, matrices: null, first: 0 }, view = new Float32Array(16), cutBy = "";
-  let port = [0, 0, 0, 0], box = [0, 0, 0, 0], boxed = false;
+  let port = [0, 0, 0, 0], box = [0, 0, 0, 0], boxed = false, unseen = 0;
 
   const calls: Record<string, unknown> = {
-    POINTS: 0, LINES: 1, LINE_STRIP: 3, TRIANGLES: 4, TRIANGLE_FAN: 6,
+    POINTS: 0, LINES: 1, LINE_STRIP: 3, TRIANGLES: 4, TRIANGLE_FAN: 6, FRONT: 1, BACK: 2,
     getExtension: () => null,
     createVertexArray: () => ({ vertices: null, matrices: null, first: 0 }), bindVertexArray: (next: typeof layout | null) => { if (next) layout = next; },
     getUniformLocation: (_: unknown, name: string) => name,
@@ -55,7 +55,11 @@ function createCard() {
     bindTexture: (_: number, next: unknown) => { texture = next; },
     bufferData: (_: number, data: Float32Array) => { buffer!.data = data.slice(); },
     enable: (what: unknown) => { if (what === "SCISSOR_TEST") boxed = true; },
-    disable: (what: unknown) => { if (what === "SCISSOR_TEST") boxed = false; },
+    disable: (what: unknown) => {
+      if (what === "SCISSOR_TEST") boxed = false;
+      if (what === "CULL_FACE") unseen = 0;
+    },
+    cullFace: (which: number) => { unseen = which; },
     viewport: (...next: number[]) => { port = next; }, scissor: (...next: number[]) => { box = next; },
     clear: () => {
       count.clears++;
@@ -83,7 +87,7 @@ function createCard() {
         const middle = [0, 1, 2].map(k => (m[k] + m[k + 4] + m[k + 8]) / 2 + m[k + 12]);
         part.drawn.push({
           sphere: new Float32Array([...middle, Math.hypot(...m.subarray(0, 12)) / 2]),
-          how: `${mode} ${vertices} of ${nameShape(layout.vertices!.data)} ${m} seen by ${view} ${cutBy}`,
+          how: `${mode} ${vertices} of ${nameShape(layout.vertices!.data)} ${m} seen by ${view} but for ${unseen} ${cutBy}`,
         });
       }
     },
@@ -166,6 +170,7 @@ test("a shadow map is drawn again only when it would change, and only the part t
   expect(() => { add("ball", [0, 2, 0], {}, "sphere"); }, { draws: 2, clears: 1 }, "one that is added");
   expect(() => { store.remove("ball"); }, once, "one that is removed");
   expect(() => { boxes[0].borderRadius = 0.2; }, once, "another shape");
+  expect(() => { boxes[0].doubleSided = true; }, once, "one that is seen from both sides");
   expect(() => { boxes[0].castShadow = false; }, { draws: 0, clears: 1 }, "one that casts none anymore");
   expect(() => { Object.assign(boxes[1], { textureName: "leaves", alphaCutoff: 0.5 }); }, once, "one that is cut out");
   expect(() => { boxes[1].alphaCutoff = 0.6; }, once, "one that is cut out elsewhere");
@@ -300,6 +305,7 @@ test("whatever changes, each light's shadows are what a renderer that draws them
     () => { const meta = store.meta[pick(things())]!; meta.borderRadius = meta.borderRadius ? 0 : 0.2; },
     () => { store.meta[pick(things())]!.vertices = pick([undefined, [0, 0, 1, 0, random(0, 1), 1]]); },
     () => { store.meta[pick(things())]!.castShadow = pick([undefined, false, "only"]); },
+    () => { store.meta[pick(things())]!.doubleSided = pick([undefined, false, true]); },
     () => { Object.assign(store.meta[pick(things())]!, { textureName: pick([undefined, "leaves", "poster"]), alphaCutoff: pick([undefined, 0.3, 0.5]) }); },
     () => { store.data[pick(things()) * STRIDE + F_U] = random(0, 0.5); },
     () => { store.data[store.slot(pick(lamps)) * STRIDE + F_TX] = random(-10, 10); },

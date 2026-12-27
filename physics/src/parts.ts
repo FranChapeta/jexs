@@ -16,7 +16,7 @@ const PARTS = "parts";
 
 /** What an entity looks like that its parts do too, by the name it is given with. */
 const LOOKS = {
-  texture: "textureName", normalMap: "normalMap", normalScale: "normalScale", alphaCutoff: "alphaCutoff",
+  texture: "textureName", normalMap: "normalMap", normalScale: "normalScale", alphaCutoff: "alphaCutoff", doubleSided: "doubleSided",
   shader: "shader", blend: "blend", emissive: "emissive", castShadow: "castShadow",
   depthTest: "depthTest", depthBias: "depthBias", drawDistance: "drawDistance", outline: "outline",
 } as const satisfies Record<string, keyof EntityMeta>;

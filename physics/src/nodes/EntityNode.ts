@@ -112,6 +112,7 @@ const ENTITY_FIELDS: Record<string, P> = {
   normalMap:    { type: ["string", "null"], description: "Name of a texture to light the surface with as a normal map, its green pointing up (the OpenGL kind). An imported mesh has its own by default, which `null` gives it back." },
   normalScale:  { type: ["number", "null"], description: "How strongly the normal map perturbs the surface. By default, or once `null`, it is 1, or what the mesh's material says." },
   alphaCutoff:  { type: ["number", "null"], description: "Cuts the entity out by its texture in 3D, as leaves and fences are: what is less solid than this, from 0 to 1, isn't there, and the rest is solid. Its shadow has the same holes. `0.5` suits most, and `0` makes all of it solid. An imported mesh is cut out as its material says. Without it, or once `null`, the entity is as see-through as its texture." },
+  doubleSided:  { type: ["boolean", "null"], description: "Draw the entity's triangles from behind too in 3D, as thin things such as leaves and cloth need, or a box or a sphere to be seen from the inside. By default, or once `null`, only their front is drawn, unless an imported mesh's material says otherwise. Shapes without depth, and those with their own `vertices`, always show both sides." },
   lineWidth:    { type: "number", description: "Line width in pixels, read for the `line` and `line-strip` shapes." },
   borderRadius: { type: "number", description: "Corner radius in pixels, rounding the box an entity with depth (`scale[2]` above 0) is drawn as. It replaces the shape's geometry outright, so it is for a quad." },
   shader:       { type: ["string", "null"], description: "Name of a custom shader registered with `glShader`, or `null` for the built-in one." },
@@ -581,6 +582,7 @@ export class EntityNode extends Node {
     if (r["normalMap"])                 meta.normalMap    = String(r["normalMap"]);
     if (r["normalScale"] != null)       meta.normalScale  = Number(r["normalScale"]);
     if (r["alphaCutoff"] != null)       meta.alphaCutoff  = Number(r["alphaCutoff"]);
+    if (r["doubleSided"]  != null)       meta.doubleSided = toBooleanValue(r["doubleSided"]);
     if (r["lineWidth"])                 meta.lineWidth    = Number(r["lineWidth"]);
     if (r["shader"])                    meta.shader       = String(r["shader"]);
     if (r["blend"])                     meta.blend        = String(r["blend"]) as EntityMeta["blend"];
@@ -796,6 +798,7 @@ export class EntityNode extends Node {
         case "normalMap":   meta.normalMap   = v ? String(v) : undefined; meta.dirty |= DIRTY_VISUAL; break;
         case "normalScale": meta.normalScale = v == null ? undefined : Number(v); meta.dirty |= DIRTY_VISUAL; break;
         case "alphaCutoff": meta.alphaCutoff = v == null ? undefined : Number(v); meta.dirty |= DIRTY_VISUAL; break;
+        case "doubleSided": meta.doubleSided = v == null ? undefined : toBooleanValue(v); meta.dirty |= DIRTY_VISUAL; break;
         case "lineWidth":   meta.lineWidth   = Number(v); meta.dirty |= DIRTY_VISUAL; break;
         case "shader":      meta.shader      = v ? String(v) : undefined; meta.dirty |= DIRTY_VISUAL; break;
         case "blend":       meta.blend       = String(v) as EntityMeta["blend"]; meta.dirty |= DIRTY_VISUAL; break;
@@ -928,6 +931,7 @@ export class EntityNode extends Node {
     if (prop === "normalMap") return meta.normalMap ?? null;
     if (prop === "normalScale") return meta.normalScale ?? 1.0;
     if (prop === "alphaCutoff") return meta.alphaCutoff ?? null;
+    if (prop === "doubleSided") return meta.doubleSided ?? null;
     if (prop === "depthTest") return meta.depthTest ?? true;
     if (prop === "depthBias") return meta.depthBias ?? 0;
     if (prop === "drawDistance") return meta.drawDistance ?? null;

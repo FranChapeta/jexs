@@ -30,8 +30,8 @@ function createGl(calls: string[], draws: Draw[], shaders: string[], uploads: Up
     getUniformLocation: (_program: unknown, name: string) => ({ name }),
     useProgram: (next: unknown) => { program = next; },
     getAttribLocation: () => 0,
-    // It is kept as a number
-    TRIANGLES: 4,
+    // These are kept as numbers
+    TRIANGLES: 4, FRONT: 1, BACK: 2,
     ...answers,
   };
   return new Proxy(members, {

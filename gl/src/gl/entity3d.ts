@@ -349,6 +349,30 @@ export function findCutoff(meta: EntityMeta, mesh: GpuMesh | undefined): number 
   return meta.alphaCutoff ?? (meta.textureName && !mesh?.alphaCutoff ? undefined : mesh?.alphaCutoff);
 }
 
+/**
+ * The side of an entity's triangles that isn't drawn, or 0 when both are: their back, unless they are `doubleSided`.
+ * A mirrored one shows its vertices going around the other way, so what the card takes for the front is its back.
+ */
+export function findUnseen({ gl, store, models }: GlInstance, slot: number, meta: EntityMeta, mesh: GpuMesh | undefined): number {
+  if (meta.doubleSided ?? mesh?.doubleSided) return 0;
+  // Flat shapes are seen from both sides, and an entity's own vertices may go around either way
+  if (!mesh && (meta.vertices || isOutline(meta) || !(store.data[slot * STRIDE + F_SZ] > 0))) return 0;
+  const o = slot * 16, x = o + 4, y = o + 8;
+  const determinant = models[o] * (models[x + 1] * models[y + 2] - models[x + 2] * models[y + 1])
+    - models[x] * (models[o + 1] * models[y + 2] - models[o + 2] * models[y + 1])
+    + models[y] * (models[o + 1] * models[x + 2] - models[o + 2] * models[x + 1]);
+  return determinant < 0 ? gl.FRONT : gl.BACK;
+}
+
+/** Leave out this side of the triangles that are drawn next, see `findUnseen`. */
+export function cullSide(gl: WebGL2RenderingContext, unseen: number): void {
+  if (unseen === 0) gl.disable(gl.CULL_FACE);
+  else {
+    gl.enable(gl.CULL_FACE);
+    gl.cullFace(unseen);
+  }
+}
+
 /** Entities of one shape. Their model matrices are next to each other in the instance buffer. */
 interface Solids {
   shape: Float32Array | GpuMesh;
@@ -359,6 +383,8 @@ interface Solids {
   picture?: TextureInfo;
   rect: ArrayLike<number>;
   cutoff: number;
+  /** The side of their triangles that isn't drawn, see `findUnseen`. */
+  unseen: number;
   /** The slots by the views they are in, for each view to need only runs next to each other. */
   runs: number[][];
   /** Where in the instance buffer each run starts, and where the last ends. */
@@ -376,7 +402,7 @@ const RUNS = [-1, 0, 1, 1, 4, 2, 3, 2];
 /** All of a picture, as the part of it that is shown. */
 const WHOLE = new Float64Array([0, 0, 1, 1]);
 
-const _solid: Omit<Solids, "runs" | "starts" | "firstBones"> = { shape: FLAT_QUAD_VERTS, own: false, mode: 0, picture: undefined, rect: WHOLE, cutoff: 0 };
+const _solid: Omit<Solids, "runs" | "starts" | "firstBones"> = { shape: FLAT_QUAD_VERTS, own: false, mode: 0, picture: undefined, rect: WHOLE, cutoff: 0, unseen: 0 };
 
 /**
  * What a pass that draws depth draws an entity as, if it does. One that is as see-through as its picture is
@@ -395,13 +421,14 @@ export function findSolid(inst: GlInstance, slot: number, clearCutoff = 0): type
   _solid.cutoff = told ?? (shown?.clear ? clearCutoff : 0);
   _solid.picture = _solid.cutoff > 0 ? shown : undefined;
   if (_solid.picture && told) keepCoverage(inst, _solid.picture, told);
+  _solid.unseen = findUnseen(inst, slot, meta, mesh);
   const at = slot * STRIDE + F_U;
   _solid.rect = mesh || !_solid.picture ? WHOLE : store.data.subarray(at, at + 4);
   return _solid;
 }
 
 /**
- * Every solid entity in any of up to three views by its shape and what it is cut out by, with their model matrices uploaded,
+ * Every solid entity in any of up to three views by its shape, the side that is seen and what it is cut out by, with their model matrices uploaded,
  * for `drawSolids`: what the shadow and SSAO passes read depth from. `findViews` tells which views a slot is in, a bit each.
  * `clearCutoff` is that of `findSolid`.
  */
@@ -412,9 +439,9 @@ export function gatherSolids(inst: GlInstance, findViews: (slot: number) => numb
     const views = findViews(i);
     const solid = views === 0 ? null : findSolid(inst, i, clearCutoff);
     if (!solid) continue;
-    const { shape, own, picture, rect, cutoff } = solid, kind = own ? store.meta[i]! : shape;
+    const { shape, own, picture, rect, cutoff, unseen } = solid, kind = own ? store.meta[i]! : shape;
     const looks = groups.get(kind) ?? [];
-    let group = looks.find(look => look.picture === picture
+    let group = looks.find(look => look.picture === picture && look.unseen === unseen
       && (!picture || (look.cutoff === cutoff && (look.rect === rect || [0, 1, 2, 3].every(k => rect[k] === look.rect[k])))));
     if (!group) {
       group = { ...solid, runs: [[], [], [], [], []], starts: [], firstBones: 0 };
@@ -467,8 +494,9 @@ export function drawSolids(
 function drawWith(inst: GlInstance, solids: Solids[], view: number, pass: DepthPass, at: DepthProgram["at"]): void {
   const { gl } = inst;
   for (const solid of solids) {
-    const { shape, mode, starts, picture, rect, cutoff } = solid;
+    const { shape, mode, starts, picture, rect, cutoff, unseen } = solid;
     useLayout(inst, pass, solid, view);
+    cullSide(gl, unseen);
     if (picture) {
       gl.bindTexture(gl.TEXTURE_2D, picture.tex);
       gl.uniform4f(at.u_uvRect, rect[0], rect[1], rect[2], rect[3]);
@@ -476,6 +504,7 @@ function drawWith(inst: GlInstance, solids: Solids[], view: number, pass: DepthP
     }
     drawCopies(gl, shape, mode, starts[view + 3] - starts[view]);
   }
+  cullSide(gl, 0);
   gl.bindVertexArray(null);
 }
 
