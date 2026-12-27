@@ -67,6 +67,7 @@ test("only a shader that asks for the scene is bound to its block", async t => {
     sources = "";
     bound = [];
     await run({ $glShader: "leaf", vert: "void main() {}", frag: "void main() {}", ...more });
+    await new Promise(done => setTimeout(done));
     return bound.sort();
   };
   // Every one is told how entities are placed

@@ -7,7 +7,8 @@
 
 import { F_CA, F_FLAGS, F_OPACITY, F_SX, F_SY, F_SZ, FLAG_VISIBLE, STRIDE, type EntityMeta, type EntrySkin } from "@jexs/physics";
 import type { DrawnPart } from "./depthMaps.js";
-import type { CustomShader, GlInstance, GpuMesh, GpuShape, TextureInfo } from "./types.js";
+import type { CustomShader } from "./customShader.js";
+import type { GlInstance, GpuMesh, GpuShape, TextureInfo } from "./types.js";
 import { entityDrawMode, entityGeometry, findCutoff, findShape, findUnseen, inSight, isOutline, meshOf, pictureOf, placeSphere, viewPlanes } from "./entity3d.js";
 import { SHAPE_3D } from "./geometry.js";
 import { eyeOf, pickLevel, settleVersions, type Eye } from "./levels.js";

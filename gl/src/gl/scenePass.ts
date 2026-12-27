@@ -1,7 +1,8 @@
 /** Draws the entities of a 3D scene, those of one shape and look together. */
 
-import type { CustomShader, GlInstance } from "./types.js";
+import type { GlInstance } from "./types.js";
 import { setCameraMatrices } from "./camera.js";
+import type { CustomProgram } from "./customShader.js";
 import { cullSide, drawCopies, groupCopies, sortByDistance, uploadCopies } from "./entity3d.js";
 import { uploadLights } from "./lightCells.js";
 import { PICTURE_UNITS, SceneBlock, bindShared } from "./lighting.js";
@@ -16,6 +17,12 @@ import { drawSky } from "./skybox.js";
 interface EntityProgram {
   program: WebGLProgram;
   at: Record<string, WebGLUniformLocation | null>;
+}
+
+/** One that may not be made yet, or can't be. */
+interface Making {
+  build: ProgramBuild | null;
+  made: EntityProgram | null;
 }
 
 const ENTITY_UNIFORMS = [
@@ -63,10 +70,14 @@ export class ScenePass {
   private texture: WebGLTexture | null = null;
   /** The program that is in use, unless it is a custom one. */
   private using: EntityProgram | null = null;
+  /** Whether a pixel has the samples it takes for what is cut out by its picture to have smooth edges. */
+  private readonly smoothCuts: boolean;
+  /** The program with all parts. */
+  private readonly whole: Making;
   /** The program of meshes that bend, made once there is such a mesh. */
-  private bent: { build: ProgramBuild | null; made: EntityProgram | null } | null = null;
+  private bent: Making | null = null;
   /** Programs that do less, by which of `HOLES` and `LIGHT_SHADOWS` they have and whether they bend. The one with both draws until they are made. */
-  private readonly lighter = new Map<string, { build: ProgramBuild | null; made: EntityProgram | null }>();
+  private readonly lighter = new Map<string, Making>();
   /** Tells whether a program is made without waiting for it. Where nothing does, all is drawn by the ones with all parts. */
   private readonly progress: KHR_parallel_shader_compile | null;
   /** Whether any point or spot light casts shadows in this frame. */
@@ -86,58 +97,53 @@ export class ScenePass {
   /** What every program is told of the scene. */
   private readonly block: SceneBlock;
 
-  private constructor(
-    private readonly inst: GlInstance,
-    private readonly whole: EntityProgram,
-    /** Whether a pixel has the samples it takes for what is cut out by its picture to have smooth edges. */
-    private readonly smoothCuts: boolean,
-  ) {
+  constructor(private readonly inst: GlInstance) {
+    this.smoothCuts = inst.samples > 0;
+    this.whole = this.start(VERT_3D_SRC, allParts(this.smoothCuts));
     this.progress = inst.gl.getExtension("KHR_parallel_shader_compile");
     this.block = new SceneBlock(inst.gl);
   }
 
-  /** The pass of a scene in 3D, or null where its program couldn't be made. */
-  static create(inst: GlInstance): ScenePass | null {
-    const { gl } = inst, smoothCuts = inst.samples > 0, program = createProgram(gl, VERT_3D_SRC, fragWith(allParts(smoothCuts)));
-    return program && new ScenePass(inst, setUp(gl, program), smoothCuts);
-  }
-
   delete(): void {
-    const { gl } = this.inst;
-    const others = [...this.lighter.values(), ...this.bent ? [this.bent] : []].map(({ build, made }) => build?.program ?? made?.program);
-    for (const program of [this.whole.program, ...others]) if (program) gl.deleteProgram(program);
+    for (const { build, made } of [this.whole, ...this.bent ? [this.bent] : [], ...this.lighter.values()]) {
+      const program = build?.program ?? made?.program;
+      if (program) this.inst.gl.deleteProgram(program);
+    }
     this.block.delete();
   }
 
-  /** Have the program for meshes that bend made, for the first of them not to wait for all of it. */
-  startBent(): void {
-    this.bent ??= { build: startProgram(this.inst.gl, bend(VERT_3D_SRC), fragWith(allParts(this.smoothCuts))), made: null };
+  private start(vert: string, parts: string[]): Making {
+    return { build: startProgram(this.inst.gl, vert, fragWith(parts)), made: null };
   }
 
-  private findBent(): EntityProgram | null {
-    this.startBent();
-    const { bent, inst: { gl } } = this;
-    if (bent?.build) {
-      const program = finishProgram(gl, bent.build);
-      bent.build = null;
-      bent.made = program && setUp(gl, program);
+  /** Give a program that was started, which is waited for if it isn't made yet. Null if it can't be. */
+  private finish(making: Making): EntityProgram | null {
+    if (making.build) {
+      const { gl } = this.inst, program = finishProgram(gl, making.build);
+      making.build = null;
+      making.made = program && setUp(gl, program);
       this.using = null;
     }
-    return bent?.made ?? null;
+    return making.made;
+  }
+
+  /** Have the program for meshes that bend made, for the first of them not to wait for all of it. */
+  startBent(): Making {
+    return this.bent ??= this.start(bend(VERT_3D_SRC), allParts(this.smoothCuts));
   }
 
   /** The program that does the least of those that are made. Null if none could be. */
   private findProgram(holes: boolean, bends: boolean): EntityProgram | null {
-    const { lightShadows, smoothCuts } = this, all = bends ? this.findBent() : this.whole;
-    if (!this.progress || (holes && lightShadows)) return all;
+    const { lightShadows, smoothCuts } = this, all = bends ? this.startBent() : this.whole;
+    if (!this.progress || (holes && lightShadows)) return this.finish(all);
     // It has one of the two at the most
     const part = holes ? "HOLES" : lightShadows ? "LIGHT_SHADOWS" : "", key = bends ? `${part} bent` : part;
     let lighter = this.lighter.get(key);
     if (!lighter) {
       const parts = [part, holes && smoothCuts ? "SMOOTH_CUTS" : ""].filter(part => part);
-      this.lighter.set(key, lighter = { build: startProgram(this.inst.gl, bends ? bend(VERT_3D_SRC) : VERT_3D_SRC, fragWith(parts)), made: null });
+      this.lighter.set(key, lighter = this.start(bends ? bend(VERT_3D_SRC) : VERT_3D_SRC, parts));
     }
-    return lighter.made ?? all;
+    return lighter.made ?? this.finish(all);
   }
 
   /** The program for many shapes at once, or null while it isn't made. */
@@ -155,10 +161,7 @@ export class ScenePass {
   private finishLighter(): void {
     const { inst: { gl }, progress } = this;
     for (const lighter of this.lighter.values()) {
-      if (!progress || !lighter.build || !gl.getProgramParameter(lighter.build.program, progress.COMPLETION_STATUS_KHR)) continue;
-      const program = finishProgram(gl, lighter.build);
-      lighter.build = null;
-      lighter.made = program && setUp(gl, program);
+      if (progress && lighter.build && gl.getProgramParameter(lighter.build.program, progress.COMPLETION_STATUS_KHR)) this.finish(lighter);
     }
   }
 
@@ -365,8 +368,9 @@ export class ScenePass {
     this.leaveOut(look.unseen);
     const { mesh, shader, picture, blend, smoothCut, lineWidth } = look, bends = !!mesh?.skin;
     if (shader) {
-      if (bends && shader.bent === undefined) shader.bent = shader.makeBent?.() ?? null;
-      this.useShader((bends && shader.bent) || shader, mesh?.color ?? WHITE);
+      const custom = shader.find(bends);
+      if (!custom) return;
+      this.useShader(custom, mesh?.color ?? WHITE);
       gl.vertexAttrib1f(USE_TEXTURE, picture ? 1 : 0);
       this.using = null;
     } else {
@@ -418,7 +422,7 @@ export class ScenePass {
   }
 
   /** Use a custom shader. A uniform it doesn't have is null, which these calls ignore. */
-  private useShader({ program, uniforms: u }: CustomShader, tint: number[]): void {
+  private useShader({ program, uniforms: u }: CustomProgram, tint: number[]): void {
     const { inst } = this, { gl } = inst;
     gl.useProgram(program);
     gl.uniform4fv(u.copy_tint, tint);

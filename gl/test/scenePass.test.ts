@@ -107,10 +107,55 @@ test("copies are drawn by a program without what they don't need, once it is mad
 test("a custom shader is freed when another is made under its name", async t => {
   const { run, calls } = await createScene(t, { mode3d: true });
   const shader = { $glShader: "leaf", vert: "void main() {}", frag: "void main() {}" };
-  await run(shader);
+  const next = async () => {
+    await run(shader);
+    await new Promise(done => setTimeout(done));
+  };
+  await next();
   assert.ok(!calls.includes("deleteProgram"));
-  await run(shader);
+  await next();
   assert.equal(calls.filter(call => call === "deleteProgram").length, 1);
+});
+
+test("custom shaders are made at the same time, and one that can't be leaves the one before it", async t => {
+  const broken = new Set<unknown>(), asked: unknown[] = [], errors: string[] = [], progress = { made: false };
+  const { run, frame, inst } = await createScene(t, { perspective: true }, progress, {
+    shaderSource: (shader: object, source: string) => { if (source.includes("oops")) broken.add(shader); },
+    attachShader: (program: object, shader: object) => { if (broken.has(shader)) broken.add(program); },
+    getProgramParameter: (program: object, name: string) => {
+      if (name === "COMPLETION") return progress.made;
+      asked.push(program);
+      return !broken.has(program);
+    },
+  });
+  t.mock.method(console, "error", (...told: unknown[]) => { errors.push(told.join(" ")); });
+  const settle = () => new Promise(done => setTimeout(done, 30));
+  const shader = (name: string, main = "") => run({ $glShader: name, vert: `void main() {${main}}`, frag: "void main() {}" });
+
+  asked.length = 0;
+  await shader("leaf");
+  await shader("water");
+  assert.equal(asked.length, 0, "neither is waited for");
+  progress.made = true;
+  await settle();
+  assert.equal(asked.length, 2);
+
+  await run({ $entityAdd: "tree", type: "sphere", translation: [0, 0, -5], scale: [1, 1, 1], shader: "leaf" });
+  const before = inst.shaders.get("leaf")?.find();
+  assert.ok(before);
+  await shader("leaf", "oops");
+  await settle();
+  assert.equal(inst.shaders.get("leaf")?.find(), before);
+  frame();
+  await shader("leaf");
+  await settle();
+  assert.notEqual(inst.shaders.get("leaf")?.find(), before);
+
+  // With none before it, what has it is drawn without
+  await shader("mud", "oops");
+  await settle();
+  assert.ok(!inst.shaders.has("mud"));
+  assert.deepEqual(errors.filter(error => error.includes("Failed")), ["[GL] Failed to compile shader: leaf", "[GL] Failed to compile shader: mud"]);
 });
 
 test("where a program can't be asked whether it is made, no other is", async t => {

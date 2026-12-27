@@ -7,6 +7,7 @@ import { Context } from "@jexs/core";
 import type { MsdfFont } from "./msdfText.js";
 import type { EquirectSkyProgram } from "./skybox.js";
 import type { FlatBatch } from "./flatBatch.js";
+import type { CustomShader } from "./customShader.js";
 import type { FlatPass } from "./flatPass.js";
 import type { ScenePass } from "./scenePass.js";
 import type { DepthPrograms } from "./depthPass.js";
@@ -96,17 +97,6 @@ export class CountedMap<T> extends Map<string, T> {
     this.changes++;
     return super.delete(name);
   }
-}
-
-/** A program made by `glShader`, and where the uniforms it is given are. */
-export interface CustomShader {
-  program: WebGLProgram;
-  uniforms: Record<string, WebGLUniformLocation | null>;
-  aPosition: number;
-  /** The same for meshes that bend, made when one is first drawn with it. Null where it can't be. */
-  bent?: CustomShader | null;
-  /** Makes that. */
-  makeBent?: () => CustomShader | null;
 }
 
 export interface GlCamera {

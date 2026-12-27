@@ -11,7 +11,7 @@ import { PICTURE_SIZE, canvasTarget, createCamera, findPicture, findShown, finis
 import { giveUpContext, takeBackContext } from "../gl/context.js";
 import { createLights } from "../gl/lightCells.js";
 import { uploadIndices, uploadShape } from "../gl/entity3d.js";
-import { PICTURE_UNITS, bindShared } from "../gl/lighting.js";
+import { CustomShader } from "../gl/customShader.js";
 import { BoneTable, packFollows, unpackFollows } from "../gl/boneTable.js";
 import { Looks } from "../gl/looks.js";
 import { RowTable } from "../gl/rowTable.js";
@@ -38,11 +38,11 @@ import { drawFrame } from "../gl/frame.js";
 import { fitCanvas } from "../gl/resolution.js";
 import { readSettings } from "../gl/settings.js";
 import { createProgram } from "../gl/program.js";
-import { DEPTH_FRAG_SRC, DEPTH_VERT_SRC, bend, readPerCopy, readScene, VERT_SRC, FRAG_SRC, GPU_PARTICLE_INST_STRIDE } from "../gl/shaders.js";
+import { DEPTH_FRAG_SRC, DEPTH_VERT_SRC, readPerCopy, readScene, VERT_SRC, FRAG_SRC, GPU_PARTICLE_INST_STRIDE } from "../gl/shaders.js";
 import { FlatBatch, RECORD, writeTile } from "../gl/flatBatch.js";
 import { unprojectRay, toScreen, _projM, _viewM } from "../gl/math.js";
 import { playAnimations, rayEntity, raycastStore, EntityNode, STORE_SIBLING, SHARED_SIBLING, MESH_INPUTS, registerMesh, releaseMesh, resolveRotation, type MeshEntry, type MeshMaterial, type TextureWrap, type Triangles } from "@jexs/physics";
-import type { CameraPicture, CustomShader, FrameTarget, GlCamera, GpuMesh, TextureInfo } from "../gl/types.js";
+import type { CameraPicture, FrameTarget, GlCamera, GpuMesh, TextureInfo } from "../gl/types.js";
 import { SPACE_DIMS, toVec, type JexsNodeSchema, type JexsPropertySchema } from "@jexs/core";
 
 /** How long without a frame has a scene count as at rest, in ms. */
@@ -1132,7 +1132,7 @@ export class GlNode extends Node {
         })
         .catch((e) => { console.error("[GL] Failed to load HDR texture:", src, e); return null; });
     }
-    return GlNode.loadPicture(inst, src, linear == null || toBooleanValue(linear), inst.mode3d, put).then((loaded) => {
+    return GlNode.loadPicture(inst, src, linear == null || toBooleanValue(linear), inst.mode3d, true, put).then((loaded) => {
       if (!loaded) console.error("[GL] Failed to load texture:", src);
       return null;
     });
@@ -1140,18 +1140,18 @@ export class GlNode extends Node {
 
   /**
    * Load a picture and make a texture of it for `put`, unless it isn't needed anymore when its turn comes. It is decoded
-   * off the main thread where the browser can. With `findClear` the texture tells whether it can be seen through.
-   * Gives whether there was a picture.
+   * off the main thread where the browser can. With `findClear` the texture tells whether it can be seen through, and one
+   * that is awaited comes before those that aren't. Gives whether there was a picture.
    */
   private static async loadPicture(
-    inst: GlInstance, src: string | Blob, smooth: boolean, findClear: boolean, put: (info: TextureInfo) => void | Promise<void>,
+    inst: GlInstance, src: string | Blob, smooth: boolean, findClear: boolean, isAwaited: boolean, put: (info: TextureInfo) => void | Promise<void>,
     isNeeded = () => true, options?: ImageBitmapOptions,
   ): Promise<boolean> {
     let file = src instanceof Blob ? src : null, solid = false;
     if (typeof createImageBitmap === "function" && typeof fetch === "function") {
       try {
         if (typeof src === "string") {
-          const response = await fetch(src, { mode: "cors" });
+          const response = await fetch(src, { mode: "cors", priority: isAwaited ? "high" : "auto" });
           file = response.ok ? await response.blob() : null;
         }
         solid = !!file && await isSolidPicture(file);
@@ -1174,7 +1174,7 @@ export class GlNode extends Node {
         await work;
       } else if (source && "close" in source) source.close();
       return !!source;
-    });
+    }, isAwaited);
   }
 
   private static loadImageElement(src: string | Blob): Promise<HTMLImageElement | null> {
@@ -1346,7 +1346,7 @@ export class GlNode extends Node {
       return compressPicture(inst, info, picture === normalUri ? "normals" : picture === baseColorUri && !info.solid ? "clear" : "solid");
     };
     // Its mesh may be replaced meanwhile. A glTF image is its numbers, whatever color profile it carries
-    void GlNode.loadPicture(inst, picture, linear !== false, blended, put, () => inst.loading.delete(name), { colorSpaceConversion: "none" }).then((loaded) => {
+    void GlNode.loadPicture(inst, picture, linear !== false, blended, false, put, () => inst.loading.delete(name), { colorSpaceConversion: "none" }).then((loaded) => {
       if (!loaded && inst.loading.delete(name)) console.error("[GL] Failed to load mesh texture:", name);
     });
     return name;
@@ -1598,44 +1598,16 @@ export class GlNode extends Node {
       ({ vert, frag } = readPerCopy(vert, frag));
       if (r["scene"] === true) ({ vert, frag } = readScene(vert, frag));
     }
-    const scene = r["scene"] === true && !!inst.mode3d, made = GlNode.makeShader(inst.gl, vert, frag, scene);
-    if (!made) { console.error("[GL] Failed to compile shader:", name); return null; }
-    // For meshes that bend, once one is drawn with it
-    if (inst.mode3d) made.makeBent = () => GlNode.makeShader(inst.gl, bend(vert), frag, scene);
-    const old = inst.shaders.get(name);
-    inst.shaders.set(name, made);
-    if (old) GlNode.deleteShader(inst.gl, old);
+    const shader = new CustomShader(inst.gl, name, vert, frag, r["scene"] === true && !!inst.mode3d, inst.shaders.get(name));
+    inst.shaders.set(name, shader);
+    void shader.whenMade().then(() => {
+      if (inst.destroyed || inst.shaders.get(name) !== shader || shader.find()) return;
+      // What has it is drawn without one
+      inst.shaders.delete(name);
+      inst.dirty = true;
+      GlNode.scheduleRender(inst);
+    });
     return null;
-  }
-
-  private static deleteShader(gl: WebGL2RenderingContext, { program, bent }: CustomShader): void {
-    gl.deleteProgram(program);
-    if (bent) gl.deleteProgram(bent.program);
-  }
-
-  private static makeShader(gl: WebGL2RenderingContext, vert: string, frag: string, scene: boolean): CustomShader | null {
-    const program = createProgram(gl, vert, frag);
-    if (!program) return null;
-    bindShared(gl, program, scene ? PICTURE_UNITS : undefined);
-    const uniforms: Record<string, WebGLUniformLocation | null> = {
-      copy_tint: gl.getUniformLocation(program, "copy_tint"),
-      u_transform: gl.getUniformLocation(program, "u_transform"),
-      u_projection: gl.getUniformLocation(program, "u_projection"),
-      u_color: gl.getUniformLocation(program, "u_color"),
-      u_uvRect: gl.getUniformLocation(program, "u_uvRect"),
-      u_useTexture: gl.getUniformLocation(program, "u_useTexture"),
-      u_pointSize: gl.getUniformLocation(program, "u_pointSize"),
-      u_texture: gl.getUniformLocation(program, "u_texture"),
-      u_time: gl.getUniformLocation(program, "u_time"),
-      u_resolution: gl.getUniformLocation(program, "u_resolution"),
-      u_view: gl.getUniformLocation(program, "u_view"),
-      u_lightDir: gl.getUniformLocation(program, "u_lightDir"),
-      u_ambient: gl.getUniformLocation(program, "u_ambient"),
-    };
-    // Cache the a_position attrib location once (mirrors the default program
-    // at setup) instead of querying it per entity per frame in drawSingleEntity.
-    const aPosition = gl.getAttribLocation(program, "a_position");
-    return { program, uniforms, aPosition, bent: undefined, makeBent: undefined };
   }
 
   // ── glTransition ──────────────────────────────────────────────────────
@@ -1832,7 +1804,7 @@ export class GlNode extends Node {
     for (const name of [...inst.pictures.keys()]) removePicture(inst, name);
     for (const { tex } of inst.textures.values()) inst.gl.deleteTexture(tex);
     for (const { tex } of inst.textCache.values()) inst.gl.deleteTexture(tex);
-    for (const shader of inst.shaders.values()) GlNode.deleteShader(inst.gl, shader);
+    for (const shader of inst.shaders.values()) shader.delete();
     inst.batch.destroy();
     inst.flatPass.delete();
     inst.rowTable.delete();

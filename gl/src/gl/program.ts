@@ -29,6 +29,13 @@ export function startProgram(gl: WebGL2RenderingContext, vertSrc: string, fragSr
   return { program, shaders };
 }
 
+/** Until a program is made, without holding anything up where the browser can tell. Where it can't, `finishProgram` waits for it. */
+export async function whenMade(gl: WebGL2RenderingContext, { program }: ProgramBuild): Promise<void> {
+  const progress = gl.getExtension("KHR_parallel_shader_compile");
+  // One that was deleted meanwhile has null
+  while (progress && !gl.isContextLost() && gl.getProgramParameter(program, progress.COMPLETION_STATUS_KHR) === false) await new Promise(done => setTimeout(done, 10));
+}
+
 /** Give a program that was started, once it is made, or null, saying why, if it can't be. */
 export function finishProgram(gl: WebGL2RenderingContext, { program, shaders }: ProgramBuild): WebGLProgram | null {
   const linked = gl.getProgramParameter(program, gl.LINK_STATUS);

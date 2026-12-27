@@ -2,6 +2,7 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { isSolidPicture } from "../src/gl/pictureFile.js";
 import { keepCoverage, setTexture, uploadPicture } from "../src/gl/textures.js";
+import { compressTexture } from "../src/gl/compress.js";
 import { takeTurn } from "../src/gl/uploads.js";
 import type { GlInstance } from "../src/gl/types.js";
 import { createScene } from "./scene.js";
@@ -154,6 +155,58 @@ test("pictures wait for their turn to be decoded, and one that fails gives up it
   const made = await Promise.allSettled(Array.from({ length: 40 }, (_, i) => load(i)));
   assert.ok(most > 1 && most <= 8, `${most} at once`);
   assert.deepEqual(made.map(result => result.status === "fulfilled" ? result.value : null), Array.from({ length: 40 }, (_, i) => i % 5 && i % 7 ? i * 2 : null));
+});
+
+test("a picture that is awaited doesn't wait for the others, which may take long to be compressed", async () => {
+  let compressed = () => {}, left = 20;
+  const work = new Promise<void>(done => { compressed = done; });
+  const others = Array.from({ length: 20 }, () => takeTurn(async () => {}, async () => {
+    await work;
+    left--;
+  }));
+  for (let i = 0; i < 12; i++) assert.equal(await takeTurn(async () => i, picture => picture, true), i);
+  assert.equal(left, 20);
+  compressed();
+  await Promise.all(others);
+  assert.equal(left, 0);
+});
+
+test("many textures are compressed at once, each from blocks of its own", async () => {
+  const reads: number[] = [], sent = new Map<unknown, { level: number; row: number; height: number; from: number; bytes: number }[]>(), at: number[] = [];
+  let bound: unknown, first = 0, viewport: number[] = [], batch: [number, number][] = [];
+  const answers: Record<string, (...args: never[]) => unknown> = {
+    getExtension: (name: string) => ({ ...COMPUTER, KHR_parallel_shader_compile: undefined } as Record<string, unknown>)[name] ?? null,
+    getProgramParameter: () => true, getParameter: () => [0, 0, 0, 0], fenceSync: () => ({}), clientWaitSync: () => "ALREADY_SIGNALED",
+    getUniformLocation: (_: unknown, name: string) => name,
+    uniform1i: (name: string, value: number) => { if (name === "u_first") first = value; },
+    viewport: (...box: number[]) => { viewport = box; },
+    bindTexture: (_: unknown, texture: unknown) => { bound = texture; },
+    // The first row of what is drawn has the first block that is wanted
+    drawArrays: () => { at.push(first + viewport[1] * 256); },
+    readPixels: (...args: number[]) => {
+      reads.push(args[3]);
+      batch = [];
+    },
+    compressedTexSubImage2D: (_: unknown, level: number, _x: number, row: number, _w: number, height: number, _format: unknown, bytes: number, from: number) => {
+      sent.set(bound, [...sent.get(bound) ?? [], { level, row, height, from, bytes }]);
+      assert.ok(batch.every(([start, end]) => from >= end || from + bytes <= start), "blocks of one are read as those of another");
+      assert.ok(from + bytes <= reads.at(-1)! * 256 * 16, "more is taken than was read");
+      batch.push([from, from + bytes]);
+    },
+  };
+  const gl = new Proxy({}, { get: (_, key) => /^[A-Z]/.test(String(key)) ? key : answers[String(key)] ?? (() => String(key).startsWith("create") ? {} : undefined) }) as WebGL2RenderingContext;
+  const compress = (size: number, wanted = true) => compressTexture(gl, {}, size, size, "solid", () => wanted);
+  const small = await Promise.all([...Array.from({ length: 10 }, () => compress(256)), compress(256, false)]);
+  assert.equal(new Set(small.filter(texture => texture)).size, 10);
+  assert.equal(small.at(-1), null);
+  assert.equal(reads.length, 1);
+  assert.ok(at.every(block => block === 0), "each starts with its own first block");
+
+  // One that doesn't fit at once is made of parts, which have all of its rows
+  const large = await compress(2048), rows = sent.get(large)!.filter(({ level }) => level === 0);
+  assert.ok(rows.length > 1);
+  assert.equal(rows.reduce((next, { row, height }) => (assert.equal(row, next), next + height), 0), 2048);
+  assert.equal(new Set(sent.get(large)!.map(({ level }) => level)).size, 12);
 });
 
 /** A scene in 3D on a card that reads these formats. */

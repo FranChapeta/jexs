@@ -3,18 +3,24 @@
  * those it has, 4 by 4 pixels at a time, in the formats it can read: BC7 and BC5 on computers, and ETC2 on phones.
  */
 
-import { createProgram, finishProgram, startProgram, type ProgramBuild } from "./program.js";
+import { finishProgram, startProgram, whenMade } from "./program.js";
 import { stepAside } from "./stepAside.js";
 import { runInSlice } from "./uploads.js";
 
 /** What a texture holds: colors, colors that can be seen through, or which way a surface faces, of which the first two of three numbers are kept. */
 export type Holds = "solid" | "clear" | "normals";
 
-/** How wide and tall what blocks are drawn to is: a pixel for each one, or for two of the small ones. */
+/** How wide what blocks are drawn to is: a pixel for each one, or for two of the small ones. */
 const ROOM = 256;
 
-/** How many blocks are made at once, for frames to be drawn in between: those of 1024 by 1024 pixels and all smaller copies. */
-const MOST_BLOCKS = 90_000;
+/**
+ * And how tall, which is what is made at once, for frames to be drawn in between: a texture of 1024 by 1024 pixels
+ * and all its smaller copies, or many small ones. Reading blocks back takes the card longer than making them, however few.
+ */
+const TALL = 360;
+
+/** How often that much is given to the card before it is done with the first. */
+const MOST_SENT = 2;
 
 const VERT = `#version 300 es
 void main() {
@@ -411,15 +417,30 @@ function findFormats(gl: WebGL2RenderingContext): Record<Holds, Format> | null {
   };
 }
 
+/** A texture to make a compressed copy of. */
+interface Job {
+  picture: WebGLTexture;
+  width: number;
+  height: number;
+  format: Format;
+  program: WebGLProgram;
+  isWanted: () => boolean;
+  copy: WebGLTexture | null;
+  /** Which rows of blocks of which copy are still to be drawn. */
+  parts: { level: number; row: number; rows: number }[];
+  done: (copy: WebGLTexture | null) => void;
+  fail: (error: unknown) => void;
+}
+
 /** What blocks are made with, and where they are until they are in a texture. */
 interface Maker {
   formats: Record<Holds, Format>;
-  programs: Map<string, { build: ProgramBuild | null; program: WebGLProgram | null }>;
+  programs: Map<string, Promise<WebGLProgram | null>>;
   fbo: WebGLFramebuffer;
   vao: WebGLVertexArrayObject;
   buffer: WebGLBuffer;
-  /** One texture is made at a time. */
-  last: Promise<unknown>;
+  jobs: Job[];
+  isRunning: boolean;
 }
 
 const _makers = new WeakMap<WebGL2RenderingContext, Maker | null>();
@@ -428,37 +449,34 @@ function findMaker(gl: WebGL2RenderingContext): Maker | null {
   let maker = _makers.get(gl);
   if (maker === undefined) {
     const formats = findFormats(gl);
-    maker = formats && { formats, programs: new Map(), fbo: gl.createFramebuffer(), vao: gl.createVertexArray(), buffer: gl.createBuffer(), last: Promise.resolve() };
+    maker = formats && { formats, programs: new Map(), fbo: gl.createFramebuffer(), vao: gl.createVertexArray(), buffer: gl.createBuffer(), jobs: [], isRunning: false };
     _makers.set(gl, maker);
     if (!maker) return null;
     const blocks = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, blocks);
-    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32UI, ROOM, ROOM);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32UI, ROOM, TALL);
     gl.bindFramebuffer(gl.FRAMEBUFFER, maker.fbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, blocks, 0);
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, maker.buffer);
-    gl.bufferData(gl.PIXEL_PACK_BUFFER, ROOM * ROOM * 16, gl.STREAM_COPY);
+    gl.bufferData(gl.PIXEL_PACK_BUFFER, ROOM * TALL * 16, gl.STREAM_COPY);
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
   }
   return maker;
 }
 
-const wait = (ms: number) => new Promise<void>(done => { setTimeout(done, ms); });
-
-/** The program that makes blocks of a format, once it is made without waiting for it where the browser can tell. */
-async function findProgram(gl: WebGL2RenderingContext, { programs }: Maker, { frag }: Format): Promise<WebGLProgram | null> {
+/** The program that makes blocks of a format, once it is made. */
+function findProgram(gl: WebGL2RenderingContext, { programs }: Maker, { frag }: Format): Promise<WebGLProgram | null> {
   let found = programs.get(frag);
-  if (!found) programs.set(frag, found = { build: startProgram(gl, VERT, frag), program: null });
-  const progress = gl.getExtension("KHR_parallel_shader_compile");
-  while (progress && found.build && !gl.isContextLost() && !gl.getProgramParameter(found.build.program, progress.COMPLETION_STATUS_KHR)) await wait(10);
-  if (found.build) found.program = await runInSlice(() => finishProgram(gl, found.build!));
-  found.build = null;
-  return found.program;
+  if (!found) {
+    const build = startProgram(gl, VERT, frag);
+    programs.set(frag, found = whenMade(gl, build).then(() => runInSlice(() => finishProgram(gl, build))));
+  }
+  return found;
 }
 
 /** Until the card is done with what it was given. */
 async function waitForCard(gl: WebGL2RenderingContext, sync: WebGLSync | null): Promise<void> {
-  while (sync && !gl.isContextLost() && gl.clientWaitSync(sync, 0, 0) === gl.TIMEOUT_EXPIRED) await wait(2);
+  while (sync && !gl.isContextLost() && gl.clientWaitSync(sync, 0, 0) === gl.TIMEOUT_EXPIRED) await new Promise(done => setTimeout(done, 2));
   gl.deleteSync(sync);
 }
 
@@ -477,70 +495,93 @@ export async function compressTexture(
     return found;
   });
   if (!maker) return null;
-  const made = maker.last.catch(() => {}).then(() => makeCopy(gl, maker, picture, width, height, holds, isWanted));
-  maker.last = made;
-  return made;
-}
-
-async function makeCopy(
-  gl: WebGL2RenderingContext, maker: Maker, picture: WebGLTexture, width: number, height: number, holds: Holds, isWanted: () => boolean,
-): Promise<WebGLTexture | null> {
-  const format = maker.formats[holds], levels = 1 + Math.floor(Math.log2(Math.max(width, height)));
-  const program = isWanted() ? await findProgram(gl, maker, format) : null;
+  const format = maker.formats[holds], program = isWanted() ? await findProgram(gl, maker, format) : null;
   if (!program) return null;
 
-  // Which rows of blocks of which copy are drawn at once
-  const parts: { level: number; row: number; rows: number }[] = [], most = ROOM * ROOM * 16 / format.size;
-  const across = (level: number) => Math.ceil(Math.max(1, width >> level) / 4), down = (level: number) => Math.ceil(Math.max(1, height >> level) / 4);
-  for (let level = 0; level < levels; level++) {
-    const rows = Math.floor(most / across(level));
-    for (let row = 0; row < down(level); row += rows) parts.push({ level, row, rows: Math.min(rows, down(level) - row) });
+  const parts: Job["parts"] = [];
+  for (let level = 0; level <= Math.log2(Math.max(width, height)); level++) {
+    const { across, down } = countBlocks(width, height, level), rows = Math.floor(ROOM * TALL * 16 / format.size / across);
+    for (let row = 0; row < down; row += rows) parts.push({ level, row, rows: Math.min(rows, down - row) });
   }
+  return new Promise((done, fail) => {
+    maker.jobs.push({ picture, width, height, format, program, isWanted, copy: null, parts, done, fail });
+    if (!maker.isRunning) void runJobs(gl, maker);
+  });
+}
 
-  let copy: WebGLTexture | null = null;
-  while (parts.length > 0) {
-    const sync = await runInSlice(() => {
-      if (!isWanted()) return null;
-      const goBack = stepAside(gl);
-      if (!copy) {
-        copy = gl.createTexture();
-        gl.bindTexture(gl.TEXTURE_2D, copy);
-        gl.texStorage2D(gl.TEXTURE_2D, levels, format.format, width, height);
-      }
-      gl.useProgram(program);
-      gl.bindVertexArray(maker.vao);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, maker.fbo);
-      const at = (name: string) => gl.getUniformLocation(program, name);
-      gl.uniform1i(at("u_picture"), 0);
-      for (let blocks = 0; parts.length > 0 && (blocks === 0 || blocks + across(parts[0].level) * parts[0].rows <= MOST_BLOCKS);) {
-        const { level, row, rows } = parts.shift()!, count = across(level) * rows, tall = Math.ceil(count * format.size / 16 / ROOM);
-        gl.bindTexture(gl.TEXTURE_2D, picture);
-        gl.uniform1i(at("u_level"), level);
-        gl.uniform1i(at("u_across"), across(level));
-        gl.uniform1i(at("u_first"), row * across(level));
-        gl.viewport(0, 0, ROOM, tall);
-        gl.drawArrays(gl.TRIANGLES, 0, 3);
-        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, maker.buffer);
-        gl.readPixels(0, 0, ROOM, tall, gl.RGBA_INTEGER, gl.UNSIGNED_INT, 0);
-        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+/** How many blocks a copy of a picture is across and down. */
+function countBlocks(width: number, height: number, level: number): { across: number; down: number } {
+  return { across: Math.ceil(Math.max(1, width >> level) / 4), down: Math.ceil(Math.max(1, height >> level) / 4) };
+}
 
-        const w = Math.max(1, width >> level), h = Math.max(1, height >> level);
-        gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, maker.buffer);
-        gl.bindTexture(gl.TEXTURE_2D, copy);
-        gl.compressedTexSubImage2D(gl.TEXTURE_2D, level, 0, row * 4, w, Math.min(rows * 4, h - row * 4), format.format, count * format.size, 0);
-        gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null);
-        blocks += count;
-      }
-      goBack();
-      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-      gl.flush();
-      return sync;
-    });
-    if (!sync) {
-      gl.deleteTexture(copy);
-      return null;
+/** Make all textures that are asked for, however many come meanwhile. */
+async function runJobs(gl: WebGL2RenderingContext, maker: Maker): Promise<void> {
+  maker.isRunning = true;
+  const sent: Promise<void>[] = [];
+  while (maker.jobs.length > 0) {
+    try {
+      const { sync, made } = await runInSlice(() => makeBlocks(gl, maker));
+      sent.push(waitForCard(gl, sync).then(() => { for (const { done, copy } of made) done(copy); }));
+    } catch (error) {
+      for (const { fail } of maker.jobs.splice(0)) fail(error);
     }
-    await waitForCard(gl, sync);
+    if (sent.length >= MOST_SENT) await sent.shift();
   }
-  return copy;
+  maker.isRunning = false;
+}
+
+/** Make as many blocks as there is room for, of as many textures as that takes. Gives those that were finished, and what tells when the card is done. */
+function makeBlocks(gl: WebGL2RenderingContext, { jobs, fbo, vao, buffer }: Maker): { sync: WebGLSync | null; made: Job[] } {
+  const goBack = stepAside(gl), made: Job[] = [], uploads: (() => void)[] = [];
+  gl.bindVertexArray(vao);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  let used = 0;
+  while (jobs.length > 0) {
+    const job = jobs[0], { picture, width, height, format, program, parts } = job;
+    if (!job.isWanted()) {
+      gl.deleteTexture(job.copy);
+      job.done(null);
+      jobs.shift();
+      continue;
+    }
+    const { level, row, rows } = parts[0], { across } = countBlocks(width, height, level);
+    const count = across * rows, tall = Math.ceil(count * format.size / 16 / ROOM), from = used;
+    if (from + tall > TALL) break;
+    if (!job.copy) {
+      job.copy = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, job.copy);
+      gl.texStorage2D(gl.TEXTURE_2D, 1 + Math.floor(Math.log2(Math.max(width, height))), format.format, width, height);
+    }
+    gl.useProgram(program);
+    gl.bindTexture(gl.TEXTURE_2D, picture);
+    gl.uniform1i(gl.getUniformLocation(program, "u_picture"), 0);
+    gl.uniform1i(gl.getUniformLocation(program, "u_level"), level);
+    gl.uniform1i(gl.getUniformLocation(program, "u_across"), across);
+    // The shader counts blocks from the first row of all
+    gl.uniform1i(gl.getUniformLocation(program, "u_first"), row * across - from * ROOM * 16 / format.size);
+    gl.viewport(0, from, ROOM, tall);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    uploads.push(() => {
+      gl.bindTexture(gl.TEXTURE_2D, job.copy);
+      gl.compressedTexSubImage2D(gl.TEXTURE_2D, level, 0, row * 4, Math.max(1, width >> level), Math.min(rows * 4, Math.max(1, height >> level) - row * 4),
+        format.format, count * format.size, from * ROOM * 16);
+    });
+    used += tall;
+    parts.shift();
+    if (parts.length === 0) made.push(jobs.shift()!);
+  }
+
+  if (used > 0) {
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer);
+    gl.readPixels(0, 0, ROOM, used, gl.RGBA_INTEGER, gl.UNSIGNED_INT, 0);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, buffer);
+    for (const upload of uploads) upload();
+    gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null);
+  }
+  goBack();
+  const sync = used > 0 ? gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0) : null;
+  gl.flush();
+  return { sync, made };
 }

@@ -11,8 +11,7 @@ import { SKYBOX_VERT_SRC, SKYBOX_FRAG_SRC, POST_QUAD_VERTS } from "./shaders.js"
 export function init3dProgram(inst: GlInstance, createProgram: CreateProgram): void {
   const gl = inst.gl;
   inst.depthPrograms.start(false);
-  inst.scenePass = ScenePass.create(inst);
-  if (!inst.scenePass) { console.error("[GL] Failed to compile 3D shaders"); return; }
+  inst.scenePass = new ScenePass(inst);
   inst.multiDraw = MultiDraw.create(gl);
   inst.meshPool = inst.multiDraw && new MeshPool(gl);
 

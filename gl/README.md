@@ -26,7 +26,7 @@ A single `GlNode` exposes the full renderer through JSON keys:
 | `glTexture` `glAtlas` `glFont` | Load textures, sprite atlases and bitmap fonts. Images are smoothed; `"linear": false` keeps the hard pixels of pixel art, and `"wrap": ["repeat", "repeat"]` has a texture go on past its edges. In 3D the graphics card keeps them [compressed](#compressed-textures) |
 | `glFrame` | Set a static atlas frame on an entity |
 | `glText` | Render bitmap text |
-| `glShader` | Bind a custom shader. In 3D, `"scene": true` has it read the lights and the fog of the scene |
+| `glShader` | Bind a custom shader. It is made while the app goes on, so give all of them early: they are made at the same time. One that can't be made says so in the console, and leaves the one it was to replace in use. In 3D, `"scene": true` has it read the lights and the fog of the scene |
 | `glAnimate` `glTween` | Drive a per-entity animation, or tween a value with an easing function |
 | `glTilemap` `glTilemapSet` | Build and edit a tilemap layer |
 | `glTrail` `glTrailRemove` | Attach a motion trail to an entity |

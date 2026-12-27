@@ -279,7 +279,7 @@ export class FlatPass {
   private drawAlone(slot: number, projection: Float32Array): void {
     const { inst } = this, { gl } = inst, meta = inst.store.meta[slot];
     if (!meta) return;
-    const shader = meta.shader ? inst.shaders.get(meta.shader) : undefined, own = shader?.uniforms;
+    const shader = meta.shader ? inst.shaders.get(meta.shader)?.find() : undefined, own = shader?.uniforms;
     if (shader && own) {
       this.alone = false;
       gl.useProgram(shader.program);

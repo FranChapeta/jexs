@@ -6,24 +6,38 @@
 /** For how long pictures are uploaded before anything else gets its turn, in ms. */
 const SLICE_MS = 6;
 
-/** How many pictures may be decoded and not be on the card yet. */
+/** How many pictures of a line may be decoded and not be on the card yet. */
 const MOST_DECODED = 8;
 
-let _decoded = 0, _isRunning = false;
-const _waiting: (() => void)[] = [], _uploads: (() => void)[] = [];
+/** Pictures that take turns: how many are decoded, and what tells each of the others that it is its turn. */
+interface Line {
+  decoded: number;
+  waiting: (() => void)[];
+}
 
-/** Decode a picture once there is room for it, and have `upload` make something of it when it is its turn. Gives what that gives. */
-export async function takeTurn<Picture, Made>(decode: () => Promise<Picture>, upload: (picture: Picture) => Made | Promise<Made>): Promise<Made> {
-  if (_decoded < MOST_DECODED) _decoded++;
+const _awaited: Line = { decoded: 0, waiting: [] }, _others: Line = { decoded: 0, waiting: [] };
+let _isRunning = false;
+const _uploads: (() => void)[] = [];
+
+/**
+ * Decode a picture once there is room for it, and have `upload` make something of it when it is its turn. Gives what that
+ * gives. Those that are awaited, by an app that goes on once they are there, have a line of their own, as the others
+ * may be many and can take long until they are compressed.
+ */
+export async function takeTurn<Picture, Made>(
+  decode: () => Promise<Picture>, upload: (picture: Picture) => Made | Promise<Made>, isAwaited = false,
+): Promise<Made> {
+  const line = isAwaited ? _awaited : _others;
+  if (line.decoded < MOST_DECODED) line.decoded++;
   // The place of the one before is handed on
-  else await new Promise<void>(done => { _waiting.push(done); });
+  else await new Promise<void>(done => { line.waiting.push(done); });
   try {
     const picture = await decode();
     return await runInSlice(() => upload(picture));
   } finally {
-    const next = _waiting.shift();
+    const next = line.waiting.shift();
     if (next) next();
-    else _decoded--;
+    else line.decoded--;
   }
 }
 
