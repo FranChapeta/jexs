@@ -9,7 +9,7 @@
  * is of it.
  */
 import {
-  EntityStore, STRIDE, F_TX, F_FLAGS, F_INV_MASS, FLAG_SLEEPING, FLAG_TRIGGER,
+  EntityStore, STRIDE, F_FLAGS, F_SZ, FLAG_SLEEPING, FLAG_TRIGGER, MOTION, M_INV_MASS,
 } from "./EntityStore.js";
 import { maskAllows } from "./collision.js";
 import { pairKey } from "./bodies.js";
@@ -17,8 +17,8 @@ import { readBounds } from "./shapes.js";
 
 /** How far apart, of the smaller one's size, two bodies are still held apart: ones that lie on each other touch by nothing. */
 const NEAR = 0.01;
-/** Numbers kept of what a body was in the last step: where it was and how it was turned, and what it may touch. */
-const SEEN = 14;
+/** Numbers kept of what a body was in the last step: its row up to its size, and what it may touch. */
+const SEEN = F_SZ + 4;
 /** How much more spread out along another axis the bodies have to be to go through them along that one. */
 const TURN_AXIS = 1.5;
 /** Added to the key of a pair whose second body doesn't move, to come after all others. */
@@ -93,15 +93,14 @@ export class Neighbors {
 
   /** Whether a body is as it was in the last step. Takes in how it is now. */
   private isAsSeen(slot: number): boolean {
-    const { store, seen } = this, d = store.data, s = slot * SEEN;
-    const carried = !!store.meta[slot]?.parent;
-    const from = carried ? store.getWorldTransform(slot) : d, at = carried ? 0 : slot * STRIDE + F_TX;
-    const flags = d[slot * STRIDE + F_FLAGS] & ~FLAG_SLEEPING, shape = store.shapeType[slot], group = store.groupId[slot], mask = store.maskBits[slot];
-    let same = seen[s + 10] === flags && seen[s + 11] === shape && seen[s + 12] === group && seen[s + 13] === mask;
-    for (let k = 0; k < 10; k++) {
-      if (seen[s + k] !== from[at + k]) { seen[s + k] = from[at + k]; same = false; }
+    const { store, seen } = this, d = store.rows, b = slot * STRIDE, s = slot * SEEN, end = s + F_SZ + 1;
+    const shape = store.shapeType[slot], group = store.groupId[slot], mask = store.maskBits[slot];
+    let same = seen[end] === shape && seen[end + 1] === group && seen[end + 2] === mask;
+    for (let k = 0; k <= F_SZ; k++) {
+      const now = k === F_FLAGS ? d[b + k] & ~FLAG_SLEEPING : d[b + k];
+      if (seen[s + k] !== now) { seen[s + k] = now; same = false; }
     }
-    if (!same) { seen[s + 10] = flags; seen[s + 11] = shape; seen[s + 12] = group; seen[s + 13] = mask; }
+    if (!same) { seen[end] = shape; seen[end + 1] = group; seen[end + 2] = mask; }
     return same;
   }
 
@@ -111,9 +110,9 @@ export class Neighbors {
     if (this.readIn[slot] !== this.step - 1 || this.step === 1) this.seen[slot * SEEN] = NaN;
     this.readIn[slot] = this.step;
 
-    const flags = store.data[body * STRIDE + F_FLAGS], awake = store.data[body * STRIDE + F_INV_MASS] > 0 && !(flags & FLAG_SLEEPING);
+    const awake = store.motion[body * MOTION + M_INV_MASS] > 0 && !(store.rows[body * STRIDE + F_FLAGS] & FLAG_SLEEPING);
     const same = this.isAsSeen(slot);
-    let active = awake || !same || (store.data[slot * STRIDE + F_FLAGS] & FLAG_TRIGGER) !== 0;
+    let active = awake || !same || (store.rows[slot * STRIDE + F_FLAGS] & FLAG_TRIGGER) !== 0;
     // A mesh may be registered after the entity that is drawn with it
     if (!same || awake || store.meshIndex[slot] !== -1) active = this.readReach(slot, move) || active;
 

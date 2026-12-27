@@ -7,7 +7,7 @@
 
 import type { EntityStore, OutlineLook } from "@jexs/physics";
 import type { CreateProgram, GlInstance, OutlinePasses } from "./types.js";
-import { DepthPass, DepthPrograms } from "./depthPass.js";
+import { DepthPrograms } from "./depthPass.js";
 import { drawSolids, gatherSolids } from "./entity3d.js";
 import { _projM, _viewM } from "./math.js";
 import { createSceneFBO, drawFullscreenQuad } from "./postProcess.js";
@@ -40,10 +40,7 @@ export function findOutlined(store: EntityStore): Outlined[] {
       let group = found.get(key);
       if (!group) found.set(key, group = { look, over, slots: new Set() });
       group.slots.add(slot);
-      for (const id of meta.children) {
-        const child = store.slot(id);
-        if (store.meta[child]?.outline === undefined) slots.push(child);
-      }
+      for (const child of store.findChildren(slot)) if (store.meta[child]?.outline === undefined) slots.push(child);
     }
   }
   return [...found.values()];
@@ -52,7 +49,7 @@ export function findOutlined(store: EntityStore): Outlined[] {
 function createPasses(inst: GlInstance, createProgram: CreateProgram): OutlinePasses | null {
   const { gl } = inst;
   const rows = createProgram(gl, POST_VERT_SRC, OUTLINE_ROWS_FRAG_SRC), line = createProgram(gl, POST_VERT_SRC, OUTLINE_FRAG_SRC);
-  return rows && line && { mark: new DepthPass(new DepthPrograms(gl, SAME_DEPTH_VERT_SRC, MARK_FRAG_SRC, ["u_projection", "u_view"])), rows, line };
+  return rows && line && { mark: new DepthPrograms(gl, SAME_DEPTH_VERT_SRC, MARK_FRAG_SRC, ["u_projection", "u_view"]), rows, line };
 }
 
 /**
@@ -60,7 +57,7 @@ function createPasses(inst: GlInstance, createProgram: CreateProgram): OutlinePa
  * It leaves the state as it was, but for what unit 0 has.
  */
 export function drawOutlines(inst: GlInstance, outlined: Outlined[], createProgram: CreateProgram): number {
-  const { gl, distances, store, fboScene, fboWidth, fboHeight, vpWidth, vpHeight, vpOffsetX } = inst;
+  const { gl, distances, looks, store, fboScene, fboWidth, fboHeight, vpWidth, vpHeight, vpOffsetX } = inst;
   const inView = outlined.filter(({ slots }) => [...slots].some(slot => distances[slot] !== Infinity));
   if (inView.length === 0 || !fboScene) return 0;
   const passes = inst.outlinePasses ??= createPasses(inst, createProgram);
@@ -74,10 +71,14 @@ export function drawOutlines(inst: GlInstance, outlined: Outlined[], createProgr
   gl.depthMask(false);
   gl.scissor(vpOffsetX, bottom, vpWidth, vpHeight);
   for (const { look, slots } of inView) {
-    const solids = gatherSolids(inst, slot => slots.has(slot) && distances[slot] !== Infinity ? 1 : 0, 0.5);
+    const [solids] = gatherSolids(inst, 1, into => {
+      let found = 0;
+      for (const slot of slots) if (distances[slot] !== Infinity && looks.solidIds[slot] !== 0) into[found++] = slot;
+      return found;
+    });
     if (solids.length === 0) continue;
     const mark = () => {
-      drawSolids(inst, solids, 0, passes.mark, at => {
+      drawSolids(inst, solids, passes.mark, at => {
         gl.uniformMatrix4fv(at.u_projection, false, _projM);
         gl.uniformMatrix4fv(at.u_view, false, _viewM);
       });
@@ -139,6 +140,6 @@ export function drawOutlines(inst: GlInstance, outlined: Outlined[], createProgr
 }
 
 export function deleteOutlinePasses({ gl, outlinePasses }: GlInstance): void {
-  outlinePasses?.mark.programs.delete();
+  outlinePasses?.mark.delete();
   for (const program of [outlinePasses?.rows, outlinePasses?.line]) gl.deleteProgram(program ?? null);
 }

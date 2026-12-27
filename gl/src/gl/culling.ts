@@ -7,13 +7,13 @@
  * used anymore. Where little is found to be hidden, pictures are only taken now and then.
  */
 
-import { STRIDE, F_FLAGS, FLAG_VISIBLE, DIRTY_TEXT, type EntityMeta } from "@jexs/physics";
+import type { EntityMeta } from "@jexs/physics";
 import type { GlInstance } from "./types.js";
 import { setCameraMatrices } from "./camera.js";
 import { CELL, CoverMap, ENCODE_DISTANCE, NOTHING, type CoverView } from "./coverMap.js";
-import { DepthPass } from "./depthPass.js";
-import { drawSolids, findBounds, findCutoff, findSeeThrough, findUnseen, gatherSolids, inSight, isOutline, meshOf, pictureOf, viewPlanes } from "./entity3d.js";
+import { drawSolids, findBounds, gatherSolids, inSight, readModel, viewPlanes } from "./entity3d.js";
 import { countTriangles } from "./levels.js";
+import { HIDES, OVER } from "./looks.js";
 import { POST_VERT_SRC } from "./shaders.js";
 import { PixelReader } from "./pixelReader.js";
 import { createFBO, drawFullscreenQuad, initPostQuad } from "./postProcess.js";
@@ -42,6 +42,8 @@ const SLOW_MS = 4, REST = 50;
 const RESTLESS_MS = 500, MOST_RESTLESS_MS = 16_000;
 
 const CUBE_LOW = [0, 0, 0], CUBE_HIGH = [1, 1, 1];
+
+const _model = new Float32Array(16);
 
 /** Something that hides others, as it was in a picture. */
 interface Cover {
@@ -105,7 +107,6 @@ function describeView({ vpWidth, vpHeight }: GlInstance): number[] {
 
 export class Culling {
   private buffers: Buffers | null = null;
-  private readonly depth: DepthPass;
   private cells: { program: WebGLProgram; at: (name: string) => WebGLUniformLocation | null } | null | undefined;
   /** The last picture that was read, and the one that is on its way. */
   private map: CoverMap | null = null;
@@ -123,9 +124,7 @@ export class Culling {
   /** How many entities were left out of the last frame. */
   hidden = 0;
 
-  constructor(private readonly inst: GlInstance) {
-    this.depth = new DepthPass(inst.depthPrograms);
-  }
+  constructor(private readonly inst: GlInstance) {}
 
   delete(): void {
     const { gl } = this.inst;
@@ -178,16 +177,16 @@ export class Culling {
 
   /** Whether all of what hid others in a picture still does, in the same place. */
   private isAsItWas(covers: Cover[], now: number): boolean {
-    const { store, models } = this.inst;
+    const { inst } = this, { store } = inst;
     const changed = covers.filter(cover => {
       const { meta, shape, unseen, model } = cover;
       // Its slot is another's when something else is removed
       if (store.meta[cover.slot] !== meta) cover.slot = store.slot(meta.id);
       const { slot } = cover;
-      if (slot === -1 || store.meta[slot] !== meta || shape !== this.findShape(meta) || !this.canHide(slot, meta)) return true;
-      if (unseen !== findUnseen(this.inst, slot, meta, meshOf(this.inst, slot))) return true;
-      for (let i = 0; i < 16; i++) if (models[slot * 16 + i] !== model[i]) return true;
-      return false;
+      if (slot === -1 || store.meta[slot] !== meta || shape !== this.findKept(slot) || !this.canHide(slot)) return true;
+      if (unseen !== this.findUnseen(slot)) return true;
+      readModel(inst, slot, _model, 0);
+      return _model.some((x, i) => x !== model[i]);
     });
     for (const { meta } of changed) {
       const ms = Math.min(MOST_RESTLESS_MS, (this.restless.get(meta)?.ms ?? RESTLESS_MS / 2) * 2);
@@ -197,22 +196,20 @@ export class Culling {
   }
 
   /** What has to stay the same for an entity to have the same shape. A simpler version of a mesh isn't seen to differ. */
-  private findShape(meta: EntityMeta): unknown {
-    return meta.meshId ? this.inst.store.meshes.get(meta.meshId)?.gpu : meta.type;
+  private findKept(slot: number): unknown {
+    const { looks, store } = this.inst;
+    return store.findMesh(slot)?.gpu ?? looks.looks.list[looks.numbers[slot]]?.shape;
+  }
+
+  private findUnseen(slot: number): number {
+    const { looks } = this.inst;
+    return looks.looks.list[looks.numbers[slot]]?.unseen ?? 0;
   }
 
   /** Whether nothing behind an entity can be seen through it. */
-  private canHide(slot: number, meta: EntityMeta): boolean {
-    const { store, gone } = this.inst, d = store.data, b = slot * STRIDE;
-    if (!(d[b + F_FLAGS] & FLAG_VISIBLE) || gone[slot] > 0 || meta.shader || meta.text?.msdf || meta.vertices || meta.billboard || isOutline(meta)) return false;
-    if (meta.depthTest === false || meta.depthBias || meta.castShadow === "only") return false;
-    const mesh = meshOf(this.inst, slot);
-    // What bends is never still for long
-    if (mesh?.skin) return false;
-    if (meta.meshId ? !mesh : meta.type === "light" || meta.type === "pivot") return false;
-    if (findSeeThrough(this.inst, slot, meta, mesh)) return false;
-    const cutoff = findCutoff(meta, mesh), picture = pictureOf(this.inst, meta, mesh);
-    return !picture || cutoff === 0 || (cutoff === undefined && picture.clear === false);
+  private canHide(slot: number): boolean {
+    const { looks, gone } = this.inst;
+    return (looks.kinds[slot] & HIDES) !== 0 && gone[slot] === 0;
   }
 
   /** Read the picture that is on its way, if the card has made it. Gives whether it has. */
@@ -228,7 +225,7 @@ export class Culling {
 
   /** Leave out what the picture hides. Gives how much there is to draw without that, in triangles. */
   private leaveOut(kept: Set<number>): number {
-    const { inst } = this, { store, distances, models, spheres, camera: cam } = inst;
+    const { inst } = this, { store, distances, looks, spheres, camera: cam } = inst;
     let map = this.map, load = 0, saved = 0, shift = 0, margin: number | null = null;
     this.hidden = 0;
     if (map && map.view.ortho === cam.ortho && map.view.near === cam.near) {
@@ -238,15 +235,15 @@ export class Culling {
     }
     if (margin === null) map = this.map = null;
     for (let slot = 0; slot < store.count; slot++) {
-      const meta = store.meta[slot];
-      if (distances[slot] === Infinity || !meta || meta.type === "light" || meta.type === "pivot") continue;
-      const cost = this.countCost(slot, meta);
+      if (distances[slot] === Infinity) continue;
+      const look = looks.looks.list[looks.numbers[slot]], cost = ENTITY + (look?.mesh ? countTriangles(look.mesh) : 0);
       load += cost;
-      if (!map || margin === null || spheres[slot * 4 + 3] === Infinity || meta.depthTest === false || kept.has(slot)) continue;
-      // Drawn over what is nearer, wider than it is, or of another size once its text is measured
-      if (meta.depthBias || isOutline(meta) || (meta.text && meta.dirty & DIRTY_TEXT)) continue;
+      if (!map || margin === null || spheres[slot * 4 + 3] === Infinity || looks.kinds[slot] & OVER || (kept.size > 0 && kept.has(slot))) continue;
+      // Drawn over what is nearer, or wider than it is
+      if (!look || look.depthBias !== 0 || look.eitherWay) continue;
       const bounds = findBounds(inst, slot);
-      if (!map.hides(models, slot * 16, bounds?.min ?? CUBE_LOW, bounds?.max ?? CUBE_HIGH, shift, margin)) continue;
+      readModel(inst, slot, _model, 0);
+      if (!map.hides(_model, 0,bounds?.min ?? CUBE_LOW, bounds?.max ?? CUBE_HIGH, shift, margin)) continue;
       distances[slot] = Infinity;
       saved += cost;
       this.hidden++;
@@ -258,14 +255,9 @@ export class Culling {
     return load;
   }
 
-  private countCost(slot: number, meta: EntityMeta): number {
-    const mesh = meta.meshId ? meshOf(this.inst, slot) : undefined;
-    return ENTITY + (mesh ? countTriangles(mesh) : 0);
-  }
-
   /** Have a picture taken of what is most likely to hide others: what is tall in view, the tallest first. */
   private ask(now: number, seen: number[]): boolean {
-    const { inst } = this, { gl, store, spheres, models, camera: cam, vpWidth, vpHeight } = inst;
+    const { inst } = this, { gl, store, spheres, looks, camera: cam, vpWidth, vpHeight } = inst;
     const scale = vpWidth * vpHeight * (1 + 2 * AROUND) ** 2 > MOST_PIXELS ? 0.5 : 1;
     const inner = [vpWidth, vpHeight].map(size => Math.max(1, Math.round(size * scale))), around = inner.map(size => Math.round(size * AROUND));
     const [width, height] = inner.map((size, i) => size + 2 * around[i]);
@@ -281,23 +273,22 @@ export class Culling {
     const found: { slot: number; tall: number }[] = [];
     for (let slot = 0; slot < store.count; slot++) {
       const s = slot * 4, radius = spheres[s + 3], meta = store.meta[slot];
-      if (!meta || !(radius > 0) || !inSight(spheres, slot, planes)) continue;
+      if (!meta || !(radius > 0) || !this.canHide(slot) || !inSight(spheres, slot, planes)) continue;
       const away = cam.ortho ? 1 : Math.sqrt((spheres[s] - eye[0]) ** 2 + (spheres[s + 1] - eye[1]) ** 2 + (spheres[s + 2] - eye[2]) ** 2) - radius;
       const tall = away > 0 ? 2 * radius * pixels / away : Infinity;
-      if (tall < TALL || !this.canHide(slot, meta) || now < (this.restless.get(meta)?.until ?? 0)) continue;
+      if (tall < TALL || now < (this.restless.get(meta)?.until ?? 0)) continue;
       found.push({ slot, tall });
     }
     found.sort((a, b) => b.tall - a.tall || a.slot - b.slot);
-    const chosen = new Set<number>();
+    const chosen: number[] = [];
     let triangles = 0;
     for (const { slot } of found) {
-      const many = this.countCost(slot, store.meta[slot]!);
+      const mesh = looks.looks.list[looks.numbers[slot]]?.mesh, many = ENTITY + (mesh ? countTriangles(mesh) : 0);
       if (many > MOST_EACH || triangles + many > MOST_TRIANGLES) continue;
       triangles += many;
-      chosen.add(slot);
-      if (chosen.size === MOST_COVERS) break;
+      if (chosen.push(slot) === MOST_COVERS) break;
     }
-    const buffers = chosen.size > 0 ? this.findBuffers(width, height) : null, cells = buffers && this.findCells();
+    const buffers = chosen.length > 0 ? this.findBuffers(width, height) : null, cells = buffers && this.findCells();
     if (!buffers || !cells) {
       this.map = null;
       this.wait = WAIT;
@@ -308,7 +299,11 @@ export class Culling {
     gl.viewport(0, 0, width, height);
     gl.enable(gl.DEPTH_TEST);
     gl.clear(gl.DEPTH_BUFFER_BIT);
-    drawSolids(inst, gatherSolids(inst, slot => chosen.has(slot) ? 1 : 0), 0, this.depth, at => gl.uniformMatrix4fv(at.u_viewProjection, false, matrix));
+    const [solids] = gatherSolids(inst, 1, into => {
+      into.set(chosen);
+      return chosen.length;
+    });
+    drawSolids(inst, solids, inst.depthPrograms, at =>gl.uniformMatrix4fv(at.u_viewProjection, false, matrix));
 
     const cols = Math.ceil(width / CELL), rows = Math.ceil(height / CELL);
     gl.disable(gl.DEPTH_TEST);
@@ -331,9 +326,10 @@ export class Culling {
         matrix, eye, width, height, pixels, ortho: cam.ortho, near: cam.near,
         back: [_viewM[2], _viewM[6], _viewM[10], _viewM[14]],
       },
-      covers: [...chosen].map(slot => {
-        const meta = store.meta[slot]!;
-        return { slot, meta, shape: this.findShape(meta), unseen: findUnseen(inst, slot, meta, meshOf(inst, slot)), model: models.slice(slot * 16, slot * 16 + 16) };
+      covers: chosen.map(slot => {
+        const model = new Float32Array(16);
+        readModel(inst, slot, model, 0);
+        return { slot, meta: store.meta[slot]!, shape: this.findKept(slot), unseen: this.findUnseen(slot), model };
       }),
     };
     return true;

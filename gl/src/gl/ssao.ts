@@ -3,10 +3,10 @@
 import type { CreateProgram, GlInstance } from "./types.js";
 import { createFBO, drawFullscreenQuad, initPostQuad } from "./postProcess.js";
 import { POST_VERT_SRC, SSAO_BLUR_FRAG_SRC, SSAO_FRAG_SRC } from "./shaders.js";
-import { DepthPass } from "./depthPass.js";
 import { _projM, _viewM, mat4Multiply } from "./math.js";
 import { setCameraMatrices } from "./camera.js";
-import { drawSolids, findSeeThrough, gatherSolids } from "./entity3d.js";
+import { drawSolids, gatherSolids } from "./entity3d.js";
+import { CLEAR_ALL, CLEAR_PARTS, OVER } from "./looks.js";
 
 /** Under how many pixels of its pictures the radius is too small for the occlusion to be seen. */
 const SMALLEST = 6;
@@ -28,7 +28,7 @@ export class SsaoPass {
   private buffers: Buffers | null = null;
 
   private constructor(
-    private readonly inst: GlInstance, private readonly depth: DepthPass,
+    private readonly inst: GlInstance,
     /** What works out the occlusion, and what blurs it one way. */
     private readonly sample: WebGLProgram, private readonly blur: WebGLProgram,
   ) {}
@@ -37,7 +37,7 @@ export class SsaoPass {
     const { gl } = inst;
     initPostQuad(inst);
     const sample = createProgram(gl, POST_VERT_SRC, SSAO_FRAG_SRC), blur = createProgram(gl, POST_VERT_SRC, SSAO_BLUR_FRAG_SRC);
-    return sample && blur && new SsaoPass(inst, new DepthPass(inst.depthPrograms), sample, blur);
+    return sample && blur && new SsaoPass(inst, sample, blur);
   }
 
   /** What the last `render` made, as the red of a picture. */
@@ -96,12 +96,17 @@ export class SsaoPass {
     const view = mat4Multiply(_projM, _viewM), { distances, spheres, camera } = inst;
     // From how far away on it can't be seen. In ortho nothing gets smaller
     const reach = camera.ortho ? Infinity : ssao.radius * _projM[5] * height / 2 / SMALLEST;
+    const { store: { count }, looks: { kinds, solidIds } } = inst;
     // What is drawn over the scene isn't in it, nor what is see-through, which would darken itself and not what is seen behind it
-    const solids = gatherSolids(inst, slot => {
-      const meta = inst.store.meta[slot];
-      return !meta || distances[slot] === Infinity || distances[slot] - spheres[slot * 4 + 3] > reach || meta.depthTest === false || findSeeThrough(inst, slot, meta) ? 0 : 1;
+    const [solids] = gatherSolids(inst, 1, into => {
+      let found = 0;
+      for (let slot = 0; slot < count; slot++) {
+        if (distances[slot] === Infinity || distances[slot] - spheres[slot * 4 + 3] > reach || kinds[slot] & (OVER | CLEAR_ALL | CLEAR_PARTS) || solidIds[slot] === 0) continue;
+        into[found++] = slot;
+      }
+      return found;
     });
-    drawSolids(inst, solids, 0, this.depth, at => gl.uniformMatrix4fv(at.u_viewProjection, false, view));
+    drawSolids(inst, solids, inst.depthPrograms, at => gl.uniformMatrix4fv(at.u_viewProjection, false, view));
 
     gl.disable(gl.DEPTH_TEST);
     // They have a depth in what is otherwise how see-through a picture is

@@ -25,7 +25,7 @@ async function createPeople(t: TestContext, init: object = {}) {
   const scene = await createScene(t, { perspective: true, ...init }, undefined, {
     texSubImage2D: (...args: unknown[]) => {
       const [, , , , , , , , data, from] = args;
-      if (data instanceof Float32Array) bones.push(data.slice(Number(from), Number(from) + 48));
+      if (data instanceof Float32Array && data !== scene.store.rows) bones.push(data.slice(Number(from), Number(from) + 48));
     },
   });
   await scene.run({ $glCamera: true, x: 0, y: 0, z: 20, lookAt: [0, 0, 0] });
@@ -112,7 +112,7 @@ test("a shadow is drawn again when a bone moves, and not when nothing does", asy
   const { run, frame, shaders } = await createPeople(t);
   await run({ $entityAdd: "sun", type: "light", directional: true, dirX: 0, dirY: -1, dirZ: -1, castShadow: true });
   await run(person("anna", 0));
-  const shadows = () => { assert.ok(frame()); return shaders.filter(source => !source.includes("a_extra")).length; };
+  const shadows = () => { assert.ok(frame()); return shaders.filter(source => !source.includes("u_glow;")).length; };
   assert.ok(shadows() > 0);
   await run({ $entityUpdate: "anna", color: [0, 0, 1, 1] });
   shadows();

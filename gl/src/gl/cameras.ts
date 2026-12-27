@@ -1,10 +1,11 @@
 /** The cameras with a name, each of which draws what it sees into a picture that entities show as their texture. */
 
-import { STRIDE, F_FLAGS, F_TX, FLAG_VISIBLE } from "@jexs/physics";
+import { STRIDE, F_FLAGS, FLAG_VISIBLE } from "@jexs/physics";
 import type { CameraPicture, FrameTarget, GlCamera, GlInstance } from "./types.js";
 import { createFBO, createSceneFBO, deleteSceneFBO } from "./postProcess.js";
 import { setCameraMatrices, updateCameraFollow, viewSize } from "./camera.js";
-import { inSight, makeSlotRoom, updateModel, viewPlanes } from "./entity3d.js";
+import { inSight, viewPlanes } from "./entity3d.js";
+import { DRAWN, ONLY_SHADOW } from "./looks.js";
 import { mat4Multiply, _projM, _viewM } from "./math.js";
 import { setTexture, smoothSlants } from "./textures.js";
 
@@ -31,7 +32,7 @@ export function canvasTarget({ width, height }: HTMLCanvasElement): FrameTarget 
 export function lookThrough(inst: GlInstance, camera: GlCamera, target: FrameTarget): void {
   inst.camera = camera;
   inst.target = target;
-  if (camera.size) followSmoothly(inst);
+  if (camera.size) updateCameraFollow(inst);
 
   // A 3D scene without a size of its own fills any shape
   const { width, height } = target, { fit, mode3d, store } = inst;
@@ -49,35 +50,18 @@ export function lookThrough(inst: GlInstance, camera: GlCamera, target: FrameTar
   if (!target.fbo) inst.canvasViewHeight = h * inst.pageHeight / height;
 }
 
-/** Follow an entity where it is drawn, which between two steps of the physics isn't where it is. */
-function followSmoothly(inst: GlInstance): void {
-  const { camera: cam, store } = inst;
-  if (!cam.follow || !updateCameraFollow(inst)) return;
-  const slot = store.slot(cam.follow);
-  if (store.meta[slot]?.parent) return;
-  const [dx, dy, dz] = [0, 1, 2].map(i => store.renderPos[slot * 3 + i] - store.data[slot * STRIDE + F_TX + i]);
-  cam.x += dx;
-  cam.y += dy;
-  if (!inst.mode3d) return;
-  cam.z += dz;
-  cam.lookAt = [cam.lookAt[0] + dx, cam.lookAt[1] + dy, cam.lookAt[2] + dz];
-}
-
-/** The names of the cameras whose pictures are on something in view. */
+/** The names of the cameras whose pictures are on something in view. In 3D the looks have to be up to date. */
 export function findShown(inst: GlInstance): string[] {
-  const { store, cameras } = inst;
+  const { store, cameras, looks: { kinds }, spheres } = inst;
   let planes: Float32Array | undefined;
-  if (inst.mode3d) {
-    makeSlotRoom(inst);
+  if (inst.scenePass) {
     setCameraMatrices(inst);
     planes = viewPlanes(mat4Multiply(_projM, _viewM));
   }
   return store.order.flatMap(slot => {
-    const meta = store.meta[slot], name = meta?.textureName;
-    if (!name || !cameras.has(name) || !(store.data[slot * STRIDE + F_FLAGS] & FLAG_VISIBLE)) return [];
-    if (!planes) return name;
-    updateModel(inst, slot);
-    return meta.castShadow !== "only" && inSight(inst.spheres, slot, planes) ? name : [];
+    const name = store.meta[slot]?.textureName;
+    if (!name || !cameras.has(name) || !(store.rows[slot * STRIDE + F_FLAGS] & FLAG_VISIBLE)) return [];
+    return !planes || ((kinds[slot] & (DRAWN | ONLY_SHADOW)) === DRAWN && inSight(spheres, slot, planes)) ? name : [];
   });
 }
 

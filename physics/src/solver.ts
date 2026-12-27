@@ -7,7 +7,7 @@
  * back where it was, however many lie on top. Then it finds what they go on with: no
  * longer into each other, bouncing off, and slowed by friction.
  */
-import { EntityStore, STRIDE, F_TX, F_AX, F_RESTITUTION, F_FRICTION, F_FLAGS, F_INV_MASS, FLAG_SLEEPING } from "./EntityStore.js";
+import { EntityStore, STRIDE, F_FLAGS, FLAG_SLEEPING, MOTION, M_AX, M_RESTITUTION, M_FRICTION, M_INV_MASS } from "./EntityStore.js";
 import {
   bodies, BODY, B_V, B_INV, B_GRIP, B_TURN, B_X, B_REACH,
   clearSpeeds, isAwake, leastReach, openBodies, pairKey, placeBodies, slotAt, useBody, writeSpeeds,
@@ -17,7 +17,7 @@ import { applySprings, holdJoints, keepJoints, loadJoints, pullJoints, recallJoi
 import { groupBodies, sharedGroup, openGroups, sleepAtRest, wakeBody } from "./sleep.js";
 import { makeSolid, readBounds, readSolid } from "./shapes.js";
 import { addEdgePoints, type ContactPoint } from "./manifold.js";
-import { push } from "./family.js";
+import { pushPlace } from "./family.js";
 
 /** How many times all contacts and joints are gone through, for a pile or a chain to agree, and then for how they part. */
 const ITERATIONS = 12, PART_ITERATIONS = 8;
@@ -391,17 +391,17 @@ function pushApart(store: EntityStore, groups: Group[]): void {
 }
 
 /** How much faster a body gets by itself in a second. The world, slot -1, doesn't. */
-function ownPull(d: Float64Array, slot: number): number {
+function ownPull({ motion: m }: EntityStore, slot: number): number {
   if (slot < 0) return 0;
-  const b = slot * STRIDE + F_AX;
-  return Math.sqrt(d[b] * d[b] + d[b + 1] * d[b + 1] + d[b + 2] * d[b + 2]);
+  const v = slot * MOTION + M_AX;
+  return Math.sqrt(m[v] * m[v] + m[v + 1] * m[v + 1] + m[v + 2] * m[v + 2]);
 }
 
 /** How much faster a body gets along a contact in a second, by gravity and by itself. */
 function pullAlong(store: EntityStore, body: number, { nx, ny, nz }: ContactPoint, { gravity: [x, y, z = 0] }: PhysicsConfig): number {
   if (bodies[body * BODY + B_INV] === 0) return 0;
-  const b = slotAt(body) * STRIDE + F_AX, d = store.data;
-  return (x + d[b]) * nx + (y + d[b + 1]) * ny + (z + d[b + 2]) * nz;
+  const v = slotAt(body) * MOTION + M_AX, m = store.motion;
+  return (x + m[v]) * nx + (y + m[v + 1]) * ny + (z + m[v + 2]) * nz;
 }
 
 // ─── The world's bounds ─────────────────────────────────────────────────────
@@ -427,10 +427,10 @@ function outside(k: number): number {
 
 /** Take in the points where a body is against the ends of the world, as if they were walls of what it is made of. */
 function addEnds(store: EntityStore, slots: number[], ends: number, dt: number, plane: boolean, fall: number, config: PhysicsConfig): void {
-  const d = store.data;
+  const m = store.motion;
   for (const slot of slots) {
-    const b = slot * STRIDE;
-    if (d[b + F_INV_MASS] === 0 || d[b + F_FLAGS] & FLAG_SLEEPING) continue;
+    const v = slot * MOTION;
+    if (m[v + M_INV_MASS] === 0 || store.rows[slot * STRIDE + F_FLAGS] & FLAG_SLEEPING) continue;
     const flat = readBounds(store, slot, _box);
     for (let k = 0; k < ends; k++) {
       const back = outside(k);
@@ -439,7 +439,7 @@ function addEnds(store: EntityStore, slots: number[], ends: number, dt: number, 
       _edge.length = 0;
       addEdgePoints(readSolid(store, slot, _solid), k, way, way > 0 ? _high[k] : _low[k], plane && flat, _edge);
       const from = _count;
-      for (const p of _edge) addPoint(body, 0, p, d[b + F_FRICTION], d[b + F_RESTITUTION], -(slot * 6 + k * 2 + (way > 0 ? 1 : 0)) - 1, dt, fall, pullAlong(store, body, p, config));
+      for (const p of _edge) addPoint(body, 0, p, m[v + M_FRICTION], m[v + M_RESTITUTION], -(slot * 6 + k * 2 + (way > 0 ? 1 : 0)) - 1, dt, fall, pullAlong(store, body, p, config));
       closeSet(from);
       groupBodies(body, 0);
     }
@@ -449,13 +449,12 @@ function addEnds(store: EntityStore, slots: number[], ends: number, dt: number, 
 /** Put back in the world whatever others pushed out of it. */
 function keepInside(store: EntityStore, slots: number[], ends: number): void {
   for (const slot of slots) {
-    if (store.data[slot * STRIDE + F_INV_MASS] === 0) continue;
+    if (store.motion[slot * MOTION + M_INV_MASS] === 0) continue;
     readBounds(store, slot, _box);
     for (let k = 0; k < ends; k++) {
       const by = outside(k);
       if (by === 0) continue;
-      push(store, slot, F_TX, k === 0 ? by : 0, k === 1 ? by : 0, k === 2 ? by : 0);
-      store.invalidateWorldTransform(slot);
+      pushPlace(store, slot, k === 0 ? by : 0, k === 1 ? by : 0, k === 2 ? by : 0);
     }
   }
 }
@@ -470,7 +469,7 @@ function keepInside(store: EntityStore, slots: number[], ends: number): void {
 export function solveStep(
   store: EntityStore, contacts: Contact[], nearby: Contact[], held: Held[], config: PhysicsConfig, dt: number, slots: number[], plane: boolean,
 ): void {
-  const d = store.data, gravity = Math.hypot(...config.gravity);
+  const m = store.motion, gravity = Math.hypot(...config.gravity);
   openBodies(store, plane);
   openGroups(store);
   _count = 0;
@@ -492,9 +491,9 @@ export function solveStep(
     if (bodies[a * BODY + B_INV] > 0) wakeBody(store, slotAt(a));
     if (bodies[b * BODY + B_INV] > 0) wakeBody(store, slotAt(b));
     groupBodies(a, b);
-    const i = slotA * STRIDE, j = slotB * STRIDE;
-    const friction = Math.sqrt(d[i + F_FRICTION] * d[j + F_FRICTION]), bounce = Math.max(d[i + F_RESTITUTION], d[j + F_RESTITUTION]);
-    const fall = LAND_STEPS * dt * (gravity + Math.max(ownPull(d, slotAt(a)), ownPull(d, slotAt(b))));
+    const i = slotA * MOTION, j = slotB * MOTION;
+    const friction = Math.sqrt(m[i + M_FRICTION] * m[j + M_FRICTION]), bounce = Math.max(m[i + M_RESTITUTION], m[j + M_RESTITUTION]);
+    const fall = LAND_STEPS * dt * (gravity + Math.max(ownPull(store, slotAt(a)), ownPull(store, slotAt(b))));
     const from = _count;
     for (const p of points) addPoint(a, b, p, friction, bounce, pairKey(slotA, slotB), dt, fall, pullAlong(store, a, p, config) - pullAlong(store, b, p, config));
     closeSet(from);

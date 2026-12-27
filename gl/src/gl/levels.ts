@@ -1,6 +1,7 @@
 /** Which version of a mesh each entity is drawn as, and how the simpler ones are asked for. */
 
 import { startJob, type TaskWorkerLike } from "@jexs/core";
+import { STRIDE, F_SX, F_SY, F_SZ } from "@jexs/physics";
 import type { GlCamera, GlInstance, GpuMesh, MeshVersions } from "./types.js";
 import type { Geometry, Level } from "./simplify.js";
 
@@ -49,9 +50,9 @@ export function makeVersions(meshes: GpuMesh[], errors: number[], given = false)
  * difference of, or that is given for how tall it is to the camera that sees it tallest, both by the `distanceScale`. It is the same one for all of them and for the lights, for shadows to fit and not to be drawn again for each.
  * Gives whether it is the first of its mesh in this frame, for `settleVersions`. Those that are given stay as picked.
  */
-export function pickLevel({ eyes, levels, spheres, models, distanceScale }: GlInstance, slot: number, versions: MeshVersions): boolean {
+export function pickLevel({ eyes, levels, spheres, store: { rows }, distanceScale }: GlInstance, slot: number, versions: MeshVersions): boolean {
   const { errors, copies, given } = versions;
-  const s = slot * 4, m = slot * 16, sure = given ? SURE_GIVEN : SURE;
+  const s = slot * 4, b = slot * STRIDE, sure = given ? SURE_GIVEN : SURE;
   let fine = Infinity;
   for (let i = 0; i < eyes.length; i++) {
     const eye = eyes[i], x = spheres[s] - eye.x, y = spheres[s + 1] - eye.y, z = spheres[s + 2] - eye.z;
@@ -59,11 +60,7 @@ export function pickLevel({ eyes, levels, spheres, models, distanceScale }: GlIn
     fine = Math.min(fine, given ? away / eye.tall : away * OFF / eye.pixels);
   }
   if (given) fine /= 2 * spheres[s + 3];
-  else {
-    let size = 0;
-    for (let i = m; i < m + 12; i += 4) size = Math.max(size, models[i] * models[i] + models[i + 1] * models[i + 1] + models[i + 2] * models[i + 2]);
-    fine /= Math.sqrt(size);
-  }
+  else fine /= Math.max(Math.abs(rows[b + F_SX]), Math.abs(rows[b + F_SY]), Math.abs(rows[b + F_SZ] || 0.01));
 
   // The same as if all were nearer, or further away
   fine /= distanceScale;
@@ -77,7 +74,7 @@ export function pickLevel({ eyes, levels, spheres, models, distanceScale }: GlIn
   return versions.picked++ === 0;
 }
 
-export const countTriangles = ({ ibo, indexCount, vertCount }: GpuMesh): number => (ibo ? indexCount : vertCount) / 3;
+export const countTriangles = ({ layout, indexCount, vertCount }: GpuMesh): number => (layout.ibo ? indexCount : vertCount) / 3;
 
 /** Settle what is drawn for each version, once one is picked for every entity: those too few to be worth it go along with a finer one that is drawn. */
 export function settleVersions(versions: MeshVersions): void {

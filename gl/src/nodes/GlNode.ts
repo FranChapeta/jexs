@@ -1,18 +1,21 @@
 import { Node, Context, childContext } from "@jexs/core";
 import { getResolver, runSteps, toBooleanValue } from "@jexs/core";
-import { EntityStore, STRIDE, F_SX, F_SY, F_QX, F_CR, F_CG, F_CB, F_CA, F_FLAGS, F_U, F_V, F_UW, F_UH, FLAG_VISIBLE, DIRTY_VISUAL, type EntityMeta } from "@jexs/physics";
+import { EntityStore, STRIDE, F_SX, F_SY, F_QX, F_CR, F_CG, F_CB, F_CA, F_FLAGS, F_U, FLAG_VISIBLE, type EntityMeta } from "@jexs/physics";
 
-import type { GlInstance, GpuParticleEmitter } from "../gl/types.js";
+import { CountedMap, type GlInstance, type GpuParticleEmitter } from "../gl/types.js";
 export type { GlCamera, GlInstance } from "../gl/types.js";
 import { EASINGS, TWEENABLE_KEYS } from "../gl/easing.js";
-import { tickTweens, cancelConflictingTweens, settleTweens } from "../gl/tweening.js";
+import { tickTweens, cancelConflictingTweens, findField, settleTweens } from "../gl/tweening.js";
 import { setCameraMatrices, updateCameraFollow, updateCameraShake } from "../gl/camera.js";
 import { PICTURE_SIZE, canvasTarget, createCamera, findPicture, findShown, finishPicture, lookThrough, removePicture } from "../gl/cameras.js";
 import { giveUpContext, takeBackContext } from "../gl/context.js";
 import { createLights } from "../gl/lightCells.js";
-import { PICTURE_UNITS, bindScene } from "../gl/lighting.js";
+import { uploadIndices, uploadShape } from "../gl/entity3d.js";
+import { PICTURE_UNITS, bindShared } from "../gl/lighting.js";
 import { BoneTable, packFollows, unpackFollows } from "../gl/boneTable.js";
-import { Casters } from "../gl/depthMaps.js";
+import { Looks } from "../gl/looks.js";
+import { RowTable } from "../gl/rowTable.js";
+import { FlatPass } from "../gl/flatPass.js";
 import { DepthPrograms } from "../gl/depthPass.js";
 import { createFBO, deleteFBOs, setFBOsAside } from "../gl/postProcess.js";
 import { deleteOutlinePasses } from "../gl/outlines.js";
@@ -20,9 +23,9 @@ import { PassTimer } from "../gl/passTimer.js";
 import { SNAPSHOT_FORMATS, encodePicture, findMostPixels, readFrame, sizeSnapshot } from "../gl/snapshot.js";
 import { emitGpuParticles, initGpuParticleProgram, hasActiveParticles, removeSpentBursts } from "../gl/particleSystem.js";
 import { updateTrails } from "../gl/trails.js";
-import { renderTextTexture } from "../gl/textRendering.js";
+import { measureText } from "../gl/textRendering.js";
 import { compressPicture, createTexture, keepCoverage, setTexture, setWrap, smoothDistances, smoothFrames } from "../gl/textures.js";
-import { parseMsdfFont, entityTextLayout } from "../gl/msdfText.js";
+import { parseMsdfFont } from "../gl/msdfText.js";
 import { decodeHdr } from "../gl/hdr.js";
 import { isSolidPicture } from "../gl/pictureFile.js";
 import { takeTurn } from "../gl/uploads.js";
@@ -754,12 +757,11 @@ export class GlNode extends Node {
 
     const fit = r["fit"] ? String(r["fit"]) : "contain";
 
-    const inst: GlInstance = {
+    const parts: Omit<GlInstance, "looks" | "flatPass"> = {
       canvas,
       gl,
       samples,
       program,
-      positionBuf: gl.createBuffer()!,
       uTransform: gl.getUniformLocation(program, "u_transform")!,
       uProjection: gl.getUniformLocation(program, "u_projection")!,
       uColor: gl.getUniformLocation(program, "u_color")!,
@@ -769,14 +771,16 @@ export class GlNode extends Node {
       uTexture: gl.getUniformLocation(program, "u_texture")!,
       aPosition: gl.getAttribLocation(program, "a_position"),
       batch,
-      flatPass: null,
       scenePass: null,
+      rowTable: new RowTable(gl),
       store,
       clearColor,
       rafId: null,
       destroyed: false,
       dirty: true,
       stepped: false,
+      drawnClock: -1,
+      drawnAlpha: 1,
       playing: false,
       resizeObserver: null,
       onFrame,
@@ -805,13 +809,14 @@ export class GlNode extends Node {
       camera: createCamera(store.drawn3d),
       cameras: new Map(),
       pictures: new Map(),
-      textures: new Map(),
+      textures: new CountedMap(),
       loading: new Set(),
       textCache: new Map(),
       atlases: new Map(),
       tilemaps: new Map(),
-      shaders: new Map(),
-      msdfFonts: new Map(),
+      shaders: new CountedMap(),
+      meshChanges: 0,
+      msdfFonts: new CountedMap(),
       envSky: null,
       envSkyProg: null,
       metrics: !!r.metrics,
@@ -829,10 +834,8 @@ export class GlNode extends Node {
       blur: null, transition: null,
       tweens: [],
       mode3d: !!(r.perspective || r.mode3d),
-      prog3dBuf: null, shapeBuffers: new Map(), instanceBuf: null,
-      instanceData: new Float32Array(0),
-      models: new Float32Array(0), spheres: new Float32Array(0), distances: new Float32Array(0),
-      placed: new Float64Array(0), placedBounds: [], levels: new Uint8Array(0), gone: new Float32Array(0), beyond: new Uint8Array(0), eyes: [],
+      shapes: new Map(), copyBuf: gl.createBuffer(), multiDraw: null, meshPool: null,
+      spheres: new Float32Array(0), distances: new Float32Array(0), levels: new Uint8Array(0), gone: new Float32Array(0), eyes: [],
       ambientColor: [1, 1, 1],
       ambient: 0.3,
       shininess: 32,
@@ -859,11 +862,15 @@ export class GlNode extends Node {
       // Shadow mapping (cascaded, lazily initialized)
       shadow: null,
       shadowCascadeSplits: new Float32Array(3),
-      shadowFbo: null, shadowTex: null, shadowSize: 0, shadowDrawn: [], casters: new Casters(), bones: new BoneTable(gl),
-      shadowPass: null, depthPrograms: new DepthPrograms(gl, DEPTH_VERT_SRC, DEPTH_FRAG_SRC, ["u_viewProjection"]),
+      shadowFbo: null, shadowTex: null, shadowSize: 0, shadowDrawn: [], bones: new BoneTable(gl),
+      clampedPrograms: null, depthPrograms: new DepthPrograms(gl, DEPTH_VERT_SRC, DEPTH_FRAG_SRC, ["u_viewProjection"]),
       shadowLightVP: new Float32Array(48),
       ssao: null, ssaoPass: null, culling: null,
     };
+    // These read all the others
+    const inst = parts as GlInstance;
+    inst.looks = new Looks(inst);
+    inst.flatPass = new FlatPass(inst);
 
     if (inst.mode3d) {
       gl.enable(gl.DEPTH_TEST);
@@ -943,7 +950,6 @@ export class GlNode extends Node {
   glHit(_value: unknown, r: Readonly<Record<string, unknown>>, context: Context): unknown {
     const inst = GlNode.getInstance(context, r.store);
     const { canvas, store, camera: cam } = inst;
-    const d = store.data;
 
     // From CSS pixels on the canvas to the space entities are placed in.
     const perX = canvas.width / (canvas.clientWidth || canvas.width);
@@ -954,7 +960,7 @@ export class GlNode extends Node {
     if (px < 0 || py < 0 || px > store.width || py > store.height) return null;
 
     // Nothing is drawn for a pivot or a light, and too little of a line
-    const canHit = (slot: number, { type, model }: EntityMeta) => (d[slot * STRIDE + F_FLAGS] & FLAG_VISIBLE) !== 0 && !model
+    const canHit = (slot: number, { type, model }: EntityMeta) => (store.rows[slot * STRIDE + F_FLAGS] & FLAG_VISIBLE) !== 0 && !model
       && type !== "pivot" && type !== "light" && type !== "line" && type !== "line-strip"
       && !(type === "points" && inst.mode3d);
 
@@ -1211,7 +1217,9 @@ export class GlNode extends Node {
   }
 
   /** Have the meshes that are drawn as others where they are small find those that are on the card now. */
-  private static linkVersions({ store: { meshes } }: GlInstance): void {
+  private static linkVersions(inst: GlInstance): void {
+    const { meshes } = inst.store;
+    inst.meshChanges++;
     const gpuOf = (entry: MeshEntry | undefined) => entry?.gpu as GpuMesh | undefined;
     for (const entry of meshes.values()) {
       const gpu = gpuOf(entry);
@@ -1228,12 +1236,14 @@ export class GlNode extends Node {
   private static freeMesh(inst: GlInstance, mesh: GpuMesh): void {
     const { gl, store, textures, loading } = inst;
     // Its buffers are kept for as long as a layout reads them
-    for (const { vaos, ibo } of mesh.versions && !mesh.versions.given ? mesh.versions.meshes : [mesh]) {
-      for (const vao of vaos) gl.deleteVertexArray(vao);
-      if (ibo) gl.deleteBuffer(ibo);
+    if (!inst.meshPool?.remove(mesh)) {
+      for (const { layout: { vao, ibo } } of mesh.versions && !mesh.versions.given ? mesh.versions.meshes : [mesh]) {
+        gl.deleteVertexArray(vao);
+        if (ibo) gl.deleteBuffer(ibo);
+      }
+      gl.deleteBuffer(mesh.layout.vbo);
+      if (mesh.layout.follows) gl.deleteBuffer(mesh.layout.follows);
     }
-    gl.deleteBuffer(mesh.vbo);
-    if (mesh.follows) gl.deleteBuffer(mesh.follows);
 
     const namesOf = ({ texture, normalMap, surfaceMap, glowMap }: Partial<GpuMesh>) => [texture, normalMap, surfaceMap, glowMap];
     const used = new Set([...store.meshes.values()].flatMap(({ gpu }) => gpu ? namesOf(gpu as GpuMesh) : []));
@@ -1252,9 +1262,8 @@ export class GlNode extends Node {
     if (!positions) return;
     const vertexCount = positions.length / 3;
     const hasUvs = uvs?.length === vertexCount * 2, { vertices, stride } = packVertices({ positions, normals, uvs });
-    const vbo = gl.createBuffer()!;
-    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-    gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
+    // One that bends has more than its vertices, and simpler versions read the same ones
+    const pooled = entry.skin || entry.lod === true ? null : inst.meshPool?.add(vertices, stride, entry.indices);
 
     // An entity's color is as the screen shows it, and a material's in linear light
     const [cr, cg, cb, ca] = entry.material?.baseColorFactor ?? WHITE;
@@ -1265,22 +1274,21 @@ export class GlNode extends Node {
     const load = (picture: string | Blob | undefined, shown = hasUvs) =>
       picture && shown ? GlNode.loadMeshTexture(inst, picture, entry.material) : undefined;
     const glow = emissiveFactor ?? (emissiveUri ? [1, 1, 1] : undefined);
-    // Every one has all of the fields, as they are read for each entity in each frame, which is slower for objects that differ in those
     const gpu: GpuMesh = {
-      vbo, stride, vertCount: vertexCount, ...GlNode.uploadIndices(gl, entry.indices), color: [toScreen(cr), toScreen(cg), toScreen(cb), ca],
+      ...pooled ?? uploadShape(gl, vertices, stride, entry.indices), color: [toScreen(cr), toScreen(cg), toScreen(cb), ca],
       roughness: roughnessFactor, metalness: metallicFactor, alphaCutoff, doubleSided,
       texture: load(baseColorUri, true), normalMap: load(normalUri), normalScale, surfaceMap: load(metallicRoughnessUri),
-      glow, glowMap: load(emissiveUri, hasUvs && glow?.some(c => c > 0)), versions: undefined,
-      follows: undefined, skin: entry.skin,
+      glow, glowMap: load(emissiveUri, hasUvs && glow?.some(c => c > 0)), skin: entry.skin,
     };
     if (entry.skin?.follows) {
-      gpu.follows = gl.createBuffer();
-      gl.bindBuffer(gl.ARRAY_BUFFER, gpu.follows);
+      gpu.layout.follows = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, gpu.layout.follows);
       gl.bufferData(gl.ARRAY_BUFFER, packFollows(entry.skin.follows), gl.STATIC_DRAW);
       inst.scenePass?.startBent();
       if (inst.mode3d) inst.depthPrograms.start(true);
     }
     entry.gpu = gpu;
+    inst.meshChanges++;
 
     inst.dirty = true;
     GlNode.scheduleRender(inst);
@@ -1289,32 +1297,22 @@ export class GlNode extends Node {
     else release();
   }
 
-  /** Put the indices of a mesh or of a version of one on the card, if it has any, not read by any pass yet. */
-  private static uploadIndices(gl: WebGL2RenderingContext, indices?: Uint16Array | Uint32Array): Pick<GpuMesh, "ibo" | "vaos" | "indexCount" | "indexType"> {
-    const ibo = indices ? gl.createBuffer() : null;
-    if (indices) {
-      // They would become those of the layout that is bound
-      gl.bindVertexArray(null);
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
-      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
-    }
-    return { ibo, vaos: [], indexCount: indices?.length ?? 0, indexType: indices instanceof Uint32Array ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT };
-  }
-
   /** The triangles of a mesh from the card, which has to finish what it is doing first. */
-  private static readBack({ gl, destroyed }: GlInstance, { vbo, stride, vertCount, ibo, indexCount, indexType, follows }: GpuMesh): Triangles | null {
+  private static readBack({ gl, destroyed }: GlInstance, { layout, firstVertex, vertCount, firstIndex, indexCount, indexType }: GpuMesh): Triangles | null {
+    const { vbo, stride, ibo, follows } = layout;
     if (destroyed || gl.isContextLost()) return null;
-    const read = <T extends Float32Array | Uint16Array | Uint32Array>(from: WebGLBuffer, to: T): T => {
+    const read = <T extends Float32Array | Uint16Array | Uint32Array>(from: WebGLBuffer | null, first: number, to: T): T => {
       gl.bindBuffer(gl.COPY_READ_BUFFER, from);
-      gl.getBufferSubData(gl.COPY_READ_BUFFER, 0, to);
+      gl.getBufferSubData(gl.COPY_READ_BUFFER, first * to.BYTES_PER_ELEMENT, to);
       gl.bindBuffer(gl.COPY_READ_BUFFER, null);
       return to;
     };
-    const size = stride / 4, vertices = read(vbo, new Float32Array(vertCount * size)), positions = new Float32Array(vertCount * 3);
+    const size = stride / 4, vertices = read(vbo, firstVertex * size, new Float32Array(vertCount * size)), positions = new Float32Array(vertCount * 3);
     for (let i = 0; i < vertCount; i++) for (let k = 0; k < 3; k++) positions[i * 3 + k] = vertices[i * size + k];
+    const indices = ibo && read(ibo, firstIndex, indexType === gl.UNSIGNED_INT ? new Uint32Array(indexCount) : new Uint16Array(indexCount));
     return {
-      positions, indices: ibo && read(ibo, indexType === gl.UNSIGNED_INT ? new Uint32Array(indexCount) : new Uint16Array(indexCount)),
-      follows: follows && unpackFollows(read(follows, new Uint16Array(vertCount * 8))),
+      positions, indices: indices && indices.map(index => index - firstVertex),
+      follows: follows && unpackFollows(read(follows, 0, new Uint16Array(vertCount * 8))),
     };
   }
 
@@ -1324,8 +1322,9 @@ export class GlNode extends Node {
     try {
       const levels = await simplify(geometry, isKept);
       if (!levels?.length || !isKept()) return;
-      const simpler = levels.map(({ indices }) => ({ ...gpu, ...GlNode.uploadIndices(inst.gl, indices) }));
+      const { vbo, stride, follows } = gpu.layout, simpler = levels.map(({ indices }) => ({ ...gpu, ...uploadIndices(inst.gl, { vbo, stride, follows }, indices) }));
       gpu.versions = makeVersions([gpu, ...simpler], [0, ...levels.map(({ error }) => error)]);
+      inst.meshChanges++;
       inst.dirty = true;
       GlNode.scheduleRender(inst);
     } catch (error) {
@@ -1410,7 +1409,11 @@ export class GlNode extends Node {
     const slot = inst.store.slot(id);
     if (slot === -1) return null;
     const meta = inst.store.meta[slot]!;
-    if (r["stop"]) { meta.anim = undefined; return null; }
+    if (r["stop"]) {
+      meta.anim = undefined;
+      inst.store.touchLook(slot);
+      return null;
+    }
     let frames: [number, number, number, number][];
     if (r["atlas"] !== undefined) {
       const atlasName = String(r["atlas"]);
@@ -1425,12 +1428,8 @@ export class GlNode extends Node {
     const fps = r["fps"] !== undefined ? Number(r["fps"]) : 12;
     const loop = r["loop"] !== undefined ? toBooleanValue(r["loop"]) : true;
     meta.anim = { frames, fps, loop, current: 0, elapsed: 0 };
-    if (frames.length > 0) {
-      const d = inst.store.data;
-      const b = slot * STRIDE;
-      d[b + F_U] = frames[0][0]; d[b + F_V] = frames[0][1];
-      d[b + F_UW] = frames[0][2]; d[b + F_UH] = frames[0][3];
-    }
+    if (frames.length > 0) inst.store.rows.set(frames[0], slot * STRIDE + F_U);
+    inst.store.touchLook(slot);
     inst.dirty = true;
     GlNode.scheduleRender(inst);
     return null;
@@ -1449,13 +1448,9 @@ export class GlNode extends Node {
     const frame = Number(r["frame"]) | 0;
     const uv = atlas.frames[frame];
     if (!uv) return null;
-    const d = inst.store.data;
-    const b = slot * STRIDE;
-    d[b + F_U] = uv[0]; d[b + F_V] = uv[1];
-    d[b + F_UW] = uv[2]; d[b + F_UH] = uv[3];
-    const meta = inst.store.meta[slot]!;
-    meta.textureName = atlas.texture;
-    meta.dirty |= DIRTY_VISUAL;
+    inst.store.rows.set(uv, slot * STRIDE + F_U);
+    inst.store.meta[slot]!.textureName = atlas.texture;
+    inst.store.touchLook(slot);
     inst.dirty = true;
     GlNode.scheduleRender(inst);
     return null;
@@ -1567,9 +1562,7 @@ export class GlNode extends Node {
       });
       if (z !== 0) { inst.store.zDirty = true; inst.store.zDirtyCount++; }
     }
-    const meta = inst.store.meta[slot]!;
-    const d = inst.store.data;
-    const b = slot * STRIDE;
+    const { store } = inst, meta = store.meta[slot]!, own = store.ownNumbers(slot), b = store.ownBase(slot);
 
     // MSDF path: explicit `msdf: "<glFont name>"` → letters from the font's atlas
     // (crisp at any scale), no canvas texture. Else the canvas Tier-1 path (`font` is a
@@ -1580,21 +1573,16 @@ export class GlNode extends Node {
       const size = r["size"] !== undefined ? Number(r["size"]) : 32;
       meta.text = { content: text, font, fill, msdf: { font: msdfName, size } };
       meta.textureName = undefined;
-      const layout = entityTextLayout(meta.text, msdfFont.font, size);
-      d[b + F_SX] = r["w"] !== undefined ? Number(r["w"]) : layout.width;
-      d[b + F_SY] = r["h"] !== undefined ? Number(r["h"]) : layout.height;
     } else {
       if (msdfName) console.error(`[GL] glText '${id}': no MSDF font '${msdfName}' (register it with glFont)`);
       meta.text = { content: text, font, fill };
       meta.textureName = `__text_${id}`;
-      renderTextTexture(inst, id, meta, createTexture);
-      const texInfo = inst.textures.get(meta.textureName);
-      if (texInfo) {
-        d[b + F_SX] = r["w"] !== undefined ? Number(r["w"]) : texInfo.w;
-        d[b + F_SY] = r["h"] !== undefined ? Number(r["h"]) : texInfo.h;
-      }
     }
-    inst.store.invalidateWorldTransform(slot);
+    measureText(inst, slot, meta, meta.text);
+    if (r["w"] !== undefined) own[b + F_SX] = Number(r["w"]);
+    if (r["h"] !== undefined) own[b + F_SY] = Number(r["h"]);
+    store.touchLook(slot);
+    store.place(slot);
     inst.dirty = true;
     GlNode.scheduleRender(inst);
     return null;
@@ -1628,13 +1616,9 @@ export class GlNode extends Node {
   private static makeShader(gl: WebGL2RenderingContext, vert: string, frag: string, scene: boolean): CustomShader | null {
     const program = createProgram(gl, vert, frag);
     if (!program) return null;
-    if (scene) bindScene(gl, program);
-    const bones = gl.getUniformLocation(program, "u_bones");
-    if (bones) {
-      gl.useProgram(program);
-      gl.uniform1i(bones, PICTURE_UNITS.u_bones);
-    }
+    bindShared(gl, program, scene ? PICTURE_UNITS : undefined);
     const uniforms: Record<string, WebGLUniformLocation | null> = {
+      copy_tint: gl.getUniformLocation(program, "copy_tint"),
       u_transform: gl.getUniformLocation(program, "u_transform"),
       u_projection: gl.getUniformLocation(program, "u_projection"),
       u_color: gl.getUniformLocation(program, "u_color"),
@@ -1674,16 +1658,18 @@ export class GlNode extends Node {
     const duration = r["duration"] !== undefined ? Number(r["duration"]) : 0.3;
     const easingName = r["easing"] ? String(r["easing"]) : "easeOutQuad";
     const easing = EASINGS[easingName] ?? EASINGS.linear;
-    const d = inst.store.data;
-    const b = slot * STRIDE;
+    const now = (field: number) => {
+      const [numbers, at] = findField(inst.store, slot, field);
+      return numbers[at];
+    };
     const fields: number[] = [];
     const starts: number[] = [];
     const ends: number[] = [];
     let turn: number | undefined;
-    for (const [key, offset] of Object.entries(TWEENABLE_KEYS)) {
+    for (const [key, field] of Object.entries(TWEENABLE_KEYS)) {
       if (r[key] !== undefined) {
-        fields.push(offset);
-        starts.push(d[b + offset]);
+        fields.push(field);
+        starts.push(now(field));
         ends.push(Number(r[key]));
       }
     }
@@ -1692,13 +1678,13 @@ export class GlNode extends Node {
       const colorFields = [F_CR, F_CG, F_CB, F_CA];
       for (let i = 0; i < Math.min(4, c.length); i++) {
         fields.push(colorFields[i]);
-        starts.push(d[b + colorFields[i]]);
+        starts.push(now(colorFields[i]));
         ends.push(c[i]);
       }
     }
     const to = resolveRotation(r);
     if (to) {
-      const from = [...d.subarray(b + F_QX, b + F_QX + 4)], size = Math.hypot(...to) || 1, cos = from.reduce((sum, x, i) => sum + x * to[i], 0) / size;
+      const from = to.map((_, i) => now(F_QX + i)), size = Math.hypot(...to) || 1, cos = from.reduce((sum, x, i) => sum + x * to[i], 0) / size;
       // A quaternion and its opposite are the same rotation: the nearer of the two
       const by = (cos < 0 ? -1 : 1) / size;
       turn = Math.acos(Math.min(1, Math.abs(cos)));
@@ -1848,6 +1834,8 @@ export class GlNode extends Node {
     for (const { tex } of inst.textCache.values()) inst.gl.deleteTexture(tex);
     for (const shader of inst.shaders.values()) GlNode.deleteShader(inst.gl, shader);
     inst.batch.destroy();
+    inst.flatPass.delete();
+    inst.rowTable.delete();
     // Post-processing cleanup
     const gl = inst.gl;
     deleteFBOs(inst);
@@ -1868,15 +1856,16 @@ export class GlNode extends Node {
     // Shadow cleanup
     if (inst.shadowFbo) gl.deleteFramebuffer(inst.shadowFbo);
     if (inst.shadowTex) gl.deleteTexture(inst.shadowTex);
-    inst.shadowPass?.programs.delete();
+    inst.clampedPrograms?.delete();
     inst.depthPrograms.delete();
     inst.ssaoPass?.delete();
     inst.culling?.delete();
     // 3D cleanup
     inst.scenePass?.delete();
-    if (inst.prog3dBuf) gl.deleteBuffer(inst.prog3dBuf);
-    if (inst.instanceBuf) gl.deleteBuffer(inst.instanceBuf);
-    for (const { vbo, ibo } of inst.shapeBuffers.values()) {
+    gl.deleteBuffer(inst.copyBuf);
+    inst.multiDraw?.delete();
+    inst.meshPool?.delete();
+    for (const { layout: { vbo, ibo } } of inst.shapes.values()) {
       gl.deleteBuffer(vbo);
       gl.deleteBuffer(ibo);
     }
@@ -2011,31 +2000,20 @@ export class GlNode extends Node {
         inst.dirty = true;
       }
 
-      // Apply fixed-timestep interpolation for smooth rendering.
-      // Skip for the camera-follow entity so camera and rendered position use the
-      // same raw physics position (prevents jitter).
-      const store = inst.store;
-      // Compute interpolated RENDER positions into store.renderPos (read-only over
-      // the physics state — safe while a worker writes store.data). The renderer
-      // reads visible transforms from renderPos; data stays physics-truth. The
-      // camera-follow entity is rendered raw so it doesn't jitter vs the camera.
-      // A physics step is drawn only when that puts something elsewhere.
-      if (inst.dirty || inst.stepped) {
-        const moved = store.computeRenderPositions(inst.camera.follow ? store.slot(inst.camera.follow) : -1);
-        if (inst.stepped) {
-          if (moved) inst.dirty = true;
-          // Physics that steps before this in a frame can't ask for the next one, as this one was still to come
-          GlNode.scheduleRender(inst);
-        }
-        inst.stepped = false;
-      }
-      const willRender = inst.dirty;
+      // A physics step is drawn only when that puts something elsewhere
+      const { clock, between, interpolationAlpha } = inst.store;
+      if (clock !== inst.drawnClock || (between && interpolationAlpha !== inst.drawnAlpha)) inst.dirty = true;
+      // Physics that steps before this in a frame can't ask for the next one, as this one was still to come
+      if (inst.stepped) GlNode.scheduleRender(inst);
+      inst.stepped = false;
 
-      if (willRender) {
+      if (inst.dirty) {
         fitCanvas(inst);
         const draw = () => GlNode.draw(inst, delta, inst.camera, canvasTarget(inst.canvas));
         if (inst.passTimer) inst.passTimer.measure(draw);
         else draw();
+        inst.drawnClock = inst.store.clock;
+        inst.drawnAlpha = inst.store.interpolationAlpha;
       }
 
       if (inst.onFrame && inst.frameContext) {
@@ -2072,14 +2050,13 @@ export class GlNode extends Node {
 
   /** Draw the scene as a camera sees it now, without any time going by, into a picture of its own. Its pixels are there a little later. */
   private static async drawSnapshot(inst: GlInstance, camera: GlCamera, width: number, height: number, transparent: boolean): Promise<ImageData> {
-    const { gl, store } = inst;
+    const { gl } = inst;
     const frame = createFBO(gl, width, height);
     if (!frame) throw new Error("$glSnapshot could not draw the picture");
     let pixels: Promise<ImageData>;
     const goBack = setFBOsAside(inst);
     try {
       updateCameraFollow(inst);
-      store.computeRenderPositions(inst.camera.follow ? store.slot(inst.camera.follow) : -1);
       GlNode.draw(inst, 0, camera, { fbo: frame.fbo, width, height, transparent, effects: true });
       pixels = readFrame(inst, frame.tex, width, height, createProgram);
     } finally {
@@ -2102,6 +2079,7 @@ export class GlNode extends Node {
       lookThrough(inst, camera, target);
       inst.eyes = [eyeOf(camera, target.height)];
       if (inst.cameras.size > 0 && GlNode.drawPictures(inst)) lookThrough(inst, camera, target);
+      else GlNode.settleLooks(inst);
       drawFrame(inst, delta);
       if (inst.playing || (inst.scenePass && hasActiveParticles(inst))) {
         inst.dirty = true;
@@ -2113,9 +2091,16 @@ export class GlNode extends Node {
     }
   }
 
+  /** Take in what has changed, for all of the cameras in `eyes`. */
+  private static settleLooks(inst: GlInstance): void {
+    if (inst.scenePass) inst.looks.settle();
+    else inst.flatPass.update();
+  }
+
   /** Draw the pictures that are in view, on something or in one another. Gives whether there are any. */
   private static drawPictures(inst: GlInstance): boolean {
     const { gl, cameras } = inst;
+    if (inst.scenePass) inst.looks.update();
     const views = new Map<string, FrameTarget & { camera: GlCamera; picture: CameraPicture }>();
     // It goes on through those that are added along the way
     const shown = new Set(findShown(inst));
@@ -2128,6 +2113,7 @@ export class GlNode extends Node {
       inst.eyes.push(eyeOf(camera, height));
       for (const other of findShown(inst)) shown.add(other);
     }
+    if (views.size > 0) GlNode.settleLooks(inst);
     // One in a picture was found after it, and is drawn before it
     for (const view of [...views.values()].reverse()) {
       lookThrough(inst, view.camera, view);

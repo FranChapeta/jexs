@@ -1,9 +1,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { STRIDE, F_TX, F_U } from "@jexs/physics";
+import { STRIDE, F_TX, F_U, type EntityStore } from "@jexs/physics";
 import { createScene } from "./scene.js";
 
 const box = { $entityAdd: "box", type: "quad", translation: [10, 10, 0], scale: [10, 10] };
+
+/** Do what a physics step does that moves the box. */
+function step(store: EntityStore): void {
+  store.snapshotPlaces();
+  store.rows[store.slot("box") * STRIDE + F_TX] += 1;
+  store.touchMoved();
+  store.onStep?.();
+}
 
 test("a physics step that moves nothing isn't drawn", async t => {
   const { store, run, frame } = await createScene(t);
@@ -11,8 +19,7 @@ test("a physics step that moves nothing isn't drawn", async t => {
   assert.equal(frame(), true);
   store.onStep?.();
   assert.equal(frame(), false);
-  store.data[store.slot("box") * STRIDE + F_TX] += 1;
-  store.onStep?.();
+  step(store);
   assert.equal(frame(), true);
   store.onStep?.();
   assert.equal(frame(), false);
@@ -25,8 +32,7 @@ test("a scene is drawn in every frame physics moves something in, and is left al
   store.onStep?.();
   for (let i = 0; i < 5; i++) {
     // Physics takes its turn in a frame before the scene does
-    store.data[store.slot("box") * STRIDE + F_TX] += 1;
-    store.onStep?.();
+    step(store);
     assert.equal(frame(), true);
     assert.equal(isAsked(), true, "the next frame is asked for before physics steps in it");
   }
@@ -54,7 +60,7 @@ test("a frame animation goes on by itself in a scene at rest, from its first fra
   frame();
   wait(10_000);
   await run({ $glAnimate: "box", frames: [[0, 0, 0.5, 1], [0.5, 0, 0.5, 1]], fps: 20, loop: false });
-  const shown = () => store.data[store.slot("box") * STRIDE + F_U];
+  const shown = () => store.rows[store.slot("box") * STRIDE + F_U];
   frame();
   assert.equal(shown(), 0);
   let frames = 1;
@@ -87,7 +93,7 @@ test("a tween and a burst of particles start when they are asked for in a scene 
   void run({ $glTween: "box", tx: 110, duration: 0.16, easing: "linear" });
   await run({ $glParticle: true, x: 0, y: 0, z: 0, count: 5, life: 0.1 });
   frame();
-  const x = store.data[store.slot("box") * STRIDE + F_TX];
+  const x = store.rows[store.slot("box") * STRIDE + F_TX];
   assert.ok(x > 10 && x < 40, `at ${x}`);
   // The particles live for 100 ms
   for (let i = 0; i < 4; i++) assert.equal(frame(), true);

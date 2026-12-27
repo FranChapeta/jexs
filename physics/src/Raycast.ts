@@ -5,7 +5,7 @@
  * No WebGL or rendering dependencies.
  */
 
-import { EntityStore, STRIDE, F_TX, F_FLAGS, FLAG_PHYSICS, FLAG_VISIBLE } from "./EntityStore.js";
+import { EntityStore, STRIDE, F_QX, F_QY, F_QZ, F_QW, F_SX, F_SY, F_SZ, F_FLAGS, FLAG_PHYSICS, FLAG_VISIBLE } from "./EntityStore.js";
 import type { Bounds, Triangles } from "./Mesh.js";
 import { raycastBvh, rayTriangle, readTriangle } from "./Bvh.js";
 import { FLAT_DEPTH, makeSolid, raySolid, readSolid } from "./shapes.js";
@@ -59,9 +59,9 @@ function isPast(
   ox: number, oy: number, oz: number,
   dx: number, dy: number, dz: number,
 ): boolean {
-  const own = !bounds && !store.meta[slot]?.parent, t = own ? store.data : store.getWorldTransform(slot), b = own ? slot * STRIDE + F_TX : 0;
+  const t = store.rows, b = slot * STRIDE;
   // From the start of the ray to the middle of the ball. A shape turns about its middle, and a mesh about where it is placed
-  let x = t[b] - ox, y = t[b + 1] - oy, z = t[b + 2] - oz, w = t[b + 3], h = t[b + 4], depth = t[b + 5];
+  let x = t[b] - ox, y = t[b + 1] - oy, z = t[b + 2] - oz, w = t[b + F_SX], h = t[b + F_SY], depth = t[b + F_SZ];
   if (bounds) {
     const { min, max } = bounds;
     w *= Math.max(Math.abs(min[0]), Math.abs(max[0]));
@@ -101,16 +101,17 @@ export function rayEntity(
   ox: number, oy: number, oz: number,
   dx: number, dy: number, dz: number,
 ): number {
-  const meshId = store.meta[slot]?.meshId, entry = meshId ? store.meshes.get(meshId) : undefined;
-  const skin = entry?.skin, pose = skin ? findPose(store, slot, skin.bones, false) : null;
+  const entry = store.findMesh(slot);
+  const skin = entry?.skin, pose = skin ? findPose(store, slot, skin.bones) : null;
   if (isPast(store, slot, skin && pose ? findPosedBounds(pose, skin) : entry?.bounds, ox, oy, oz, dx, dy, dz)) return -1;
   if (!entry) return raySolid(readSolid(store, slot, _solid), ox, oy, oz, dx, dy, dz);
 
   // Descend the mesh's BVH with the ray in the mesh's local space. Its direction is
   // scaled with it, not normalized again, so a distance along it is one along the
   // world ray.
-  const [tx, ty, tz, wsx, wsy, wsz, qx, qy, qz, qw] = store.getWorldTransform(slot);
-  const sx = wsx || 1e-6, sy = wsy || 1e-6, sz = wsz || 1e-6;
+  const d = store.rows, b = slot * STRIDE, tx = d[b], ty = d[b + 1], tz = d[b + 2];
+  const qx = d[b + F_QX], qy = d[b + F_QY], qz = d[b + F_QZ], qw = d[b + F_QW];
+  const sx = d[b + F_SX] || 1e-6, sy = d[b + F_SY] || 1e-6, sz = d[b + F_SZ] || 1e-6;
   const [lox, loy, loz] = worldToMeshLocal(ox, oy, oz, tx, ty, tz, sx, sy, sz, -qx, -qy, -qz, qw);
   const [ldx, ldy, ldz] = worldToMeshLocal(dx, dy, dz, 0, 0, 0, sx, sy, sz, -qx, -qy, -qz, qw);
   if (skin && pose) return rayTriangles(bendTriangles(entry, skin, pose), lox, loy, loz, ldx, ldy, ldz);
@@ -135,7 +136,7 @@ export function raycastStore(
   // A new array per call: the hits are handed to the template, which may store
   // them, so the next raycast must not reuse the same array.
   const hits: RayHit[] = [], byOwner = new Map<string, RayHit>();
-  const d = store.data;
+  const d = store.rows;
 
   for (let i = 0; i < store.count; i++) {
     const flags = d[i * STRIDE + F_FLAGS];

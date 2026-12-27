@@ -6,7 +6,7 @@ import { viewPlanes } from "./entity3d.js";
 import { mat4LookAt, mat4Multiply, mat4Perspective } from "./math.js";
 import { PICTURE_UNITS } from "./lighting.js";
 import { LIGHT_STRIDE, MOST_TILES, TILES_SIZE } from "./shaders.js";
-import { DepthPass, createDepthMap } from "./depthPass.js";
+import { createDepthMap } from "./depthPass.js";
 
 /** The widest cone, in radians from its middle to its edge, that one flat picture shows well. */
 export const WIDEST_CONE = 75 * Math.PI / 180;
@@ -16,7 +16,7 @@ const MARGIN = 4;
 export function createLightShadows(): LightShadows {
   return {
     used: [], across: 0, views: new Float32Array(MOST_TILES * 16), tiles: new Float32Array(MOST_TILES * 4), drawn: [],
-    tex: null, size: 0, fbo: null, pass: null,
+    tex: null, size: 0, fbo: null,
   };
 }
 
@@ -72,7 +72,6 @@ export function bindLightShadows({ gl, lights: { shadows } }: GlInstance): void 
 export function renderLightShadows(inst: GlInstance): void {
   const { gl, lights: { shadows } } = inst;
   if (shadows.used.length === 0) return;
-  const pass = shadows.pass ??= new DepthPass(inst.depthPrograms);
   if (!shadows.fbo) {
     makeTiles(gl, shadows, TILES_SIZE);
     shadows.fbo = gl.createFramebuffer();
@@ -83,7 +82,7 @@ export function renderLightShadows(inst: GlInstance): void {
 
   const { across, views, drawn } = shadows, size = shadows.size / across;
   gl.bindFramebuffer(gl.FRAMEBUFFER, shadows.fbo);
-  drawParts(inst, pass, shadows.used.map(tile => {
+  drawParts(inst, inst.depthPrograms,shadows.used.map(tile => {
     const view = views.subarray(tile * 16, tile * 16 + 16);
     return { view, planes: viewPlanes(view), x: tile % across * size, y: Math.floor(tile / across) * size, size, drawn: drawn[tile] };
   }), drawn);

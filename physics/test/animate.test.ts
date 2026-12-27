@@ -4,6 +4,7 @@ import { coreNodes, createResolver } from "@jexs/core";
 import { EntityNode } from "../src/nodes/EntityNode.js";
 import { CollisionNode, PhysicsNode } from "../src/nodes/Physics.js";
 import { MeshNode } from "../src/nodes/MeshNode.js";
+import { STRIDE } from "../src/EntityStore.js";
 import { playAnimations } from "../src/animate.js";
 
 const still = { translation: [0, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1, 1] };
@@ -50,7 +51,7 @@ test("an animation moves what it has tracks for, once or again and again, and le
   tick(0.5);
   await near("a/arm", "translation", [1, 1, 0]);
   await near("a/head", "translation", [7, 7, 7]);
-  assert.equal(store.getWorldTransform(store.slot("a/arm"))[0], 1);
+  assert.equal(store.rows[store.slot("a/arm") * STRIDE], 1);
   assert.deepEqual(await run({ $entityGet: "a", prop: "animation" }), { name: "go", loop: false, speed: 1, offset: 0.5, ended: false });
   tick(9);
   await near("a/arm", "translation", [4, 1, 0]);

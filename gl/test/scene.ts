@@ -2,12 +2,13 @@ import type { TestContext } from "node:test";
 import { coreNodes, createResolver } from "@jexs/core";
 import { EntityNode, MeshNode } from "@jexs/physics";
 import { GlNode } from "../src/nodes/GlNode.js";
+import type { GlInstance } from "../src/gl/types.js";
 
 /** What a draw was given: the uniforms of its program, by name. */
 type Draw = Map<string, unknown[]>;
 
-/** What was written to buffers, by what they are bound as. */
-type Uploads = Map<unknown, Float32Array[]>;
+/** What was written to buffers, by what they are bound as. Numbers without a fraction are the copies of a pass, see `packCopy`. */
+type Uploads = Map<unknown, (Float32Array | Uint32Array)[]>;
 
 type Answers = Record<string, (...args: never[]) => unknown>;
 
@@ -45,7 +46,9 @@ function createGl(calls: string[], draws: Draw[], shaders: string[], uploads: Up
           const [at, ...values] = args;
           if (typeof at === "object" && at && "name" in at) given.set(String(at.name), values.flat());
         }
-        if (key === "bufferData" && args[1] instanceof Float32Array) uploads.set(args[0], [...uploads.get(args[0]) ?? [], args[1].slice()]);
+        if (key === "bufferData" && (args[1] instanceof Float32Array || args[1] instanceof Uint32Array)) {
+          uploads.set(args[0], [...uploads.get(args[0]) ?? [], args[1].slice()]);
+        }
         if (key.startsWith("draw") && key !== "drawBuffers") {
           draws.push(new Map(given));
           shaders.push(sources.get(program) ?? "");
@@ -80,7 +83,7 @@ export async function createScene(t: TestContext, init: object = {}, progress?: 
   for (const [name, value] of Object.entries(stubs)) Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
   t.mock.method(performance, "now", () => now);
 
-  const resolve = createResolver([...coreNodes(), new EntityNode(), new MeshNode(), new GlNode()]), context = {};
+  const glNode = new GlNode(), resolve = createResolver([...coreNodes(), new EntityNode(), new MeshNode(), glNode]), context = {};
   await resolve({ $glInit: "#canvas", ...init }, context);
   t.after(async () => {
     await resolve({ $glDestroy: true }, context);
@@ -90,9 +93,10 @@ export async function createScene(t: TestContext, init: object = {}, progress?: 
       else Reflect.deleteProperty(globalThis, name);
     }
   });
-  const store = EntityNode.getStore(context, undefined);
+  const store = EntityNode.getStore(context, undefined), [inst] = (Reflect.get(glNode, "instances") as Map<string, GlInstance>).values();
   return {
     store,
+    inst,
     canvas,
     /** Give the canvas another size on the page. */
     resize: (width: number, height: number) => {

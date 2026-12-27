@@ -59,6 +59,25 @@ const meshes = (): Step[] => Array.from({ length: 500 }, (_, i) => {
   ];
 }).flat();
 
+/** Three balls of 131,000 triangles each, 4 times. With many more the card falls behind, and its times can't be read. */
+const detailed = (): Step[] => {
+  const across = 256, positions: number[] = [], indices: number[] = [];
+  for (let i = 0; i <= across; i++) {
+    for (let j = 0; j <= across; j++) {
+      const up = i / across * Math.PI, around = j / across * 2 * Math.PI, at = i * (across + 1) + j;
+      positions.push(Math.sin(up) * Math.cos(around), Math.cos(up), Math.sin(up) * Math.sin(around));
+      if (i < across && j < across) indices.push(at, at + 1, at + across + 1, at + 1, at + across + 2, at + across + 1);
+    }
+  }
+  const ball = { positions: new Float32Array(positions), normals: new Float32Array(positions), indices: new Uint32Array(indices) };
+  return [
+    ...Array.from({ length: 3 }, (_, i) => ({ $glRegisterMesh: `m${i}`, ...ball })),
+    ...Array.from({ length: 12 }, (_, i) => ({
+      $entityAdd: `d${i}`, type: "mesh", mesh: `m${i % 3}`, translation: [random() * 40 - 20, random() * 8, random() * 40 - 20], scale: [1, 1, 1], color: color(),
+    })),
+  ];
+};
+
 const scenes: Record<string, () => Step[]> = {
   flat: () => [
     { $glInit: "#stage", metrics: true },
@@ -72,6 +91,8 @@ const scenes: Record<string, () => Step[]> = {
   meshes: () => [...init(), ...meshes()],
   // The same, but the camera goes around, so what is nearest changes
   around: () => [...init(), ...meshes()],
+  // 1.5 million triangles more than `solids`, for what the card does for each vertex
+  detail: () => [...init(), ...solids(), ...detailed()],
   lights: () => [
     ...init(), ...solids(),
     ...Array.from({ length: 200 }, (_, i) => ({ $entityAdd: `l${i}`, type: "light", translation: [random() * 50 - 25, 3 + random() * 2, random() * 50 - 25], radius: 6, color: color() })),
@@ -107,8 +128,8 @@ async function draw(name: string): Promise<void> {
   const ask = (time: number) => {
     if (!drawing || !store) return;
     for (let slot = 0; name === "moving" && slot < store.count; slot++) {
-      store.data[slot * STRIDE + F_TX] += Math.sin(time / 500 + slot) * 0.01;
-      store.invalidateWorldTransform(slot);
+      store.rows[slot * STRIDE + F_TX] += Math.sin(time / 500 + slot) * 0.01;
+      store.place(slot);
     }
     if (name === "around") void resolve({ $glCamera: true, x: Math.sin(time / 500) * 34, z: Math.cos(time / 500) * 34 }, context);
     // A still scene isn't drawn again, so have it asked for every frame

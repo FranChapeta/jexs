@@ -7,7 +7,12 @@ import { SCENE_FIELDS, type SceneField } from "./shaders.js";
 /** The texture unit each picture is read from. Two kinds of picture can't be read from one, or nothing is drawn. */
 export const PICTURE_UNITS = {
   u_texture: 0, u_shadowMap: 1, u_normalMap: 2, u_ssaoMap: 3, u_glowMap: 4, u_surfaceMap: 5, u_lightShadows: 6, u_lights: 8, u_lightCells: 9, u_bones: 10,
+  // Past those that `FlatBatch` has its pictures in
+  copy_rows: 16, u_letters: 17, copy_list: 18, copy_materials: 19,
 };
+
+/** Those that every shader that places entities may read. */
+const { copy_rows, u_bones, copy_list } = PICTURE_UNITS;
 
 /** Where each field of the block starts and how long the block is, in numbers, as std140 has it: a vector of three, a matrix and each of a list take up whole fours. */
 function layOut(): { starts: Record<string, number>; size: number } {
@@ -34,10 +39,19 @@ export function surfaceUniform({ shininess }: GlInstance, roughness?: number, me
     : [(2 / (shininess + 2)) ** 0.25, metalness, shininess > 0 ? REFLECTANCE : 0];
 }
 
-/** Have a program read the block of the scene, if it has it. */
-export function bindScene(gl: WebGL2RenderingContext, program: WebGLProgram): void {
-  const block = gl.getUniformBlockIndex(program, "Scene");
-  if (block !== gl.INVALID_INDEX) gl.uniformBlockBinding(program, block, 0);
+/** Where the blocks that programs share are bound. */
+export const BLOCK_POINTS = { Scene: 0, Copies: 1 };
+
+/** Have a program read the blocks it has, and these of its pictures, from where they are bound. It is in use after that. */
+export function bindShared(
+  gl: WebGL2RenderingContext, program: WebGLProgram, pictures: Record<string, number> = { copy_rows, u_bones, copy_list },
+): void {
+  gl.useProgram(program);
+  for (const [name, point] of Object.entries(BLOCK_POINTS)) {
+    const block = gl.getUniformBlockIndex(program, name);
+    if (block !== gl.INVALID_INDEX) gl.uniformBlockBinding(program, block, point);
+  }
+  for (const [name, unit] of Object.entries(pictures)) gl.uniform1i(gl.getUniformLocation(program, name), unit);
 }
 
 /** The buffer of what the 3D programs read alike, uploaded once for them all. What differs between entities isn't in it: `ScenePass` sets that. */
@@ -48,14 +62,6 @@ export class SceneBlock {
 
   constructor(private readonly gl: WebGL2RenderingContext) {
     this.buffer = gl.createBuffer();
-  }
-
-  /** Have a program read it, and each of the pictures from its unit. */
-  bind(program: WebGLProgram): void {
-    const { gl } = this;
-    gl.useProgram(program);
-    bindScene(gl, program);
-    for (const [name, unit] of Object.entries(PICTURE_UNITS)) gl.uniform1i(gl.getUniformLocation(program, name), unit);
   }
 
   delete(): void {
@@ -107,7 +113,7 @@ export class SceneBlock {
     const occlusion = inst.ssao && target.effects ? inst.ssaoPass?.tex : null;
     this.write("u_ssaoEnabled", occlusion ? 1 : 0);
 
-    gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, this.buffer);
+    gl.bindBufferBase(gl.UNIFORM_BUFFER, BLOCK_POINTS.Scene, this.buffer);
     gl.bufferData(gl.UNIFORM_BUFFER, this.data, gl.DYNAMIC_DRAW);
     // A program only draws with a picture of depth there: without shadows, that of the other lights
     gl.activeTexture(gl.TEXTURE0 + PICTURE_UNITS.u_shadowMap);

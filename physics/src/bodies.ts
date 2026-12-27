@@ -4,11 +4,11 @@
  * store once a step, solved here in the world's own axes, and written back.
  */
 import {
-  EntityStore, STRIDE, F_TX, F_SX, F_VX, F_WX, F_QX, F_INV_MASS, F_MOVE_X, F_MOVE_Y, F_FLAGS,
+  EntityStore, STRIDE, F_TX, F_SX, F_QX, F_FLAGS, MOTION, M_WX, M_INV_MASS, M_MOVE_X, M_MOVE_Y,
   FLAG_PHYSICS, FLAG_SLEEPING, FLAG_FIXED_ROTATION,
 } from "./EntityStore.js";
 import { rotateVecByQuat } from "./quat.js";
-import { findBody, findParent, push, readVelocity } from "./family.js";
+import { findBody, isMovable, pushPlace, pushSpeed, readVelocity } from "./family.js";
 import { makeSolid, readKind, readSolid, type SolidKind } from "./shapes.js";
 
 // ─── Mass ───────────────────────────────────────────────────────────────────
@@ -40,10 +40,9 @@ const _size = new Float64Array(3), _mid = new Float64Array(3);
 
 /** Set `_size` to half an entity's size, without its parent's, and `_mid` to the middle of its box from what it turns about. */
 function readSize(store: EntityStore, slot: number): SolidKind {
-  const d = store.data, b = slot * STRIDE + F_SX, id = store.meta[slot]?.meshId;
-  const bounds = id ? store.meshes.get(id)?.bounds : undefined;
+  const own = store.ownNumbers(slot), b = store.ownBase(slot) + F_SX, bounds = store.findMesh(slot)?.bounds;
   for (let k = 0; k < 3; k++) {
-    const scale = d[b + k];
+    const scale = own[b + k];
     _size[k] = Math.abs(scale) / 2 * (bounds ? bounds.max[k] - bounds.min[k] : 1);
     _mid[k] = bounds ? scale * (bounds.min[k] + bounds.max[k]) / 2 : 0;
   }
@@ -54,7 +53,7 @@ function readSize(store: EntityStore, slot: number): SolidKind {
 function turnOwn(store: EntityStore, slot: number, x: number, y: number, z: number): void {
   const angle = Math.sqrt(x * x + y * y + z * z);
   if (angle === 0) return;
-  const d = store.data, b = slot * STRIDE, q = b + F_QX;
+  const d = store.ownNumbers(slot), b = store.ownBase(slot), q = b + F_QX;
   const qx = d[q], qy = d[q + 1], qz = d[q + 2], qw = d[q + 3];
   const s = Math.sin(angle / 2) / angle, w = Math.cos(angle / 2);
   x *= s; y *= s; z *= s;
@@ -71,13 +70,13 @@ function turnOwn(store: EntityStore, slot: number, x: number, y: number, z: numb
     const from = rotateVecByQuat(cx, cy, cz, qx, qy, qz, qw), to = rotateVecByQuat(cx, cy, cz, nx, ny, nz, nw);
     for (let k = 0; k < 3; k++) d[b + F_TX + k] += from[k] - to[k];
   }
-  store.invalidateWorldTransform(slot);
+  store.place(slot, false);
 }
 
 /** Turn a body on for `dt` by its own spin. What turns freely keeps its angular momentum, so one that isn't round wobbles. */
 export function spinOn(store: EntityStore, slot: number, dt: number, plane: boolean): void {
-  const d = store.data, w = slot * STRIDE + F_WX, q = slot * STRIDE + F_QX;
-  const x = d[w], y = d[w + 1], z = d[w + 2];
+  const { motion } = store, d = store.ownNumbers(slot), w = slot * MOTION + M_WX, q = store.ownBase(slot) + F_QX;
+  const x = motion[w], y = motion[w + 1], z = motion[w + 2];
   if (x === 0 && y === 0 && z === 0) return;
   if (plane || (x === 0 && y === 0 && d[q] === 0 && d[q + 1] === 0)) { turnOwn(store, slot, x * dt, y * dt, z * dt); return; }
 
@@ -89,15 +88,15 @@ export function spinOn(store: EntityStore, slot: number, dt: number, plane: bool
   turnOwn(store, slot, x * dt, y * dt, z * dt);
   if (ix === 0 || iy === 0 || iz === 0 || vz === 0) return;
   const after = rotateVecByQuat(...momentum, -d[q], -d[q + 1], -d[q + 2], d[q + 3]);
-  d.set(rotateVecByQuat(after[0] / ix, after[1] / iy, after[2] / iz, d[q], d[q + 1], d[q + 2], d[q + 3]), w);
+  motion.set(rotateVecByQuat(after[0] / ix, after[1] / iy, after[2] / iz, d[q], d[q + 1], d[q + 2], d[q + 3]), w);
 }
 
 /** Turn a vector of the world into one in the axes of an entity's parent, which its spin is in. */
 function toParentAxes(store: EntityStore, slot: number, v: Float64Array, back = false): Float64Array {
-  const parent = findParent(store, slot);
+  const parent = store.parents[slot];
   if (parent === -1) return v;
-  const wt = store.getWorldTransform(parent), way = back ? 1 : -1;
-  v.set(rotateVecByQuat(v[0], v[1], v[2], way * wt[6], way * wt[7], way * wt[8], wt[9]));
+  const d = store.rows, q = parent * STRIDE + F_QX, way = back ? 1 : -1;
+  v.set(rotateVecByQuat(v[0], v[1], v[2], way * d[q], way * d[q + 1], way * d[q + 2], d[q + 3]));
   return v;
 }
 
@@ -165,7 +164,7 @@ export function findCenter(store: EntityStore, slot: number): number[] {
 export function useBody(store: EntityStore, slot: number): number {
   const body = findBody(store, slot);
   if (_indexes[body] > 0) return _indexes[body];
-  const index = _slots.length, i = index * BODY, d = store.data, b = body * STRIDE;
+  const index = _slots.length, i = index * BODY, { motion, parents } = store, m0 = body * MOTION;
   _slots.push(body);
   _indexes[body] = index;
   if (bodies.length < i + BODY) {
@@ -177,14 +176,13 @@ export function useBody(store: EntityStore, slot: number): number {
   const o = bodies, s = readSolid(store, body, _solid);
   readCenter(s, _at);
   readVelocity(store, body, _v);
-  for (let k = 0; k < 3; k++) _w[k] = d[b + F_WX + k];
+  for (let k = 0; k < 3; k++) _w[k] = motion[m0 + M_WX + k];
   toParentAxes(store, body, _w, true);
   const [x, y, z] = _at;
   // One carried by a body that turns goes round with it
-  for (let up = findParent(store, body); up !== -1; up = findParent(store, up)) {
-    const u = up * STRIDE;
-    if (d[u + F_INV_MASS] === 0 || !(d[u + F_FLAGS] & FLAG_PHYSICS)) continue;
-    const turn = new Float64Array([d[u + F_WX], d[u + F_WX + 1], d[u + F_WX + 2]]);
+  for (let up = parents[body]; up !== -1; up = parents[up]) {
+    if (!isMovable(store, up)) continue;
+    const turn = motion.slice(up * MOTION + M_WX, up * MOTION + M_WX + 3);
     toParentAxes(store, up, turn, true);
     readCenter(readSolid(store, up, _solid), _at);
     const rx = x - _at[0], ry = y - _at[1], rz = z - _at[2];
@@ -193,8 +191,8 @@ export function useBody(store: EntityStore, slot: number): number {
   }
 
   // What carries it was read into the same solid
-  if (findParent(store, body) !== -1) readSolid(store, body, _solid);
-  const { half: h, axes: m } = s, flags = d[b + F_FLAGS];
+  if (parents[body] !== -1) readSolid(store, body, _solid);
+  const { half: h, axes: m } = s, flags = store.rows[body * STRIDE + F_FLAGS];
   o[i + B_X] = x; o[i + B_X + 1] = y; o[i + B_X + 2] = z;
   for (let k = 0; k < 3; k++) {
     o[i + B_V + k] = o[i + B_V0 + k] = _v[k];
@@ -202,8 +200,8 @@ export function useBody(store: EntityStore, slot: number): number {
   }
   o[i + B_REACH] = Math.max(h[0], h[1], s.flat ? 0 : h[2]);
 
-  const inv = flags & FLAG_PHYSICS ? d[b + F_INV_MASS] : 0;
-  const drivenX = d[b + F_MOVE_X] === d[b + F_MOVE_X], drivenY = d[b + F_MOVE_Y] === d[b + F_MOVE_Y];
+  const inv = flags & FLAG_PHYSICS ? motion[m0 + M_INV_MASS] : 0;
+  const drivenX = motion[m0 + M_MOVE_X] === motion[m0 + M_MOVE_X], drivenY = motion[m0 + M_MOVE_Y] === motion[m0 + M_MOVE_Y];
   o[i + B_INV] = inv;
   o[i + B_GRIP] = drivenX ? 0 : inv;
   o[i + B_GRIP + 1] = drivenY ? 0 : inv;
@@ -233,7 +231,7 @@ export function useBody(store: EntityStore, slot: number): number {
 
 /** Whether a body can move and isn't asleep. */
 export function isAwake(store: EntityStore, body: number): boolean {
-  return bodies[body * BODY + B_INV] > 0 && !(store.data[_slots[body] * STRIDE + F_FLAGS] & FLAG_SLEEPING);
+  return bodies[body * BODY + B_INV] > 0 && !(store.rows[_slots[body] * STRIDE + F_FLAGS] & FLAG_SLEEPING);
 }
 
 /** Change a body's velocity and spin by an impulse `by` × (x, y, z), `r` away from its center. */
@@ -255,10 +253,9 @@ export function turnBy(body: number, x: number, y: number, z: number): void {
 
 /** Move and turn a body of the store by a world vector and an axis as long as the angle. */
 function place(store: EntityStore, slot: number, move: Float64Array, turn: Float64Array): void {
-  push(store, slot, F_TX, move[0], move[1], move[2]);
+  pushPlace(store, slot, move[0], move[1], move[2]);
   toParentAxes(store, slot, turn);
   turnOwn(store, slot, turn[0], turn[1], turn[2]);
-  store.invalidateWorldTransform(slot);
 }
 
 /** Forget how fast every body goes, to solve how far to move them instead. */
@@ -287,10 +284,10 @@ export function writeSpeeds(store: EntityStore): void {
   for (let body = 1; body < _slots.length; body++) {
     const i = body * BODY, o = bodies, slot = _slots[body];
     if (o[i + B_INV] === 0) continue;
-    push(store, slot, F_VX, o[i + B_V] - o[i + B_V0], o[i + B_V + 1] - o[i + B_V0 + 1], o[i + B_V + 2] - o[i + B_V0 + 2]);
+    pushSpeed(store, slot, o[i + B_V] - o[i + B_V0], o[i + B_V + 1] - o[i + B_V0 + 1], o[i + B_V + 2] - o[i + B_V0 + 2]);
     for (let k = 0; k < 3; k++) _w[k] = o[i + B_W + k] - o[i + B_W0 + k];
     toParentAxes(store, slot, _w);
-    for (let k = 0; k < 3; k++) store.data[slot * STRIDE + F_WX + k] += _w[k];
+    for (let k = 0; k < 3; k++) store.motion[slot * MOTION + M_WX + k] += _w[k];
   }
 }
 

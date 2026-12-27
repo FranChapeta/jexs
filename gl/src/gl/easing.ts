@@ -6,7 +6,7 @@ import {
   F_TX, F_TY, F_TZ,
   F_SX, F_SY, F_SZ,
   F_QX, F_QY, F_QZ, F_QW,
-  F_VX, F_VY, F_OPACITY,
+  F_OPACITY, M_VX, M_VY, STRIDE,
 } from "@jexs/physics";
 
 // ─── Easing functions ────────────────────────────────────────────────────────
@@ -29,9 +29,10 @@ export const EASINGS: Record<string, (t: number) => number> = {
   },
 };
 
+/** Which field each is, see `findField`: what only physics reads comes after the fields of a row. */
 export const TWEENABLE_KEYS: Record<string, number> = {
   tx: F_TX, ty: F_TY, tz: F_TZ,
   sx: F_SX, sy: F_SY, sz: F_SZ,
   qx: F_QX, qy: F_QY, qz: F_QZ, qw: F_QW,
-  vx: F_VX, vy: F_VY, opacity: F_OPACITY,
+  vx: STRIDE + M_VX, vy: STRIDE + M_VY, opacity: F_OPACITY,
 };

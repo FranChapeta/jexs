@@ -4,6 +4,7 @@ import { coreNodes, createResolver } from "@jexs/core";
 import { EntityNode } from "../src/nodes/EntityNode.js";
 import { CollisionNode, PhysicsNode } from "../src/nodes/Physics.js";
 import { MeshNode } from "../src/nodes/MeshNode.js";
+import { STRIDE } from "../src/EntityStore.js";
 import { bendMatrices, findPose, findPosedBounds } from "../src/skeleton.js";
 
 const REST = { rotation: [0, 0, 0, 1], scale: [1, 1, 1] };
@@ -50,24 +51,24 @@ test("an entity has the bones of its mesh, and each vertex goes with those it fo
   assert.equal(s.meta[s.slot("anna/chest")]?.parent, "anna/hip");
 
   const place = (x: number, y: number, bone: number) => {
-    const pose = findPose(s, slot, skin.bones, false), m = new Float32Array(24);
+    const pose = findPose(s, slot, skin.bones), m = new Float32Array(24);
     assert.ok(pose);
     bendMatrices(pose, skin, m);
     return [m[bone * 12] * x + m[bone * 12 + 1] * y + m[bone * 12 + 3], m[bone * 12 + 4] * x + m[bone * 12 + 5] * y + m[bone * 12 + 7]];
   };
   near(place(0, 1.5, 1), [0, 1.5]);
-  const still = findPose(s, slot, skin.bones, false)?.version;
-  assert.equal(findPose(s, slot, skin.bones, false)?.version, still);
+  const still = findPose(s, slot, skin.bones)?.version;
+  assert.equal(findPose(s, slot, skin.bones)?.version, still);
 
   await run({ $entityUpdate: "anna/chest", ...QUARTER });
   near(place(0, 1.5, 1), [-0.5, 1]);
   near(place(0, 1.5, 0), [0, 1.5]);
-  const pose = findPose(s, slot, skin.bones, false);
+  const pose = findPose(s, slot, skin.bones);
   assert.ok(pose);
   assert.notEqual(pose.version, still);
   // The foot is where it was, and the top lies to the left
   const { min, max } = findPosedBounds(pose, skin);
-  assert.ok(min[0] <= -1 && min[1] <= 0 && max[0] >= 1 && max[1] >= 2 - 1e-5);
+  assert.ok(min[0] <= -1 + 1e-5 && min[1] <= 1e-5 && max[0] >= 1 - 1e-5 && max[1] >= 2 - 1e-5, `from ${min} to ${max}`);
 });
 
 test("a ray meets a mesh as it is bent", async t => {
@@ -90,7 +91,7 @@ test("what is held by a bone goes with it, whichever was there first, and stays 
   await run({ $entityInit: true },
     { $entityAdd: "sword", type: "pivot", translation: [0, 1, 0], parent: "anna/chest" },
     strip(), person("anna", { translation: [5, 0, 0] }), { $entityUpdate: "anna/chest", ...QUARTER });
-  const place = () => Array.from(store().getWorldTransform(store().slot("sword")).slice(0, 3));
+  const place = () => store().rows.subarray(store().slot("sword") * STRIDE).subarray(0, 3);
   near(place(), [4, 1, 0]);
 
   // The same bones in another shape, which are left as they are
@@ -113,7 +114,7 @@ test("clothes follow the bones of the one who wears them, and have none", async 
   const s = store(), skin = s.meshes.get("coat")?.skin;
   assert.ok(skin);
   assert.equal((s.slot("coat/hip") >= 0), false);
-  const version = () => findPose(s, s.slot("coat"), skin.bones, false)?.version, before = version();
+  const version = () => findPose(s, s.slot("coat"), skin.bones)?.version, before = version();
   await run({ $entityUpdate: "anna/chest", ...QUARTER });
   assert.notEqual(version(), before);
   await run({ $entityUpdate: "coat", skeleton: null });

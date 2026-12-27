@@ -14,7 +14,7 @@ npm install @jexs/physics @jexs/core
 
 ## What's inside
 
-**EntityStore** — TypedArray-backed contiguous TRS layout (translation / rotation as quaternion / scale, plus velocity, mass, friction, color, UV, flags). Cache-friendly, GC-free for the hot loop.
+**EntityStore**: a row of numbers for each entity, with where it is in the world, how it is turned, its size, color and flags. It is laid out as a graphics card reads it, and `@jexs/gl` uploads it as it is. How each moves (velocity, mass, friction) is kept beside it.
 
 **Nodes**:
 
@@ -122,8 +122,29 @@ const slot = store.add("ball", "circle", "ball", [], undefined, {
 
 physicsStep(store, { gravity: [0, 980], damping: 0.01, bounds: null }, 0.016);
 
-console.log(store.data[slot * STRIDE + F_TY]); // current Y
+console.log(store.rows[slot * STRIDE + F_TY]); // current Y
 ```
+
+`store.rows` has where every entity is in the world, and `store.motion` how it moves, with `MOTION` numbers for each and offsets that start with `M_`. After you write to them, tell the store, or what you wrote isn't drawn:
+
+| Wrote | Call |
+|---|---|
+| Its place, rotation or size | `store.place(slot)`, which takes along what is attached to it |
+| Color or part of its picture | `store.touch(slot)` |
+| Opacity, the alpha of its color, or anything in `store.meta[slot]` | `store.touchLook(slot)` |
+| Its mass | `store.repackMass(slot)` |
+| How it moves | Nothing, or `wakeBody(store, slot)` for one that may be asleep |
+
+What an attached entity has relative to its parent is in `store.ownNumbers(slot)`, from `store.ownBase(slot)` on: write there, not to its row.
+
+Places have about 7 digits. Past 16,000 units from the origin they go in steps of 0.001 or more, so keep a world that is simulated closely nearer to it.
+
+### Coming from the store with `data`
+
+- `store.data` is `store.rows`, where an attached entity is in the world and not relative to its parent. `getWorldTransform` and `invalidateWorldTransform` are gone.
+- Speeds, mass and such moved from there to `store.motion`: `F_VX` is `M_VX`.
+- `renderPos`, `renderRot` and `computeRenderPositions` are gone: `store.readDrawn(slot, out)` gives where an entity is drawn between two steps.
+- `meta.dirty` and `meta.children` are gone: call the above, and use `store.findChildren(slot)`.
 
 ## License
 

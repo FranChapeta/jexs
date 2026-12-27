@@ -3,7 +3,7 @@
  * Each is an entity attached to it or to another of its parts, and is moved as any other.
  */
 
-import { STRIDE, F_CR, F_OPACITY, DIRTY_VISUAL, type EntityMeta, type EntityStore } from "./EntityStore.js";
+import { STRIDE, F_CR, F_OPACITY, type EntityMeta, type EntityStore } from "./EntityStore.js";
 import type { Bounds, Part, Triangles } from "./Mesh.js";
 import { readTriangles } from "./collision.js";
 import { bendTriangles, findPosedBounds, placeAtRest } from "./skeleton.js";
@@ -23,7 +23,7 @@ const LOOKS = {
 
 /** Have the parts of an entity that are drawn look as it does, in all or only in what has one of these names. */
 export function passLooks(store: EntityStore, id: string, names?: string[]): void {
-  const slot = store.slot(id), from = store.meta[slot], b = slot * STRIDE, d = store.data;
+  const slot = store.slot(id), from = store.meta[slot], b = slot * STRIDE, d = store.rows;
   if (!from?.model) return;
   const has = (name: string) => !names || names.includes(name);
   const looks = Object.fromEntries(Object.entries(LOOKS).filter(([name]) => has(name)).map(([, field]) => [field, from[field]]));
@@ -33,7 +33,7 @@ export function passLooks(store: EntityStore, id: string, names?: string[]): voi
     Object.assign(meta, looks);
     if (has("color")) d.copyWithin(at * STRIDE + F_CR, b + F_CR, b + F_CR + 4);
     if (has("opacity")) d[at * STRIDE + F_OPACITY] = d[b + F_OPACITY];
-    meta.dirty |= DIRTY_VISUAL;
+    store.touchLook(at);
   }
 }
 
@@ -59,7 +59,6 @@ export function fitParts(store: EntityStore, id: string): void {
     if (!mesh || !part) continue;
     part.meshId = mesh;
     part.skeleton = bends ? meta.skeleton ?? id : undefined;
-    part.dirty |= DIRTY_VISUAL;
     store.repackCollision(slot);
   }
   if (isNew) passLooks(store, id);
@@ -69,7 +68,8 @@ export function fitParts(store: EntityStore, id: string): void {
 function replaceParts(store: EntityStore, id: string, old: Part[], parts: Part[]): void {
   const held: [string, string][] = [], oldIds = new Set(old.map(({ name }) => partId(id, name)));
   for (const oldId of oldIds) {
-    for (const child of store.meta[store.slot(oldId)]?.children.slice() ?? []) {
+    const slot = store.slot(oldId);
+    for (const child of slot === -1 ? [] : store.findChildren(slot).map(at => store.meta[at]!.id)) {
       if (oldIds.has(child)) continue;
       store.setParent(child, undefined);
       held.push([child, oldId]);
@@ -86,16 +86,15 @@ function replaceParts(store: EntityStore, id: string, old: Part[], parts: Part[]
     store.setParent(part, parent === null ? id : partId(id, parent));
   }
   for (const [child, part] of held) store.setParent(child, ids.has(part) ? part : id);
-  // Others may have been attached to them before they were there
-  for (const other of store.meta) {
-    if (other?.parent && ids.has(other.parent) && !store.meta[store.slot(other.parent)]?.children.includes(other.id)) store.setParent(other.id, other.parent);
-  }
 }
 
-/** Have all that have a mesh get its parts. */
+/** Have all that have a mesh be drawn as it is now, and get its parts. */
 export function fitAllParts(store: EntityStore, mesh: string): void {
   const ids = store.meta.flatMap(meta => meta?.meshId === mesh && store.meta[store.slot(meta.id)] === meta ? meta.id : []);
-  for (const id of ids) fitParts(store, id);
+  for (const id of ids) {
+    store.touchLook(store.slot(id));
+    fitParts(store, id);
+  }
 }
 
 /** The box around parts as they were made. */

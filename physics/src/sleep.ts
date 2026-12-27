@@ -4,8 +4,8 @@
  * whatever wakes one wakes them all.
  */
 import {
-  EntityStore, STRIDE, F_VX, F_WX, F_MOVE_X, F_MOVE_Y, F_FLAGS, F_ISLAND, F_INV_MASS,
-  FLAG_PHYSICS, FLAG_SLEEPING,
+  EntityStore, STRIDE, F_FLAGS, FLAG_PHYSICS, FLAG_SLEEPING,
+  MOTION, M_VX, M_WX, M_MOVE_X, M_MOVE_Y, M_ISLAND, M_INV_MASS, M_STIR,
 } from "./EntityStore.js";
 import { B_INV, B_REACH, BODY, bodies, bodyAt, slotAt } from "./bodies.js";
 import { findBody } from "./family.js";
@@ -61,69 +61,68 @@ export function keepAwake(body: number): void {
 
 /** Put the groups to sleep that have all been at rest for long enough. */
 export function sleepAtRest(store: EntityStore, slots: number[]): void {
-  const d = store.data;
+  const d = store.rows, m = store.motion;
   for (const slot of slots) {
-    const b = slot * STRIDE, flags = d[b + F_FLAGS];
-    if (d[b + F_INV_MASS] === 0 || flags & FLAG_SLEEPING) continue;
+    const v = slot * MOTION;
+    if (m[v + M_INV_MASS] === 0 || d[slot * STRIDE + F_FLAGS] & FLAG_SLEEPING) continue;
     const body = bodyAt(slot);
     let reach = bodies[body * BODY + B_REACH];
     if (body === 0) {
       const { half } = readSolid(store, slot, _solid);
       reach = Math.max(half[0], half[1], half[2]);
     }
-    const vx = d[b + F_VX], vy = d[b + F_VX + 1], vz = d[b + F_VX + 2], wx = d[b + F_WX], wy = d[b + F_WX + 1], wz = d[b + F_WX + 2];
+    const vx = m[v + M_VX], vy = m[v + M_VX + 1], vz = m[v + M_VX + 2], wx = m[v + M_WX], wy = m[v + M_WX + 1], wz = m[v + M_WX + 2];
     // Math.hypot is many times slower, and this is for every body that is awake
     const speed = Math.sqrt(vx * vx + vy * vy + vz * vz) + Math.sqrt(wx * wx + wy * wy + wz * wz) * reach;
-    const motion = store.motion[slot] = MOTION_BIAS * speed + (1 - MOTION_BIAS) * store.motion[slot];
-    const still = _touched[slot] < 2 && motion <= 2 * reach * (_touched[slot] ? REST_SPEED : DRIFT_SPEED) && !(d[b + F_MOVE_X] || d[b + F_MOVE_Y]);
+    const stir = m[v + M_STIR] = MOTION_BIAS * speed + (1 - MOTION_BIAS) * m[v + M_STIR];
+    const still = _touched[slot] < 2 && stir <= 2 * reach * (_touched[slot] ? REST_SPEED : DRIFT_SPEED) && !(m[v + M_MOVE_X] || m[v + M_MOVE_Y]);
     store.sleepFrames[slot] = still ? Math.min(store.sleepFrames[slot] + 1, REST_STEPS) : 0;
   }
 
-  for (const slot of slots) if (d[slot * STRIDE + F_INV_MASS] > 0 && store.sleepFrames[slot] < REST_STEPS) _restless[findGroup(slot)] = 1;
+  for (const slot of slots) if (m[slot * MOTION + M_INV_MASS] > 0 && store.sleepFrames[slot] < REST_STEPS) _restless[findGroup(slot)] = 1;
   /** The first body of each group that falls asleep. */
   const firsts = new Map<number, number>();
   for (const slot of slots) {
-    const b = slot * STRIDE, group = findGroup(slot);
-    if (_restless[group] || d[b + F_INV_MASS] === 0 || d[b + F_FLAGS] & FLAG_SLEEPING) continue;
-    d.fill(0, b + F_VX, b + F_VX + 3);
-    d.fill(0, b + F_WX, b + F_WX + 3);
-    d[b + F_FLAGS] |= FLAG_SLEEPING;
+    const v = slot * MOTION, flags = slot * STRIDE + F_FLAGS, group = findGroup(slot);
+    if (_restless[group] || m[v + M_INV_MASS] === 0 || d[flags] & FLAG_SLEEPING) continue;
+    m.fill(0, v + M_VX, v + M_VX + 3);
+    m.fill(0, v + M_WX, v + M_WX + 3);
+    d[flags] |= FLAG_SLEEPING;
     // One on its own is no island: nothing has to be looked for when it wakes
     const first = firsts.get(group);
     if (first === undefined) firsts.set(group, slot);
-    else if (d[first * STRIDE + F_ISLAND] === 0) d[first * STRIDE + F_ISLAND] = ++_island;
-    d[b + F_ISLAND] = first === undefined ? 0 : d[first * STRIDE + F_ISLAND];
+    else if (m[first * MOTION + M_ISLAND] === 0) m[first * MOTION + M_ISLAND] = ++_island;
+    m[v + M_ISLAND] = first === undefined ? 0 : m[first * MOTION + M_ISLAND];
   }
 }
 
 function rouse(store: EntityStore, slot: number): void {
-  store.data[slot * STRIDE + F_FLAGS] &= ~FLAG_SLEEPING;
-  store.motion[slot] = 0;
+  store.rows[slot * STRIDE + F_FLAGS] &= ~FLAG_SLEEPING;
+  store.motion[slot * MOTION + M_STIR] = 0;
   store.sleepFrames[slot] = 0;
 }
 
 /** Wake a sleeping body, and those it fell asleep with. */
 export function wakeBody(store: EntityStore, slot: number): void {
-  const d = store.data, b = slot * STRIDE;
-  if (!(d[b + F_FLAGS] & FLAG_SLEEPING)) return;
+  if (!(store.rows[slot * STRIDE + F_FLAGS] & FLAG_SLEEPING)) return;
   rouse(store, slot);
-  if (d[b + F_ISLAND] !== 0) wakeIslands(store, new Set([d[b + F_ISLAND]]));
+  const island = store.motion[slot * MOTION + M_ISLAND];
+  if (island !== 0) wakeIslands(store, new Set([island]));
 }
 
 /** Wake the bodies that fell asleep in these groups. */
 export function wakeIslands(store: EntityStore, islands: Set<number>): void {
-  const d = store.data;
   for (let i = 0; i < store.count; i++) {
-    if (d[i * STRIDE + F_FLAGS] & FLAG_SLEEPING && islands.has(d[i * STRIDE + F_ISLAND])) rouse(store, i);
+    if (store.rows[i * STRIDE + F_FLAGS] & FLAG_SLEEPING && islands.has(store.motion[i * MOTION + M_ISLAND])) rouse(store, i);
   }
 }
 
 /** Wake the bodies that rest against a box, and those they fell asleep with. */
 export function wakeNear(store: EntityStore, near: Float64Array): void {
-  const d = store.data, islands = new Set<number>();
+  const islands = new Set<number>();
   for (let i = 0; i < store.count; i++) {
-    const island = d[i * STRIDE + F_ISLAND];
-    if (!(d[i * STRIDE + F_FLAGS] & FLAG_SLEEPING) || islands.has(island)) continue;
+    const island = store.motion[i * MOTION + M_ISLAND];
+    if (!(store.rows[i * STRIDE + F_FLAGS] & FLAG_SLEEPING) || islands.has(island)) continue;
     const flat = readBounds(store, i, _body) && near[5] - near[2] <= _body[5] - _body[2];
     let apart = false;
     for (let k = 0; k < (flat ? 2 : 3) && !apart; k++) {
@@ -139,15 +138,11 @@ export function wakeNear(store: EntityStore, near: Float64Array): void {
 
 /** Wake an entity that is about to change or go, with its children, and the bodies that rest against them. */
 export function wakeAround(store: EntityStore, slot: number): void {
-  const d = store.data;
   wakeBody(store, slot);
-  if (d[slot * STRIDE + F_FLAGS] & FLAG_PHYSICS && d[findBody(store, slot) * STRIDE + F_INV_MASS] === 0) {
+  if (store.rows[slot * STRIDE + F_FLAGS] & FLAG_PHYSICS && store.motion[findBody(store, slot) * MOTION + M_INV_MASS] === 0) {
     readBounds(store, slot, _near);
     store.disturbed?.push(_near.slice());
     wakeNear(store, _near);
   }
-  for (const id of store.meta[slot]?.children ?? []) {
-    const child = store.slot(id);
-    if (child !== -1) wakeAround(store, child);
-  }
+  for (const child of store.findChildren(slot)) wakeAround(store, child);
 }

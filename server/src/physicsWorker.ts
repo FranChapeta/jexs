@@ -7,8 +7,7 @@
  *    all physics worlds share it.
  *
  *  - The worker-thread entry (`!isMainThread`): wires `parentPort` messages
- *    straight into core's `runJobs`, and those of a host that shares memory with
- *    it (`offloadWorld`) into `runWorkerRuntime`: neither heeds the other's.
+ *    straight into core's `runJobs`.
  *
  * `@jexs/physics` is an OPTIONAL peer, so it is imported DYNAMICALLY and only on
  * the worker thread — a server that routes requests and queries a database
@@ -18,7 +17,7 @@
  * `index.ts` re-exports this module.
  */
 import { isMainThread, parentPort, type TransferListItem } from "node:worker_threads";
-import { runJobs, runWorkerRuntime, type TaskWorkerLike, type WorkerMsg } from "@jexs/core";
+import { runJobs, type TaskWorkerLike } from "@jexs/core";
 import { makeThreadWorker } from "./makeWorker.js";
 
 /** Env worker constructor passed to `new PhysicsNode(...)`. */
@@ -40,8 +39,7 @@ if (!isMainThread && parentPort) {
         { cause: err },
       );
     })
-    .then(({ physicsJob, physicsSetup }) => {
-      runWorkerRuntime(physicsSetup, (receive: (message: WorkerMsg) => void) => port.on("message", receive));
+    .then(({ physicsJob }) => {
       runJobs(
         physicsJob,
         (receive) => port.on("message", receive),

@@ -28,7 +28,7 @@ test("an entity replaces the one with its id, and that one's children go", async
   ]) await run(step);
   assert.deepEqual(ids(), ["car", "tree"]);
   assert.equal(store.count, 2);
-  assert.equal(store.data[store.slot("car") * STRIDE + F_TX], 50);
+  assert.equal(store.rows[store.slot("car") * STRIDE + F_TX], 50);
   assert.deepEqual(store.meta[store.slot("car")]?.custom, {});
   await run({ $entityRemove: "car" });
   assert.deepEqual(ids(), ["tree"]);
@@ -48,12 +48,12 @@ test("a family that is replaced in a collision handler is whole after the step",
   await step();
   assert.deepEqual(ids(), ["a", "b", "wheel"]);
   assert.equal(store.count, 3);
-  assert.equal(store.data[store.slot("a") * STRIDE + F_TX], 90);
-  assert.deepEqual(store.meta[store.slot("a")]?.children, ["wheel"]);
+  assert.equal(store.rows[store.slot("a") * STRIDE + F_TX], 90);
+  assert.deepEqual(store.findChildren(store.slot("a")), [store.slot("wheel")]);
   assert.equal(store.meta[store.slot("wheel")]?.parent, "a");
 });
 
-const asleep = (store: ReturnType<typeof EntityNode.getStore>, id: string) => (store.data[store.slot(id) * STRIDE + F_FLAGS] & FLAG_SLEEPING) !== 0;
+const asleep = (store: ReturnType<typeof EntityNode.getStore>, id: string) => (store.rows[store.slot(id) * STRIDE + F_FLAGS] & FLAG_SLEEPING) !== 0;
 
 test("what rests on an entity or a mesh that is replaced falls to the new one", async t => {
   const { run, store, step } = await createWorld(t, [0, 980]);
@@ -69,7 +69,7 @@ test("what rests on an entity or a mesh that is replaced falls to the new one", 
     body("onMesh", { translation: [-5, -11, -5], scale: [10, 10, 10] }),
     body("onFloor", { translation: [545, -10.5] }),
   ]) await run(each);
-  const heights = () => ["onMesh", "onFloor"].map(id => store.data[store.slot(id) * STRIDE + F_TY]);
+  const heights = () => ["onMesh", "onFloor"].map(id => store.rows[store.slot(id) * STRIDE + F_TY]);
   await step(200);
   assert.ok(asleep(store, "onMesh") && asleep(store, "onFloor"));
   const before = heights();
@@ -96,7 +96,7 @@ test("what rests on a mesh that is removed falls through where it was", async t 
   assert.equal(store.meshes.size, 0);
   assert.ok(!asleep(store, "crate"));
   await step(30);
-  assert.ok(store.data[store.slot("crate") * STRIDE + F_TY] > 20);
+  assert.ok(store.rows[store.slot("crate") * STRIDE + F_TY] > 20);
   assert.equal(store.meta[store.slot("ground")]?.meshId, "slab", "for a mesh that comes under the id later");
 });
 

@@ -5,7 +5,7 @@ import { EntityNode } from "../src/nodes/EntityNode.js";
 import { CollisionNode, PhysicsNode } from "../src/nodes/Physics.js";
 import { MeshNode } from "../src/nodes/MeshNode.js";
 import { findBvh } from "../src/collision.js";
-import { F_CR, F_TY, STRIDE } from "../src/EntityStore.js";
+import { F_CR, F_SX, F_TX, F_TY, F_TZ, STRIDE } from "../src/EntityStore.js";
 
 const still = { translation: [0, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1, 1] };
 const square = (size: number) => ({ positions: [0, 0, 0, size, 0, 0, size, size, 0, 0, size, 0], indices: [0, 1, 2, 0, 2, 3] });
@@ -40,7 +40,7 @@ test("an entity with the mesh of a whole file has all of it, whichever was there
   assert.deepEqual([...s.meshes.keys()].sort(), ["boat", "boat/hull/0", "boat/motor/0"]);
   assert.deepEqual(s.meshes.get("boat")?.bounds, { min: [0, 0, 0], max: [5, 2, 0] });
   assert.equal(s.count, 6);
-  assert.deepEqual(Array.from(s.getWorldTransform(s.slot("a/motor")).slice(0, 4)), [3, 5, 0, 2]);
+  assert.deepEqual([F_TX, F_TY, F_TZ, F_SX].map(f => s.rows[s.slot("a/motor") * STRIDE + f]), [3, 5, 0, 2]);
   assert.equal(s.meta[s.slot("b/motor")]?.meshId, "boat/motor/0");
   await run({ $entityRemove: "a" });
   assert.equal(s.count, 3);
@@ -49,7 +49,7 @@ test("an entity with the mesh of a whole file has all of it, whichever was there
 test("the parts of an entity look as it does, but for what is set on one of them since", async t => {
   const { run, store } = createWorld(t);
   await run({ $entityInit: true }, { $meshRegister: "boat", scene: boat() }, { $entityAdd: "a", mesh: "boat", color: [1, 0, 0, 1], castShadow: false });
-  const s = store(), red = (id: string) => s.data[s.slot(id) * STRIDE + F_CR], shadow = (id: string) => s.meta[s.slot(id)]?.castShadow;
+  const s = store(), red = (id: string) => s.rows[s.slot(id) * STRIDE + F_CR], shadow = (id: string) => s.meta[s.slot(id)]?.castShadow;
   assert.deepEqual([red("a/hull"), red("a/motor"), shadow("a/motor")], [1, 1, false]);
   await run({ $entityUpdate: "a/motor", color: [0.5, 0, 0, 1] }, { $entityUpdate: "a", castShadow: true });
   assert.deepEqual([red("a/hull"), red("a/motor"), shadow("a/hull"), shadow("a/motor")], [1, 0.5, true, true]);
@@ -78,7 +78,7 @@ test("a whole file collides as one body, by the triangles of all of it", async t
   assert.ok(entry);
   assert.deepEqual(Array.from(findBvh(entry).positions.slice(12, 18)), [3, 0, 0, 5, 0, 0]);
   for (let i = 0; i < 120; i++) await run({ $physicsStep: true, dt: 1 / 60 });
-  const y = store().data[store().slot("ball") * STRIDE + F_TY];
+  const y = store().rows[store().slot("ball") * STRIDE + F_TY];
   assert.ok(Math.abs(y) < 0.1, `the ball is at ${y}`);
 });
 
@@ -91,7 +91,7 @@ test("a file registered again replaces what changed, and goes with all of its me
 
   await run({ $meshRegister: "boat", scene: boat({ "file/hull/0": square(1), "file/motor/0": square(0.5) }) });
   assert.notEqual(s.meshes.get("boat"), before);
-  assert.equal(s.getWorldTransform(s.slot("a/motor"))[0], 9);
+  assert.equal(s.rows[s.slot("a/motor") * STRIDE], 9);
 
   const { meshes, nodes } = boat({ "file/hull/0": square(1) });
   await run({ $meshRegister: "boat", scene: { meshes, nodes: nodes.slice(0, 2) } });

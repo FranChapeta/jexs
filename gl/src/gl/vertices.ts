@@ -1,7 +1,7 @@
 /** How the vertices of a mesh are kept on the card: as small as they can be without looking any different. */
 
 import type { Geometry } from "./simplify.js";
-import type { GpuMesh } from "./types.js";
+import type { Layout } from "./types.js";
 import { MESH_STRIDE_BYTES, VERTEX_ATTRIBS } from "./shaders.js";
 
 const [POSITION, NORMAL, UV] = ["a_position", "a_normal", "a_uv"].map(name => VERTEX_ATTRIBS.indexOf(name));
@@ -39,13 +39,12 @@ export function packVertices({ positions, normals, uvs }: Geometry): { vertices:
   return { vertices, stride: size * 4 };
 }
 
-/** Have the layout that is bound read the vertices of a mesh, or of a built-in shape when there is none, from a buffer. */
-export function bindVertices(gl: WebGL2RenderingContext, buffer: WebGLBuffer | null, mesh: GpuMesh | null, withNormals: boolean): void {
-  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-  const stride = mesh?.stride ?? MESH_STRIDE_BYTES;
-  for (const at of withNormals ? [POSITION, NORMAL, UV] : [POSITION, UV]) gl.enableVertexAttribArray(at);
+/** Have the layout that is bound read the vertices of a shape: packed ones, or `MESH_STRIDE` numbers each. */
+export function bindVertices(gl: WebGL2RenderingContext, { vbo, stride }: Layout): void {
+  gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+  const isPacked = stride !== MESH_STRIDE_BYTES, isShort = stride === 20;
+  for (const at of [POSITION, NORMAL, UV]) gl.enableVertexAttribArray(at);
   gl.vertexAttribPointer(POSITION, 3, gl.FLOAT, false, stride, 0);
-  if (withNormals) gl.vertexAttribPointer(NORMAL, mesh ? 4 : 3, mesh ? gl.INT_2_10_10_10_REV : gl.FLOAT, !!mesh, stride, 12);
-  const isShort = stride === 20;
-  gl.vertexAttribPointer(UV, 2, isShort ? gl.UNSIGNED_SHORT : gl.FLOAT, isShort, stride, mesh ? 16 : 24);
+  gl.vertexAttribPointer(NORMAL, isPacked ? 4 : 3, isPacked ? gl.INT_2_10_10_10_REV : gl.FLOAT, isPacked, stride, 12);
+  gl.vertexAttribPointer(UV, 2, isShort ? gl.UNSIGNED_SHORT : gl.FLOAT, isShort, stride, isPacked ? 16 : 24);
 }

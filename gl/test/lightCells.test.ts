@@ -20,11 +20,10 @@ function addLight(store: EntityStore, id: string, translation: Vec, radius = 5, 
   store.add(id, "light", "", [], undefined, { translation, scale: [0, 0, 0] }, true);
   const slot = store.slot(id), [dirX, dirY, dirZ] = more.dir ?? [0, 0, -1];
   Object.assign(store.meta[slot]!, { radius, coneAngle: more.coneAngle, dirX, dirY, dirZ, castShadow: more.castShadow });
-  if (more.color !== undefined) store.data.fill(more.color, slot * STRIDE + F_CR, slot * STRIDE + F_CR + 3);
+  if (more.color !== undefined) store.rows.fill(more.color, slot * STRIDE + F_CR, slot * STRIDE + F_CR + 3);
 }
 
 function collect(inst: GlInstance): GlInstance["lights"] {
-  inst.store.computeRenderPositions(-1);
   collectLights(inst);
   return inst.lights;
 }
@@ -119,7 +118,7 @@ test("a light that is black, hidden or reaches nothing in view is left out", () 
   addLight(store, "away", [0, 0, 6], 20, { coneAngle: 20, dir: [0, 0, 1] });
   addLight(store, "black", [0, 0, -5], 5, { color: 0 });
   addLight(store, "hidden", [0, 0, -5]);
-  store.data[store.slot("hidden") * STRIDE + F_FLAGS] = 0;
+  store.rows[store.slot("hidden") * STRIDE + F_FLAGS] = 0;
   const inst = createInstance(store);
   assert.equal(collect(inst).count, 0);
   assert.deepEqual(readCell(inst.lights, 0.5, 0.5, 5), []);
@@ -155,12 +154,12 @@ test("a directional light is on wherever it is, and shines the way it is turned"
 
   // Turned a quarter around z, down is to the right
   const at = store.slot("sun") * STRIDE;
-  store.data[at + F_QZ] = store.data[at + F_QW] = Math.SQRT1_2;
+  store.rows[at + F_QZ] = store.rows[at + F_QW] = Math.SQRT1_2;
   collect(inst);
   assert.ok(Math.hypot(sunDirs[0] - 1, sunDirs[1], sunDirs[2]) < 1e-6);
 
   // Hidden or black, it is off, and its shadows with it
-  store.data[at + F_FLAGS] = 0;
+  store.rows[at + F_FLAGS] = 0;
   assert.deepEqual([collect(inst).suns, inst.shadow], [1, null]);
   addSun("black", 0, { castShadow: true });
   assert.deepEqual([collect(inst).suns, inst.shadow], [1, null]);
@@ -214,7 +213,7 @@ test("a light that stays as it was keeps its tile, whichever others come, go or 
       const [x, y, z, , , , , , dx, dy, dz, tile] = data.subarray(i * LIGHT_STRIDE), view = shadows.views.subarray((tile - 1) * 16);
       const [cx, cy, , cw] = [0, 1, 2, 3].map(k => view[k] * (x + dx) + view[k + 4] * (y + dy) + view[k + 8] * (z + dz) + view[k + 12]);
       assert.ok(Math.abs(cx) < 1e-4 && Math.abs(cy) < 1e-4 && Math.abs(cw - 1) < 1e-4, `tile ${tile} shows another light`);
-      const slot = inst.lightSlots.find(s => store.data[s * STRIDE + F_TX] === x && store.data[s * STRIDE + F_TX + 2] === z)!;
+      const slot = inst.lightSlots.find(s => store.rows[s * STRIDE + F_TX] === x && store.rows[s * STRIDE + F_TX + 2] === z)!;
       tiles.set(store.meta[slot]!.id, tile);
     }
     assert.equal(new Set(tiles.values()).size, count);
@@ -224,8 +223,8 @@ test("a light that stays as it was keeps its tile, whichever others come, go or 
   const first = place();
   Object.assign(inst.camera, { x: -6, lookAt: [-6, 0, -1] });
   assert.deepEqual([...place()].sort(), [...first].sort(), "as the camera moves");
-  store.data[store.slot("lamp0") * STRIDE + F_FLAGS] ^= FLAG_VISIBLE;
-  store.data[store.slot("lamp3") * STRIDE + F_TX] = 3;
+  store.rows[store.slot("lamp0") * STRIDE + F_FLAGS] ^= FLAG_VISIBLE;
+  store.rows[store.slot("lamp3") * STRIDE + F_TX] = 3;
   const then = place();
   assert.deepEqual([then.get("lamp1"), then.get("lamp2")], [first.get("lamp1"), first.get("lamp2")], "as one goes and another moves");
 });

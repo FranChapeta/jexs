@@ -6,7 +6,7 @@
  * it follows each.
  */
 
-import { STRIDE, F_TX, F_SX, F_QX, type EntityMeta, type EntityStore } from "./EntityStore.js";
+import { LOCAL, F_TX, F_SX, F_QX, type EntityMeta, type EntityStore } from "./EntityStore.js";
 import type { Bone, Bounds, EntrySkin, MeshEntry, Triangles } from "./Mesh.js";
 import { readTriangles } from "./collision.js";
 import { partId } from "./parts.js";
@@ -21,74 +21,70 @@ export interface Pose {
 
 interface KnownPose extends Pose {
   bones: Bone[];
-  drawn: boolean;
   /** The place in the list of the one each is on, or -1. */
   parents: number[];
   ids: string[];
   /** The entity each is, or null if there is none, and its slot. */
   metas: (EntityMeta | null)[];
   slots: number[];
-  /** What each has of a transform, 10 numbers. */
-  locals: Float64Array;
+  /** What each has of a transform, where the `locals` of a store have it. */
+  locals: Float32Array;
 }
 
 /** The poses of entities, by the one that has the bones. */
 const _poses = new WeakMap<EntityMeta, KnownPose[]>();
 let _version = 0;
 
-function makePose(owner: string, bones: Bone[], drawn: boolean): KnownPose {
+const OWN = [F_TX, F_TX + 1, F_TX + 2, F_QX, F_QX + 1, F_QX + 2, F_QX + 3, F_SX, F_SX + 1, F_SX + 2];
+
+/** What bones have of a transform at rest, as the `locals` of a store. */
+const _rests = new WeakMap<Bone[], Float32Array>();
+
+function findRest(bones: Bone[]): Float32Array {
+  let rest = _rests.get(bones);
+  if (!rest) _rests.set(bones, rest = Float32Array.from(bones.flatMap(({ translation, rotation, scale }) => [...translation, 0, ...rotation, ...scale, 0])));
+  return rest;
+}
+
+function makePose(owner: string, bones: Bone[]): KnownPose {
   const places = new Map(bones.map(({ name }, i) => [name, i]));
   return {
-    version: 0, matrices: new Float32Array(bones.length * 12), bones, drawn,
+    version: 0, matrices: new Float32Array(bones.length * 12), bones,
     parents: bones.map(({ parent }) => parent === null ? -1 : places.get(parent) ?? -1),
     ids: bones.map(({ name }) => partId(owner, name)),
     metas: bones.map(() => null), slots: bones.map(() => -1),
-    locals: new Float64Array(bones.length * 10).fill(NaN),
+    locals: new Float32Array(bones.length * LOCAL).fill(NaN),
   };
 }
 
 /**
  * The pose for these bones of what an entity follows: itself, or the one its `skeleton` names. A bone that has
- * no entity is at rest on the one it is on. With `drawn` it is as it is drawn in this frame, between two steps.
+ * no entity is at rest on the one it is on.
  */
-export function findPose(store: EntityStore, slot: number, bones: Bone[], drawn: boolean): Pose | null {
+export function findPose(store: EntityStore, slot: number, bones: Bone[]): Pose | null {
   const meta = store.meta[slot];
   if (!meta) return null;
   const owner = meta.skeleton === undefined ? meta : store.meta[store.slot(meta.skeleton)] ?? meta;
   let poses = _poses.get(owner);
   if (!poses) _poses.set(owner, poses = []);
-  let pose = poses.find(known => known.bones === bones && known.drawn === drawn);
-  if (!pose) poses.push(pose = makePose(owner.id, bones, drawn));
+  let pose = poses.find(known => known.bones === bones);
+  if (!pose) poses.push(pose = makePose(owner.id, bones));
 
-  const { data, renderPos, renderRot } = store, { ids, metas, slots, locals } = pose;
+  const { ids, metas, slots, locals } = pose;
   let changed = false;
-  const set = (at: number, value: number) => {
-    if (locals[at] === value) return;
-    locals[at] = value;
-    changed = true;
-  };
   for (let i = 0; i < bones.length; i++) {
-    const at = i * 10;
     // Its slot is another's when something else is removed
     if (metas[i] === null || store.meta[slots[i]] !== metas[i]) {
       slots[i] = store.slot(ids[i]);
       metas[i] = store.meta[slots[i]] ?? null;
     }
-    if (metas[i] === null) {
-      const { translation, rotation, scale } = bones[i];
-      for (let k = 0; k < 3; k++) {
-        set(at + k, translation[k]);
-        set(at + 7 + k, scale[k]);
-      }
-      for (let k = 0; k < 4; k++) set(at + 3 + k, rotation[k]);
-      continue;
+    const isThere = metas[i] !== null, at = i * LOCAL;
+    const own = isThere ? store.ownNumbers(slots[i]) : findRest(bones), b = isThere ? store.ownBase(slots[i]) : at;
+    for (const k of OWN) {
+      if (locals[at + k] === own[b + k]) continue;
+      locals[at + k] = own[b + k];
+      changed = true;
     }
-    const s = slots[i], b = s * STRIDE;
-    for (let k = 0; k < 3; k++) {
-      set(at + k, drawn ? renderPos[s * 3 + k] : data[b + F_TX + k]);
-      set(at + 7 + k, data[b + F_SX + k]);
-    }
-    for (let k = 0; k < 4; k++) set(at + 3 + k, drawn ? renderRot[s * 4 + k] : data[b + F_QX + k]);
   }
   if (changed) {
     placeBones(pose);
@@ -99,8 +95,8 @@ export function findPose(store: EntityStore, slot: number, bones: Bone[], drawn:
 
 /** Where bones are when nothing has moved them. */
 export function placeAtRest(bones: Bone[]): Pose {
-  const pose = makePose("", bones, false);
-  bones.forEach(({ translation, rotation, scale }, i) => pose.locals.set([...translation, ...rotation, ...scale], i * 10));
+  const pose = makePose("", bones);
+  pose.locals.set(findRest(bones));
   placeBones(pose);
   return pose;
 }
@@ -108,7 +104,8 @@ export function placeAtRest(bones: Bone[]): Pose {
 /** Work out where each bone is from what it has of a transform and the one it is on. */
 function placeBones({ parents, locals: l, matrices: m }: KnownPose): void {
   for (let i = 0; i < parents.length; i++) {
-    const at = i * 10, x = l[at + 3], y = l[at + 4], z = l[at + 5], w = l[at + 6], sx = l[at + 7], sy = l[at + 8], sz = l[at + 9];
+    const at = i * LOCAL, x = l[at + F_QX], y = l[at + F_QX + 1], z = l[at + F_QX + 2], w = l[at + F_QX + 3];
+    const sx = l[at + F_SX], sy = l[at + F_SX + 1], sz = l[at + F_SX + 2];
     const r00 = (1 - 2 * (y * y + z * z)) * sx, r01 = 2 * (x * y - w * z) * sy, r02 = 2 * (x * z + w * y) * sz;
     const r10 = 2 * (x * y + w * z) * sx, r11 = (1 - 2 * (x * x + z * z)) * sy, r12 = 2 * (y * z - w * x) * sz;
     const r20 = 2 * (x * z - w * y) * sx, r21 = 2 * (y * z + w * x) * sy, r22 = (1 - 2 * (x * x + y * y)) * sz;

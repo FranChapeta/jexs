@@ -195,11 +195,11 @@ for (const [kind, formats, color, normals] of [["a computer", COMPUTER, "BC7", "
     await run({ $entityUpdate: "crate", normalMap: "bumps" });
     await expect([normals]);
 
-    // Only two of its colors would be kept
+    // Only two of its colors would be kept, so one that is also shown is compressed for that
     await run({ $glTexture: "both", src: "c.jpg" });
     await run({ $entityAdd: "poster", ...box, translation: [0, 0, 500], texture: "both" });
     await run({ $entityUpdate: "crate", normalMap: "both" });
-    await expect([]);
+    await expect([color], "all of its colors are kept");
 
     for (const exact of [{ compress: false }, { linear: false }]) {
       await run({ $glTexture: "exact", src: "d.jpg", ...exact });

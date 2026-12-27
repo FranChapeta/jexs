@@ -4,7 +4,7 @@
  * WebGL is a stub that only counts, so the times leave out the browser's own
  * work for each call and the graphics card's: judge those by the calls, the
  * draws and the bytes. Each scene is drawn as everything in it moves, as only
- * the camera does, and as nothing does. Name scenes to run only those:
+ * the camera does, as one entity does, and as nothing does. Name scenes to run only those:
  * `npm run bench:gl -- circles`.
  *
  * It imports the tsc build, so build first. Never time the sources through tsx:
@@ -16,7 +16,7 @@ import { EntityNode, STRIDE, F_TX } from "@jexs/physics";
 const FRAMES = 100, WARM_UP = 60;
 
 /** What moves from one frame to the next. */
-const MOVES = ["all", "camera", "nothing"] as const;
+const MOVES = ["all", "camera", "one", "nothing"] as const;
 type Moves = (typeof MOVES)[number];
 
 // ─── WebGL that only counts ─────────────────────────────────────────────────
@@ -26,8 +26,10 @@ let calls = 0, draws = 0, bytes = 0, nextConstant = 1;
 const attributes = new Map<string, number>();
 const answers: Record<string, (...args: never[]) => unknown> = {
   getShaderParameter: () => true,
-  getProgramParameter: (_program: unknown, name: unknown) => name === stub.LINK_STATUS ? true : 0,
-  getExtension: () => null,
+  getProgramParameter: (_program: unknown, name: unknown) => name === stub.LINK_STATUS || name === stub.COMPLETION_STATUS_KHR ? true : 0,
+  // What Chrome has of what changes how a scene is drawn
+  getExtension: (name: string) => name === "WEBGL_multi_draw" ? { multiDrawElementsInstancedWEBGL: () => { calls++; draws++; } }
+    : name === "KHR_parallel_shader_compile" ? { COMPLETION_STATUS_KHR: stub.COMPLETION_STATUS_KHR } : null,
   getParameter: () => 16,
   isEnabled: () => false,
   checkFramebufferStatus: () => stub.FRAMEBUFFER_COMPLETE,
@@ -57,6 +59,10 @@ const stub = new Proxy(members, {
         const [, , data, , length] = args as unknown[];
         const size = data instanceof Float32Array || data instanceof Uint32Array ? 4 : data instanceof Uint16Array ? 2 : 1;
         bytes += typeof length === "number" ? length * size : 0;
+      } else if (key === "texSubImage2D" && args.length > 9) {
+        const [, , , , width, height, format] = args as unknown[];
+        // Numbers of 4 bytes: four for each texel of the rows of the store, one for each of a list
+        bytes += Number(width) * Number(height) * (format === stub.RED_INTEGER ? 4 : 16);
       } else if (uploads) countBytes(args);
       return answers[key] ? answers[key](...args) : key.startsWith("create") ? { key } : undefined;
     };
@@ -148,11 +154,9 @@ for (const [name, build] of Object.entries(scenes)) {
   /** Draw a frame. Returns how long it took, which is nothing if none was asked for. */
   const draw = async (moves: Moves): Promise<number> => {
     if (moves === "camera") await resolve({ $glCamera: true, x: Math.sin(time) }, context);
-    if (moves === "all") {
-      for (let slot = 0; slot < store.count; slot++) {
-        store.data[slot * STRIDE + F_TX] += Math.sin(time + slot) * 0.01;
-        store.invalidateWorldTransform(slot);
-      }
+    for (let slot = 0; slot < (moves === "all" ? store.count : moves === "one" ? 1 : 0); slot++) {
+      store.rows[slot * STRIDE + F_TX] += Math.sin(time + slot) * 0.01;
+      store.place(slot);
     }
     store.onStep?.();
     const run = nextFrame;

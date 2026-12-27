@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { MeshoptSimplifier } from "meshoptimizer/simplifier";
+import { EntityStore, F_SY } from "@jexs/physics";
 import { createScene } from "./scene.js";
 import { eyeOf, makeVersions, pickLevel, settleVersions } from "../src/gl/levels.js";
 import { makeLevels, type Geometry } from "../src/gl/simplify.js";
@@ -55,12 +56,13 @@ test("a mesh without indices is simplified as one with them, and one of few tria
 });
 
 const camera = (z: number, more: object = {}) => ({ x: 0, y: 0, z, shakeX: 0, shakeY: 0, near: 0.1, fov: 90, ortho: false, ...more }) as GlCamera;
-const gpu = (triangles: number) => ({ ibo: {}, indexCount: triangles * 3 }) as GpuMesh;
+const gpu = (triangles: number) => ({ layout: { ibo: {} }, indexCount: triangles * 3 }) as GpuMesh;
 
 test("the version that is picked is off by less than a pixel for every camera, and doesn't go back and forth", () => {
   // Off by 0.01, one pixel of 200 at 90 degrees is at a distance of 1
   const versions = makeVersions([gpu(900), gpu(300), gpu(100)], [0, 0.01, 0.1]);
-  const inst = { eyes: [], distanceScale: 1, levels: new Uint8Array(1), spheres: new Float32Array([0, 0, 0, 0]), models: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]) } as unknown as GlInstance;
+  const store = new EntityStore(1), inst = { eyes: [], distanceScale: 1, levels: new Uint8Array(1), spheres: new Float32Array([0, 0, 0, 0]), store } as unknown as GlInstance;
+  store.add("ball", "mesh", "", [], undefined, { scale: [1, 1, 1] });
   const at = (...eyes: GlCamera[]) => {
     inst.eyes = eyes.map(eye => eyeOf(eye, 200));
     pickLevel(inst, 0, versions);
@@ -79,9 +81,9 @@ test("the version that is picked is off by less than a pixel for every camera, a
   assert.equal(at(camera(9)), 0, "or as near");
   assert.equal(at(camera(14)), 1);
   inst.distanceScale = 1;
-  inst.models[5] = 20;
+  store.rows[F_SY] = 20;
   assert.equal(at(camera(15)), 0, "20 times as tall, it is off by as much more");
-  inst.models[5] = 1;
+  store.rows[F_SY] = 1;
   assert.equal(at(camera(100, { ortho: true, fov: 1 })), 0, "how far doesn't matter in ortho");
   assert.equal(at(camera(1, { ortho: true, fov: 100 })), 2);
 });
@@ -90,7 +92,7 @@ test("a version that is given takes over nearer or further away by the scale of 
   // For less than half of the view, which one of size 1 is from a distance of 1 on at 90 degrees
   const versions = makeVersions([gpu(900), gpu(300)], [0, 2], true);
   const pickedAt = (away: number, distanceScale: number) => {
-    const inst = { eyes: [eyeOf(camera(away), 200)], distanceScale, levels: new Uint8Array(1), spheres: new Float32Array([0, 0, 0, 0.5]) } as unknown as GlInstance;
+    const inst = { eyes: [eyeOf(camera(away), 200)], distanceScale, levels: new Uint8Array(1), spheres: new Float32Array([0, 0, 0, 0.5]), store: new EntityStore(1) } as unknown as GlInstance;
     pickLevel(inst, 0, versions);
     return inst.levels[0];
   };
@@ -129,7 +131,7 @@ test("a mesh with lod is drawn simpler from afar, and all of its versions are fr
   assert.equal(gpuOf("plain")?.versions, undefined);
 
   // Only one that was drawn has a layout
-  const drawn = () => versions.meshes.map(({ vaos }) => vaos.length > 0);
+  const drawn = () => versions.meshes.map(({ layout }) => layout.vao !== null);
   await run({ $glCamera: true, x: 0, y: 0, z: 2, lookAt: [0, 0, 0], far: 5000 });
   frame();
   assert.deepEqual(drawn(), versions.meshes.map((_, i) => i === 0));
@@ -160,7 +162,8 @@ test("a mesh is drawn as the ones given for how tall it is, which stay when it g
   const { run, frame, store } = await createScene(t, { perspective: true });
   const register = (id: string, size: number, more: object = {}) =>
     run({ $glRegisterMesh: id, positions: [-size, -size, 0, size, -size, 0, 0, size, 0], ...more });
-  const vaosOf = (id: string) => (store.meshes.get(id)?.gpu as GpuMesh).vaos.length;
+  /** Whether a mesh was drawn, as only then it has a layout. */
+  const wasDrawn = (id: string) => (store.meshes.get(id)?.gpu as GpuMesh).layout.vao !== null;
   // The one for the smallest is registered later, and the list is in no order
   await register("mid", 1.1);
   await register("oak", 1, { lod: [{ mesh: "flat", below: 0.1 }, { mesh: "mid", below: 0.5 }] });
@@ -168,9 +171,9 @@ test("a mesh is drawn as the ones given for how tall it is, which stay when it g
   // The ball around it is 2 * sqrt(2) tall, and at 90 degrees the view is twice as tall as it is far
   const drawnAt = async (part: number) => {
     await run({ $glCamera: true, x: 0, y: 0, z: Math.SQRT2 / part, lookAt: [0, 0, 0], fov: 90, far: 5000 });
-    const before = store.meshes.size, was = ["oak", "mid", "flat"].slice(0, before).map(vaosOf);
+    const before = store.meshes.size, was = ["oak", "mid", "flat"].slice(0, before).map(wasDrawn);
     frame();
-    return ["oak", "mid", "flat"].slice(0, before).findIndex((id, i) => vaosOf(id) > was[i]);
+    return ["oak", "mid", "flat"].slice(0, before).findIndex((id, i) => wasDrawn(id) && !was[i]);
   };
   assert.equal(await drawnAt(0.6), 0);
   assert.equal(await drawnAt(0.4), 1);
@@ -179,7 +182,7 @@ test("a mesh is drawn as the ones given for how tall it is, which stay when it g
 
   // Nothing of the others goes with it, and those that go are left out
   await register("oak", 2);
-  assert.ok(vaosOf("mid") > 0 && vaosOf("flat") > 0);
+  assert.ok(wasDrawn("mid") && wasDrawn("flat"));
   await register("oak", 1, { lod: [{ mesh: "mid", below: 0.5 }] });
   await run({ $meshRemove: "mid" });
   assert.equal((store.meshes.get("oak")?.gpu as GpuMesh).versions?.meshes.length, 1);
@@ -191,13 +194,16 @@ test("an entity fades out toward the distance it is drawn to, and casts no shado
   for (const [id, x] of [["near", 0], ["far", 1]]) await run({ $entityAdd: id, type: "quad", translation: [x, 0, 0], scale: [1, 1, 1] });
   await run({ $entityUpdate: "far", drawDistance: 20 });
   assert.equal(await run({ $entityGet: "far", prop: "drawDistance" }), 20);
-  /** How many cast a shadow, and how much is gone of each that is drawn: the last of the 28 numbers of a copy has that. */
+  /** How many cast a shadow, and how much is gone of each that is drawn, see `packCopy`. The scene is drawn after the shadows. */
+  let turned = 0;
   const look = async (z: number, fov = 90) => {
+    // For the shadows to be drawn again
+    await run({ $entityUpdate: "sun", dirX: turned += 1e-3 });
     await run({ $glCamera: true, x: 1.5, y: 0.5, z: z + 0.5, lookAt: [1.5, 0.5, 0], fov, far: 500 });
     frame();
-    const lists = uploads.get("ARRAY_BUFFER") ?? [], gone = lists.flatMap(list => list.length === 28 || list.length === 56
-      ? Array.from({ length: list.length / 28 }, (_, i) => list[i * 28 + 27] % 1) : []);
-    return { shadows: Math.max(...lists.map(({ length }) => length === 16 || length === 32 ? length / 16 : 0)), gone: gone.sort() };
+    const lists = (uploads.get("ARRAY_BUFFER") ?? []).filter(list => list instanceof Uint32Array), gone = [...lists.pop() ?? []].map(copy => (copy >>> 24) / 252);
+    // Each camera has its own, and several parts of a shadow map may have the same entity
+    return { shadows: new Set(lists[0]).size, gone: gone.sort() };
   };
   assert.deepEqual(await look(10), { shadows: 2, gone: [0, 0] });
   const { shadows, gone: [none, half] } = await look(19);

@@ -1,13 +1,17 @@
 /** Draws what is flat: the entities of a 2D scene with its tilemaps and trails, and the MSDF text over a 3D one. */
 
 import {
-  STRIDE, F_SX, F_SY, F_CR, F_CG, F_CB, F_CA, F_U, F_V, F_UW, F_UH, F_OPACITY, type EntityMeta,
+  STRIDE, F_CR, F_FLAGS, F_OPACITY, F_PQX, F_PX, F_QZ, F_SX, F_SY, F_U, FLAG_ORIGIN, FLAG_PINNED, FLAG_VISIBLE, type EntityMeta,
 } from "@jexs/physics";
-import type { GlInstance } from "./types.js";
+import type { GlInstance, TextureInfo } from "./types.js";
 import { CIRCLE_VERTS, QUAD_VERTS, TRI_VERTS, flatShape } from "./geometry.js";
+import { readPlace } from "./entity3d.js";
+import { KINDS, type FlatDraw } from "./flatBatch.js";
+import { playFrames } from "./frameAnimation.js";
 import { bindTex } from "./math.js";
 import { entityTextLayout } from "./msdfText.js";
 import { setBlendMode } from "./program.js";
+import { measureText } from "./textRendering.js";
 import { renderTrails } from "./trails.js";
 
 /** The geometry of each flat shape when it is drawn alone. */
@@ -15,14 +19,29 @@ const FLAT_VERTS = { circle: CIRCLE_VERTS, triangle: TRI_VERTS, quad: QUAD_VERTS
 /** The types drawn on their own, not along with others. */
 const isLoose = ({ type }: EntityMeta) => type === "points" || type === "line" || type === "line-strip" || type === "mesh";
 
+/** How many frames an entity's own vertices are kept on the card after they were last drawn. */
+const KEPT = 8;
+
 const _color = new Float32Array(4), _uv = new Float32Array(4), _place = new Float32Array(9);
 
-/** The vertices entities have of their own. `meta.vertices` is only ever replaced whole, so each array is converted once. */
-const _customVerts = new WeakMap<number[], Float32Array>();
-function customVerts(v: number[]): Float32Array {
-  let f = _customVerts.get(v);
-  if (!f) _customVerts.set(v, f = new Float32Array(v));
-  return f;
+/** What a slot is drawn as. */
+interface FlatLook {
+  /** Which of `KINDS`, or -1 for one that is drawn on its own. */
+  kind: number;
+  picture: TextureInfo | undefined;
+  /** None for `normal`. */
+  blend: string | undefined;
+  /** Whether its vertices can put it anywhere. */
+  anywhere: boolean;
+  animated: boolean;
+}
+
+/** What is drawn at once: copies, or a slot on its own. */
+interface Step {
+  draw: FlatDraw | null;
+  slot: number;
+  pinned: boolean;
+  blend: string | undefined;
 }
 
 export class FlatPass {
@@ -36,17 +55,33 @@ export class FlatPass {
   private right = 0;
   private top = 0;
   private bottom = 0;
-  /** What all that is in the batch shares. */
+
+  /** What each slot is drawn as, and what the clock of the store and all that this is found by besides it were by then. */
+  private readonly looks: (FlatLook | null)[] = [];
+  private seen = -1;
+  private changes = -1;
+
+  /** What is drawn in this frame, in order, and what all that is in the batch shares. */
+  private readonly steps: Step[] = [];
   private pinned = false;
   private blend: string | undefined;
+
+  /** The vertices of what is drawn on its own, by the array they were given in, which is replaced and never changed. */
+  private readonly vertices = new Map<number[] | Float32Array, { buffer: WebGLBuffer; count: number; frame: number }>();
+  private frame = 0;
   /** Whether the program of entities drawn alone is in use, and the texture bound for it. */
   private alone = false;
   private texture: WebGLTexture | null = null;
 
   constructor(private readonly inst: GlInstance) {}
 
+  delete(): void {
+    for (const { buffer } of this.vertices.values()) this.inst.gl.deleteBuffer(buffer);
+    this.vertices.clear();
+  }
+
   /** Start a frame of `vw` by `vh`, in the units entities are placed in. */
-  open(vw: number, vh: number): void {
+  private open(vw: number, vh: number): void {
     const { camera: cam, batch } = this.inst, turned = -(cam.rotation + cam.shakeAngle) * Math.PI / 180;
     const cos = Math.cos(turned), sin = Math.sin(turned), zoom = cam.zoom || 1;
     this.width = vw;
@@ -70,125 +105,183 @@ export class FlatPass {
     this.left = cx - tx - halfW; this.right = cx - tx + halfW;
     this.top = cy - ty - halfH; this.bottom = cy - ty + halfH;
 
-    batch.open();
+    batch.start();
+    this.steps.length = 0;
     this.pinned = false;
     this.blend = undefined;
     this.alone = false;
     this.texture = null;
+    this.frame++;
+  }
+
+  /** Take in what has changed in the store of a 2D scene, or in what it is drawn with. Do it before anything of a frame is drawn. */
+  update(): void {
+    const { inst, looks, seen } = this, { store, textures, shaders, msdfFonts } = inst, { rows, meta: metas, lookTouched, count } = store;
+    if (store.clock !== seen) {
+      for (let slot = 0; slot < count; slot++) {
+        const meta = metas[slot];
+        if (lookTouched[slot] > seen && meta?.text && !meta.text.drawn && rows[slot * STRIDE + F_FLAGS] & FLAG_VISIBLE) measureText(inst, slot, meta, meta.text);
+      }
+    }
+    const changes = textures.changes + shaders.changes + msdfFonts.changes, again = changes !== this.changes;
+    if (store.clock === seen && !again) return;
+    for (let slot = 0; slot < count; slot++) if (again || lookTouched[slot] > seen) looks[slot] = this.findLook(slot, metas[slot]);
+    looks.length = count;
+    this.seen = store.clock;
+    this.changes = changes;
+  }
+
+  /** What a slot is drawn as, or null when it isn't. */
+  private findLook(slot: number, meta: EntityMeta | null): FlatLook | null {
+    const { store: { rows }, textures, msdfFonts } = this.inst;
+    if (!meta || !(rows[slot * STRIDE + F_FLAGS] & FLAG_VISIBLE) || meta.type === "pivot" || meta.type === "light" || meta.model) return null;
+    const blend = meta.blend === "normal" ? undefined : meta.blend, anywhere = !!meta.vertices, animated = !!meta.anim;
+    const msdf = meta.text?.msdf;
+    if (msdf) return msdfFonts.has(msdf.font) ? { kind: KINDS.letter, picture: undefined, blend, anywhere, animated } : null;
+    const picture = meta.textureName ? textures.get(meta.textureName) : undefined;
+    return { kind: meta.shader || meta.vertices || isLoose(meta) ? -1 : KINDS[flatShape(meta.type)], picture, blend, anywhere, animated };
+  }
+
+  /** Draw a 2D scene of `vw` by `vh`, with its animations `delta` seconds further. */
+  drawScene(vw: number, vh: number, delta: number): void {
+    const { inst, looks } = this, { store, batch, camera } = inst, { rows, parents, order } = store;
+    this.open(vw, vh);
+    // What is drawn is on its way from where it was a step before
+    const back = store.between ? 1 - store.interpolationAlpha : 0;
+    for (let i = 0; i < order.length; i++) {
+      const slot = order[i], look = looks[slot];
+      if (!look) continue;
+      const b = slot * STRIDE, pinned = (rows[b + F_FLAGS] & FLAG_PINNED) !== 0 || (parents[slot] !== -1 && store.isPinned(slot));
+      // What is on the screen isn't in the scene that another camera sees
+      if ((pinned && camera.size) || !(look.anywhere || this.isInView(rows, b, back, pinned))) continue;
+      if (look.animated) playFrames(inst, slot, delta);
+      if (look.kind === -1) {
+        this.close();
+        this.steps.push({ draw: null, slot, pinned, blend: look.blend });
+      } else if (look.kind === KINDS.letter) this.addText(slot, pinned);
+      else {
+        this.join(pinned, look.blend, look.picture?.tex);
+        batch.add(slot, look.kind, look.picture?.tex);
+      }
+    }
+    this.close();
+    inst.rowTable.upload(store);
+    batch.upload();
+    this.drawGround();
+    this.drawSteps();
+  }
+
+  /** Draw the MSDF text of these slots over what is there. */
+  drawTexts(slots: number[], vw: number, vh: number): void {
+    this.open(vw, vh);
+    for (const slot of slots) this.addText(slot, this.inst.store.isPinned(slot));
+    this.close();
+    this.inst.batch.upload();
+    this.drawSteps();
   }
 
   /** Draw the tilemaps and trails, which are under all entities. */
-  drawGround(): void {
+  private drawGround(): void {
     const { inst } = this;
     for (const { tiles, vbo, textureName } of inst.tilemaps.values()) {
-      if (tiles === 0) continue;
-      inst.batch.drawBuffer(vbo, tiles, inst.textures.get(textureName)?.tex ?? null, this.projCam);
-      inst.metricsDrawCalls++;
+      if (tiles > 0) inst.metricsDrawCalls += inst.batch.drawBuffer(vbo, tiles, inst.textures.get(textureName)?.tex ?? null, this.projCam);
     }
     inst.metricsDrawCalls += renderTrails(inst, this.projCam, this.projBase);
   }
 
-  /** Whether an entity may be in view. Vertices of its own can put it anywhere. */
-  isInView(slot: number, meta: EntityMeta, pinned: boolean): boolean {
-    if (meta.vertices) return true;
-    const { store } = this.inst, d = store.data, b = slot * STRIDE;
-    const wt = meta.parent ? store.getWorldTransform(slot, true) : null;
-    const w = d[b + F_SX], h = d[b + F_SY];
-    const midX = (wt ? wt[0] : store.renderPos[slot * 3]) + w / 2, midY = (wt ? wt[1] : store.renderPos[slot * 3 + 1]) + h / 2;
+  /** Whether an entity may be in view. */
+  private isInView(rows: Float32Array, b: number, back: number, pinned: boolean): boolean {
+    const w = rows[b + F_SX], h = rows[b + F_SY];
+    const midX = rows[b] + (rows[b + F_PX] - rows[b]) * back + w / 2, midY = rows[b + 1] + (rows[b + F_PX + 1] - rows[b + 1]) * back + h / 2;
     // Turned, it reaches half its diagonal from its center
-    const reach = (wt ? wt[8] : store.renderRot[slot * 4 + 2]) !== 0 ? Math.hypot(w, h) / 2 : 0;
+    const reach = rows[b + F_QZ] !== 0 || (back > 0 && rows[b + F_PQX + 2] !== 0) ? Math.sqrt(w * w + h * h) / 2 : 0;
     const reachX = reach || Math.abs(w) / 2, reachY = reach || Math.abs(h) / 2;
     if (pinned) return !(midX + reachX < 0 || midX - reachX > this.width || midY + reachY < 0 || midY - reachY > this.height);
     return !(midX + reachX < this.left || midX - reachX > this.right || midY + reachY < this.top || midY - reachY > this.bottom);
   }
 
-  /** Draw an entity after those before it: along with them, or on its own. */
-  add(slot: number, meta: EntityMeta, pinned: boolean): void {
-    if (meta.shader || meta.vertices || isLoose(meta)) {
-      this.flush();
-      this.drawAlone(slot, meta, pinned);
-      return;
-    }
-    const { inst } = this, d = inst.store.data, b = slot * STRIDE;
-    const picture = (meta.textureName && inst.textures.get(meta.textureName)?.tex) || null;
-    this.join(pinned, meta.blend, picture);
-    this.place(slot, meta, d[b + F_SX], d[b + F_SY]);
-    this.readLook(slot);
-    inst.batch.add(flatShape(meta.type), _place, _color, _uv, picture);
+  /** Have an entity's MSDF text drawn after what is before it. */
+  private addText(slot: number, pinned: boolean): void {
+    const { inst } = this, { text, blend } = inst.store.meta[slot] ?? {}, msdf = text?.msdf, font = msdf && inst.msdfFonts.get(msdf.font);
+    if (!text || !font) return;
+    this.join(pinned, blend === "normal" ? undefined : blend, font.tex);
+    inst.batch.addText(slot, entityTextLayout(text, font.font, msdf.size), font.font, font.tex);
   }
 
-  /** Draw an entity's MSDF text after what is before it. */
-  addText(slot: number, meta: EntityMeta): void {
-    const { inst } = this, msdf = meta.text?.msdf, font = msdf && inst.msdfFonts.get(msdf.font);
-    if (!meta.text || !font) return;
-    this.join(inst.store.isPinned(slot), meta.blend, font.tex);
-    this.place(slot, meta, 1, 1);
-    this.readLook(slot);
-    inst.batch.addText(entityTextLayout(meta.text, font.font, msdf.size), _place, _color, font.font, font.tex);
+  /** Have what is in the batch drawn after the steps so far. */
+  private close(): void {
+    const draw = this.inst.batch.close();
+    if (draw) this.steps.push({ draw, slot: -1, pinned: this.pinned, blend: this.blend });
   }
 
-  /** Draw what is in the batch. */
-  flush(): void {
-    const { gl, batch } = this.inst;
-    setBlendMode(gl, this.blend);
-    const draws = batch.flush(this.pinned ? this.projBase : this.projCam, this.blend === "multiply" || this.blend === "screen");
-    if (this.blend) setBlendMode(gl, undefined);
-    if (draws === 0) return;
-    this.inst.metricsDrawCalls += draws;
-    this.alone = false;
-    this.texture = null; // the batch binds its own
-  }
-
-  /** Get the batch ready for an entity, by drawing what is in it first if the two can't be drawn together. */
-  private join(pinned: boolean, mode: string | undefined, picture: WebGLTexture | null): void {
-    const blend = mode === "normal" ? undefined : mode;
+  /** Get the batch ready for an entity, by closing it first if that can't be drawn along with what is in it. */
+  private join(pinned: boolean, blend: string | undefined, picture: WebGLTexture | undefined): void {
     if (pinned === this.pinned && blend === this.blend && (!picture || this.inst.batch.hasRoom(picture))) return;
-    this.flush();
+    this.close();
     this.pinned = pinned;
     this.blend = blend;
   }
 
-  /** Set `_place` to put an entity's geometry, made at `w` by `h` to the unit, where the entity is. */
-  private place(slot: number, meta: EntityMeta, w: number, h: number): void {
-    const { store } = this.inst, d = store.data, b = slot * STRIDE, wt = meta.parent ? store.getWorldTransform(slot, true) : null;
-    const qz = wt ? wt[8] : store.renderRot[slot * 4 + 2], qw = wt ? wt[9] : store.renderRot[slot * 4 + 3];
-    const cos = qw * qw - qz * qz, sin = 2 * qz * qw;
-    const ew = d[b + F_SX], eh = d[b + F_SY], inPlace = store.turnsInPlace(slot) ? 0.5 : 0;
+  private drawSteps(): void {
+    const { inst } = this, { gl, batch } = inst;
+    for (const { draw, slot, pinned, blend } of this.steps) {
+      const projection = pinned ? this.projBase : this.projCam;
+      setBlendMode(gl, blend);
+      if (draw) {
+        batch.draw(draw, projection, blend === "multiply" || blend === "screen");
+        this.alone = false;
+        this.texture = null; // the batch binds its own
+      } else this.drawAlone(slot, projection);
+      if (blend) setBlendMode(gl, undefined);
+      inst.metricsDrawCalls++;
+    }
+    for (const [given, { buffer, frame }] of this.vertices) {
+      if (frame > this.frame - KEPT) continue;
+      gl.deleteBuffer(buffer);
+      this.vertices.delete(given);
+    }
+  }
+
+  /** Bind these vertices for a program that reads them at `location`, and give how many there are. */
+  private bindVertices(given: number[] | Float32Array, location: number): number {
+    const { gl } = this.inst;
+    let kept = this.vertices.get(given);
+    if (kept) gl.bindBuffer(gl.ARRAY_BUFFER, kept.buffer);
+    else {
+      this.vertices.set(given, kept = { buffer: gl.createBuffer(), count: given.length / 2, frame: 0 });
+      gl.bindBuffer(gl.ARRAY_BUFFER, kept.buffer);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(given), gl.STATIC_DRAW);
+    }
+    kept.frame = this.frame;
+    gl.enableVertexAttribArray(location);
+    gl.vertexAttribPointer(location, 2, gl.FLOAT, false, 0, 0);
+    return kept.count;
+  }
+
+  /** Set `_place`, `_color` and `_uv` to where an entity is, its color, and the part of its picture it shows. */
+  private read(slot: number): void {
+    const { store } = this.inst, { rows } = store, b = slot * STRIDE, place = readPlace(store, slot);
+    const qz = place[5], qw = place[6], cos = qw * qw - qz * qz, sin = 2 * qz * qw;
+    const w = rows[b + F_SX], h = rows[b + F_SY], inPlace = rows[b + F_FLAGS] & FLAG_ORIGIN ? 0 : 0.5;
     _place[0] = w * cos; _place[1] = w * sin; _place[2] = 0;
     _place[3] = -h * sin; _place[4] = h * cos; _place[5] = 0;
-    _place[6] = (wt ? wt[0] : store.renderPos[slot * 3]) + (ew - ew * cos + eh * sin) * inPlace;
-    _place[7] = (wt ? wt[1] : store.renderPos[slot * 3 + 1]) + (eh - ew * sin - eh * cos) * inPlace;
+    _place[6] = place[0] + (w - w * cos + h * sin) * inPlace;
+    _place[7] = place[1] + (h - w * sin - h * cos) * inPlace;
     _place[8] = 1;
-  }
-
-  /** Set `_color` to an entity's color, and `_uv` to the part of its picture it shows. */
-  private readLook(slot: number): void {
-    const d = this.inst.store.data, b = slot * STRIDE;
-    _color[0] = d[b + F_CR]; _color[1] = d[b + F_CG]; _color[2] = d[b + F_CB]; _color[3] = d[b + F_CA] * d[b + F_OPACITY];
-    _uv[0] = d[b + F_U]; _uv[1] = d[b + F_V]; _uv[2] = d[b + F_UW]; _uv[3] = d[b + F_UH];
-  }
-
-  /** Use the plain program, with an entity's geometry in its buffer. */
-  private useProgram(): void {
-    const { gl, program, positionBuf, aPosition } = this.inst;
-    gl.useProgram(program);
-    gl.bindBuffer(gl.ARRAY_BUFFER, positionBuf);
-    gl.enableVertexAttribArray(aPosition);
-    gl.vertexAttribPointer(aPosition, 2, gl.FLOAT, false, 0, 0);
+    for (let k = 0; k < 4; k++) {
+      _color[k] = rows[b + F_CR + k];
+      _uv[k] = rows[b + F_U + k];
+    }
+    _color[3] *= rows[b + F_OPACITY];
   }
 
   /** Draw an entity that has a shader or vertices of its own, or is made of points or lines. */
-  private drawAlone(slot: number, meta: EntityMeta, pinned: boolean): void {
-    const { inst } = this, { gl, store } = inst, d = store.data, b = slot * STRIDE;
-    if (!this.alone) {
-      this.useProgram();
-      gl.uniform1i(inst.uTexture, 0);
-      this.alone = true;
-    }
-
-    const projection = pinned ? this.projBase : this.projCam;
+  private drawAlone(slot: number, projection: Float32Array): void {
+    const { inst } = this, { gl } = inst, meta = inst.store.meta[slot];
+    if (!meta) return;
     const shader = meta.shader ? inst.shaders.get(meta.shader) : undefined, own = shader?.uniforms;
     if (shader && own) {
+      this.alone = false;
       gl.useProgram(shader.program);
       if (own.u_projection) gl.uniformMatrix3fv(own.u_projection, false, projection);
       if (own.u_time) {
@@ -197,36 +290,31 @@ export class FlatPass {
       }
       if (own.u_resolution) gl.uniform2f(own.u_resolution, inst.vpWidth, inst.vpHeight);
       if (own.u_texture) gl.uniform1i(own.u_texture, 0);
-      gl.bindBuffer(gl.ARRAY_BUFFER, inst.positionBuf);
-      gl.enableVertexAttribArray(shader.aPosition);
-      gl.vertexAttribPointer(shader.aPosition, 2, gl.FLOAT, false, 0, 0);
     } else {
+      if (!this.alone) {
+        gl.useProgram(inst.program);
+        gl.uniform1i(inst.uTexture, 0);
+        this.alone = true;
+      }
       gl.uniformMatrix3fv(inst.uProjection, false, projection);
     }
 
-    const verts = meta.vertices ? customVerts(meta.vertices) : FLAT_VERTS[flatShape(meta.type)];
-    gl.bufferData(gl.ARRAY_BUFFER, verts, gl.DYNAMIC_DRAW);
-
-    this.readLook(slot);
+    const shape = flatShape(meta.type), count = this.bindVertices(meta.vertices ?? FLAT_VERTS[shape], shader?.aPosition ?? inst.aPosition);
+    this.read(slot);
     gl.uniform4fv(own ? own.u_color : inst.uColor, _color);
     gl.uniform4fv(own ? own.u_uvRect : inst.uUvRect, _uv);
-    const picture = meta.textureName ? inst.textures.get(meta.textureName) : undefined;
+    const picture = this.looks[slot]?.picture;
     if (picture) this.texture = bindTex(gl, picture.tex, this.texture);
     gl.uniform1i(own ? own.u_useTexture : inst.uUseTexture, picture ? 1 : 0);
     if (meta.type === "points") gl.uniform1f(own ? own.u_pointSize : inst.uPointSize, 4 * inst.vpHeight / inst.canvasViewHeight);
-    this.place(slot, meta, d[b + F_SX], d[b + F_SY]);
     gl.uniformMatrix3fv(own ? own.u_transform : inst.uTransform, false, _place);
 
     if ((meta.type === "line" || meta.type === "line-strip") && meta.lineWidth) gl.lineWidth(meta.lineWidth);
     const mode = meta.type === "points" ? gl.POINTS
-      : (meta.vertices ? meta.type : flatShape(meta.type)) === "circle" ? gl.TRIANGLE_FAN
+      : (meta.vertices ? meta.type : shape) === "circle" ? gl.TRIANGLE_FAN
         : meta.type === "line" ? gl.LINES
           : meta.type === "line-strip" ? gl.LINE_STRIP
             : gl.TRIANGLES;
-    setBlendMode(gl, meta.blend);
-    gl.drawArrays(mode, 0, verts.length / 2);
-    inst.metricsDrawCalls++;
-    if (meta.blend) setBlendMode(gl, undefined);
-    if (shader) this.useProgram();
+    gl.drawArrays(mode, 0, count);
   }
 }

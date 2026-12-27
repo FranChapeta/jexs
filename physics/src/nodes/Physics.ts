@@ -9,10 +9,8 @@ import { Node, Context, getResolver, runSteps } from "@jexs/core";
 import {
   EntityStore,
   STRIDE,
-  F_TX, F_TY, F_TZ,
-  F_QX, F_VX, F_VY, F_VZ, F_AX, F_AY, F_AZ, F_WX,
-  F_INV_MASS, F_DAMPING,
-  F_MOVE_X, F_MOVE_Y, F_FLAGS,
+  F_SX, F_PX, F_FLAGS,
+  MOTION, M_VX, M_VY, M_VZ, M_AX, M_AY, M_AZ, M_WX, M_INV_MASS, M_DAMPING, M_MOVE_X, M_MOVE_Y,
   FLAG_PHYSICS, FLAG_SLEEPING, FLAG_CCD, FLAG_FIXED_ROTATION,
   SHAPE_MESH,
 } from "../EntityStore.js";
@@ -28,7 +26,7 @@ import type { ContactPoint } from "../manifold.js";
 import { solveStep } from "../solver.js";
 import { wakeBody } from "../sleep.js";
 import { makeSolid, readSolid } from "../shapes.js";
-import { findBody, findParent, isFamily, toOwn, toWorld } from "../family.js";
+import { findBody, isFamily, pushPlace, toOwn } from "../family.js";
 import { openJoints, readGap, turnAxis, wakeJoined, type Constraint, type ConstraintType } from "../constraints.js";
 import { openNeighbors, readPair, type Neighbors } from "../neighbors.js";
 import type { JexsNodeSchema, JexsPropertySchema } from "@jexs/core";
@@ -142,9 +140,6 @@ function cancelFrame(id: number, tickMs: number | null): void {
 
 // ─── CCD — Continuous Collision Detection ────────────────────────────────────
 
-/** Where each physics body was when the step began, `[x, y, z]` per slot. */
-let _stepStart = new Float64Array(0);
-
 /** Contacts with triggers that a CCD body went through during the step. */
 const _crossed: Contact[] = [];
 
@@ -153,29 +148,20 @@ const _moveA = new Float64Array(3), _moveB = new Float64Array(3);
 const _solidA = makeSolid(), _solidB = makeSolid();
 const _from = new Float64Array(3), _move = new Float64Array(3);
 
-const _part = new Float64Array(3);
+const _pull = new Float64Array(3);
 
-/** Read how far an entity moved in the world this step into `out`, with what carries it. */
+/** Read how far the body that `slot` is of moved in the world this step into `out`. */
 function readStepMove(store: EntityStore, slot: number, out: Float64Array): void {
-  out.fill(0);
-  for (let i = slot; i !== -1; i = findParent(store, i)) {
-    const b = i * STRIDE;
-    if (!(store.data[b + F_FLAGS] & FLAG_PHYSICS)) continue;
-    for (let k = 0; k < 3; k++) _part[k] = store.data[b + F_TX + k] - _stepStart[i * 3 + k];
-    toWorld(store, i, _part);
-    for (let k = 0; k < 3; k++) out[k] += _part[k];
-  }
+  const { rows } = store, b = findBody(store, slot) * STRIDE;
+  for (let k = 0; k < 3; k++) out[k] = rows[b + k] - rows[b + F_PX + k];
 }
 
 /** Put a body where it was a fraction `t` of the way through its `move` this step. */
 function placeInStep(store: EntityStore, slot: number, move: Float64Array, t: number): void {
-  const body = findBody(store, slot);
-  if (store.data[body * STRIDE + F_INV_MASS] === 0) return;
-  const b = body * STRIDE + F_TX, s = body * 3;
-  _part.set(move);
-  toOwn(store, body, _part);
-  for (let k = 0; k < 3; k++) store.data[b + k] = _stepStart[s + k] + _part[k] * t;
-  store.invalidateWorldTransform(body);
+  const { rows } = store, body = findBody(store, slot), b = body * STRIDE;
+  if (store.motion[body * MOTION + M_INV_MASS] === 0) return;
+  const [x, y, z] = [0, 1, 2].map(k => rows[b + F_PX + k] + move[k] * t - rows[b + k]);
+  pushPlace(store, body, x, y, z);
 }
 
 /**
@@ -264,7 +250,7 @@ function firstImpact(store: EntityStore, slot: number, other: number, size: numb
  * stop it, and are collected in `_crossed`.
  */
 function ccdPass(store: EntityStore, dynamicSlots: number[], neighbors: Neighbors, pairs: Float64Array): void {
-  const d = store.data;
+  const d = store.rows;
   _crossed.length = 0;
 
   /** What each CCD body may run into. */
@@ -336,30 +322,19 @@ const MESH_SUBSTEP_LIMIT = 8;
 function meshNarrowphase(
   store: EntityStore, sa: number, sb: number, dt: number,
 ): Contact | null {
-  const d = store.data;
   const meshSlot = store.shapeType[sa] === SHAPE_MESH ? sa : sb;
   const bodySlot = meshSlot === sa ? sb : sa;
-  const ba = bodySlot * STRIDE;
 
-  const meshId = store.meta[meshSlot]!.meshId!;
-  const entry = store.meshes.get(meshId);
-  const minEdge = entry?.minTriEdge ?? 0;
-  if (!entry || minEdge <= 0) return detectCollision(store, sa, sb, dt);
+  const minEdge = store.findMesh(meshSlot)?.minTriEdge ?? 0;
+  if (minEdge <= 0) return detectCollision(store, sa, sb, dt);
 
   // Mesh world scale — convert minTriEdge from local to world units.
-  const wt = store.getWorldTransform(meshSlot);
-  const meshScaleMin = Math.min(Math.abs(wt[3]), Math.abs(wt[4]), Math.abs(wt[5])) || 1;
+  const d = store.rows, s = meshSlot * STRIDE + F_SX;
+  const meshScaleMin = Math.min(Math.abs(d[s]), Math.abs(d[s + 1]), Math.abs(d[s + 2])) || 1;
   const featureWorld = minEdge * meshScaleMin;
 
-  const pb = bodySlot * 3;
-  const prevX = _stepStart[pb];
-  const prevY = _stepStart[pb + 1];
-  const prevZ = _stepStart[pb + 2];
-  const curX = d[ba + F_TX];
-  const curY = d[ba + F_TY];
-  const curZ = d[ba + F_TZ];
-  const dx = curX - prevX, dy = curY - prevY, dz = curZ - prevZ;
-  const dist2 = dx * dx + dy * dy + dz * dz;
+  readStepMove(store, bodySlot, _moveA);
+  const dist2 = _moveA[0] * _moveA[0] + _moveA[1] * _moveA[1] + _moveA[2] * _moveA[2];
   const threshold = featureWorld * 0.5;
   if (dist2 <= threshold * threshold) {
     return detectCollision(store, sa, sb, dt);
@@ -368,12 +343,7 @@ function meshNarrowphase(
   // Need sub-stepping.
   const steps = Math.min(Math.ceil(Math.sqrt(dist2) / threshold), MESH_SUBSTEP_LIMIT);
   for (let k = 1; k <= steps; k++) {
-    const t = k / steps;
-    d[ba + F_TX] = prevX + dx * t;
-    d[ba + F_TY] = prevY + dy * t;
-    d[ba + F_TZ] = prevZ + dz * t;
-    // Invalidate body's world-transform cache — it depends on local position.
-    store.invalidateWorldTransform(bodySlot);
+    placeInStep(store, bodySlot, _moveA, k / steps);
     const c = detectCollision(store, sa, sb, dt / steps);
     if (c) {
       // Body stays at the sub-step where contact first appeared; the resolution
@@ -381,11 +351,6 @@ function meshNarrowphase(
       return c;
     }
   }
-  // No contact at any slice — restore final position.
-  d[ba + F_TX] = curX;
-  d[ba + F_TY] = curY;
-  d[ba + F_TZ] = curZ;
-  store.invalidateWorldTransform(bodySlot);
   return null;
 }
 
@@ -415,16 +380,13 @@ function testPair(store: EntityStore, neighbors: Neighbors, sa: number, sb: numb
 }
 
 export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: number, constraints?: Constraint[]): Contact[] {
-  const d = store.data;
+  const { rows, motion, parents } = store;
   const gx = config.gravity[0], gy = config.gravity[1], gz = config.gravity[2] ?? 0;
 
   _dynamicSlots.length = 0;
   _staticSlots.length = 0;
-
-  if (_stepStart.length < store.count * 3) {
-    _stepStart = new Float64Array(store.count * 6);
-    _moves = new Uint8Array(store.count * 2);
-  }
+  if (_moves.length < store.count) _moves = new Uint8Array(store.count * 2);
+  store.snapshotPlaces();
 
   const held = constraints && constraints.length > 0 ? openJoints(store, constraints) : [];
   _joined.clear();
@@ -438,14 +400,9 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
 
   // 1. Integrate + collect physics slots in a single pass
   for (let i = 0; i < store.count; i++) {
-    const b = i * STRIDE;
-    const flags = d[b + F_FLAGS];
+    const flags = rows[i * STRIDE + F_FLAGS], m = i * MOTION;
     if (!(flags & FLAG_PHYSICS)) continue;
-    _stepStart[i * 3] = d[b + F_TX];
-    _stepStart[i * 3 + 1] = d[b + F_TY];
-    _stepStart[i * 3 + 2] = d[b + F_TZ];
-    const invMass = d[b + F_INV_MASS];
-    if (invMass === 0) {
+    if (motion[m + M_INV_MASS] === 0) {
       const body = findBody(store, i);
       _moves[i] = body !== i ? 1 : 0;
       (body !== i ? _dynamicSlots : _staticSlots).push(i);
@@ -461,38 +418,34 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
 
     _dynamicSlots.push(i);
 
-    _part[0] = gx; _part[1] = gy; _part[2] = gz;
-    toOwn(store, i, _part);
-    let vx = d[b + F_VX] + (_part[0] + d[b + F_AX]) * dt;
-    let vy = d[b + F_VY] + (_part[1] + d[b + F_AY]) * dt;
-    let vz = d[b + F_VZ] + (_part[2] + d[b + F_AZ]) * dt;
-    const damp = d[b + F_DAMPING] >= 0 ? d[b + F_DAMPING] : config.damping;
+    _pull[0] = gx; _pull[1] = gy; _pull[2] = gz;
+    toOwn(store, i, _pull);
+    let vx = motion[m + M_VX] + (_pull[0] + motion[m + M_AX]) * dt;
+    let vy = motion[m + M_VY] + (_pull[1] + motion[m + M_AY]) * dt;
+    let vz = motion[m + M_VZ] + (_pull[2] + motion[m + M_AZ]) * dt;
+    const damp = motion[m + M_DAMPING] >= 0 ? motion[m + M_DAMPING] : config.damping;
     const dampFactor = damp === 0 ? 1 : Math.pow(1 - damp, dt * REFERENCE_FPS);
     vx *= dampFactor;
     vy *= dampFactor;
     vz *= dampFactor;
 
-    const mx = d[b + F_MOVE_X], my = d[b + F_MOVE_Y];
+    const mx = motion[m + M_MOVE_X], my = motion[m + M_MOVE_Y];
     if (mx === mx) vx = mx;
     if (my === my) vy = my;
 
-    d[b + F_VX] = vx;
-    d[b + F_VY] = vy;
-    d[b + F_VZ] = vz;
-    d[b + F_TX] += vx * dt;
-    d[b + F_TY] += vy * dt;
-    d[b + F_TZ] += vz * dt;
-
-    // Invalidate cached worldTransform (position changed, children need recompute)
-    const meta_i = store.meta[i];
-    if (meta_i && meta_i.worldTransform) {
-      store.invalidateWorldTransform(i);
-    }
+    motion[m + M_VX] = vx;
+    motion[m + M_VY] = vy;
+    motion[m + M_VZ] = vz;
+    const own = parents[i] === -1 ? rows : store.locals, b = store.ownBase(i);
+    own[b] += vx * dt;
+    own[b + 1] += vy * dt;
+    own[b + 2] += vz * dt;
+    store.place(i, false);
 
     if (flags & FLAG_FIXED_ROTATION) {
-      d.fill(0, b + F_WX, b + F_WX + 3);
+      motion.fill(0, m + M_WX, m + M_WX + 3);
     } else {
-      for (let k = 0; k < 3; k++) d[b + F_WX + k] *= plane && k < 2 ? 0 : dampFactor;
+      for (let k = 0; k < 3; k++) motion[m + M_WX + k] *= plane && k < 2 ? 0 : dampFactor;
       spinOn(store, i, dt, plane);
     }
   }
@@ -530,32 +483,22 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
   // 5. What the contacts, the world's bounds and the joints do to the bodies
   solveStep(store, _contacts, _nearby, held, config, dt, _dynamicSlots, plane);
 
-  // Invalidate cached world transforms for entities with children
-  // (physics moved parent positions, children need recomputed world transforms)
-  // and for bodies whose own was cached before their contacts moved them
-  for (let i = 0; i < store.count; i++) {
-    const meta = store.meta[i];
-    if (meta && (meta.children.length > 0 || (meta.worldTransform && d[i * STRIDE + F_INV_MASS] > 0))) {
-      store.invalidateWorldTransform(i);
-    }
-  }
-
+  store.touchMoved();
   return _contacts;
 }
 
 /** Apply an impulse to an entity by slot, at a point of the world to turn it too. Wakes sleeping bodies. */
 export function applyImpulse(store: EntityStore, slot: number, ix: number, iy: number, iz?: number, at?: ArrayLike<number>, plane = false): void {
-  const b = slot * STRIDE;
-  const d = store.data;
-  if (!(d[b + F_FLAGS] & FLAG_PHYSICS) || d[b + F_INV_MASS] === 0) return;
+  const { motion } = store, v = slot * MOTION;
+  if (!(store.rows[slot * STRIDE + F_FLAGS] & FLAG_PHYSICS) || motion[v + M_INV_MASS] === 0) return;
   wakeBody(store, slot);
   if (at) {
     strike(store, slot, ix, iy, iz ?? 0, at, plane);
     return;
   }
-  d[b + F_VX] += ix;
-  d[b + F_VY] += iy;
-  if (iz) d[b + F_VZ] += iz;
+  motion[v + M_VX] += ix;
+  motion[v + M_VY] += iy;
+  if (iz) motion[v + M_VZ] += iz;
 }
 
 // ─── PhysicsNode ─────────────────────────────────────────────────────────────
@@ -1076,22 +1019,6 @@ function fireCollisionHandlers(world: PhysicsWorld, contacts: Contact[]): void |
 
 // ─── Simulation loop ─────────────────────────────────────────────────────────
 
-/** Snapshot where every entity is and how it is turned, for interpolation. */
-export function snapshotPlaces(store: EntityStore): void {
-  const d = store.data, p = store.prevPositions, r = store.prevRotations;
-  for (let i = 0; i < store.count; i++) {
-    const b = i * STRIDE, pb = i * 3;
-    p[pb]     = d[b + F_TX];
-    p[pb + 1] = d[b + F_TY];
-    p[pb + 2] = d[b + F_TZ];
-    const q = i * 4;
-    r[q]     = d[b + F_QX];
-    r[q + 1] = d[b + F_QX + 1];
-    r[q + 2] = d[b + F_QX + 2];
-    r[q + 3] = d[b + F_QX + 3];
-  }
-}
-
 function startLoop(world: PhysicsWorld): void {
   // For a fixed `hz` cadence, schedule against a moving TARGET timestamp (advanced
   // by tickMs each tick) and sleep only `target - now`, so per-tick work + timer
@@ -1145,7 +1072,6 @@ function startLoop(world: PhysicsWorld): void {
       // Skip the microtask hop when collision handlers ran sync — await on undefined
       // still queues a microtask, which adds up across many fixed steps per frame.
       while (world.accumulator >= FIXED_DT) {
-        snapshotPlaces(world.store);
         const contacts = physicsStep(world.store, world.config, FIXED_DT, world.constraints);
         world.store.deferringRemovals = true;
         const fired = fireCollisionHandlers(world, contacts);

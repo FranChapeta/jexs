@@ -1,17 +1,16 @@
-/** Where a 3D entity is drawn, and what shape it has. */
+/** What shape an entity has in 3D, where that is, and how copies of it are drawn. */
 
 import {
-  STRIDE, F_SX, F_SY, F_SZ, F_CR, F_CA, F_FLAGS, F_U, F_OPACITY, FLAG_VISIBLE, type Bounds, type EntityMeta, type EntityStore,
+  STRIDE, F_FLAGS, F_QX, F_SX, F_SY, F_SZ, FLAG_BILLBOARD, FLAG_ORIGIN, type Bounds, type EntityMeta, type EntityStore,
 } from "@jexs/physics";
-import type { GlInstance, GpuMesh, MeshVersions, TextureInfo } from "./types.js";
-import type { DepthPass, DepthProgram } from "./depthPass.js";
-import { keepCoverage } from "./textures.js";
-import { mat4Billboard, mat4ModelQuat, mat4Multiply, turnInPlace, _projM, _viewM } from "./math.js";
-import { setCameraMatrices } from "./camera.js";
-import { eyeOf, pickLevel, settleVersions, type Eye } from "./levels.js";
+import type { GlInstance, GpuMesh, GpuShape, Layout, TextureInfo } from "./types.js";
+import { MultiDraw, type ManyDraws, type ShapeCopies } from "./multiDraw.js";
+import type { DepthProgram, DepthPrograms } from "./depthPass.js";
+import type { Solid } from "./looks.js";
+import { mat4Billboard, mat4ModelQuat, turnInPlace } from "./math.js";
 import { CUBE_VERTS, FLAT_QUAD_VERTS, SHAPE_3D, SHAPE_FLAT, getRoundedCubeVerts, shareVertices } from "./geometry.js";
 import { bindFollows } from "./boneTable.js";
-import { BONE_ATTRIBS, COPY_ATTRIBS, INST_STRIDE, MESH_STRIDE, MODEL_ATTRIBS } from "./shaders.js";
+import { COPY_ATTRIB, MESH_STRIDE, MESH_STRIDE_BYTES } from "./shaders.js";
 import { bindVertices } from "./vertices.js";
 
 /** Whether an entity is given as points to join or dot, not as a surface. */
@@ -19,121 +18,83 @@ export function isOutline(meta: EntityMeta): boolean {
   return meta.type === "line" || meta.type === "line-strip" || meta.type === "points";
 }
 
-/** Whether an entity is see-through: all of it, or only the clear parts of its picture. One that is cut out by its picture isn't. */
-export function findSeeThrough(inst: GlInstance, slot: number, meta: EntityMeta, mesh = meshOf(inst, slot)): "all" | "parts" | null {
-  const d = inst.store.data, b = slot * STRIDE;
-  if (d[b + F_CA] * d[b + F_OPACITY] * (mesh?.color[3] ?? 1) < 1 || (meta.blend ?? "normal") !== "normal") return "all";
-  return findCutoff(meta, mesh) === undefined && pictureOf(inst, meta, mesh)?.clear ? "parts" : null;
+// ─── Where an entity is ──────────────────────────────────────────────────────
+
+const _place = new Float64Array(7);
+
+/** Where an entity is drawn in this frame and how it is turned, as the shaders have it: 7 numbers, which the next call writes over. */
+export function readPlace(store: EntityStore, slot: number): Float64Array {
+  if (store.between && store.interpolationAlpha !== 1 && store.isBetween(slot)) return store.readDrawn(slot, _place);
+  const { rows } = store, b = slot * STRIDE;
+  for (let k = 0; k < 3; k++) _place[k] = rows[b + k];
+  for (let k = 0; k < 4; k++) _place[3 + k] = rows[b + F_QX + k];
+  return _place;
 }
 
-/** Whether an entity casts shadows: all do that aren't emissive or see-through, unless told, or too far away to be drawn. */
-export function castsShadow(inst: GlInstance, slot: number): boolean {
-  const meta = inst.store.meta[slot];
-  return !!meta && !inst.beyond[slot] && !!(meta.castShadow ?? (!meta.emissive && !findSeeThrough(inst, slot, meta)));
+/** Write the model matrix of an entity into `out`, from its number `at` on, as `copy_model` works it out in the shaders. */
+export function readModel({ store, rowTable: { facing } }: GlInstance, slot: number, out: Float32Array, at: number): void {
+  const { rows } = store, b = slot * STRIDE, flags = rows[b + F_FLAGS];
+  const w = rows[b + F_SX], h = rows[b + F_SY], depth = rows[b + F_SZ];
+  const place = readPlace(store, slot), x = place[0], y = place[1], z = place[2];
+  if (flags & FLAG_BILLBOARD) {
+    // In ortho the camera is the same way from everything
+    const far = facing[3] === 1;
+    mat4Billboard(
+      out, at, x, y, z, w, h, depth || 0.01,
+      facing[0] + (far ? x : 0), facing[1] + (far ? y : 0), facing[2] + (far ? z : 0), facing[4], facing[5], facing[6],
+    );
+  } else mat4ModelQuat(out, at, x, y, z, w, h, depth || 0.01, place[3], place[4], place[5], place[6]);
+  if (!(flags & FLAG_ORIGIN)) turnInPlace(out, at, w, h, depth);
 }
 
-/** Have room for where every entity is. */
-export function makeSlotRoom(inst: GlInstance): void {
-  const { count } = inst.store;
-  if (count <= inst.distances.length) return;
-  inst.models = new Float32Array(count * 32);
-  inst.spheres = new Float32Array(count * 8);
-  inst.distances = new Float32Array(count * 2);
-  inst.placed = new Float64Array(count * 2 * PLACED).fill(NaN);
-  inst.placedBounds = [];
-  inst.levels = new Uint8Array(count * 2);
-  inst.gone = new Float32Array(count * 2);
-  inst.beyond = new Uint8Array(count * 2);
+/** The box around an entity's mesh, if it has one, as it is bent. */
+export function findBounds({ store, bones }: GlInstance, slot: number): Bounds | undefined {
+  const entry = store.findMesh(slot);
+  return entry?.skin ? bones.findBounds(store, slot, entry.skin) : entry?.bounds;
 }
 
-/** Over which part of the distance it is drawn to an entity fades out. */
-const FADE = 0.1;
-
-/** How much of a placed entity is gone for an eye, as it is no longer drawn at `far` from it, or further when that is zoomed in. */
-function findGone({ spheres }: GlInstance, slot: number, far: number, { x, y, z, ortho, zoom }: Eye): number {
-  if (ortho) return 0;
-  const s = slot * 4, away = Math.hypot(spheres[s] - x, spheres[s + 1] - y, spheres[s + 2] - z);
-  return Math.min(Math.max((away / (far * zoom) - 1 + FADE) / FADE, 0), 1);
-}
-
-/** Work out where every entity is this frame: its model matrix, whether it is in view and how far away. */
-export function placeModels(inst: GlInstance): void {
-  makeSlotRoom(inst);
-  const { store, spheres, distances, placed, camera: cam, gone, beyond, eyes, distanceScale } = inst;
-  const eye = eyeOf(cam, inst.vpHeight);
-  setCameraMatrices(inst);
-  const planes = viewPlanes(mat4Multiply(_projM, _viewM)), picked: MeshVersions[] = [], bent: number[] = [];
-  for (let slot = 0; slot < store.count; slot++) {
-    const s = slot * 4;
-    distances[slot] = Infinity;
-    gone[slot] = beyond[slot] = 0;
-    const meta = store.meta[slot];
-    // A pivot isn't drawn, whatever is attached to it, and of a whole file its parts are
-    if (!(store.data[slot * STRIDE + F_FLAGS] & FLAG_VISIBLE) || meta?.type === "pivot" || meta?.model) {
-      spheres[s + 3] = -Infinity;
-      placed[slot * PLACED] = NaN;
-      continue;
-    }
-    updateModel(inst, slot);
-    if (meta?.drawDistance !== undefined) {
-      const far = meta.drawDistance * distanceScale;
-      gone[slot] = findGone(inst, slot, far, eye);
-      beyond[slot] = gone[slot] === 1 && eyes.every(other => findGone(inst, slot, far, other) === 1) ? 1 : 0;
-      if (beyond[slot]) continue;
-    }
-    const mesh = gpuMesh(store, meta), versions = mesh?.versions;
-    // What it is drawn as from far away may bend when it doesn't
-    if (mesh?.skin || versions?.given) bent.push(slot);
-    if (versions && pickLevel(inst, slot, versions)) picked.push(versions);
-    if (gone[slot] === 1 || meta?.castShadow === "only" || !inSight(spheres, slot, planes)) continue;
-    distances[slot] = -(_viewM[2] * spheres[s] + _viewM[6] * spheres[s + 1] + _viewM[10] * spheres[s + 2] + _viewM[14]);
-  }
-  picked.forEach(settleVersions);
-  inst.bones.fill(store, bent.map(slot => [slot, meshOf(inst, slot)?.skin]));
-}
-
-/** Work out an entity's model matrix and the sphere around it, unless it is where it was. */
-export function updateModel(inst: GlInstance, slot: number): void {
-  if (!hasMoved(inst, slot)) return;
-  placeModel(inst, slot);
-  placeSphere(inst, slot);
-}
-
-/** How many numbers `placed` holds for a slot: its place, size and rotation, and what kind of shape it has. */
-const PLACED = 11;
-
-/** Whether what a slot's matrix and sphere are worked out from isn't what it last was, and keep what it is now. */
-function hasMoved(inst: GlInstance, slot: number): boolean {
-  const { store, placed, placedBounds } = inst;
-  const meta = store.meta[slot], at = slot * PLACED;
-  // It moves with what it is attached to, or turns with the camera
-  if (meta?.parent || meta?.billboard) {
-    placed[at] = NaN;
-    return true;
-  }
+/** Write the sphere around an entity to its place in `spheres`: its center and radius. Gives whether that is another than it was. */
+export function placeSphere(inst: GlInstance, slot: number, reachesAnywhere: boolean): boolean {
+  const { store, spheres } = inst, { rows } = store, b = slot * STRIDE, s = slot * 4, flags = rows[b + F_FLAGS];
+  const place = readPlace(store, slot), px = place[0], py = place[1], pz = place[2], qx = place[3], qy = place[4], qz = place[5], qw = place[6];
+  const w = rows[b + F_SX], h = rows[b + F_SY], depth = rows[b + F_SZ], deep = depth || 0.01;
   const bounds = findBounds(inst, slot);
-  const kind = (store.turnsInPlace(slot) ? 1 : 0) + (reachesAnywhere(meta) ? 2 : 0);
-  const { data, renderPos, renderRot } = store, p = slot * 3, b = slot * STRIDE, q = slot * 4;
-  if (
-    placed[at] === renderPos[p] && placed[at + 1] === renderPos[p + 1] && placed[at + 2] === renderPos[p + 2]
-    && placed[at + 3] === data[b + F_SX] && placed[at + 4] === data[b + F_SY] && placed[at + 5] === data[b + F_SZ]
-    && placed[at + 6] === renderRot[q] && placed[at + 7] === renderRot[q + 1]
-    && placed[at + 8] === renderRot[q + 2] && placed[at + 9] === renderRot[q + 3]
-    && placed[at + 10] === kind && placedBounds[slot] === bounds
-  ) return false;
-  for (let i = 0; i < 3; i++) {
-    placed[at + i] = renderPos[p + i];
-    placed[at + 3 + i] = data[b + F_SX + i];
+  let x: number, y: number, z: number, hx = w / 2, hy = h / 2, hz = deep / 2;
+  if (!bounds && !(flags & FLAG_ORIGIN)) {
+    // It turns about its center
+    x = px + hx; y = py + hy; z = pz + depth / 2;
+  } else {
+    let cx = hx, cy = hy, cz = hz;
+    if (bounds) {
+      const { min, max } = bounds;
+      hx = (max[0] - min[0]) / 2 * w; hy = (max[1] - min[1]) / 2 * h; hz = (max[2] - min[2]) / 2 * deep;
+      cx = (min[0] + max[0]) / 2 * w; cy = (min[1] + max[1]) / 2 * h; cz = (min[2] + max[2]) / 2 * deep;
+    }
+    if (flags & FLAG_BILLBOARD) {
+      // It turns about its place with the camera
+      const away = Math.sqrt(cx * cx + cy * cy + cz * cz);
+      x = px; y = py; z = pz;
+      hx = Math.sqrt(hx * hx + hy * hy + hz * hz) + away; hy = hz = 0;
+    } else {
+      const x2 = qx + qx, y2 = qy + qy, z2 = qz + qz;
+      const xx = qx * x2, xy = qx * y2, xz = qx * z2, yy = qy * y2, yz = qy * z2, zz = qz * z2, wx = qw * x2, wy = qw * y2, wz = qw * z2;
+      x = px + (1 - yy - zz) * cx + (xy - wz) * cy + (xz + wy) * cz;
+      y = py + (xy + wz) * cx + (1 - xx - zz) * cy + (yz - wx) * cz;
+      z = pz + (xz - wy) * cx + (yz + wx) * cy + (1 - xx - yy) * cz;
+    }
   }
-  for (let i = 0; i < 4; i++) placed[at + 6 + i] = renderRot[q + i];
-  placed[at + 10] = kind;
-  placedBounds[slot] = bounds;
+  // A rotation that isn't of length 1 makes it longer or shorter along each axis
+  const off = 4 * (qx * qx + qy * qy + qz * qz + qw * qw - 1);
+  if (off > 1e-5 || off < -1e-5) {
+    hx *= Math.sqrt(Math.max(0, 1 + off * (qy * qy + qz * qz)));
+    hy *= Math.sqrt(Math.max(0, 1 + off * (qx * qx + qz * qz)));
+    hz *= Math.sqrt(Math.max(0, 1 + off * (qx * qx + qy * qy)));
+  }
+  const radius = reachesAnywhere ? Infinity : Math.fround(Math.sqrt(hx * hx + hy * hy + hz * hz));
+  x = Math.fround(x); y = Math.fround(y); z = Math.fround(z);
+  if (spheres[s] === x && spheres[s + 1] === y && spheres[s + 2] === z && spheres[s + 3] === radius) return false;
+  spheres[s] = x; spheres[s + 1] = y; spheres[s + 2] = z; spheres[s + 3] = radius;
   return true;
-}
-
-/** Whether an entity can be drawn anywhere: vertices of its own can put it there, and MSDF text is over the scene, not in it. */
-function reachesAnywhere(meta: EntityMeta | null | undefined): boolean {
-  return !!(meta?.vertices || meta?.text?.msdf);
 }
 
 /** The six planes around what a view and projection show (Gribb-Hartmann method). */
@@ -164,65 +125,13 @@ export function inSight(spheres: Float32Array, slot: number, planes: Float32Arra
   return true;
 }
 
-/** The box around an entity's mesh, if it has one, as it is bent. It is another object only when that changes. */
-export function findBounds({ store, bones }: GlInstance, slot: number): Bounds | undefined {
-  const meta = store.meta[slot], entry = meta?.meshId ? store.meshes.get(meta.meshId) : undefined;
-  return entry?.skin ? bones.findBounds(store, slot, entry.skin) : entry?.bounds;
-}
-
-/** Work out the sphere around a placed entity, into its place in `spheres`. */
-function placeSphere(inst: GlInstance, slot: number): void {
-  const { store, models, spheres } = inst;
-  const meta = store.meta[slot], m = slot * 16;
-  // Half its size, and its center, before it is placed
-  let hx = 0.5, hy = 0.5, hz = 0.5, cx = 0.5, cy = 0.5, cz = 0.5;
-  const bounds = findBounds(inst, slot);
-  if (bounds) {
-    const { min, max } = bounds;
-    hx = (max[0] - min[0]) / 2; hy = (max[1] - min[1]) / 2; hz = (max[2] - min[2]) / 2;
-    cx = min[0] + hx; cy = min[1] + hy; cz = min[2] + hz;
-  }
-  const m0 = models[m], m1 = models[m + 1], m2 = models[m + 2];
-  const m4 = models[m + 4], m5 = models[m + 5], m6 = models[m + 6];
-  const m8 = models[m + 8], m9 = models[m + 9], m10 = models[m + 10];
-  const s = slot * 4;
-  spheres[s] = m0 * cx + m4 * cy + m8 * cz + models[m + 12];
-  spheres[s + 1] = m1 * cx + m5 * cy + m9 * cz + models[m + 13];
-  spheres[s + 2] = m2 * cx + m6 * cy + m10 * cz + models[m + 14];
-  spheres[s + 3] = reachesAnywhere(meta) ? Infinity : Math.sqrt(
-    hx * hx * (m0 * m0 + m1 * m1 + m2 * m2)
-    + hy * hy * (m4 * m4 + m5 * m5 + m6 * m6)
-    + hz * hz * (m8 * m8 + m9 * m9 + m10 * m10),
-  );
-}
-
-/** Work out the model matrix of an entity, into its place in `models`. */
-function placeModel(inst: GlInstance, slot: number): void {
-  const { store, camera: cam, models } = inst, at = slot * 16;
-  const meta = store.meta[slot];
-  const d = store.data, rp = store.renderPos, rq = store.renderRot;
-  const b = slot * STRIDE, p = slot * 3, q = slot * 4;
-  let x = rp[p], y = rp[p + 1], z = rp[p + 2];
-  let w = d[b + F_SX], h = d[b + F_SY], depth = d[b + F_SZ];
-  let qx = rq[q], qy = rq[q + 1], qz = rq[q + 2], qw = rq[q + 3];
-  if (meta?.parent) {
-    const t = store.getWorldTransform(slot, true);
-    x = t[0]; y = t[1]; z = t[2];
-    w = t[3]; h = t[4]; depth = t[5];
-    qx = t[6]; qy = t[7]; qz = t[8]; qw = t[9];
-  }
-  if (meta?.billboard) {
-    // In ortho the camera is the same way from everything
-    const [ex, ey, ez] = cam.ortho
-      ? [x + _viewM[2], y + _viewM[6], z + _viewM[10]]
-      : [cam.x + cam.shakeX, cam.y + cam.shakeY, cam.z];
-    mat4Billboard(models, at, x, y, z, w, h, depth || 0.01, ex, ey, ez, cam.up);
-  } else mat4ModelQuat(models, at, x, y, z, w, h, depth || 0.01, qx, qy, qz, qw);
-  if (store.turnsInPlace(slot)) turnInPlace(models, at, w, h, depth);
-}
+// ─── What shape it has ───────────────────────────────────────────────────────
 
 /** Custom vertices as geometry, kept by the array they were given in, which is replaced and never changed. */
 const _customGeometry = new WeakMap<number[], Float32Array>();
+
+/** What an outline without vertices of its own is drawn as. They are on the card as they are, unlike those of a quad. */
+const OUTLINE_VERTS = FLAT_QUAD_VERTS.slice();
 
 /** The vertices of an entity that has no mesh, each a position, a normal and a place in the entity's picture. */
 export function entityGeometry(meta: EntityMeta, depth: number): Float32Array {
@@ -238,20 +147,50 @@ export function entityGeometry(meta: EntityMeta, depth: number): Float32Array {
     }
     return geometry;
   }
-  if (isOutline(meta)) return FLAT_QUAD_VERTS;
+  if (isOutline(meta)) return OUTLINE_VERTS;
   if (!(depth > 0)) return SHAPE_FLAT[meta.type] || FLAT_QUAD_VERTS;
   if (meta.borderRadius && meta.borderRadius > 0) return getRoundedCubeVerts(meta.borderRadius);
   return SHAPE_3D[meta.type] || CUBE_VERTS;
 }
 
-/** What of an entity's mesh is on the card, if it has one and it is there. */
-function gpuMesh(store: EntityStore, meta: EntityMeta | null | undefined): GpuMesh | undefined {
-  return meta?.meshId ? store.meshes.get(meta.meshId)?.gpu as GpuMesh | undefined : undefined;
+/** Those vertices on the card, where they are put when they are first drawn. An entity's `own` and those of outlines go as they are, one after the other. */
+export function findShape({ gl, shapes }: GlInstance, geometry: Float32Array, own: boolean): GpuShape {
+  let shape = shapes.get(geometry);
+  if (shape) return shape;
+  const { vertices, indices } = own ? { vertices: geometry, indices: null } : shareVertices(geometry);
+  shape = uploadShape(gl, vertices, MESH_STRIDE_BYTES, indices ?? undefined);
+  shapes.set(geometry, shape);
+  return shape;
+}
+
+/** Put vertices on the card in buffers of their own. */
+export function uploadShape(gl: WebGL2RenderingContext, vertices: Float32Array, stride: number, indices?: Uint16Array | Uint32Array): GpuShape {
+  const vbo = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+  gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
+  return { firstVertex: 0, vertCount: vertices.byteLength / stride, ...uploadIndices(gl, { vbo, stride }, indices) };
+}
+
+/** Have vertices that are on the card be read by these indices, if there are any. */
+export function uploadIndices(
+  gl: WebGL2RenderingContext, vertices: Pick<Layout, "vbo" | "stride" | "follows">, indices?: Uint16Array | Uint32Array,
+): Pick<GpuShape, "layout" | "firstIndex" | "indexCount" | "indexType"> {
+  const ibo = indices ? gl.createBuffer() : null;
+  if (indices) {
+    // They would become those of the layout that is bound
+    gl.bindVertexArray(null);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
+  }
+  return {
+    layout: { ...vertices, ibo, vao: null, first: -1 },
+    firstIndex: 0, indexCount: indices?.length ?? 0, indexType: indices instanceof Uint32Array ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT,
+  };
 }
 
 /** The version of an entity's mesh that it is drawn as in this frame. */
 export function meshOf({ store, levels }: GlInstance, slot: number): GpuMesh | undefined {
-  const mesh = gpuMesh(store, store.meta[slot]), versions = mesh?.versions;
+  const mesh = store.findMesh(slot)?.gpu as GpuMesh | undefined, versions = mesh?.versions;
   return versions ? versions.meshes[versions.drawn[levels[slot]]] : mesh;
 }
 
@@ -261,19 +200,6 @@ export function pictureOf(inst: GlInstance, meta: EntityMeta, mesh: GpuMesh | un
   return name ? inst.textures.get(name) : undefined;
 }
 
-const _color = new Float32Array(4);
-
-/** An entity's color, over that of its mesh. The next call writes over it. */
-export function entityColor(store: EntityStore, slot: number, mesh?: GpuMesh): Float32Array {
-  const d = store.data, b = slot * STRIDE;
-  for (let i = 0; i < 4; i++) _color[i] = d[b + F_CR + i] * (mesh ? mesh.color[i] : 1);
-  _color[3] *= d[b + F_OPACITY];
-  return _color;
-}
-
-/** The skeleton of a shape that bends. */
-export const skinOf = (shape: Float32Array | GpuMesh) => shape instanceof Float32Array ? undefined : shape.skin;
-
 /** How `entityGeometry`'s vertices are joined. */
 export function entityDrawMode(gl: WebGL2RenderingContext, meta: EntityMeta): number {
   switch (meta.type) {
@@ -282,66 +208,6 @@ export function entityDrawMode(gl: WebGL2RenderingContext, meta: EntityMeta): nu
     case "line-strip": return gl.LINE_STRIP;
     case "circle":     return meta.vertices ? gl.TRIANGLE_FAN : gl.TRIANGLES;
     default:           return gl.TRIANGLES;
-  }
-}
-
-/** The buffers of a built-in shape, made when it is first drawn. */
-export function findShapeBuffers(inst: GlInstance, verts: Float32Array): { vbo: WebGLBuffer; ibo: WebGLBuffer } {
-  const { gl } = inst;
-  let buffers = inst.shapeBuffers.get(verts);
-  if (!buffers) {
-    const { vertices, indices } = shareVertices(verts);
-    buffers = { vbo: gl.createBuffer(), ibo: gl.createBuffer() };
-    gl.bindBuffer(gl.ARRAY_BUFFER, buffers.vbo);
-    gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffers.ibo);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
-    inst.shapeBuffers.set(verts, buffers);
-  }
-  return buffers;
-}
-
-let _keys = new BigUint64Array(0), _words = new Uint32Array(0), _floats = new Float32Array(0);
-
-/**
- * Put slots in the order of the distance each has, the nearest first.
- *
- * The bits of numbers that aren't negative are in the same order as the numbers, so each
- * distance is put above its slot in a whole number, which sort without a function to compare them.
- */
-export function sortNearest(slots: number[], distances: Float32Array): number[] {
-  if (slots.length < 2) return slots;
-  if (slots.length > _keys.length) {
-    _keys = new BigUint64Array(slots.length * 2);
-    _words = new Uint32Array(_keys.buffer);
-    _floats = new Float32Array(_keys.buffer);
-  }
-  for (let i = 0; i < slots.length; i++) {
-    _words[i * 2] = slots[i];
-    _floats[i * 2 + 1] = Math.max(0, distances[slots[i]]);
-  }
-  _keys.subarray(0, slots.length).sort();
-  for (let i = 0; i < slots.length; i++) slots[i] = _words[i * 2];
-  return slots;
-}
-
-/** The array instances are written to, with room for every entity. */
-export function instanceRoom(inst: GlInstance): Float32Array {
-  const needed = inst.store.count * INST_STRIDE;
-  if (needed > inst.instanceData.length) inst.instanceData = new Float32Array(needed * 2);
-  return inst.instanceData;
-}
-
-/** Draw `copies` of a shape whose attributes and indices are set. One that is an entity's `own` vertices has no indices. */
-export function drawCopies(gl: WebGL2RenderingContext, shape: Float32Array | GpuMesh, mode: number, copies: number, own = false): void {
-  if (shape instanceof Float32Array) {
-    const corners = shape.length / MESH_STRIDE;
-    if (own) gl.drawArraysInstanced(mode, 0, corners, copies);
-    else gl.drawElementsInstanced(mode, corners, gl.UNSIGNED_SHORT, 0, copies);
-  } else if (shape.ibo) {
-    gl.drawElementsInstanced(mode, shape.indexCount, shape.indexType, 0, copies);
-  } else {
-    gl.drawArraysInstanced(mode, 0, shape.vertCount, copies);
   }
 }
 
@@ -358,16 +224,15 @@ export function findCutoff(meta: EntityMeta, mesh: GpuMesh | undefined): number 
  * The side of an entity's triangles that isn't drawn, or 0 when both are: their back, unless they are `doubleSided`.
  * A mirrored one shows its vertices going around the other way, so what the card takes for the front is its back.
  */
-export function findUnseen({ gl, store, models }: GlInstance, slot: number, meta: EntityMeta, mesh: GpuMesh | undefined): number {
+export function findUnseen({ gl, store: { rows } }: GlInstance, slot: number, meta: EntityMeta, mesh: GpuMesh | undefined): number {
   if (meta.doubleSided ?? mesh?.doubleSided) return 0;
+  const b = slot * STRIDE;
   // Flat shapes are seen from both sides, and an entity's own vertices may go around either way
-  if (!mesh && (meta.vertices || isOutline(meta) || !(store.data[slot * STRIDE + F_SZ] > 0))) return 0;
-  const o = slot * 16, x = o + 4, y = o + 8;
-  const determinant = models[o] * (models[x + 1] * models[y + 2] - models[x + 2] * models[y + 1])
-    - models[x] * (models[o + 1] * models[y + 2] - models[o + 2] * models[y + 1])
-    + models[y] * (models[o + 1] * models[x + 2] - models[o + 2] * models[x + 1]);
-  return determinant < 0 ? gl.FRONT : gl.BACK;
+  if (!mesh && (meta.vertices || isOutline(meta) || !(rows[b + F_SZ] > 0))) return 0;
+  return rows[b + F_SX] * rows[b + F_SY] * (rows[b + F_SZ] || 0.01) < 0 ? gl.FRONT : gl.BACK;
 }
+
+// ─── Copies ──────────────────────────────────────────────────────────────────
 
 /** Leave out this side of the triangles that are drawn next, see `findUnseen`. */
 export function cullSide(gl: WebGL2RenderingContext, unseen: number): void {
@@ -378,176 +243,197 @@ export function cullSide(gl: WebGL2RenderingContext, unseen: number): void {
   }
 }
 
-/** Entities of one shape. Their model matrices are next to each other in the instance buffer. */
-interface Solids {
-  shape: Float32Array | GpuMesh;
-  /** Whether the shape is an entity's own `vertices`. */
-  own: boolean;
-  mode: number;
-  /** The picture they are cut out by, if they are, the part of it they show and what of that isn't there. */
-  picture?: TextureInfo;
-  rect: ArrayLike<number>;
-  cutoff: number;
-  /** The side of their triangles that isn't drawn, see `findUnseen`. */
-  unseen: number;
-  /** The slots by the views they are in, for each view to need only runs next to each other. */
-  runs: number[][];
-  /** Where in the instance buffer each run starts, and where the last ends. */
-  starts: number[];
-  /** For a mesh that bends, where in that buffer it says where the bones of each start, in numbers. */
-  firstBones: number;
-}
-
-/**
- * The run for an entity, by which of up to three views it is in, a bit each. View 0 draws runs 0
- * to 2, view 1 runs 1 to 3 and view 2 runs 2 to 4, so some are drawn for one view too many.
- */
-const RUNS = [-1, 0, 1, 1, 4, 2, 3, 2];
-
-/** All of a picture, as the part of it that is shown. */
-const WHOLE = new Float64Array([0, 0, 1, 1]);
-
-const _solid: Omit<Solids, "runs" | "starts" | "firstBones"> = { shape: FLAT_QUAD_VERTS, own: false, mode: 0, picture: undefined, rect: WHOLE, cutoff: 0, unseen: 0 };
-
-/**
- * What a pass that draws depth draws an entity as, if it does. One that is as see-through as its picture is
- * solid all over, unless it is to be cut out at `clearCutoff`. What it gives is written over the next time.
- */
-export function findSolid(inst: GlInstance, slot: number, clearCutoff = 0): typeof _solid | null {
-  const { gl, store } = inst, meta = store.meta[slot];
-  if (!meta || meta.text?.msdf) return null;
-  const mesh = meshOf(inst, slot);
-  if (!mesh && (meta.meshId || !SHAPE_3D[meta.type])) return null;
-
-  const shown = pictureOf(inst, meta, mesh), told = findCutoff(meta, mesh);
-  _solid.shape = mesh ?? entityGeometry(meta, store.data[slot * STRIDE + F_SZ]);
-  _solid.own = !mesh && !!meta.vertices;
-  _solid.mode = _solid.own ? entityDrawMode(gl, meta) : gl.TRIANGLES;
-  _solid.cutoff = told ?? (shown?.clear ? clearCutoff : 0);
-  _solid.picture = _solid.cutoff > 0 ? shown : undefined;
-  if (_solid.picture && told) keepCoverage(inst, _solid.picture, told);
-  _solid.unseen = findUnseen(inst, slot, meta, mesh);
-  const at = slot * STRIDE + F_U;
-  _solid.rect = mesh || !_solid.picture ? WHOLE : store.data.subarray(at, at + 4);
-  return _solid;
-}
-
-/**
- * Every solid entity in any of up to three views by its shape, the side that is seen and what it is cut out by, with their model matrices uploaded,
- * for `drawSolids`: what the shadow and SSAO passes read depth from. `findViews` tells which views a slot is in, a bit each.
- * `clearCutoff` is that of `findSolid`.
- */
-export function gatherSolids(inst: GlInstance, findViews: (slot: number) => number, clearCutoff = 0): Solids[] {
-  const { gl, store, models } = inst;
-  const groups = new Map<object, Solids[]>();
-  for (let i = 0; i < store.count; i++) {
-    const views = findViews(i);
-    const solid = views === 0 ? null : findSolid(inst, i, clearCutoff);
-    if (!solid) continue;
-    const { shape, own, picture, rect, cutoff, unseen } = solid, kind = own ? store.meta[i]! : shape;
-    const looks = groups.get(kind) ?? [];
-    let group = looks.find(look => look.picture === picture && look.unseen === unseen
-      && (!picture || (look.cutoff === cutoff && (look.rect === rect || [0, 1, 2, 3].every(k => rect[k] === look.rect[k])))));
-    if (!group) {
-      group = { ...solid, runs: [[], [], [], [], []], starts: [], firstBones: 0 };
-      looks.push(group);
-      groups.set(kind, looks);
-    }
-    group.runs[RUNS[views]].push(i);
+/** Have what is drawn next read the vertices of a layout, and the copies from the `first` on, or without one from wherever it last did. */
+export function bindLayout({ gl, copyBuf }: GlInstance, layout: Layout, first = Math.max(layout.first, 0)): void {
+  if (layout.vao) gl.bindVertexArray(layout.vao);
+  else {
+    layout.vao = gl.createVertexArray();
+    gl.bindVertexArray(layout.vao);
+    bindVertices(gl, layout);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, layout.ibo);
+    bindFollows(gl, layout);
+    gl.enableVertexAttribArray(COPY_ATTRIB);
+    gl.vertexAttribDivisor(COPY_ATTRIB, 1);
   }
+  if (layout.first === first) return;
+  gl.bindBuffer(gl.ARRAY_BUFFER, copyBuf);
+  gl.vertexAttribIPointer(COPY_ATTRIB, 1, gl.UNSIGNED_INT, 4, first * 4);
+  layout.first = first;
+}
 
-  const solids = [...groups.values()].flat();
-  const matrices = instanceRoom(inst);
-  let offset = 0;
-  for (const { runs, starts } of solids) {
-    for (const slots of runs) {
-      starts.push(offset / 16);
-      for (const slot of slots) {
-        for (let i = 0; i < 16; i++) matrices[offset++] = models[slot * 16 + i];
+/** Draw copies of a shape, from the `first` of those that are uploaded on. */
+export function drawCopies(inst: GlInstance, { layout, vertCount, firstIndex, indexCount, indexType }: GpuShape, mode: number, first: number, count: number): void {
+  const { gl } = inst;
+  bindLayout(inst, layout, first);
+  if (layout.ibo) gl.drawElementsInstanced(mode, indexCount, indexType, firstIndex * (indexType === gl.UNSIGNED_INT ? 4 : 2), count);
+  else gl.drawArraysInstanced(mode, 0, vertCount, count);
+}
+
+/** Upload the first `count` copies, and with them up to `end` what `MultiDraw` wrote after those. */
+export function uploadCopies({ gl, copyBuf, multiDraw }: GlInstance, copies: Uint32Array, count: number, end: number): void {
+  gl.bindBuffer(gl.ARRAY_BUFFER, copyBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, copies.subarray(0, count), gl.DYNAMIC_DRAW);
+  if (end > count) multiDraw?.upload(copies, end);
+}
+
+/** How many bits each round of a sort goes by, three of which are all 32. */
+const DIGIT = 11, DIGITS = 2 ** DIGIT;
+
+const _counts = new Uint32Array(DIGITS * 3);
+let _keys = new Uint32Array(0), _otherKeys = new Uint32Array(0), _otherSlots = new Uint32Array(0);
+
+/**
+ * Put the first `count` slots in the order of the distance each has, the nearest first or the `farthest`. Those as far as each other stay
+ * in the order they are in.
+ */
+export function sortByDistance(slots: Uint32Array, count: number, distances: Float32Array, farthest = false): void {
+  if (count < 2) return;
+  if (count > _keys.length) [_keys, _otherKeys, _otherSlots] = [0, 1, 2].map(() => new Uint32Array(count * 2));
+  const bits = new Int32Array(distances.buffer, distances.byteOffset, distances.length), counts = _counts.fill(0), flip = farthest ? -1 : 0;
+  for (let i = 0; i < count; i++) {
+    // The bits of numbers are in the same order as they are, but for those under 0, which are the other way around
+    const at = bits[slots[i]], key = ((at < 0 ? ~at : at | 0x80000000) ^ flip) >>> 0;
+    _keys[i] = key;
+    counts[key & DIGITS - 1]++;
+    counts[DIGITS + (key >>> DIGIT & DIGITS - 1)]++;
+    counts[DIGITS * 2 + (key >>> DIGIT * 2)]++;
+  }
+  let keys = _keys, otherKeys = _otherKeys, from = slots, to: Uint32Array = _otherSlots;
+  for (let round = 0; round < 3; round++) {
+    const first = round * DIGITS, shift = round * DIGIT;
+    let total = 0;
+    for (let i = first; i < first + DIGITS; i++) {
+      const many = counts[i];
+      counts[i] = total;
+      total += many;
+    }
+    for (let i = 0; i < count; i++) {
+      const at = counts[first + (keys[i] >>> shift & DIGITS - 1)]++;
+      otherKeys[at] = keys[i];
+      to[at] = from[i];
+    }
+    [keys, otherKeys] = [otherKeys, keys];
+    [from, to] = [to, from];
+  }
+  slots.set(from.subarray(0, count));
+}
+
+/** Copies next to each other that share what `ids` has for their slots. */
+export interface Group {
+  id: number;
+  first: number;
+  count: number;
+}
+
+let _groupOf = new Uint32Array(0);
+
+/** Write slots into `copies`, from `at` on, those with the same id next to each other and in the order the first of each comes up. */
+export function groupCopies(slots: Uint32Array, count: number, ids: Uint32Array, copies: Uint32Array, at: number): Group[] {
+  const groups: Group[] = [];
+  for (let i = 0; i < count; i++) {
+    const id = ids[slots[i]];
+    if (id >= _groupOf.length) {
+      const more = new Uint32Array(id * 2 + 64);
+      more.set(_groupOf);
+      _groupOf = more;
+    }
+    const known = _groupOf[id];
+    if (known > 0) groups[known - 1].count++;
+    else _groupOf[id] = groups.push({ id, first: 0, count: 1 });
+  }
+  for (const group of groups) {
+    group.first = at;
+    at += group.count;
+    _groupOf[group.id] = group.first;
+  }
+  for (let i = 0; i < count; i++) copies[_groupOf[ids[slots[i]]]++] = slots[i];
+  for (const { id } of groups) _groupOf[id] = 0;
+  return groups;
+}
+
+// ─── Depth ───────────────────────────────────────────────────────────────────
+
+/** Copies that a pass that draws depth draws together: of one shape, or of `many` that are drawn as the first is. */
+export interface SolidBatch {
+  solid: Solid;
+  parts: ShapeCopies[];
+  many: ManyDraws | null;
+}
+
+/** Whether a solid can be drawn with others of its layout. */
+const isPlain = ({ picture, mesh, shape }: Solid): boolean => !picture && !mesh?.skin && shape.layout.ibo !== null;
+
+let _slots = new Uint32Array(0), _copies = new Uint32Array(0);
+
+/**
+ * Put what is solid in each of some views together by how it is drawn, and upload it, for `drawSolids`. `list` writes the slots
+ * in a view and gives how many there are, all of which have to have a solid.
+ */
+export function gatherSolids(inst: GlInstance, views: number, list: (into: Uint32Array, view: number) => number): SolidBatch[][] {
+  const { looks, store: { count }, multiDraw } = inst, found: SolidBatch[][] = [];
+  if (count > _slots.length) _slots = new Uint32Array(count * 2);
+  if (MultiDraw.roomFor(count * views) > _copies.length) _copies = new Uint32Array(MultiDraw.roomFor(count * views * 2));
+  let total = 0;
+  for (let view = 0; view < views; view++) {
+    const many = list(_slots, view), batches: SolidBatch[] = [];
+    // The last of those of each layout, which are few
+    const open: SolidBatch[] = [];
+    for (const { id, first, count } of groupCopies(_slots, many, looks.solidIds, _copies, total)) {
+      const solid = looks.solids.list[id];
+      if (!solid) continue;
+      const { shape, mode, unseen } = solid, part = { shape, first, count, look: 0 }, plain = multiDraw !== null && isPlain(solid);
+      const along = plain && open.find(batch => batch.solid.mode === mode && batch.solid.unseen === unseen && MultiDraw.canJoin(batch.solid.shape, shape));
+      if (along) along.parts.push(part);
+      else {
+        const batch = { solid, parts: [part], many: null };
+        batches.push(batch);
+        if (plain) open.push(batch);
       }
     }
-    starts.push(offset / 16);
+    found.push(batches);
+    total += many;
   }
-  for (const group of solids) {
-    if (!skinOf(group.shape)) continue;
-    group.firstBones = offset;
-    for (const slot of group.runs.flat()) matrices[offset++] = inst.bones.starts[slot];
+  if (total === 0) return found;
+  let end = total;
+  multiDraw?.start();
+  for (const batch of found.flat()) {
+    if (!multiDraw || batch.parts.length === 1) continue;
+    batch.many = multiDraw.take(batch.parts, _copies, end);
+    end = batch.many.end;
   }
-  gl.bindBuffer(gl.ARRAY_BUFFER, inst.instanceBuf);
-  gl.bufferData(gl.ARRAY_BUFFER, matrices.subarray(0, offset), gl.DYNAMIC_DRAW);
-  return solids;
+  uploadCopies(inst, _copies, total, end);
+  return found;
 }
 
 /**
- * Draw the depth of what `gatherSolids` found in one of its views, where and as the main pass draws it.
+ * Draw the depth of what `gatherSolids` found in a view, where and as the main pass draws it.
  * `setView` gives each program that is used its uniforms, by where they are.
  */
 export function drawSolids(
-  inst: GlInstance, solids: Solids[], view: number, pass: DepthPass, setView: (at: Record<string, WebGLUniformLocation | null>) => void,
+  inst: GlInstance, solids: SolidBatch[], programs: DepthPrograms, setView: (at: DepthProgram["at"]) => void,
 ): void {
-  const seen = solids.filter(({ starts }) => starts[view + 3] > starts[view]);
-  for (const [holes, bent] of [[false, false], [false, true], [true, false], [true, true]]) {
-    const some = seen.filter(({ picture, shape }) => !!picture === holes && !!skinOf(shape) === bent);
-    const found = some.length > 0 ? pass.programs.find(holes, bent) : null;
-    if (!found) continue;
-    inst.gl.useProgram(found.program);
-    setView(found.at);
-    drawWith(inst, some, view, pass, found.at);
-  }
-}
-
-function drawWith(inst: GlInstance, solids: Solids[], view: number, pass: DepthPass, at: DepthProgram["at"]): void {
   const { gl } = inst;
-  for (const solid of solids) {
-    const { shape, own, mode, starts, picture, rect, cutoff, unseen } = solid;
-    useLayout(inst, pass, solid, view);
-    cullSide(gl, unseen);
-    if (picture) {
-      gl.bindTexture(gl.TEXTURE_2D, picture.tex);
-      gl.uniform4f(at.u_uvRect, rect[0], rect[1], rect[2], rect[3]);
-      gl.uniform1f(at.u_alphaCutoff, cutoff);
+  let using: DepthProgram | null = null, unseen = 0;
+  for (const holes of [false, true]) {
+    for (const { solid: { shape, mesh, mode, picture, cutoff, unseen: hidden }, parts, many } of solids) {
+      if (!!picture !== holes) continue;
+      const together = many && programs.findMany(), program = together || programs.find(holes, !!mesh?.skin);
+      if (!program) continue;
+      if (program !== using) {
+        gl.useProgram(program.program);
+        setView(program.at);
+        using = program;
+      }
+      if (hidden !== unseen) cullSide(gl, hidden);
+      unseen = hidden;
+      if (picture) {
+        gl.bindTexture(gl.TEXTURE_2D, picture.tex);
+        gl.uniform1f(program.at.u_alphaCutoff, cutoff);
+      }
+      if (together) inst.multiDraw?.draw(inst, shape, mode, many, program.at.copy_draws);
+      else for (const { shape, first, count } of parts) drawCopies(inst, shape, mode, first, count);
     }
-    drawCopies(gl, shape, mode, starts[view + 3] - starts[view], own);
   }
   cullSide(gl, 0);
   gl.bindVertexArray(null);
-}
-
-const COLUMNS = MODEL_ATTRIBS.map((_, i) => COPY_ATTRIBS.u_model + i);
-
-/** Have the copies of a shape read from its vertices, and their matrices from the `first` of the instance buffer on. Both are kept for the next time in this view. */
-function useLayout(inst: GlInstance, pass: DepthPass, { shape, own, starts, firstBones }: Solids, view: number): void {
-  const { gl } = inst, first = starts[view], bends = !!skinOf(shape), { a_firstBone } = BONE_ATTRIBS;
-  let layouts = pass.layouts.get(shape);
-  if (!layouts) pass.layouts.set(shape, layouts = []);
-  let layout = layouts[view];
-  if (layout) gl.bindVertexArray(layout.vao);
-  else {
-    layouts[view] = layout = { vao: gl.createVertexArray(), first: -1 };
-    if (!(shape instanceof Float32Array)) shape.vaos.push(layout.vao);
-    gl.bindVertexArray(layout.vao);
-    const mesh = shape instanceof Float32Array ? null : shape;
-    const { vbo, ibo } = !(shape instanceof Float32Array) ? shape : own ? { vbo: inst.prog3dBuf, ibo: null } : findShapeBuffers(inst, shape);
-    bindVertices(gl, vbo, mesh, false);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
-    for (const column of COLUMNS) {
-      gl.enableVertexAttribArray(column);
-      gl.vertexAttribDivisor(column, 1);
-    }
-    if (mesh) bindFollows(gl, mesh);
-  }
-  if (bends) {
-    gl.bindBuffer(gl.ARRAY_BUFFER, inst.instanceBuf);
-    gl.vertexAttribPointer(a_firstBone, 1, gl.FLOAT, false, 4, (firstBones + first - starts[0]) * 4);
-  }
-  if (layout.first !== first) {
-    gl.bindBuffer(gl.ARRAY_BUFFER, inst.instanceBuf);
-    COLUMNS.forEach((column, i) => gl.vertexAttribPointer(column, 4, gl.FLOAT, false, 64, first * 64 + i * 16));
-    layout.first = first;
-  }
-  // All that have vertices of their own share a buffer, for each to be there only as it is drawn
-  if (own && shape instanceof Float32Array) {
-    gl.bindBuffer(gl.ARRAY_BUFFER, inst.prog3dBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, shape, gl.DYNAMIC_DRAW);
-  }
 }

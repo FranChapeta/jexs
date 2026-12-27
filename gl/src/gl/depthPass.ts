@@ -1,9 +1,8 @@
 /** The programs of a pass that draws nothing but depth: what a light sees, or what occlusion is worked out from. */
 
-import type { GpuMesh } from "./types.js";
-import { PICTURE_UNITS } from "./lighting.js";
+import { bindShared } from "./lighting.js";
 import { finishProgram, startProgram, type ProgramBuild } from "./program.js";
-import { bend, cutOut } from "./shaders.js";
+import { bend, cutOut, drawMany } from "./shaders.js";
 
 export interface DepthProgram {
   program: WebGLProgram;
@@ -56,6 +55,17 @@ export class DepthPrograms {
     return this.finish(this.startProgram(holes, bent));
   }
 
+  /** The one for many whole shapes at once, or null while it isn't made. */
+  findMany(): DepthProgram | null {
+    const key = "many", { gl, vert, frag } = this;
+    let found = this.programs.get(key);
+    if (!found) {
+      const src = drawMany(vert, frag);
+      this.programs.set(key, found = { build: startProgram(gl, src.vert, src.frag), made: null });
+    }
+    return found.made;
+  }
+
   delete(): void {
     for (const { build, made } of this.programs.values()) this.gl.deleteProgram(build?.program ?? made?.program ?? null);
   }
@@ -77,21 +87,9 @@ export class DepthPrograms {
     if (!program) return null;
     found.made = {
       program,
-      at: Object.fromEntries([...this.uniforms, "u_texture", "u_uvRect", "u_alphaCutoff"].map(name => [name, gl.getUniformLocation(program, name)])),
+      at: Object.fromEntries([...this.uniforms, "u_alphaCutoff", "copy_draws"].map(name => [name, gl.getUniformLocation(program, name)])),
     };
-    const bones = gl.getUniformLocation(program, "u_bones");
-    if (bones) {
-      gl.useProgram(program);
-      gl.uniform1i(bones, PICTURE_UNITS.u_bones);
-    }
+    bindShared(gl, program);
     return found.made;
   }
-}
-
-/** Something that draws depth with programs others may use too. */
-export class DepthPass {
-  /** How the copies of a shape are read in each view, and where in the instance buffer they start. */
-  readonly layouts = new WeakMap<Float32Array | GpuMesh, { vao: WebGLVertexArrayObject; first: number }[]>();
-
-  constructor(readonly programs: DepthPrograms) {}
 }

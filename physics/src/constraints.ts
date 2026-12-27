@@ -6,7 +6,7 @@
  * turns with its entities, and turns the bodies it pulls on away from their centers.
  */
 
-import { EntityStore } from "./EntityStore.js";
+import { EntityStore, STRIDE, F_QX, F_QY, F_QZ, F_QW, F_SX, F_SZ, F_FLAGS, FLAG_ORIGIN } from "./EntityStore.js";
 import type { Vec } from "@jexs/core";
 import {
   bodies, BODY, B_X, findCenter, B_V, B_V0, B_W, B_W0, B_INV, B_TURN, B_REACH,
@@ -52,6 +52,8 @@ export interface Held {
   joint: Constraint;
   slotA: number; slotB: number;
   a: number; b: number;
+  /** Whether it holds them in x and y alone, as either is flat. */
+  flat: boolean;
   /** Where its anchors are from the centers of its bodies, and where they were before the step. That is where it pulls at, or what swings on it would slow down. */
   ra: number[]; rb: number[];
   fromA: number[]; fromB: number[];
@@ -91,15 +93,15 @@ const cross = (a: ArrayLike<number>, b: ArrayLike<number>): number[] =>
 
 /** Where an entity is held in the world. */
 function readAnchor(store: EntityStore, slot: number, anchor: Vec | undefined): number[] {
-  const wt = store.getWorldTransform(slot), inPlace = store.turnsInPlace(slot) ? 0.5 : 0;
-  const mid = [wt[3] * inPlace, wt[4] * inPlace, wt[5] * inPlace];
+  const d = store.rows, b = slot * STRIDE, inPlace = d[b + F_FLAGS] & FLAG_ORIGIN ? 0 : 0.5;
+  const mid = [0, 1, 2].map(k => d[b + F_SX + k] * inPlace);
   const off = mid.map((m, k) => (anchor?.[k] ?? m) - m);
-  const turned = rotateVecByQuat(off[0], off[1], off[2], wt[6], wt[7], wt[8], wt[9]);
-  return turned.map((t, k) => wt[k] + mid[k] + t);
+  const turned = rotateVecByQuat(off[0], off[1], off[2], d[b + F_QX], d[b + F_QY], d[b + F_QZ], d[b + F_QW]);
+  return turned.map((t, k) => d[b + k] + mid[k] + t);
 }
 
-const isFlat = (store: EntityStore, slotA: number, slotB: number): boolean =>
-  store.getWorldTransform(slotA)[5] === 0 || store.getWorldTransform(slotB)[5] === 0;
+const isFlat = ({ rows }: EntityStore, slotA: number, slotB: number): boolean =>
+  rows[slotA * STRIDE + F_SZ] === 0 || rows[slotB * STRIDE + F_SZ] === 0;
 
 /** What the anchors of a joint are apart, from A to B: in the plane if either entity is flat. */
 export function readGap(store: EntityStore, slotA: number, slotB: number, { anchorA, anchorB }: Pick<Constraint, "anchorA" | "anchorB">): number[] {
@@ -109,8 +111,8 @@ export function readGap(store: EntityStore, slotA: number, slotB: number, { anch
 
 /** The way an entity's own `axis` points in the world, or the world's `axis` in its own when `back`. */
 export function turnAxis(store: EntityStore, slot: number, axis: ArrayLike<number>, back = false): number[] {
-  const [, , , , , , x, y, z, w] = store.getWorldTransform(slot), way = back ? -1 : 1;
-  return rotateVecByQuat(axis[0], axis[1], axis[2] ?? 0, way * x, way * y, way * z, w);
+  const d = store.rows, q = slot * STRIDE + F_QX, way = back ? -1 : 1;
+  return rotateVecByQuat(axis[0], axis[1], axis[2] ?? 0, way * d[q], way * d[q + 1], way * d[q + 2], d[q + 3]);
 }
 
 const Z = [0, 0, 1];
@@ -119,7 +121,8 @@ const Z = [0, 0, 1];
 function readTurn(store: EntityStore, h: Held): { axis: number[]; off: number[]; angle: number } {
   const { axisA = Z, axisB = Z } = h.joint;
   const axis = turnAxis(store, h.slotA, axisA);
-  const [, , , , , , ax, ay, az, aw] = store.getWorldTransform(h.slotA), [, , , , , , bx, by, bz, bw] = store.getWorldTransform(h.slotB);
+  const d = store.rows, a = h.slotA * STRIDE + F_QX, b = h.slotB * STRIDE + F_QX;
+  const ax = d[a], ay = d[a + 1], az = d[a + 2], aw = d[a + 3], bx = d[b], by = d[b + 1], bz = d[b + 2], bw = d[b + 3];
   // How B is turned as seen from A, and how much of that is about the axis
   const x = aw * bx - ax * bw - ay * bz + az * by;
   const y = aw * by + ax * bz - ay * bw - az * bx;
@@ -146,7 +149,7 @@ export function openJoints(store: EntityStore, constraints: Constraint[]): Held[
     }
     if (findBody(store, slotA) === findBody(store, slotB)) continue;
     const h: Held = {
-      joint, slotA, slotB, a: 0, b: 0, ra: [], rb: [], gap: [],
+      joint, slotA, slotB, a: 0, b: 0, flat: isFlat(store, slotA, slotB), ra: [], rb: [], gap: [],
       fromA: readArm(store, slotA, joint.anchorA), fromB: readArm(store, slotB, joint.anchorB), before: readGap(store, slotA, slotB, joint), ease: [],
       pull: [0, 0, 0], twist: [0, 0, 0], axis: Z, off: [0, 0, 0], offBefore: [0, 0, 0], angle: 0, angleBefore: 0, low: 0, high: 0, speed: [], turning: [],
     };
@@ -191,15 +194,13 @@ const cosine = (a: number[], b: number[]): number => {
 
 /** Read into a joint where its anchors are now, and how easily they are moved, by a pull on where they were unless `here`. */
 function readAnchors(store: EntityStore, h: Held, here = false): void {
-  const { joint, slotA, slotB, a, b } = h, pa = readAnchor(store, slotA, joint.anchorA), pb = readAnchor(store, slotB, joint.anchorB);
-  const flat = isFlat(store, slotA, slotB);
+  const { joint, slotA, slotB, a, b, flat } = h, pa = readAnchor(store, slotA, joint.anchorA), pb = readAnchor(store, slotB, joint.anchorB);
   h.gap = [pb[0] - pa[0], pb[1] - pa[1], flat ? 0 : pb[2] - pa[2]];
   h.ra = pa.map((p, k) => p - bodies[a * BODY + B_X + k]);
   h.rb = pb.map((p, k) => p - bodies[b * BODY + B_X + k]);
   // What turned far in one step is nowhere near where it was, and would be pulled the wrong way
   if (here || cosine(h.fromA, h.ra) < ALONG) h.fromA = h.ra;
   if (here || cosine(h.fromB, h.rb) < ALONG) h.fromB = h.rb;
-  if (flat) h.ra[2] = h.rb[2] = h.fromA[2] = h.fromB[2] = 0;
   if (joint.type !== "ball" && joint.type !== "hinge") return;
 
   // How a push along x, y and z parts them, inverted
@@ -208,7 +209,7 @@ function readAnchors(store: EntityStore, h: Held, here = false): void {
     const ea = cross(turnFrom(a, cross(h.fromA, e)), h.ra), eb = cross(turnFrom(b, cross(h.fromB, e)), h.rb), inv = inverseMass(a) + inverseMass(b);
     m.push(e.map((x, k) => x * inv + ea[k] + eb[k]));
   }
-  // In the plane, nothing goes along z
+  // One that doesn't hold them along z never pulls that way, see `readChange`
   if (flat) { m[0][2] = m[1][2] = m[2][0] = m[2][1] = 0; m[2][2] = 1; }
   const [x, y, z] = m, yz = cross(y, z), det = dot(x, yz);
   h.ease = [...yz, ...cross(z, x), ...cross(x, y)].map(v => v / det);
@@ -236,8 +237,8 @@ export function loadJoints(store: EntityStore, held: Held[]): number {
 /** The groups of bodies that joints hold. */
 export const jointGroups = (): Set<number> => new Set(_held.map(({ a, b }) => sharedGroup(a, b)));
 
-/** What a joint's anchors and bodies have been parted and turned by since the step moved them. */
-function readChange({ a, b, ra, rb }: Held, since: number, sinceTurn: number): { part: number[]; turn: number[] } {
+/** What a joint's anchors and bodies have been parted and turned by since the step moved them, along the axes it holds them. */
+function readChange({ a, b, ra, rb, flat }: Held, since: number, sinceTurn: number): { part: number[]; turn: number[] } {
   const o = bodies, i = a * BODY, j = b * BODY;
   const part = [0, 0, 0], turn = [0, 0, 0], wa = [0, 0, 0], wb = [0, 0, 0];
   for (let k = 0; k < 3; k++) {
@@ -249,6 +250,7 @@ function readChange({ a, b, ra, rb }: Held, since: number, sinceTurn: number): {
   for (let k = 0; k < 3; k++) {
     part[k] = o[j + B_V + k] - o[i + B_V + k] - (since ? o[j + since + k] - o[i + since + k] : 0) + tb[k] - ta[k];
   }
+  if (flat) part[2] = 0;
   return { part, turn };
 }
 

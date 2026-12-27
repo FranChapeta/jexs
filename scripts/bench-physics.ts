@@ -9,7 +9,7 @@
  * It imports the tsc build, so build first. Never time the sources through tsx:
  * its `keepNames` wraps every function expression in a call.
  */
-import { EntityStore, STRIDE, physicsStep, raycastStore, type Constraint, type EntityType, type PhysicsConfig } from "@jexs/physics";
+import { EntityStore, MOTION, STRIDE, physicsStep, raycastStore, type Constraint, type EntityType, type PhysicsConfig } from "@jexs/physics";
 
 /** The same numbers in every run. */
 let seed = 7;
@@ -82,9 +82,11 @@ const scenes: Record<string, Scene> = {
 
 /** What the store holds, as one number (FNV-1a). */
 function readHash(store: EntityStore): string {
-  const words = new Uint32Array(store.data.buffer, store.data.byteOffset, store.count * STRIDE * 2);
+  const { rows, motion, count } = store;
   let hash = 0x811c9dc5;
-  for (const word of words) hash = Math.imul(hash ^ word, 0x01000193);
+  for (const view of [rows.subarray(0, count * STRIDE), motion.subarray(0, count * MOTION)]) {
+    for (const word of new Uint32Array(view.buffer, view.byteOffset, view.byteLength / 4)) hash = Math.imul(hash ^ word, 0x01000193);
+  }
   return (hash >>> 0).toString(16).padStart(8, "0");
 }
 

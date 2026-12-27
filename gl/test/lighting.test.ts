@@ -1,11 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { PICTURE_UNITS, SCENE_LAYOUT } from "../src/gl/lighting.js";
-import { FRAG_3D_SRC, SCENE_FIELDS, VERT_3D_INST_SRC, bend } from "../src/gl/shaders.js";
+import { FRAG_3D_SRC, SCENE_FIELDS, VERT_3D_SRC, bend, drawMany } from "../src/gl/shaders.js";
 import { createScene } from "./scene.js";
 
 test("no two kinds of picture are read from one texture unit, which would keep everything from being drawn", () => {
-  const pictures = [...(bend(VERT_3D_INST_SRC) + FRAG_3D_SRC).matchAll(/uniform (?:\w+ )?\w*sampler\w+ (\w+);/g)].map(([, name]) => name);
+  const many = drawMany(bend(VERT_3D_SRC), FRAG_3D_SRC, true);
+  const pictures = [...(many.vert + many.frag).matchAll(/uniform (?:\w+ )?\w*sampler\w+ (\w+);/g)].map(([, name]) => name);
+  // That of letters is for what is flat, which may be drawn over the scene
+  pictures.push("u_letters");
   assert.deepEqual(pictures.sort(), Object.keys(PICTURE_UNITS).sort());
   assert.equal(new Set(Object.values(PICTURE_UNITS)).size, pictures.length);
 });
@@ -38,9 +41,11 @@ test("the view, the lights and the fog are uploaded once in a frame, for all pro
   ]) await run(step);
   frame();
   const blocks = uploads.get("UNIFORM_BUFFER") ?? [];
-  assert.equal(blocks.length, 1);
-  const [data] = blocks, ints = new Int32Array(data.buffer), { starts } = SCENE_LAYOUT;
+  assert.equal(blocks.length, 2);
+  // Where the camera is, for what faces it, and which way is up
+  const [copies, data] = blocks, ints = new Int32Array(data.buffer), { starts } = SCENE_LAYOUT;
   const read = (name: string, count: number) => [...data.subarray(starts[name], starts[name] + count)];
+  assert.deepEqual([...copies], [1, 2, 20, 0, 0, 1, 0, 0]);
   assert.equal(data.length, SCENE_LAYOUT.size);
   assert.deepEqual(read("u_eyePos", 3), [1, 2, 20]);
   assert.equal(ints[starts.u_suns], 2);

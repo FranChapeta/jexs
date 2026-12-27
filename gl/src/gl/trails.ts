@@ -38,7 +38,7 @@ export function renderTrails({ trails, store, batch }: GlInstance, projCam: Floa
         trail.width, trail.color, i / segs, (i + 1) / segs,
       );
     }
-    drawCalls += batch.flush(store.isPinned(store.slot(trail.entityId)) ? projBase : projCam);
+    drawCalls += batch.drawStrips(store.isPinned(store.slot(trail.entityId)) ? projBase : projCam);
   }
   return drawCalls;
 }

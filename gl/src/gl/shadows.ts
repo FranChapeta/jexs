@@ -5,7 +5,7 @@
 import type { GlInstance } from "./types.js";
 import { mat4LookAt, mat4Ortho, mat4Multiply } from "./math.js";
 import { CLAMPED_DEPTH_FRAG_SRC, CLAMPED_DEPTH_VERT_SRC } from "./shaders.js";
-import { DepthPass, DepthPrograms, createDepthMap } from "./depthPass.js";
+import { DepthPrograms, createDepthMap } from "./depthPass.js";
 import { DrawnPart, drawParts } from "./depthMaps.js";
 import { viewPlanes } from "./entity3d.js";
 
@@ -26,10 +26,12 @@ function sizeMaps(inst: GlInstance, resolution: number): void {
 }
 
 /** What is nearer the light than a map goes back casts its shadow too, so it must not be cut off there: the card sees to that, or the shaders do. */
-function initShadow(inst: GlInstance): DepthPass {
+function findPrograms(inst: GlInstance): DepthPrograms {
   const { gl } = inst;
-  inst.shadowClamp = gl.getExtension("EXT_depth_clamp")?.DEPTH_CLAMP_EXT;
-  return new DepthPass(inst.shadowClamp ? inst.depthPrograms : new DepthPrograms(gl, CLAMPED_DEPTH_VERT_SRC, CLAMPED_DEPTH_FRAG_SRC, ["u_viewProjection"]));
+  if (inst.clampedPrograms) return inst.clampedPrograms;
+  inst.shadowClamp ??= gl.getExtension("EXT_depth_clamp")?.DEPTH_CLAMP_EXT;
+  if (inst.shadowClamp) return inst.depthPrograms;
+  return inst.clampedPrograms = new DepthPrograms(gl, CLAMPED_DEPTH_VERT_SRC, CLAMPED_DEPTH_FRAG_SRC, ["u_viewProjection"]);
 }
 
 /**
@@ -38,16 +40,14 @@ function initShadow(inst: GlInstance): DepthPass {
  */
 export function renderShadowPass(inst: GlInstance): void {
   if (!inst.shadow) return;
-  const pass = inst.shadowPass ??= initShadow(inst);
-
-  const gl = inst.gl;
+  const { gl } = inst, programs = findPrograms(inst);
   const casters = computeShadowCascades(inst);
   const res = inst.shadow.resolution;
 
   if (inst.shadowSize !== res) sizeMaps(inst, res);
   gl.bindFramebuffer(gl.FRAMEBUFFER, inst.shadowFbo);
   if (inst.shadowClamp) gl.enable(inst.shadowClamp);
-  drawParts(inst, pass, casters.map((planes, cascade) => ({
+  drawParts(inst, programs, casters.map((planes, cascade) => ({
     view: inst.shadowLightVP.subarray(cascade * 16, cascade * 16 + 16), planes, x: cascade * res, y: 0, size: res, drawn: inst.shadowDrawn[cascade],
   })), inst.shadowDrawn);
 

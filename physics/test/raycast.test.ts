@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { EntityStore, rayEntity, raycastBvh, buildBvh, computeBounds, rayTriangle, registerMesh, releaseMesh, type EntityType } from "../src/index.js";
+import { EntityStore, STRIDE, rayEntity, raycastBvh, buildBvh, computeBounds, rayTriangle, registerMesh, releaseMesh, type EntityType } from "../src/index.js";
 import { makeSolid, raySolid, readSolid } from "../src/shapes.js";
 import { worldToMeshLocal } from "../src/collision.js";
 
@@ -59,8 +59,11 @@ test("a ray meets an entity where it meets its shape, however that is turned, si
       translation: [random(-20, 20), random(-20, 20), random(-20, 20)],
       scale: [side(), side(), i % 5 === 0 && type !== "mesh" ? 0 : side()], rotation: [qx, qy, qz, qw],
     });
-    const meta = store.meta[store.slot(`e${i}`)];
-    if (meta && type === "mesh") meta.meshId = "strewn";
+    const slot = store.slot(`e${i}`), meta = store.meta[slot];
+    if (meta && type === "mesh") {
+      meta.meshId = "strewn";
+      store.repackCollision(slot);
+    }
     if (i % 6 === 5) store.setParent(`e${i}`, `e${i - 3}`);
   }
 
@@ -74,7 +77,7 @@ test("a ray meets an entity where it meets its shape, however that is turned, si
       const met = rayEntity(store, slot, ...o, ...d);
       let expected = -1;
       if (store.meta[slot]?.meshId) {
-        const [tx, ty, tz, sx, sy, sz, qx, qy, qz, qw] = store.getWorldTransform(slot);
+        const [tx, ty, tz, , qx, qy, qz, qw, sx, sy, sz] = store.rows.subarray(slot * STRIDE);
         const t = nearest(positions, worldToMeshLocal(...o, tx, ty, tz, sx, sy, sz, -qx, -qy, -qz, qw), worldToMeshLocal(...d, 0, 0, 0, sx, sy, sz, -qx, -qy, -qz, qw));
         if (t < Infinity) expected = t;
       } else {
@@ -92,6 +95,7 @@ test("a mesh whose renderer is gone has nothing to be hit", () => {
   releaseMesh(entry, () => null);
   const slot = store.add("e", "mesh" as EntityType, "", [], undefined, { translation: [0, 0, 0], scale: [1, 1, 1] });
   store.meta[slot]!.meshId = "m";
+  store.repackCollision(slot);
   assert.equal(rayEntity(store, slot, 0.2, 0.2, 5, 0, 0, -1), -1);
 });
 

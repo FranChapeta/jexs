@@ -14,16 +14,16 @@ function createTweens() {
   const tween = (id: string, field: number, start: number, end: number) => {
     inst.tweens.push({ id, fields: [field], starts: [start], ends: [end], duration: 1, elapsed: 0, easing: EASINGS.linear, done: () => { settled.push(id); } });
   };
-  const x = (id: string) => store.data[store.slot(id) * STRIDE + F_TX];
+  const x = (id: string) => store.rows[store.slot(id) * STRIDE + F_TX];
   return { store, inst, settled, add, tween, x };
 }
 
 test("where a tweened entity and its children are in the world goes with it", () => {
-  const { store, inst, add, tween } = createTweens();
+  const { store, inst, add, tween, x } = createTweens();
   add("cart", 0);
   add("wheel", 1);
   store.setParent("wheel", "cart");
-  const place = () => ["cart", "wheel"].map(id => store.getWorldTransform(store.slot(id))[0]);
+  const place = () => ["cart", "wheel"].map(x);
   assert.deepEqual(place(), [0, 1]);
   tween("cart", F_TX, 0, 10);
   tickTweens(inst, 0.5);
@@ -46,7 +46,7 @@ test("a tween stays with its entity when others are removed, and ends when that 
 test("a turn goes the short way at an even speed, and keeps the size of what it turns", async t => {
   const { run, frame, store } = await createScene(t);
   const turned = () => {
-    const [x, y, z, w] = store.data.subarray(store.slot("door") * STRIDE + F_QX);
+    const [x, y, z, w] = store.rows.subarray(store.slot("door") * STRIDE + F_QX);
     assert.ok(Math.abs(Math.hypot(x, y, z, w) - 1) < 1e-6);
     return Math.round(2 * Math.atan2(y, w) * 180 / Math.PI);
   };
@@ -85,7 +85,7 @@ test("in 2D what is tweened in z is drawn over what it passes", () => {
   // The renderer sorts again only when it is marked
   assert.equal(store.zDirty, true);
   store.sortByZ();
-  assert.deepEqual(store.order.map(slot => store.meta[slot]!.id), ["table", "card"]);
+  assert.deepEqual([...store.order].map(slot => store.meta[slot]!.id), ["table", "card"]);
 });
 
 test("every easing the schema offers is there, and goes from 0 to 1", () => {

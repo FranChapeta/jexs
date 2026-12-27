@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createResolver, coreNodes, childContext, runJobs, type Context, type WorkerLike, type TaskWorkerLike } from "@jexs/core";
 import { detectCollision } from "../src/collision.js";
 import { wakeAround } from "../src/sleep.js";
-import { EntityNode, PhysicsNode, CollisionNode, JointNode, MeshNode, EntityStore, STRIDE, F_TX, F_TY, F_TZ, F_SX, F_QX, F_VX, F_WX, F_WY, F_WZ, F_FLAGS, FLAG_SLEEPING, FLAG_VISIBLE, physicsStep, applyImpulse, wakeBody, offloadWorld, physicsJob, buildMeshEntry, type PhysicsConfig, type Constraint } from "../src/index.js";
+import { EntityNode, PhysicsNode, CollisionNode, JointNode, MeshNode, EntityStore, STRIDE, F_TX, F_TY, F_TZ, F_SX, F_QX, F_CR, F_FLAGS, MOTION, M_VX, M_VY, M_VZ, M_WX, M_WY, M_WZ, FLAG_SLEEPING, FLAG_VISIBLE, physicsStep, applyImpulse, wakeBody, physicsJob, buildMeshEntry, type PhysicsConfig, type Constraint } from "../src/index.js";
 
 const physicsResolver = () =>
   createResolver([...coreNodes(), new EntityNode(), new PhysicsNode(), new CollisionNode(), new JointNode()]);
@@ -113,7 +113,7 @@ test("a ray hits a turned box where it is turned to", async () => {
   try {
     const context: Context = {};
     const distances = async (from: number[], dir: number[]) =>
-      (await r({ "$physicsRaycast": true, from, dir }, context) as { distance: number }[]).map(h => Math.round(h.distance * 1e6) / 1e6);
+      (await r({ "$physicsRaycast": true, from, dir }, context) as { distance: number }[]).map(h => Math.round(h.distance * 1e4) / 1e4);
     await r({ "$entityInit": "#game" }, context);
     await r({ "$entityAdd": "wall", translation: [0, -2], scale: [400, 4], angle: 90 }, context);
     for (const y of [-180, 0, 180]) assert.deepEqual(await distances([0, y], [1, 0]), [198], `at ${y}`);
@@ -121,8 +121,8 @@ test("a ray hits a turned box where it is turned to", async () => {
     // Tilted, its top is met higher up the further along it.
     await r({ "$entityUpdate": "wall", translation: [-200, -200, -2], scale: [400, 400, 4], angle: 0, ry: 45 }, context);
     const [low, middle, high] = await Promise.all([100, 0, -100].map(x => distances([x, 0, 500], [0, 0, -1])));
-    assert.ok(Math.abs(middle[0] - (500 - Math.SQRT2 * 2)) < 1e-5);
-    assert.ok(Math.abs(low[0] - middle[0] - 100) < 1e-5 && Math.abs(middle[0] - high[0] - 100) < 1e-5);
+    assert.ok(Math.abs(middle[0] - (500 - Math.SQRT2 * 2)) < 2e-4);
+    assert.ok(Math.abs(low[0] - middle[0] - 100) < 2e-4 && Math.abs(middle[0] - high[0] - 100) < 2e-4);
   } finally {
     r.destroy();
   }
@@ -639,7 +639,7 @@ test("a turned wall in 2D stops a body, whatever their z", async () => {
     try {
       await add("wall", { ...TURNED_WALL, translation: [0, -2, z], angle: 90 });
       assert.equal((await step(120)).filter(Boolean).length, 1);
-      assert.equal(await get("bullet", "vx"), -120);
+      near(await get("bullet", "vx") as number, -120, "how fast it goes back", 1e-4);
       assert.equal(await get("bullet", "tz"), 0);
     } finally {
       r.destroy();
@@ -653,7 +653,7 @@ test("the grid finds a turned wall all along it", async () => {
     await add("wall", { ...TURNED_WALL, angle: 90 });
     for (let i = 0; i < 30; i++) await add(`far${i}`, { translation: [i * 20, 5000], scale: [10, 10], mass: 0 });
     assert.equal((await step(120)).filter(Boolean).length, 1);
-    assert.equal(await get("bullet", "vx"), -120);
+    near(await get("bullet", "vx") as number, -120, "how fast it goes back", 1e-4);
   } finally {
     r.destroy();
   }
@@ -819,9 +819,9 @@ test("shapes at any turn are parted along the shortest way, and no farther", asy
   };
   const place = (slot: number, spread: number) => {
     const turn = [random(-1, 1), random(-1, 1), random(-1, 1), random(-1, 1)], length = Math.hypot(...turn);
-    store.data.set([
-      ...[0, 0, 0].map(() => random(-spread, spread)), ...[0, 0, 0].map(() => random(4, 20)), ...turn.map(n => n / length),
-    ], slot * STRIDE);
+    store.rows.set([0, 0, 0].map(() => random(-spread, spread)), slot * STRIDE);
+    store.rows.set([0, 0, 0].map(() => random(4, 20)), slot * STRIDE + F_SX);
+    store.rows.set(turn.map(n => n / length), slot * STRIDE + F_QX);
   };
   for (let slot = 0; slot < types.length * 2; slot++) store.add(`${slot}`, types[slot % 5], "", [], undefined, {});
   let touching = 0;
@@ -833,9 +833,9 @@ test("shapes at any turn are parted along the shortest way, and no farther", asy
     if (!contact) continue;
     touching++;
     const { nx, ny, nz, depth } = contact, at = b * STRIDE, what = `${types[a]} and ${types[b - 5]}`;
-    const [x, y, z] = store.data.subarray(at, at + 3);
+    const [x, y, z] = store.rows.subarray(at, at + 3);
     const moved = (by: number) => {
-      store.data.set([x + nx * by, y + ny * by, z + nz * by], at);
+      store.rows.set([x + nx * by, y + ny * by, z + nz * by], at);
       return detectCollision(store, a, b, 0);
     };
     assert.equal(moved(depth + 1e-3), null, `${what} are apart`);
@@ -843,7 +843,7 @@ test("shapes at any turn are parted along the shortest way, and no farther", asy
     // No other way out is shorter
     for (let j = 0; j < 20; j++) {
       const way = [random(-1, 1), random(-1, 1), random(-1, 1)], by = depth * 0.99 / Math.hypot(...way);
-      store.data.set([x + way[0] * by, y + way[1] * by, z + way[2] * by], at);
+      store.rows.set([x + way[0] * by, y + way[1] * by, z + way[2] * by], at);
       assert.ok(detectCollision(store, a, b, 0), `${what} have no shorter way out`);
     }
   }
@@ -996,10 +996,10 @@ test("a body carried by one that turns is as hard to turn as on its own", () => 
     add("wheel", [8, 2, 4]);
     add("box", carried ? [1 / 8, 1 / 2, 1 / 4] : [1, 1, 1]);
     if (carried) store.setParent("box", "wheel");
-    store.data[store.slot("wheel") * STRIDE + F_WZ] = 3;
-    const box = store.slot("box"), [x, y, z] = store.getWorldTransform(box);
+    store.motion[store.slot("wheel") * MOTION + M_WZ] = 3;
+    const box = store.slot("box"), [x, y, z] = store.rows.subarray(box * STRIDE);
     applyImpulse(store, box, 0, 0, 1, [x + 1, y + 1, z + 0.5]);
-    return [...store.data.subarray(box * STRIDE + F_WX, box * STRIDE + F_WX + 3)];
+    return [...store.motion.subarray(box * MOTION + M_WX, box * MOTION + M_WX + 3)];
   };
   const alone = strikeBox(false);
   assert.ok(Math.hypot(...alone) > 1);
@@ -1097,26 +1097,6 @@ test("two resolvers keep separate worlds on the same selector", async () => {
     a.destroy();
     b.destroy();
   }
-});
-
-// Every offloaded world in the realm shares one physics worker, so two worlds
-// on one selector need separate jobs on it.
-test("two offloaded worlds on one selector get separate jobs on the shared worker", (t) => {
-  const store = () => new EntityStore(undefined, true);
-  if (!store().getSharedBuffers()) return t.skip("growable SharedArrayBuffer is unavailable");
-  const sent: Array<{ type: string; id?: string }> = [];
-  const makeWorker = () => ({ postMessage: (msg: { type: string; id?: string }) => { sent.push(msg); }, terminate() {} });
-  const config: PhysicsConfig = { gravity: [0, 980], damping: 0.01, bounds: null };
-
-  const first = offloadWorld(makeWorker, "#game", store(), config);
-  const second = offloadWorld(makeWorker, "#game", store(), config);
-  const registered = sent.filter(m => m.type === "register").map(m => m.id);
-  assert.equal(registered.length, 2);
-  assert.notEqual(registered[0], registered[1]);
-
-  first!.worker.stop();
-  assert.deepEqual(sent.filter(m => m.type === "unregister").map(m => m.id), [registered[0]]);
-  second!.worker.stop();
 });
 
 // Restarting or destroying a world keeps the shared worker warm for the next
@@ -1222,8 +1202,9 @@ test("a threaded world runs its collision handlers, which can remove what they h
 
 /** What a store has of a body that a step changes. */
 const readBody = (store: EntityStore, id: string): number[] => {
-  const b = store.slot(id) * STRIDE;
-  return [F_TX, F_TY, F_QX + 2, F_VX, F_VX + 1, F_WZ, F_FLAGS].map(field => store.data[b + field]);
+  const slot = store.slot(id);
+  const read = (field: number) => store.rows[slot * STRIDE + field];
+  return [read(F_TX), read(F_TY), read(F_QX + 2), ...[M_VX, M_VY, M_WZ].map(field => store.motion[slot * MOTION + field]), read(F_FLAGS)];
 };
 
 const box = (id: string, more: object = {}) => ({ "$entityAdd": id, physics: true, scale: [40, 40], friction: 0.5, ...more });
@@ -1263,7 +1244,7 @@ test("a threaded world carries what is attached as one on this thread does", asy
       await tick();
       for (const id of other.idToSlot.keys()) assert.deepEqual(readBody(store, id), readBody(other, id), `${id} after ${i + 2} steps`);
       for (const id of ["shield", "spike", "bell"]) {
-        assert.deepEqual([...store.getWorldTransform(store.slot(id))], [...other.getWorldTransform(other.slot(id))], `where ${id} is`);
+        assert.deepEqual(store.rows.slice(store.slot(id) * STRIDE, store.slot(id) * STRIDE + F_CR), other.rows.slice(other.slot(id) * STRIDE, other.slot(id) * STRIDE + F_CR), `where ${id} is`);
       }
     }
     assert.notEqual(store.disturbed, null, "a worker steps it");
@@ -1304,7 +1285,10 @@ test("a threaded world collides with meshes as one on this thread does, and is s
     for (let i = 0; i < steps; i++) {
       await tick();
       for (const id of other.idToSlot.keys()) {
-        const read = (from: EntityStore) => [F_TX, F_TY, F_TZ, F_QX, F_QX + 1, F_QX + 2, F_QX + 3, F_WX, F_WY, F_WZ].map(f => from.data[from.slot(id) * STRIDE + f]);
+        const read = (from: EntityStore) => [
+          ...[F_TX, F_TY, F_TZ, F_QX, F_QX + 1, F_QX + 2, F_QX + 3].map(f => from.rows[from.slot(id) * STRIDE + f]),
+          ...[M_WX, M_WY, M_WZ].map(f => from.motion[from.slot(id) * MOTION + f]),
+        ];
         assert.deepEqual(read(store), read(other), `${id}, ${when}, step ${i}`);
       }
     }
@@ -1312,7 +1296,7 @@ test("a threaded world collides with meshes as one on this thread does, and is s
   await tick();
   await same(150, "as they fall");
   assert.notEqual(store.disturbed, null, "a worker steps it");
-  assert.ok(store.data[store.slot("ball") * STRIDE + F_TZ] > -1, "the ground holds them");
+  assert.ok(store.rows[store.slot("ball") * STRIDE + F_TZ] > -1, "the ground holds them");
   assert.equal(store.meshes.get("ground")?.bvh, undefined, "this thread builds nothing to collide with");
 
   // One whose mesh is loaded only now, which is what isn't there until then
@@ -1332,7 +1316,7 @@ test("a threaded world collides with meshes as one on this thread does, and is s
   // Where the ground was modeled there is a box of its scale now, which this one isn't over
   await add("last", 4, 4, 1.5);
   for (let i = 0; i < 90; i++) await tick();
-  for (const from of [store, other]) assert.ok(from.data[from.slot("last") * STRIDE + F_TZ] < -3, "nothing is there anymore");
+  for (const from of [store, other]) assert.ok(from.rows[from.slot("last") * STRIDE + F_TZ] < -3, "nothing is there anymore");
   const gone = gate.sent.flatMap(message => (message as { data?: { meshes?: [number, unknown][] } }).data?.meshes ?? []).slice(5);
   assert.deepEqual(gone, [[store.meshIndex[store.slot("ground")], null]], "that it is gone, once");
 });
@@ -1352,7 +1336,7 @@ test("a threaded world sends only what physics needs, and does what one on this 
     for (let i = 0; i < steps; i++) {
       await tick();
       for (const id of other.idToSlot.keys()) {
-        const read = (from: EntityStore) => [F_TX, F_TY, F_QX + 2, F_VX, F_VX + 1].map(f => from.data[from.slot(id) * STRIDE + f]);
+        const read = (from: EntityStore) => readBody(from, id);
         assert.deepEqual(read(store), read(other), `${id}, ${when}, step ${i}`);
       }
     }
@@ -1375,7 +1359,7 @@ test("a threaded world sends only what physics needs, and does what one on this 
   await both({ "$entityUpdate": "tree0", physics: true, translation: [0, 0] });
   await tick(); await tick();
   assert.equal(countSent(), 12);
-  assert.ok(store.data[store.slot("tree0") * STRIDE + F_VX + 1] > 0, "it falls");
+  assert.ok(store.motion[store.slot("tree0") * MOTION + M_VY] > 0, "it falls");
 });
 
 test("a threaded world holds joints as one on this thread does", async (t) => {
@@ -1406,7 +1390,7 @@ test("what falls asleep on a joint that is removed meanwhile falls", async (t) =
   ]);
   await both({ "$jointAdd": "rope", type: "distance", a: "hook", b: "weight" });
   await both({ "$jointAdd": "end", type: "distance", a: "weight", b: "tail" });
-  const asleep = (from: EntityStore) => (from.data[from.slot("weight") * STRIDE + F_FLAGS] & FLAG_SLEEPING) !== 0;
+  const asleep = (from: EntityStore) => (from.rows[from.slot("weight") * STRIDE + F_FLAGS] & FLAG_SLEEPING) !== 0;
   let left = 0;
   while (!asleep(store)) { assert.ok(left++ < 400, "it comes to rest"); await tick(); }
   await r({ "$entityUpdate": "weight", vy: 0 }, context);
@@ -1465,7 +1449,7 @@ test("what is changed while a worker steps stands, and the rest goes on", async 
 
 test("a pile that falls asleep on what is removed meanwhile wakes and falls", async (t) => {
   const { tick, threaded: { r, context }, gate, store } = await threadedWorld(t, { gravity: [0, 980] }, [ground, box("low", { translation: [0, 60] }), box("high", { translation: [0, 20] })]);
-  const asleep = () => (store.data[store.slot("high") * STRIDE + F_FLAGS] & FLAG_SLEEPING) !== 0;
+  const asleep = () => (store.rows[store.slot("high") * STRIDE + F_FLAGS] & FLAG_SLEEPING) !== 0;
   // The step they fall asleep in, found on a world of their own
   let steps = 0;
   while (!asleep()) { assert.ok(steps++ < 400, "they come to rest"); await tick(); }
@@ -1521,9 +1505,9 @@ test("physics steps on this thread once its worker can't run", async (t) => {
     await r({ "$physicsInit": true, gravity: [0, 0] }, context);
     const store = EntityNode.getStore(context, undefined);
     await new Promise(done => setTimeout(done, 60));
-    assert.equal(store.data[F_TX], 0);
+    assert.equal(store.rows[F_TX], 0);
     made[0].onerror?.(new Error("blocked"));
-    await until(() => store.data[F_TX] > 0, "it moves");
+    await until(() => store.rows[F_TX] > 0, "it moves");
   } finally {
     r.destroy();
   }
@@ -1542,8 +1526,8 @@ test("an entity added again before its removal is carried out stays", () => {
   store.flushRemovals();
   assert.equal(store.count, 2);
   assert.equal(store.slot("hat"), -1);
-  assert.equal(store.data[store.slot("player") * STRIDE + F_TX], 4);
-  assert.equal(store.data[store.slot("other") * STRIDE + F_TX], 1);
+  assert.equal(store.rows[store.slot("player") * STRIDE + F_TX], 4);
+  assert.equal(store.rows[store.slot("other") * STRIDE + F_TX], 1);
 });
 
 /** A world stepped by hand, with a fixed pin at the origin. Entities are moved by the physics, and don't collide, unless told otherwise. */
@@ -1677,14 +1661,13 @@ test("a joint wakes a sleeping body it has to move, and lets it sleep otherwise"
   const step = (times: number) => {
     for (let i = 0; i < times; i++) physicsStep(store, { gravity: [0, 0], damping: 0, bounds: null }, 1 / 60, [joint]);
   };
-  const asleep = () => (store.data[ball * STRIDE + F_FLAGS] & FLAG_SLEEPING) !== 0;
+  const asleep = () => (store.rows[ball * STRIDE + F_FLAGS] & FLAG_SLEEPING) !== 0;
   step(200);
   assert.ok(asleep(), "it rests");
-  store.data[pin * STRIDE + F_TY] = -50;
-  store.invalidateWorldTransform(pin);
+  store.rows[pin * STRIDE + F_TY] = -50;
   step(1);
   assert.ok(!asleep(), "it is pulled along");
-  about(store.data[ball * STRIDE + F_TY], 50, 0.01, "where it is pulled to");
+  about(store.rows[ball * STRIDE + F_TY], 50, 0.01, "where it is pulled to");
 });
 
 // ─── Bodies that turn ────────────────────────────────────────────────────────
@@ -1702,11 +1685,11 @@ function bodyWorld(gravity: PhysicsConfig["gravity"], { damping = 0, bounds = nu
     });
   };
   const at = (slot: number) => {
-    const b = slot * STRIDE, d = store.data;
+    const b = slot * STRIDE, d = store.rows, m = store.motion, v = slot * MOTION;
     return {
       x: d[b + F_TX] + d[b + F_SX] / 2, y: d[b + F_TY] + d[b + F_SX + 1] / 2, z: d[b + F_TZ] + d[b + F_SX + 2] / 2,
-      vx: d[b + F_VX], vy: d[b + F_VX + 1], vz: d[b + F_VX + 2],
-      spin: [d[b + F_WX], d[b + F_WY], d[b + F_WZ]], angle: 2 * Math.atan2(d[b + F_QX + 2], d[b + F_QX + 3]) / RADIANS,
+      vx: m[v + M_VX], vy: m[v + M_VY], vz: m[v + M_VZ],
+      spin: [m[v + M_WX], m[v + M_WY], m[v + M_WZ]], angle: 2 * Math.atan2(d[b + F_QX + 2], d[b + F_QX + 3]) / RADIANS,
       asleep: (d[b + F_FLAGS] & FLAG_SLEEPING) !== 0,
     };
   };
@@ -1856,7 +1839,7 @@ test("a world with a gravity of x and y turns bodies only in its plane", () => {
   const box = w.add("box", [0, 0, 0], [1, 1, 1], { angle: 30, spinX: 100 });
   w.step(200);
   const { spin } = w.at(box), b = box * STRIDE + F_QX;
-  assert.deepEqual([spin[0], spin[1], w.store.data[b], w.store.data[b + 1]], [0, 0, 0, 0]);
+  assert.deepEqual([spin[0], spin[1], w.store.rows[b], w.store.rows[b + 1]], [0, 0, 0, 0]);
 });
 
 test("a character that drives itself, or has `fixedRotation`, stays upright", () => {
@@ -1886,32 +1869,17 @@ test("the world's bounds hold a body as a floor would, from where they start", (
 test("a rotation between two steps is drawn between them, unless it was only set", async () => {
   const { store, add, step } = bodyWorld([0, 0]);
   const spun = add("spun", [0, 0], [40, 40], { spinZ: 600 }), aimed = add("aimed", [300, 0], [40, 40]);
-  store.prevRotations.set(store.data.subarray(spun * STRIDE + F_QX, spun * STRIDE + F_QX + 4), spun * 4);
   step(1);
-  store.data.set([0, 0, Math.SQRT1_2, Math.SQRT1_2], aimed * STRIDE + F_QX);
+  store.rows.set([0, 0, Math.SQRT1_2, Math.SQRT1_2], aimed * STRIDE + F_QX);
+  store.place(aimed);
+  store.settle(aimed);
   store.interpolationAlpha = 0.5;
-  store.computeRenderPositions();
-  const drawn = (slot: number) => 2 * Math.atan2(store.renderRot[slot * 4 + 2], store.renderRot[slot * 4 + 3]) / RADIANS;
-  about(drawn(spun), 5, 1e-6, "halfway of the 10 degrees it turned");
-  about(drawn(aimed), 90, 1e-6, "where it was aimed");
-});
-
-test("a world stepped over shared memory does the same as one on its own", () => {
-  const build = (shared: boolean) => {
-    const store = new EntityStore(64, shared);
-    const add = (id: string, x: number, y: number, more: object = {}) =>
-      store.add(id, "quad", "all", ["all"], undefined, { translation: [x, y, 0], scale: [40, 40, 0], physics: true, friction: 0.5, ...more });
-    add("floor", -500, 100, { scale: [1000, 40, 0], fixed: true });
-    for (let i = 0; i < 4; i++) add("box" + i, i * 15, 40 - i * 60, { spinZ: 90 * i });
-    return store;
+  const drawn = (slot: number) => {
+    const [, , , , , z, w] = store.readDrawn(slot, new Float64Array(7));
+    return 2 * Math.atan2(z, w) / RADIANS;
   };
-  const alone = build(false), host = build(true), buffers = host.getSharedBuffers();
-  assert.ok(buffers);
-  const view = EntityStore.viewShared(buffers, host.count);
-  for (let i = 0; i < 100; i++) for (const store of [alone, view]) physicsStep(store, { gravity: DOWN, damping: 0.01, bounds: null }, 1 / 60);
-  for (let slot = 0; slot < alone.count; slot++) {
-    for (const field of [F_TX, F_TY, F_QX + 2, F_WZ]) about(host.data[slot * STRIDE + field], alone.data[slot * STRIDE + field], 1e-9, `${slot}'s ${field}`);
-  }
+  about(drawn(spun), 5, 1e-4, "halfway of the 10 degrees it turned");
+  about(drawn(aimed), 90, 1e-4, "where it was aimed");
 });
 
 test("what is written as degrees a second is what a body turns by", async () => {
@@ -2000,6 +1968,25 @@ test("a hinge in 3D turns only about its axis, and a ball any way", async () => 
   about(hinge.leans, 0, 1e-3, "how far a door leans");
   assert.ok(hinge.opens > 60 && hinge.opens < 101, `a door opens to its limit, not ${hinge.opens}`);
   assert.ok((await swing({ type: "ball" })).leans > 0.2, "on a ball it falls down");
+});
+
+test("a body that tumbles on a ball neither flies off nor gets more to it, whether that holds it in depth or not", () => {
+  for (const depth of [0, 1]) {
+    for (const push of [2, 5, 10, 20]) {
+      const joint: Constraint = { id: "j", type: "ball", entityA: "pin", entityB: "door", anchorB: [0, 0.5, 10], restLength: 0, stiffness: 0.5, damping: 0.1, minAngle: NaN, maxAngle: NaN };
+      const { store, add, at, step } = bodyWorld([0, 0, -10], { joints: [joint] });
+      add("pin", [5, 5, depth / 2], [10, 10, depth], { fixed: true, mask: [] });
+      const door = add("door", [10, 0.5, 10], [10, 1, 20], { damping: 0, mask: [] }), start = at(door).z;
+      applyImpulse(store, door, 0, push, 0, [10, 0, 0]);
+      const spin = Math.hypot(...at(door).spin), what = `pushed by ${push} on a pin ${depth} deep`;
+      step(600, () => {
+        const now = at(door), across = Math.hypot(now.x - 5, now.y - 5);
+        // About the axis it is easiest to turn about, the same energy is about twice as fast
+        assert.ok(Math.hypot(...now.spin) < 2 * spin + 5, `${what}, it spins at ${now.spin}`);
+        assert.ok(across < 12 && (depth === 0 || Math.abs(now.z - start) < 24), `${what}, it is at ${now.x}, ${now.y}, ${now.z}`);
+      });
+    }
+  }
 });
 
 test("what a joint holds together collides only with `collide`", async () => {
@@ -2105,7 +2092,7 @@ test("all that touch are found, however big they and their world are", () => {
       const pairs = found.map(({ slotA, slotB }) => `${Math.min(slotA, slotB)} ${Math.max(slotA, slotB)}`);
       assert.deepEqual(pairs.sort(), want.slice().sort(), `at size ${size} in ${dims}D`);
     }
-    assert.ok(store.data[STRIDE + F_FLAGS] & FLAG_SLEEPING, "they fell asleep");
+    assert.ok(store.rows[STRIDE + F_FLAGS] & FLAG_SLEEPING, "they fell asleep");
   }
 });
 
@@ -2120,7 +2107,7 @@ test("a body that moves among sleeping ones hits the one in its way", () => {
   // Put straight into one, without a word to the engine
   const wall = add("wall", [100, 100, 0], [1, 1, 1], { fixed: true });
   step(2);
-  store.data.set([20 - 0.2, 20 - 0.5, -0.5], wall * STRIDE + F_TX);
+  store.rows.set([20 - 0.2, 20 - 0.5, -0.5], wall * STRIDE + F_TX);
   step(1);
   assert.ok(!at(rows[55]).asleep, "the one the wall is in is awake");
 });
@@ -2137,9 +2124,9 @@ test("a change to a fixed body among many is met in the next step", () => {
   assert.deepEqual(touching(store), []);
 
   // Written straight to the store, as a tween does
-  store.data[store.slot("wall3") * STRIDE + F_TX] += 5 - 0.1;
+  store.rows[store.slot("wall3") * STRIDE + F_TX] += 5 - 0.1;
   assert.deepEqual(touching(store), ["box3 wall3"], "moved");
-  store.data[store.slot("wall3") * STRIDE + F_TX] -= 5 - 0.1;
+  store.rows[store.slot("wall3") * STRIDE + F_TX] -= 5 - 0.1;
   step(1);
   assert.deepEqual(touching(store), [], "moved back");
 
@@ -2211,14 +2198,14 @@ test("the draw order goes by z, through entities added, moved, removed and reuse
       else if (i % 4 === 1) store.remove(id);
       else if (i % 4 === 2) store.poolRelease(id);
       else {
-        store.data[slot * STRIDE + F_TZ] = next(500);
+        store.rows[slot * STRIDE + F_TZ] = next(500);
         store.zDirty = true;
         store.zDirtyCount++;
       }
     }
     store.sortByZ();
     assert.deepEqual([...store.order].sort((a, b) => a - b), Array.from({ length: store.count }, (_, slot) => slot));
-    const depths = store.order.map(slot => store.data[slot * STRIDE + F_TZ]);
+    const depths = store.order.map(slot => store.rows[slot * STRIDE + F_TZ]);
     assert.deepEqual(depths, [...depths].sort((a, b) => a - b));
   }
 });
@@ -2227,13 +2214,13 @@ test("what hasn't moved is drawn exactly where it is between two steps", () => {
   const store = new EntityStore();
   const still = store.add("still", "cube", "", [], undefined, { translation: [1.1, 2.3, 3.7], rotation: [0, 0.6, 0, 0.8] });
   const moving = store.add("moving", "cube", "", [], undefined, { translation: [0, 0, 0] });
-  store.data[moving * STRIDE + F_TX] = 10;
+  store.rows[moving * STRIDE + F_TX] = 10;
   for (const alpha of [0.1, 0.3, 0.7, 0.9]) {
     store.interpolationAlpha = alpha;
-    store.computeRenderPositions();
-    assert.deepEqual([...store.renderPos.slice(still * 3, still * 3 + 3)], [1.1, 2.3, 3.7]);
-    assert.deepEqual([...store.renderRot.slice(still * 4, still * 4 + 4)], [0, 0.6, 0, 0.8]);
-    assert.ok(Math.abs(store.renderPos[moving * 3] - 10 * alpha) < 1e-9);
+    const drawn = store.readDrawn(still, new Float64Array(7));
+    assert.deepEqual([...drawn.subarray(0, 3)], [1.1, 2.3, 3.7].map(Math.fround));
+    [0, 0.6, 0, 0.8].forEach((q, k) => assert.ok(Math.abs(drawn[3 + k] - q) < 1e-6));
+    assert.ok(Math.abs(store.readDrawn(moving, drawn)[0] - 10 * alpha) < 1e-9);
   }
 });
 
@@ -2244,12 +2231,15 @@ test("a child is drawn where its parent is in each frame", () => {
   }
   store.setParent("mast", "boat");
   store.setParent("flag", "mast");
-  const move = (id: string, x: number) => { store.data[store.slot(id) * STRIDE + F_TX] = x; };
-  const drawn = (id: string) => store.getWorldTransform(store.slot(id), true)[0];
-  const drawnNext = (alpha = 1) => { store.interpolationAlpha = alpha; store.computeRenderPositions(); return drawn("flag"); };
+  const move = (id: string, x: number) => {
+    const slot = store.slot(id);
+    store.ownNumbers(slot)[store.ownBase(slot) + F_TX] = x;
+    store.place(slot);
+  };
+  const drawn = (id: string) => store.readDrawn(store.slot(id), new Float64Array(7))[0];
+  const drawnNext = (alpha = 1) => { store.interpolationAlpha = alpha; return drawn("flag"); };
   assert.equal(drawnNext(), 11);
 
-  // Written straight to the store, as a tween does
   move("boat", 40);
   assert.equal(drawnNext(), 51, "moved with what carries its parent");
   assert.equal(drawnNext(0.25), 21, "a quarter of the way there");
@@ -2275,7 +2265,7 @@ test("an entity is drawn while neither it nor one it is attached to is hidden", 
     const context: Context = {};
     await r({ "$entityInit": "#game" }, context);
     const store = EntityNode.getStore(context, undefined);
-    const drawn = () => ["boat", "lamp", "flame"].filter(id => store.data[store.slot(id) * STRIDE + F_FLAGS] & FLAG_VISIBLE);
+    const drawn = () => ["boat", "lamp", "flame"].filter(id => store.rows[store.slot(id) * STRIDE + F_FLAGS] & FLAG_VISIBLE);
     const show = (id: string, visible: boolean) => r({ "$entityUpdate": id, visible }, context);
     await r({ "$entityAdd": "boat", type: "pivot" }, context);
     await r({ "$entityAdd": "lamp", type: "quad", parent: "boat" }, context);

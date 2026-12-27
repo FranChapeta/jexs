@@ -20,18 +20,11 @@
 
 import { Node, Context, getResolver, isObject, isOwnedKey, isStep, resolve, runStepsDetached, toBooleanValue, toVec } from "@jexs/core";
 import {
-  EntityStore, EntityMeta, OutlineLook, FIELD_OFFSETS,
+  EntityStore, EntityMeta, OutlineLook, FIELD_OFFSETS, MOTION_OFFSETS,
   ENTITY_TYPES, BLEND_MODES,
-  STRIDE,
-  F_TX, F_TY, F_TZ,
-  F_SX, F_SY, F_SZ,
-  F_QX, F_QY, F_QZ, F_QW,
-  F_CR, F_CG, F_CB, F_CA,
-  F_VX, F_VY, F_VZ, F_AX, F_AY, F_AZ, F_WX, F_WY, F_WZ,
-  F_MASS, F_RESTITUTION, F_FRICTION, F_DAMPING,
-  F_MOVE_X, F_MOVE_Y, F_FLAGS, F_U, F_V, F_UW, F_UH, F_OPACITY,
+  STRIDE, F_TX, F_SX, F_QX, F_CR, F_U, F_OPACITY, F_FLAGS,
+  MOTION, M_VX, M_WX, M_WY, M_WZ, M_MASS, M_MOVE_X, M_MOVE_Y,
   FLAG_HIDDEN, FLAG_PHYSICS, FLAG_FIXED, FLAG_POOLED, FLAG_TRIGGER, FLAG_CCD, FLAG_PINNED, FLAG_FIXED_ROTATION,
-  DIRTY_TRANSFORM, DIRTY_VISUAL, DIRTY_TEXT, DIRTY_Z,
 } from "../EntityStore.js";
 import { setAnimation } from "../animate.js";
 import { fitParts, passLooks } from "../parts.js";
@@ -211,23 +204,34 @@ function parseOutline(v: unknown): OutlineLook | false {
   return { color: [red, green, blue, alpha], width: Number(width ?? 3), depthTest: depthTest == null || toBooleanValue(depthTest) };
 }
 
+/** A number of a row as it was written: the digits that 32 bits keep of it. */
+const short = (value: number): number => Number(value.toPrecision(7));
+
+/** `many` numbers of what an entity has as its own, from one of its place, rotation or size on. */
+function readOwn(store: EntityStore, slot: number, at: number, many: number): number[] {
+  const b = store.ownBase(slot) + at;
+  return Array.from(store.ownNumbers(slot).subarray(b, b + many), short);
+}
+
+/** Write `many` numbers from `at` on. One that is left out stays as it is. */
+function write(to: Float32Array, at: number, values: number[], many: number): void {
+  for (let k = 0; k < many; k++) if (values[k] !== undefined) to[at + k] = values[k];
+}
+
 /** Build a plain object from entity slot (shared by entityList, entityNearest, entityGet). */
 function entityToObject(store: EntityStore, slot: number): Record<string, unknown> {
-  const d = store.data;
-  const b = slot * STRIDE;
+  const { motion } = store, v = slot * MOTION;
   const m = store.meta[slot]!;
-  const t = [d[b + F_TX], d[b + F_TY], d[b + F_TZ]];
-  const entry: Record<string, unknown> = {
+  return {
     id: m.id, group: m.group, type: m.type,
-    translation: t,
-    scale: [d[b + F_SX], d[b + F_SY], d[b + F_SZ]],
-    rotation: [d[b + F_QX], d[b + F_QY], d[b + F_QZ], d[b + F_QW]],
-    vx: d[b + F_VX], vy: d[b + F_VY], vz: d[b + F_VZ],
-    spinX: d[b + F_WX] * DEGREES, spinY: d[b + F_WY] * DEGREES, spinZ: d[b + F_WZ] * DEGREES,
-    mass: d[b + F_MASS],
+    translation: readOwn(store, slot, F_TX, 3),
+    scale: readOwn(store, slot, F_SX, 3),
+    rotation: readOwn(store, slot, F_QX, 4),
+    vx: motion[v + M_VX], vy: motion[v + M_VX + 1], vz: motion[v + M_VX + 2],
+    spinX: motion[v + M_WX] * DEGREES, spinY: motion[v + M_WY] * DEGREES, spinZ: motion[v + M_WZ] * DEGREES,
+    mass: motion[v + M_MASS],
     ...m.custom,
   };
-  return entry;
 }
 
 /** Have an entity play what a step's `animation` says, which is as it was written. */
@@ -586,7 +590,7 @@ export class EntityNode extends Node {
     if (r["lineWidth"])                 meta.lineWidth    = Number(r["lineWidth"]);
     if (r["shader"])                    meta.shader       = String(r["shader"]);
     if (r["blend"])                     meta.blend        = String(r["blend"]) as EntityMeta["blend"];
-    if (r["opacity"]      !== undefined) store.data[slot * STRIDE + F_OPACITY] = Number(r["opacity"]);
+    if (r["opacity"]      !== undefined) store.rows[slot * STRIDE + F_OPACITY] = Number(r["opacity"]);
     if (r["borderRadius"] !== undefined) meta.borderRadius = Number(r["borderRadius"]);
     if (r["emissive"]     !== undefined) meta.emissive    = !!r["emissive"];
     if (r["castShadow"]   != null)       meta.castShadow  = r["castShadow"] === "only" ? "only" : toBooleanValue(r["castShadow"]);
@@ -609,12 +613,7 @@ export class EntityNode extends Node {
 
     // `add` packed the collision arrays before the mesh was set.
     store.repackCollision(slot);
-
-    meta.dirty = DIRTY_TRANSFORM | DIRTY_VISUAL;
-    if (r["translation"] !== undefined) {
-      const tz = (r["translation"] as number[])[2];
-      if (tz !== undefined) { meta.dirty |= DIRTY_Z; store.zDirty = true; store.zDirtyCount++; }
-    }
+    if (translation && (r["translation"] as number[])[2] !== undefined) { store.zDirty = true; store.zDirtyCount++; }
 
     if (r["parent"] !== undefined) {
       store.setParent(id, r["parent"] ? String(r["parent"]) : undefined);
@@ -646,22 +645,19 @@ export class EntityNode extends Node {
     const slot = store.slot(value);
     if (slot === -1) return null;
 
-    const d = store.data, b = slot * STRIDE;
-    const meta = store.meta[slot]!;
+    const own = store.ownNumbers(slot), b = store.ownBase(slot);
     wakeAround(store, slot);
 
     if (r["translation"] !== undefined) {
       const t = r["translation"] as number[];
-      d[b + F_TX] = t[0]; d[b + F_TY] = t[1];
-      if (t[2] !== undefined) { d[b + F_TZ] = t[2]; meta.dirty |= DIRTY_Z; store.zDirty = true; store.zDirtyCount++; }
+      write(own, b + F_TX, t, 3);
+      if (t[2] !== undefined) { store.zDirty = true; store.zDirtyCount++; }
     }
     const rot = resolveRotation(r);
-    if (rot) {
-      d[b + F_QX] = rot[0]; d[b + F_QY] = rot[1]; d[b + F_QZ] = rot[2]; d[b + F_QW] = rot[3];
-    }
+    if (rot) write(own, b + F_QX, rot, 4);
 
-    meta.dirty |= DIRTY_TRANSFORM;
-    store.invalidateWorldTransform(slot);
+    store.place(slot);
+    if (rot) store.settle(slot);
     store.onChange?.();
     return null;
   }
@@ -674,9 +670,18 @@ export class EntityNode extends Node {
     const slot = store.slot(id);
     if (slot === -1) return null;
 
-    const d    = store.data, b = slot * STRIDE;
+    const d    = store.rows, b = slot * STRIDE;
+    const m    = store.motion, w = slot * MOTION;
     const meta = store.meta[slot]!;
     if (Object.keys(def).some(key => MOTION_FIELDS.has(key))) wakeAround(store, slot);
+
+    let isPlaced = false, isTurned = false, isLook = false;
+    /** Write some of what it has as its own, which is elsewhere once it gets a parent. */
+    const setOwn = (at: number, values: number[], many: number): void => {
+      write(store.ownNumbers(slot), store.ownBase(slot) + at, values, many);
+      isPlaced = true;
+    };
+    const turn = (q: number[]): void => { setOwn(F_QX, q, 4); isTurned = true; };
 
     for (const key of Object.keys(def)) {
       if (isOwnedKey(key) || key === "store" || key === "animation") continue;
@@ -684,73 +689,34 @@ export class EntityNode extends Node {
       switch (key) {
         case "translation": {
           const t = v as number[];
-          d[b + F_TX] = t[0]; d[b + F_TY] = t[1];
-          meta.dirty |= DIRTY_TRANSFORM;
-          if (t[2] !== undefined) { d[b + F_TZ] = t[2]; meta.dirty |= DIRTY_Z; store.zDirty = true; store.zDirtyCount++; }
+          setOwn(F_TX, t, 3);
+          if (t[2] !== undefined) { store.zDirty = true; store.zDirtyCount++; }
           break;
         }
-        case "scale": {
-          const s = v as number[];
-          d[b + F_SX] = s[0]; d[b + F_SY] = s[1];
-          if (s[2] !== undefined) d[b + F_SZ] = s[2];
-          meta.dirty |= DIRTY_TRANSFORM;
-          break;
-        }
-        case "rotation": {
-          const q = v as [number, number, number, number];
-          d[b + F_QX] = q[0]; d[b + F_QY] = q[1]; d[b + F_QZ] = q[2]; d[b + F_QW] = q[3];
-          meta.dirty |= DIRTY_TRANSFORM;
-          break;
-        }
-        case "angle": {
-          const q = angleToQuat(Number(v));
-          d[b + F_QX] = q[0]; d[b + F_QY] = q[1]; d[b + F_QZ] = q[2]; d[b + F_QW] = q[3];
-          meta.dirty |= DIRTY_TRANSFORM;
-          break;
-        }
-        case "rx": {
-          const q = rxToQuat(Number(v));
-          d[b + F_QX] = q[0]; d[b + F_QY] = q[1]; d[b + F_QZ] = q[2]; d[b + F_QW] = q[3];
-          meta.dirty |= DIRTY_TRANSFORM;
-          break;
-        }
-        case "ry": {
-          const q = ryToQuat(Number(v));
-          d[b + F_QX] = q[0]; d[b + F_QY] = q[1]; d[b + F_QZ] = q[2]; d[b + F_QW] = q[3];
-          meta.dirty |= DIRTY_TRANSFORM;
-          break;
-        }
-        case "vx":    d[b + F_VX]    = Number(v); meta.dirty |= DIRTY_TRANSFORM; break;
-        case "vy":    d[b + F_VY]    = Number(v); meta.dirty |= DIRTY_TRANSFORM; break;
-        case "vz":    d[b + F_VZ]    = Number(v); meta.dirty |= DIRTY_TRANSFORM; break;
-        case "spinX": d[b + F_WX]    = Number(v) / DEGREES; break;
-        case "spinY": d[b + F_WY]    = Number(v) / DEGREES; break;
-        case "spinZ": d[b + F_WZ]    = Number(v) / DEGREES; break;
-        case "ax":    d[b + F_AX]    = Number(v); meta.dirty |= DIRTY_TRANSFORM; break;
-        case "ay":    d[b + F_AY]    = Number(v); meta.dirty |= DIRTY_TRANSFORM; break;
-        case "az":    d[b + F_AZ]    = Number(v); meta.dirty |= DIRTY_TRANSFORM; break;
-        case "restitution": d[b + F_RESTITUTION] = Number(v); break;
-        case "friction":    d[b + F_FRICTION]    = Number(v); break;
-        case "damping":     d[b + F_DAMPING]     = Number(v); break;
+        case "scale":    setOwn(F_SX, v as number[], 3); break;
+        case "rotation": turn(v as number[]); break;
+        case "angle":    turn(angleToQuat(Number(v))); break;
+        case "rx":       turn(rxToQuat(Number(v))); break;
+        case "ry":       turn(ryToQuat(Number(v))); break;
+        case "vx": case "vy": case "vz": case "ax": case "ay": case "az":
+        case "restitution": case "friction": case "damping": m[w + MOTION_OFFSETS[key]] = Number(v); break;
+        case "spinX": m[w + M_WX] = Number(v) / DEGREES; break;
+        case "spinY": m[w + M_WY] = Number(v) / DEGREES; break;
+        case "spinZ": m[w + M_WZ] = Number(v) / DEGREES; break;
         case "color": {
-          const c = v as number[];
-          d[b + F_CR] = c[0]; d[b + F_CG] = c[1]; d[b + F_CB] = c[2]; d[b + F_CA] = c[3] ?? 1;
-          meta.dirty |= DIRTY_VISUAL;
+          const [red, green, blue, alpha = 1] = v as number[];
+          d.set([red, green, blue, alpha], b + F_CR);
+          isLook = true;
           break;
         }
-        case "uv": {
-          const uv = v as [number, number, number, number];
-          d[b + F_U] = uv[0]; d[b + F_V] = uv[1]; d[b + F_UW] = uv[2]; d[b + F_UH] = uv[3];
-          meta.dirty |= DIRTY_VISUAL;
-          break;
-        }
+        case "uv": write(d, b + F_U, v as number[], 4); store.touch(slot); break;
         case "mass": {
-          d[b + F_MASS] = Number(v);
+          m[w + M_MASS] = Number(v);
           store.repackMass(slot);
           break;
         }
-        case "moveX": d[b + F_MOVE_X] = v == null ? NaN : Number(v); break;
-        case "moveY": d[b + F_MOVE_Y] = v == null ? NaN : Number(v); break;
+        case "moveX": m[w + M_MOVE_X] = v == null ? NaN : Number(v); break;
+        case "moveY": m[w + M_MOVE_Y] = v == null ? NaN : Number(v); break;
         case "visible": {
           if (toBooleanValue(v)) d[b + F_FLAGS] &= ~FLAG_HIDDEN;
           else                   d[b + F_FLAGS] |= FLAG_HIDDEN;
@@ -786,40 +752,39 @@ export class EntityNode extends Node {
         case "pinned": {
           if (toBooleanValue(v)) d[b + F_FLAGS] |= FLAG_PINNED;
           else                   d[b + F_FLAGS] &= ~FLAG_PINNED;
-          meta.dirty |= DIRTY_VISUAL;
+          isLook = true;
           break;
         }
-        case "vertices":    meta.vertices    = v as number[]; meta.dirty |= DIRTY_VISUAL; break;
+        case "vertices":    meta.vertices    = v as number[]; isLook = true; break;
         case "group":       meta.group       = String(v); store.repackCollision(slot); break;
         case "mask":        meta.mask        = v as string[]; store.repackCollision(slot); break;
-        case "mesh":        meta.meshId      = v ? String(v) : undefined; meta.dirty |= DIRTY_VISUAL; store.repackCollision(slot); break;
-        case "skeleton":    meta.skeleton    = v ? String(v) : undefined; meta.dirty |= DIRTY_VISUAL; break;
-        case "texture":     meta.textureName = v ? String(v) : undefined; meta.dirty |= DIRTY_VISUAL; break;
-        case "normalMap":   meta.normalMap   = v ? String(v) : undefined; meta.dirty |= DIRTY_VISUAL; break;
-        case "normalScale": meta.normalScale = v == null ? undefined : Number(v); meta.dirty |= DIRTY_VISUAL; break;
-        case "alphaCutoff": meta.alphaCutoff = v == null ? undefined : Number(v); meta.dirty |= DIRTY_VISUAL; break;
-        case "doubleSided": meta.doubleSided = v == null ? undefined : toBooleanValue(v); meta.dirty |= DIRTY_VISUAL; break;
-        case "lineWidth":   meta.lineWidth   = Number(v); meta.dirty |= DIRTY_VISUAL; break;
-        case "shader":      meta.shader      = v ? String(v) : undefined; meta.dirty |= DIRTY_VISUAL; break;
-        case "blend":       meta.blend       = String(v) as EntityMeta["blend"]; meta.dirty |= DIRTY_VISUAL; break;
-        case "opacity":     d[b + F_OPACITY] = Number(v); meta.dirty |= DIRTY_VISUAL; break;
-        case "borderRadius": meta.borderRadius = Number(v); meta.dirty |= DIRTY_VISUAL; break;
-        case "emissive":    meta.emissive  = !!v; meta.dirty |= DIRTY_VISUAL; break;
-        case "castShadow":  meta.castShadow = v == null ? undefined : v === "only" ? "only" : toBooleanValue(v); meta.dirty |= DIRTY_VISUAL; break;
-        case "billboard":   meta.billboard = !!v; meta.dirty |= DIRTY_VISUAL; break;
-        case "depthTest":   meta.depthTest = v == null || toBooleanValue(v); meta.dirty |= DIRTY_VISUAL; break;
-        case "depthBias":   meta.depthBias = Number(v ?? 0); meta.dirty |= DIRTY_VISUAL; break;
-        case "drawDistance": meta.drawDistance = v == null ? undefined : Number(v); meta.dirty |= DIRTY_VISUAL; break;
-        case "outline":     meta.outline = v == null ? undefined : parseOutline(v); meta.dirty |= DIRTY_VISUAL; break;
-        // Read fresh from the store each frame, so no dirty flag.
-        case "directional": meta.directional = toBooleanValue(v); break;
-        case "shadow":      meta.shadow    = isObject(v) ? v : undefined; break;
-        case "radius":      meta.radius    = Number(v); break;
-        case "coneAngle":   meta.coneAngle = Number(v); break;
-        case "dirX":        meta.dirX      = Number(v); break;
-        case "dirY":        meta.dirY      = Number(v); break;
-        case "dirZ":        meta.dirZ      = Number(v); break;
-        case "parent":      store.setParent(id, v ? String(v) : undefined); break;
+        case "mesh":        meta.meshId      = v ? String(v) : undefined; store.repackCollision(slot); break;
+        case "skeleton":    meta.skeleton    = v ? String(v) : undefined; isLook = true; break;
+        case "texture":     meta.textureName = v ? String(v) : undefined; isLook = true; break;
+        case "normalMap":   meta.normalMap   = v ? String(v) : undefined; isLook = true; break;
+        case "normalScale": meta.normalScale = v == null ? undefined : Number(v); isLook = true; break;
+        case "alphaCutoff": meta.alphaCutoff = v == null ? undefined : Number(v); isLook = true; break;
+        case "doubleSided": meta.doubleSided = v == null ? undefined : toBooleanValue(v); isLook = true; break;
+        case "lineWidth":   meta.lineWidth   = Number(v); isLook = true; break;
+        case "shader":      meta.shader      = v ? String(v) : undefined; isLook = true; break;
+        case "blend":       meta.blend       = String(v) as EntityMeta["blend"]; isLook = true; break;
+        case "opacity":     d[b + F_OPACITY] = Number(v); isLook = true; break;
+        case "borderRadius": meta.borderRadius = Number(v); isLook = true; break;
+        case "emissive":    meta.emissive  = !!v; isLook = true; break;
+        case "castShadow":  meta.castShadow = v == null ? undefined : v === "only" ? "only" : toBooleanValue(v); isLook = true; break;
+        case "billboard":   meta.billboard = !!v; isLook = true; break;
+        case "depthTest":   meta.depthTest = v == null || toBooleanValue(v); isLook = true; break;
+        case "depthBias":   meta.depthBias = Number(v ?? 0); isLook = true; break;
+        case "drawDistance": meta.drawDistance = v == null ? undefined : Number(v); isLook = true; break;
+        case "outline":     meta.outline = v == null ? undefined : parseOutline(v); isLook = true; break;
+        case "directional": meta.directional = toBooleanValue(v); isLook = true; break;
+        case "shadow":      meta.shadow    = isObject(v) ? v : undefined; isLook = true; break;
+        case "radius":      meta.radius    = Number(v); isLook = true; break;
+        case "coneAngle":   meta.coneAngle = Number(v); isLook = true; break;
+        case "dirX":        meta.dirX      = Number(v); isLook = true; break;
+        case "dirY":        meta.dirY      = Number(v); isLook = true; break;
+        case "dirZ":        meta.dirZ      = Number(v); isLook = true; break;
+        case "parent":     store.setParent(id, v ? String(v) : undefined); break;
         case "text": {
           const { content, font, fill } = isObject(v) ? v : { content: v };
           const { text } = meta;
@@ -830,7 +795,7 @@ export class EntityNode extends Node {
             // A CSS font takes the place of an MSDF one
             msdf:    font == null ? text?.msdf : undefined,
           };
-          meta.dirty |= DIRTY_TEXT;
+          isLook = true;
           break;
         }
         default:
@@ -839,7 +804,9 @@ export class EntityNode extends Node {
       }
     }
 
-    if (meta.dirty & DIRTY_TRANSFORM) store.invalidateWorldTransform(slot);
+    if (isLook) store.touchLook(slot);
+    if (isPlaced) store.place(slot);
+    if (isTurned) store.settle(slot);
     if ("mesh" in def || "skeleton" in def) fitParts(store, id);
     passLooks(store, id, Object.keys(def));
     store.onChange?.();
@@ -860,7 +827,7 @@ export class EntityNode extends Node {
   entityList(val: string | boolean, { store: name }: Readonly<Record<string, unknown>>, context: Context): unknown {
     const store = EntityNode.getStore(context, name);
     const groupFilter = val === true ? null : String(val);
-    const d = store.data;
+    const d = store.rows;
     const results: Record<string, unknown>[] = [];
     for (let i = 0; i < store.count; i++) {
       const m = store.meta[i];
@@ -879,15 +846,14 @@ export class EntityNode extends Node {
     const group = value;
     const px    = Number(r["x"]);
     const py    = Number(r["y"]);
-    const d = store.data;
     let bestSlot = -1;
     let bestD2   = Infinity;
     for (let i = 0; i < store.count; i++) {
       const m = store.meta[i];
       if (!m || m.group !== group) continue;
-      const b = i * STRIDE;
-      if (d[b + F_FLAGS] & FLAG_POOLED) continue;
-      const dx = d[b + F_TX] - px, dy = d[b + F_TY] - py;
+      if (store.rows[i * STRIDE + F_FLAGS] & FLAG_POOLED) continue;
+      const own = store.ownNumbers(i), b = store.ownBase(i) + F_TX;
+      const dx = own[b] - px, dy = own[b + 1] - py;
       const d2 = dx * dx + dy * dy;
       if (d2 < bestD2) { bestD2 = d2; bestSlot = i; }
     }
@@ -907,11 +873,16 @@ export class EntityNode extends Node {
     if (!("prop" in def)) return entityToObject(store, slot) as unknown;
 
     const prop   = String(propVal);
-    const offset = FIELD_OFFSETS[prop];
-    if (offset !== undefined) {
-      const val = store.data[slot * STRIDE + offset];
-      if (prop === "moveX" || prop === "moveY") return val === val ? val : null;
-      return val;
+    const v = slot * MOTION;
+    if (Object.hasOwn(MOTION_OFFSETS, prop)) return store.motion[v + MOTION_OFFSETS[prop]];
+    if (prop === "moveX" || prop === "moveY") {
+      const pace = store.motion[v + (prop === "moveX" ? M_MOVE_X : M_MOVE_Y)];
+      return Number.isNaN(pace) ? null : pace;
+    }
+    if (Object.hasOwn(FIELD_OFFSETS, prop)) {
+      const at = FIELD_OFFSETS[prop];
+      // An attached entity has its place, rotation and size as its own, and the rest as any other
+      return at < F_OPACITY ? readOwn(store, slot, at, 1)[0] : short(store.rows[slot * STRIDE + at]);
     }
 
     const meta = store.meta[slot]!;
@@ -948,38 +919,30 @@ export class EntityNode extends Node {
     if (prop === "dirZ")      return meta.dirZ ?? null;
 
     const b = slot * STRIDE;
-    const d = store.data;
+    const d = store.rows;
     if (prop === "visible") return !(d[b + F_FLAGS] & FLAG_HIDDEN);
     if (prop === "physics") return !!(d[b + F_FLAGS] & FLAG_PHYSICS);
     if (prop === "fixed")   return !!(d[b + F_FLAGS] & FLAG_FIXED);
     if (prop === "trigger") return !!(d[b + F_FLAGS] & FLAG_TRIGGER);
     if (prop === "ccd")     return !!(d[b + F_FLAGS] & FLAG_CCD);
-    if (prop === "spinX")   return d[b + F_WX] * DEGREES;
-    if (prop === "spinY")   return d[b + F_WY] * DEGREES;
-    if (prop === "spinZ")   return d[b + F_WZ] * DEGREES;
+    if (prop === "spinX")   return store.motion[v + M_WX] * DEGREES;
+    if (prop === "spinY")   return store.motion[v + M_WY] * DEGREES;
+    if (prop === "spinZ")   return store.motion[v + M_WZ] * DEGREES;
     if (prop === "fixedRotation") return !!(d[b + F_FLAGS] & FLAG_FIXED_ROTATION);
     if (prop === "pinned")  return !!(d[b + F_FLAGS] & FLAG_PINNED);
-    if (prop === "color")   return [d[b + F_CR], d[b + F_CG], d[b + F_CB], d[b + F_CA]] as unknown as unknown;
-    if (prop === "uv")      return [d[b + F_U], d[b + F_V], d[b + F_UW], d[b + F_UH]] as unknown as unknown;
-    if (prop === "translation") return [d[b + F_TX], d[b + F_TY], d[b + F_TZ]] as unknown as unknown;
-    if (prop === "scale")       return [d[b + F_SX], d[b + F_SY], d[b + F_SZ]] as unknown as unknown;
-    if (prop === "rotation")    return [d[b + F_QX], d[b + F_QY], d[b + F_QZ], d[b + F_QW]] as unknown as unknown;
+    if (prop === "color")   return Array.from(d.subarray(b + F_CR, b + F_CR + 4), short);
+    if (prop === "uv")      return Array.from(d.subarray(b + F_U, b + F_U + 4), short);
+    if (prop === "translation") return readOwn(store, slot, F_TX, 3);
+    if (prop === "scale")       return readOwn(store, slot, F_SX, 3);
+    if (prop === "rotation")    return readOwn(store, slot, F_QX, 4);
+    if (prop === "angle") {
+      const own = store.ownNumbers(slot), q = store.ownBase(slot) + F_QX;
+      return short(2 * Math.atan2(own[q + 2], own[q + 3]) * DEGREES);
+    }
 
-    if (prop === "tx") return d[b + F_TX];
-    if (prop === "ty") return d[b + F_TY];
-    if (prop === "tz") return d[b + F_TZ];
-    if (prop === "sx") return d[b + F_SX];
-    if (prop === "sy") return d[b + F_SY];
-    if (prop === "sz") return d[b + F_SZ];
-    if (prop === "qx") return d[b + F_QX];
-    if (prop === "qy") return d[b + F_QY];
-    if (prop === "qz") return d[b + F_QZ];
-    if (prop === "qw") return d[b + F_QW];
-    if (prop === "angle") return 2 * Math.atan2(d[b + F_QZ], d[b + F_QW]) * (180 / Math.PI);
-
-    if (prop === "worldX") return store.getWorldTransform(slot)[0];
-    if (prop === "worldY") return store.getWorldTransform(slot)[1];
-    if (prop === "worldZ") return store.getWorldTransform(slot)[2];
+    if (prop === "worldX") return short(d[b + F_TX]);
+    if (prop === "worldY") return short(d[b + F_TX + 1]);
+    if (prop === "worldZ") return short(d[b + F_TX + 2]);
 
     if (meta.custom && prop in meta.custom) return meta.custom[prop] as unknown;
     return null;

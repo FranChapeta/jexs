@@ -1,3 +1,5 @@
+import { F_BONE, F_CR, F_FLAGS, F_OPACITY, F_PQX, F_PX, F_QX, F_SX, F_TX, F_U, FLAG_BILLBOARD, FLAG_EMISSIVE, FLAG_ORIGIN, STRIDE } from "@jexs/physics";
+
 // ─── Shader auto-upgrade ─────────────────────────────────────────────────────
 
 /** Convert a GLSL 100 es vertex shader to GLSL 300 es. */
@@ -28,22 +30,102 @@ export function upgradeFrag(src: string): string {
  * program. WebGL otherwise picks the locations per program, and a custom shader
  * is fed through the default one's.
  */
-export const VERTEX_ATTRIBS = ["a_position", "a_normal", "a_color", "a_uv", "a_useTexture"];
+export const VERTEX_ATTRIBS = ["a_position", "a_normal", "a_uv", "a_useTexture"];
 
-/** The uniforms a custom 3D shader reads about its entity, by where `readPerCopy` has them come in as attributes. */
-export const COPY_ATTRIBS = { u_model: 5, u_color: 9 };
+/** What there is for each copy that is drawn: which entity it is, see `packCopy`. */
+export const COPY_ATTRIB = 4;
 
-/** Where the default 3D shader reads the rest of what is told of a copy, in each of its versions. */
-export const PART_ATTRIBS = { a_uvRect: 10, a_extra: 11 };
+/** What a mesh that bends has besides, in the shaders `bend` makes: the four bones each vertex follows and how much. */
+export const BONE_ATTRIBS = { a_bones: 5, a_weights: 6 };
 
-/** What a mesh that bends has besides, in the shaders `bend` makes: the four bones each vertex follows and how much, and where the bones of the copy start. */
-export const BONE_ATTRIBS = { a_bones: 12, a_weights: 13, a_firstBone: 14 };
-
-/** What the names of what a vertex carries start with there, as the mesh has it. */
+/** What the names of what a vertex carries start with as it is on the card, where a shader reads what is worked out from it. */
 export const STILL = "still_";
 
 /** How many bones a row of the texture of them holds, each in three texels. */
 export const BONES_ACROSS = 341;
+
+/** How many entities a row of their texture holds, and how many texels each has there. */
+export const ROWS_ACROSS = 256, ROW_TEXELS = STRIDE / 4;
+
+/** A copy is a slot in the lowest 23 bits, whether it shows a picture in the next, and how much of it is gone in the rest. */
+const COPY_PICTURE = 23, COPY_GONE = 24, SLOTS = 2 ** COPY_PICTURE - 1;
+
+export const packCopy = (slot: number, picture: boolean, gone: number): number =>
+  (slot | (picture ? 1 << COPY_PICTURE : 0) | Math.round(gone * 252) << COPY_GONE) >>> 0;
+
+/** Which texel of a row a field is in. */
+export const texelOf = (field: number): number => field >> 2;
+
+/** GLSL that reads the rows of entities, see `RowTable`. `Copies` is the same for all that a camera sees. */
+export const READ_ROWS = `
+layout(std140) uniform Copies {
+  highp vec4 copy_facing; // where the camera is, or in ortho, with 1 after it, which way that is from everything
+  highp vec3 copy_up;
+  highp float copy_back; // how much of the way back to the step before
+};
+uniform highp sampler2D copy_rows;
+highp vec4 copy_row(highp int slot, highp int texel) {
+  return texelFetch(copy_rows, ivec2(slot % ${ROWS_ACROSS} * ${ROW_TEXELS} + texel, slot / ${ROWS_ACROSS}), 0);
+}
+highp vec4 copy_turn(highp vec4 turn, highp vec4 before) {
+  if (copy_back == 0.0 || before == turn) return turn;
+  // The short way round: a quaternion and its opposite are the same rotation
+  if (dot(turn, before) < 0.0) before = -before;
+  return normalize(turn + (before - turn) * copy_back);
+}`;
+
+/**
+ * GLSL that reads the row of the entity a copy is of: where it is, on its way from where it was a step before, its
+ * color and the part of its picture it shows.
+ * All of its names start with `copy_`, for a custom shader to have any others.
+ */
+export const READ_COPY = `${READ_ROWS}
+uniform highp vec4 copy_tint;
+in highp uint a_copy;
+highp vec4 copy_read(highp int texel) {
+  return copy_row(int(a_copy & ${SLOTS}u), texel);
+}
+highp vec3 copy_unit(highp vec3 v) {
+  highp float size = length(v);
+  return size > 0.0 ? v / size : v;
+}
+highp int copy_flags() {
+  return int(copy_read(${texelOf(F_FLAGS)}).w);
+}
+highp mat4 copy_model() {
+  highp vec4 place = copy_read(${texelOf(F_TX)}), turn = copy_turn(copy_read(${texelOf(F_QX)}), copy_read(${texelOf(F_PQX)}));
+  highp vec3 size = copy_read(${texelOf(F_SX)}).xyz, at = place.xyz + (copy_read(${texelOf(F_PX)}).xyz - place.xyz) * copy_back;
+  highp int flags = int(place.w);
+  highp mat3 m;
+  if ((flags & ${FLAG_BILLBOARD}) != 0) {
+    highp vec3 ahead = copy_unit(copy_facing.w > 0.5 ? copy_facing.xyz : copy_facing.xyz - at), right = copy_unit(cross(copy_up, ahead));
+    m = mat3(right, cross(ahead, right), ahead);
+  } else {
+    highp vec3 twice = turn.xyz + turn.xyz;
+    highp vec3 x = turn.x * twice, w = turn.w * twice;
+    highp float yy = turn.y * twice.y, yz = turn.y * twice.z, zz = turn.z * twice.z;
+    m = mat3(1.0 - yy - zz, x.y + w.z, x.z - w.y, x.y - w.z, 1.0 - x.x - zz, yz + w.x, x.z + w.y, yz - w.x, 1.0 - x.x - yy);
+  }
+  m[0] *= size.x;
+  m[1] *= size.y;
+  m[2] *= size.z == 0.0 ? 0.01 : size.z;
+  // Its rotation turns it about its center
+  if ((flags & ${FLAG_ORIGIN}) == 0) at += (size - m[0] - m[1] - (size.z == 0.0 ? vec3(0.0) : m[2])) * 0.5;
+  return mat4(vec4(m[0], 0.0), vec4(m[1], 0.0), vec4(m[2], 0.0), vec4(at, 1.0));
+}
+highp vec4 copy_color() {
+  highp vec4 color = copy_read(${texelOf(F_CR)}) * copy_tint;
+  color.a *= copy_read(${texelOf(F_OPACITY)}).w;
+  return color;
+}
+// A mesh, which turns about its origin, has its own places in its picture laid out
+highp vec2 copy_uv(highp vec2 uv) {
+  highp vec4 part = copy_read(${texelOf(F_U)});
+  return (copy_flags() & ${FLAG_ORIGIN}) != 0 ? uv : part.xy + uv * part.zw;
+}`;
+
+/** The start of the main function of a GLSL source. */
+const MAIN = /\bvoid\s+main\s*\(\s*(?:void\s*)?\)\s*\{/;
 
 /**
  * Have a 3D vertex shader find the vertices of a mesh that bends where its bones have them. It reads `a_position`
@@ -57,13 +139,12 @@ export function bend(vert: string): string {
         : type === "vec4" ? ` ${name} = bent * ${STILL}${name};` : ` ${name} = (bent * vec4(${STILL}${name}, 1.0)).xyz;`;
       return `in ${type} ${STILL}${name}; ${type} ${name};`;
     })
-    .replace(/\bvoid\s+main\s*\(\s*(?:void\s*)?\)\s*\{/, main => `
+    .replace(MAIN, main => `
 uniform highp sampler2D u_bones;
 in highp uvec4 a_bones;
 in highp vec4 a_weights;
-in highp float a_firstBone;
 highp mat4 readBone(highp uint bone) {
-  highp int at = int(a_firstBone) + int(bone);
+  highp int at = int(copy_read(${texelOf(F_BONE)}).w) + int(bone);
   highp ivec2 texel = ivec2(at % ${BONES_ACROSS} * 3, at / ${BONES_ACROSS});
   return transpose(mat4(
     texelFetch(u_bones, texel, 0), texelFetch(u_bones, texel + ivec2(1, 0), 0), texelFetch(u_bones, texel + ivec2(2, 0), 0), vec4(0.0, 0.0, 0.0, 1.0)));
@@ -73,21 +154,53 @@ ${main}
  ${assigns}`);
 }
 
+/** How many numbers a row of the texture of `copy_list` holds, how many looks one of `copy_materials`, and how many texels each has there. */
+export const LIST_ACROSS = 1024, MATERIALS_ACROSS = 256, MATERIAL_TEXELS = 3;
+
+/**
+ * Have a 3D shader draw copies of many shapes with one call, see `MultiDraw`: which copy a vertex is of is found by which
+ * draw it is of. With `lit` so is the material, which then isn't in uniforms.
+ */
+export function drawMany(vert: string, frag: string, lit = false): { vert: string; frag: string } {
+  const material = (texel: number) => `texelFetch(copy_materials, ivec2(look % ${MATERIALS_ACROSS} * ${MATERIAL_TEXELS} + ${texel}, look / ${MATERIALS_ACROSS}), 0)`;
+  const vs = vert
+    .replace("uniform highp vec4 copy_tint;", "highp vec4 copy_tint;")
+    .replace("in highp uint a_copy;", `
+highp uint a_copy;
+uniform highp usampler2D copy_list;
+uniform highp int copy_draws; // where in the list the draws of this call are
+highp int copy_find(highp int at) {
+  return int(texelFetch(copy_list, ivec2(at % ${LIST_ACROSS}, at / ${LIST_ACROSS}), 0).x);
+}
+${lit ? "uniform highp sampler2D copy_materials;\nflat out highp vec3 u_surface;\nflat out highp vec3 u_glow;" : ""}`)
+    .replace(MAIN, main => `${main}
+  highp int draw = copy_draws + gl_DrawID * 2;
+  a_copy = uint(copy_find(copy_find(draw) + gl_InstanceID));
+  ${lit ? `highp int look = copy_find(draw + 1);
+  copy_tint = ${material(0)};
+  u_surface = ${material(1)}.xyz;
+  u_glow = ${material(2)}.xyz;` : ""}`);
+  return { vert: `#extension GL_ANGLE_multi_draw : require\n${vs}`, frag: lit ? frag.replace(/\buniform (vec3 u_(?:surface|glow);)/g, "flat in highp $1") : frag };
+}
+
+/** The uniforms a custom 3D shader reads about its entity, and what works each out. */
+const COPY_UNIFORMS: Record<string, string> = { u_model: "copy_model()", u_color: "copy_color()" };
+
 /** Take what is about the entity out of the uniforms of a GLSL source without comments, with `declare` writing what each becomes. */
 function takeCopyUniforms(src: string, declare: (type: string, name: string) => string): string {
   return src.replace(/\buniform\s+((?:(?:lowp|mediump|highp)\s+)?(?:mat4|vec4))\s+([^;]+);/g, (whole, type: string, list: string) => {
     const names = list.split(",").map(name => name.trim());
-    const taken = names.filter(name => name in COPY_ATTRIBS);
+    const taken = names.filter(name => name in COPY_UNIFORMS);
     if (taken.length === 0) return whole;
-    const rest = names.filter(name => !(name in COPY_ATTRIBS));
+    const rest = names.filter(name => !(name in COPY_UNIFORMS));
     return [...taken.map(name => declare(type, name)), ...rest.map(name => `uniform ${type} ${name};`)].join(" ");
   });
 }
 
 /**
  * Have a custom 3D shader read its entity's `u_model` and `u_color` per copy, for one draw to show many
- * entities. An attribute can be read wherever a uniform can in a vertex shader, which hands on
- * what the fragment shader reads.
+ * entities, as it does `a_color` and the place `a_uv` in its picture. The vertex shader works them out
+ * before all else it does, and hands on what the fragment shader reads.
  */
 export function readPerCopy(vert: string, frag: string): { vert: string; frag: string } {
   const [vs, fs] = [vert, frag].map(src => src.replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, comment => comment.replace(/.+/g, " ")));
@@ -97,18 +210,23 @@ export function readPerCopy(vert: string, frag: string): { vert: string; frag: s
     return `flat in ${type} copy_${name};`;
   }).replace(/\bu_(model|color)\b/g, "copy_$&");
 
-  const read = new Set<string>();
-  const vertex = takeCopyUniforms(vs, (type, name) => {
-    read.add(name);
-    return `in ${type} ${name};`;
-  });
   let outputs = "", assigns = "";
+  const vertex = takeCopyUniforms(vs, (type, name) => {
+    assigns += ` ${name} = ${COPY_UNIFORMS[name]};`;
+    return `${type} ${name};`;
+  }).replace(/\b(?:attribute|in)\s+((?:(?:lowp|mediump|highp)\s+)?)(vec4\s+a_color|vec2\s+a_uv)\s*;/g, (_, precision: string, read: string) => {
+    if (read.endsWith("a_color")) {
+      assigns += " a_color = copy_color();";
+      return `${precision}vec4 a_color;`;
+    }
+    assigns += ` a_uv = copy_uv(${STILL}a_uv);`;
+    return `in ${precision}vec2 ${STILL}a_uv; ${precision}vec2 a_uv;`;
+  });
   for (const [name, type] of handed) {
-    if (!read.has(name)) outputs += `in ${type} ${name}; `;
-    outputs += `flat out ${type} copy_${name}; `;
-    assigns += ` copy_${name} = ${name};`;
+    outputs += `flat out ${type} copy_${name};\n`;
+    assigns += ` copy_${name} = ${COPY_UNIFORMS[name]};`;
   }
-  return { vert: vertex.replace(/\bvoid\s+main\s*\(\s*(?:void\s*)?\)\s*\{/g, main => outputs + main + assigns), frag: fragment };
+  return { vert: vertex.replace(MAIN, main => `${READ_COPY}\n${outputs}${main}${assigns}`), frag: fragment };
 }
 
 export const VERT_SRC = `
@@ -296,9 +414,9 @@ void main() {
 }`;
 
 // ─── 3D Shaders ─────────────────────────────────────────────────────────────
-// Per-vertex: position(3) + normal(3) + color(4) + uv(2) + useTex(1) = 13 floats
-export const STRIDE_3D = 13;
-export const STRIDE_3D_BYTES = STRIDE_3D * 4;
+
+export const MESH_STRIDE = 8; // floats per vertex of a shape or mesh: position(3) + normal(3) + uv(2)
+export const MESH_STRIDE_BYTES = MESH_STRIDE * 4;
 
 /** How many of the point and spot lights have shadows at once, each in a tile of a picture this many pixels wide. */
 export const MOST_TILES = 16, TILES_SIZE = 2048;
@@ -363,13 +481,12 @@ export function readScene(vert: string, frag: string): { vert: string; frag: str
 
 export const VERT_3D_SRC = `
 ${SCENE_BLOCK}
+${READ_COPY}
 attribute vec3 a_position;
 attribute vec3 a_normal;
-attribute vec4 a_color;
 attribute vec2 a_uv;
-attribute float a_useTexture;
-uniform mat4 u_model;
-uniform float u_emissive;
+// Whether its triangles may go around either way, as those of an entity's own vertices
+uniform float u_eitherWay;
 varying vec2 v_uv;
 varying vec4 v_color;
 varying float v_useTexture;
@@ -380,18 +497,27 @@ varying float v_viewZ;
 varying float v_front;
 varying float v_gone;
 void main() {
-  v_gone = 0.0;
-  vec4 worldPos = u_model * vec4(a_position, 1.0);
+  mat4 model = copy_model();
+  vec4 worldPos = model * vec4(a_position, 1.0);
   v_worldPos = worldPos.xyz;
   vec3 at = (u_view * worldPos).xyz;
-  // What is drawn with this is flat, and its vertices may go around it either way: its normal is turned to the viewer here
-  v_normal = mat3(u_model) * a_normal;
-  if (dot(mat3(u_view) * v_normal, mix(-at, vec3(0.0, 0.0, 1.0), u_projection[3].w)) < 0.0) v_normal = -v_normal;
-  v_front = 0.0;
-  v_uv = a_uv;
-  v_color = a_color;
-  v_useTexture = a_useTexture;
-  v_emissive = u_emissive;
+  // Over its size along each axis squared, a parent's included
+  mat3 m3 = mat3(model);
+  vec3 sizes = vec3(dot(m3[0], m3[0]), dot(m3[1], m3[1]), dot(m3[2], m3[2]));
+  v_normal = m3 * (a_normal / mix(sizes, vec3(1.0), equal(sizes, vec3(0.0))));
+  if (u_eitherWay > 0.5) {
+    // Its normal is turned to the viewer here
+    if (dot(mat3(u_view) * v_normal, mix(-at, vec3(0.0, 0.0, 1.0), u_projection[3].w)) < 0.0) v_normal = -v_normal;
+    v_front = 0.0;
+  } else {
+    // A mirrored shape shows its vertices going around the other way
+    v_front = determinant(m3) < 0.0 ? -1.0 : 1.0;
+  }
+  v_uv = copy_uv(a_uv);
+  v_color = copy_color();
+  v_useTexture = float(a_copy >> ${COPY_PICTURE} & 1u);
+  v_gone = float(a_copy >> ${COPY_GONE}) / 255.0;
+  v_emissive = (copy_flags() & ${FLAG_EMISSIVE}) != 0 ? 1.0 : 0.0;
   v_viewZ = -at.z;
   gl_Position = u_projection * u_view * worldPos;
 }`;
@@ -687,56 +813,12 @@ void main() {
   gl_FragColor = vec4(toScreen(fogged(color * scattered + shine + glow)), base.a);
 }`;
 
-// ─── Instanced 3D vertex shader (model matrix as per-instance attribute) ────
-export const VERT_3D_INST_SRC = `
-${SCENE_BLOCK}
-attribute vec3 a_position;
-attribute vec3 a_normal;
-attribute vec2 a_uv;
-attribute vec4 a_model0;
-attribute vec4 a_model1;
-attribute vec4 a_model2;
-attribute vec4 a_model3;
-attribute vec4 a_color;
-attribute vec4 a_uvRect;
-attribute vec4 a_extra;
-varying vec2 v_uv;
-varying vec4 v_color;
-varying float v_useTexture;
-varying vec3 v_normal;
-varying vec3 v_worldPos;
-varying float v_emissive;
-varying float v_viewZ;
-varying float v_front;
-varying float v_gone;
-void main() {
-  mat4 model = mat4(a_model0, a_model1, a_model2, a_model3);
-  vec4 worldPos = model * vec4(a_position, 1.0);
-  v_worldPos = worldPos.xyz;
-  mat3 m3 = mat3(a_model0.xyz, a_model1.xyz, a_model2.xyz);
-  v_normal = m3 * (a_normal * a_extra.xyz);
-  // A mirrored shape shows its vertices going around the other way
-  v_front = determinant(m3) < 0.0 ? -1.0 : 1.0;
-  v_uv = a_uvRect.xy + a_uv * a_uvRect.zw;
-  v_color = a_color;
-  float ew = floor(a_extra.w);
-  v_gone = a_extra.w - ew;
-  v_emissive = step(1.5, ew);
-  v_useTexture = ew - v_emissive * 2.0;
-  v_viewZ = -(u_view * worldPos).z;
-  gl_Position = u_projection * u_view * worldPos;
-}`;
-
 // ─── Shadow depth pass shaders ───────────────────────────────────────────────
-
-/** The columns of an entity's model matrix, which every 3D shader that draws copies takes per instance. */
-export const MODEL_ATTRIBS = ["a_model0", "a_model1", "a_model2", "a_model3"];
 
 /** Have the shaders of a depth pass leave out what isn't there of an entity's picture, see `alphaCutoff`. */
 export function cutOut(vert: string, frag: string): { vert: string; frag: string } {
   return {
-    vert: "attribute vec2 a_uv;\nuniform vec4 u_uvRect;\nvarying vec2 v_uv;\n"
-      + vert.replace("void main() {", "void main() {\n  v_uv = u_uvRect.xy + a_uv * u_uvRect.zw;"),
+    vert: "attribute vec2 a_uv;\nvarying vec2 v_uv;\n" + vert.replace("void main() {", "void main() {\n  v_uv = copy_uv(a_uv);"),
     frag: "precision highp float;\nuniform sampler2D u_texture;\nuniform float u_alphaCutoff;\nvarying vec2 v_uv;\n"
       + frag.replace("void main() {", "void main() {\n  if (texture2D(u_texture, v_uv).a < u_alphaCutoff) discard;\n"),
   };
@@ -744,14 +826,11 @@ export function cutOut(vert: string, frag: string): { vert: string; frag: string
 
 /** Draw nothing but depth, as a light sees it. */
 export const DEPTH_VERT_SRC = `
+${READ_COPY}
 attribute vec3 a_position;
-attribute vec4 a_model0;
-attribute vec4 a_model1;
-attribute vec4 a_model2;
-attribute vec4 a_model3;
 uniform mat4 u_viewProjection;
 void main() {
-  gl_Position = u_viewProjection * mat4(a_model0, a_model1, a_model2, a_model3) * vec4(a_position, 1.0);
+  gl_Position = u_viewProjection * copy_model() * vec4(a_position, 1.0);
 }`;
 export const DEPTH_FRAG_SRC = `
 void main() {}`;
@@ -819,15 +898,12 @@ void main() {
  * itself. It is all drawn flat and each pixel writes its own depth, which is slower.
  */
 export const CLAMPED_DEPTH_VERT_SRC = `
+${READ_COPY}
 attribute vec3 a_position;
-attribute vec4 a_model0;
-attribute vec4 a_model1;
-attribute vec4 a_model2;
-attribute vec4 a_model3;
 uniform mat4 u_viewProjection;
 varying float v_depth;
 void main() {
-  gl_Position = u_viewProjection * mat4(a_model0, a_model1, a_model2, a_model3) * vec4(a_position, 1.0);
+  gl_Position = u_viewProjection * copy_model() * vec4(a_position, 1.0);
   v_depth = gl_Position.z * 0.5 + 0.5;
   gl_Position.z = 0.0;
 }`;
@@ -837,11 +913,6 @@ varying float v_depth;
 void main() {
   gl_FragDepth = clamp(v_depth, 0.0, 1.0);
 }`;
-
-export const INST_STRIDE = 28; // floats per instance: model(16) + color(4) + uvRect(4) + extra(4)
-export const INST_STRIDE_BYTES = INST_STRIDE * 4;
-export const MESH_STRIDE = 8; // floats per vertex of a shape or mesh: position(3) + normal(3) + uv(2)
-export const MESH_STRIDE_BYTES = MESH_STRIDE * 4;
 
 // ─── GPU Particle shaders (stateless: position computed from initial conditions + time) ──
 
@@ -907,15 +978,12 @@ export const GPU_PARTICLE_INST_BYTES = GPU_PARTICLE_INST_STRIDE * 4;
 
 /** Works out where things are just as the 3D programs do, for their depth to be the same. */
 export const SAME_DEPTH_VERT_SRC = `
+${READ_COPY}
 attribute vec3 a_position;
-attribute vec4 a_model0;
-attribute vec4 a_model1;
-attribute vec4 a_model2;
-attribute vec4 a_model3;
 uniform mat4 u_projection;
 uniform mat4 u_view;
 void main() {
-  vec4 worldPos = mat4(a_model0, a_model1, a_model2, a_model3) * vec4(a_position, 1.0);
+  vec4 worldPos = copy_model() * vec4(a_position, 1.0);
   gl_Position = u_projection * u_view * worldPos;
 }`;
 

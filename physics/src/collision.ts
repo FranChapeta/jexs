@@ -1,7 +1,7 @@
 /**
  * Collision detection.
  *
- * Pure functions operating on EntityStore Float64Array data. Any two shapes collide
+ * Pure functions operating on the rows of an EntityStore. Any two shapes collide
  * as the solids they are drawn as (see shapes.ts), turned as they are; a mesh
  * collides by its triangles. What a contact does to them is the solver's (solver.ts).
  */
@@ -12,14 +12,15 @@ import {
   F_TX, F_TY, F_TZ,
   F_SX, F_SY, F_SZ,
   F_QX, F_QY, F_QZ,
-  F_INV_MASS, F_FLAGS, FLAG_TRIGGER,
+  F_QW, F_FLAGS, FLAG_TRIGGER,
+  MOTION, M_INV_MASS,
   SHAPE_RECT, SHAPE_CIRCLE, SHAPE_MESH,
 } from "./EntityStore.js";
 import type { Contact } from "./nodes/Physics.js";
 import { buildBvh, queryAabb, readTriangle } from "./Bvh.js";
 import type { BVH, MeshEntry, Triangles } from "./Mesh.js";
 import { rotateVecByQuat } from "./quat.js";
-import { findBody, findParent, readVelocity } from "./family.js";
+import { findBody, readVelocity } from "./family.js";
 import { addPoints, thin, type ContactPoint } from "./manifold.js";
 import { makeSolid, readSolid, readBounds, reachAlong, touchSolids, type Solid, type Touch } from "./shapes.js";
 
@@ -33,9 +34,9 @@ export function maskAllows(store: EntityStore, sa: number, sb: number): boolean 
 
 /** Whether an entity fills the box its own fields give, unturned. */
 function isUpright(store: EntityStore, slot: number): boolean {
-  const d = store.data, b = slot * STRIDE;
+  const d = store.rows, b = slot * STRIDE;
   return d[b + F_QX] === 0 && d[b + F_QY] === 0 && d[b + F_QZ] === 0
-    && store.meshIndex[slot] === -1 && findParent(store, slot) === -1;
+    && store.meshIndex[slot] === -1 && store.parents[slot] === -1;
 }
 
 const _velA = new Float64Array(3), _velB = new Float64Array(3);
@@ -43,7 +44,7 @@ const _velA = new Float64Array(3), _velB = new Float64Array(3);
 // ─── Detection primitives ───────────────────────────────────────────────────
 
 /** Check Z-axis overlap. Returns overlap amount, or 0 if both have zero depth (2D mode). */
-function zOverlap(d: Float64Array, ba: number, bb: number): number {
+function zOverlap(d: Float32Array, ba: number, bb: number): number {
   const az = d[ba + F_TZ], ad = d[ba + F_SZ];
   const bz = d[bb + F_TZ], bd = d[bb + F_SZ];
   if (ad === 0 && bd === 0) return 0;
@@ -53,7 +54,7 @@ function zOverlap(d: Float64Array, ba: number, bb: number): number {
 }
 
 /** Two boxes that aren't turned. `plane` parts them within the xy plane. */
-function rectVsRect(d: Float64Array, slotA: number, slotB: number, plane: boolean, near: number): Contact | null {
+function rectVsRect(d: Float32Array, slotA: number, slotB: number, plane: boolean, near: number): Contact | null {
   const ba = slotA * STRIDE, bb = slotB * STRIDE;
   const ax = d[ba+F_TX], ay = d[ba+F_TY], aw = d[ba+F_SX], ah = d[ba+F_SY];
   const bx = d[bb+F_TX], by = d[bb+F_TY], bw = d[bb+F_SX], bh = d[bb+F_SY];
@@ -86,7 +87,7 @@ function rectVsRect(d: Float64Array, slotA: number, slotB: number, plane: boolea
 function slidesInto(store: EntityStore, flat: number, wall: number): boolean {
   const shape = store.shapeType[wall];
   if (shape !== SHAPE_RECT && shape !== SHAPE_CIRCLE) return false;
-  if (store.data[findBody(store, flat) * STRIDE + F_INV_MASS] === 0) return false;
+  if (store.motion[findBody(store, flat) * MOTION + M_INV_MASS] === 0) return false;
   return readVelocity(store, flat, _velA)[2] === readVelocity(store, wall, _velB)[2];
 }
 
@@ -169,8 +170,9 @@ function touchMesh(store: EntityStore, slotM: number, slotO: number, solid: Soli
   _leaves.length = 0;
   const bvh = findBvh(entry);
 
-  const [tx, ty, tz, wsx, wsy, wsz, qx, qy, qz, qw] = store.getWorldTransform(slotM);
-  const sx = wsx || 1e-6, sy = wsy || 1e-6, sz = wsz || 1e-6;
+  const d = store.rows, b = slotM * STRIDE, tx = d[b + F_TX], ty = d[b + F_TY], tz = d[b + F_TZ];
+  const qx = d[b + F_QX], qy = d[b + F_QY], qz = d[b + F_QZ], qw = d[b + F_QW];
+  const sx = d[b + F_SX] || 1e-6, sy = d[b + F_SY] || 1e-6, sz = d[b + F_SZ] || 1e-6;
   // How far it went against the mesh in this step
   readVelocity(store, slotO, _velA);
   readVelocity(store, slotM, _velB);
@@ -301,14 +303,13 @@ const _solidA = makeSolid(), _solidB = makeSolid();
 export function detectCollision(
   store: EntityStore, slotA: number, slotB: number, dt: number, near = 0,
 ): Contact | null {
-  const d = store.data;
+  const d = store.rows;
   const trigger = !!((d[slotA * STRIDE + F_FLAGS] | d[slotB * STRIDE + F_FLAGS]) & FLAG_TRIGGER);
   const shapeA = store.shapeType[slotA], shapeB = store.shapeType[slotB];
 
   if ((shapeA === SHAPE_MESH) !== (shapeB === SHAPE_MESH)) {
     const [mesh, other, sign] = shapeA === SHAPE_MESH ? [slotA, slotB, 1] : [slotB, slotA, -1];
-    const meshId = store.meta[mesh]?.meshId;
-    const entry = meshId ? store.meshes.get(meshId) : undefined;
+    const entry = store.findMesh(mesh);
     if (entry) {
       const solid = readSolid(store, other, _solidB), t = touchMesh(store, mesh, other, solid, entry, dt);
       const points = t && !trigger ? readMeshPoints(solid, t, sign) : [];

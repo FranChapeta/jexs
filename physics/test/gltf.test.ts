@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { coreNodes, createResolver } from "@jexs/core";
+import { F_QW, F_QX, F_QY, F_QZ, F_SX, F_SY, F_SZ, F_TX, F_TY, F_TZ, STRIDE } from "../src/EntityStore.js";
 import { EntityNode } from "../src/nodes/EntityNode.js";
 import { MeshNode } from "../src/nodes/MeshNode.js";
 import type { Scene } from "../src/Mesh.js";
@@ -266,14 +267,16 @@ test("the nodes of a glTF file with a skeleton are added as they are, bones and 
     { $foreach: { $values: { $var: "scene.meshes" } }, item: "m", do: { $meshRegister: { $var: "m.id" }, ...read("m", ["positions", "skin"]) } },
     { $foreach: { $var: "scene.nodes" }, item: "n", do: { $entityAdd: { $var: "n.id" }, ...read("n", ["type", "mesh", "parent", "skeleton", "translation", "rotation", "scale"]) } },
   ], context);
-  const store = EntityNode.getStore(context, undefined), [x, y, z, size] = store.getWorldTransform(store.slot("m/horn"));
-  assert.deepEqual([x, y, z, size].map(n => Math.round(n * 1e6) / 1e6), [0, 0.015, 0, 0.01]);
+  const store = EntityNode.getStore(context, undefined);
+  /** Where an entity is in the world, how it is turned and how large. */
+  const where = (id: string) => [F_TX, F_TY, F_TZ, F_SX, F_SY, F_SZ, F_QX, F_QY, F_QZ, F_QW].map(f => store.rows[store.slot(id) * STRIDE + f]);
+  assert.deepEqual(where("m/horn").slice(0, 4).map(n => Math.round(n * 1e6) / 1e6), [0, 0.015, 0, 0.01]);
   assert.equal(store.count, 7);
 
   // The same from the file at once
   await resolve([{ $meshRegister: "person", scene: { $var: "scene" } }, { $entityAdd: "anna", mesh: "person" }], context);
   assert.equal(store.count, 14);
-  for (const { id } of nodes) assert.deepEqual(store.getWorldTransform(store.slot(id.replace("m", "anna"))), store.getWorldTransform(store.slot(id)));
+  for (const { id } of nodes) assert.deepEqual(where(id.replace("m", "anna")), where(id));
   const body = store.meta[store.slot("anna/body_1")];
   assert.deepEqual([body?.meshId, body?.skeleton], [Object.keys(meshes)[0].replace("m/", "person/"), "anna"]);
 });

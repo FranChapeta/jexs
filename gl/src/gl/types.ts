@@ -2,15 +2,19 @@
  * GL engine type definitions.
  */
 
-import { EntityStore, type Bounds, type EntrySkin, type TextureWrap } from "@jexs/physics";
+import { EntityStore, type EntrySkin, type TextureWrap } from "@jexs/physics";
 import { Context } from "@jexs/core";
 import type { MsdfFont } from "./msdfText.js";
 import type { EquirectSkyProgram } from "./skybox.js";
 import type { FlatBatch } from "./flatBatch.js";
 import type { FlatPass } from "./flatPass.js";
 import type { ScenePass } from "./scenePass.js";
-import type { DepthPass, DepthPrograms } from "./depthPass.js";
-import type { Casters, DrawnPart } from "./depthMaps.js";
+import type { DepthPrograms } from "./depthPass.js";
+import type { DrawnPart } from "./depthMaps.js";
+import type { Looks } from "./looks.js";
+import type { MeshPool } from "./meshPool.js";
+import type { MultiDraw } from "./multiDraw.js";
+import type { RowTable } from "./rowTable.js";
 import type { PassTimer } from "./passTimer.js";
 import type { SsaoPass } from "./ssao.js";
 import type { Eye } from "./levels.js";
@@ -22,18 +26,33 @@ import type { BoneTable } from "./boneTable.js";
 /** Compiles and links a program, or returns null when it can't. */
 export type CreateProgram = (gl: WebGL2RenderingContext, vert: string, frag: string) => WebGLProgram | null;
 
+/** Buffers with vertices, of one shape or of all in a page of `MeshPool`. */
+export interface Layout {
+  vbo: WebGLBuffer | null;
+  stride: number;          // how many bytes each vertex takes, see `bindVertices`
+  ibo: WebGLBuffer | null; // index buffer when they are indexed
+  /** How they are read, made when they are first drawn, and which copy it has as the first. */
+  vao: WebGLVertexArrayObject | null;
+  first: number;
+  /** For a shape that bends, the bones each vertex follows and how much, four short whole numbers of each. */
+  follows?: WebGLBuffer;
+}
+
+/** Vertices on the card: those of a built-in shape, of an entity's own, or of a mesh. */
+export interface GpuShape {
+  layout: Layout;
+  firstVertex: number;     // where its own start in the buffers
+  vertCount: number;       // for drawArrays
+  firstIndex: number;
+  indexCount: number;      // for drawElements
+  indexType: number;       // gl.UNSIGNED_SHORT or gl.UNSIGNED_INT
+}
+
 /**
  * GPU-side handle for an imported mesh. Stored on `MeshEntry.gpu` (typed as `unknown`
  * in the env-agnostic physics package) and cast on read here in the GL layer.
  */
-export interface GpuMesh {
-  vbo: WebGLBuffer;        // its vertices, see `packVertices`
-  stride: number;          // how many bytes each of them takes
-  ibo: WebGLBuffer | null; // index buffer when the mesh is indexed
-  vaos: WebGLVertexArrayObject[]; // how passes read them, which keep them on the card
-  vertCount: number;       // for drawArrays
-  indexCount: number;      // for drawElements
-  indexType: number;       // gl.UNSIGNED_SHORT or gl.UNSIGNED_INT
+export interface GpuMesh extends GpuShape {
   texture?: string;        // name of the material's own texture
   normalMap?: string;      // and of its normal map
   normalScale?: number;
@@ -46,8 +65,6 @@ export interface GpuMesh {
   alphaCutoff?: number;    // what of its texture isn't there, see `MeshMaterial`
   doubleSided?: boolean;   // whether the back of its triangles is drawn too
   versions?: MeshVersions;
-  /** For one that bends, the bones each vertex follows and how much, four short whole numbers of each. */
-  follows?: WebGLBuffer;
   skin?: EntrySkin;
 }
 
@@ -64,6 +81,21 @@ export interface MeshVersions {
   picked: number;
   /** Which is drawn for those: another one where they are too few for a draw of their own. */
   drawn: number[];
+}
+
+/** Things by name that tell how often any of them has changed, for what goes by them to be found again. */
+export class CountedMap<T> extends Map<string, T> {
+  changes = 0;
+
+  override set(name: string, value: T): this {
+    this.changes++;
+    return super.set(name, value);
+  }
+
+  override delete(name: string): boolean {
+    this.changes++;
+    return super.delete(name);
+  }
 }
 
 /** A program made by `glShader`, and where the uniforms it is given are. */
@@ -154,7 +186,6 @@ export interface LightShadows {
   /** How many pixels wide `tex` is: 1 until a light casts shadows. */
   size: number;
   fbo: WebGLFramebuffer | null;
-  pass: DepthPass | null;
 }
 
 /** A picture that is loaded. */
@@ -199,7 +230,7 @@ export interface SceneFBO {
 
 /** See `outlines.ts`: what marks the entities, and the two passes that make a line of that. */
 export interface OutlinePasses {
-  mark: DepthPass;
+  mark: DepthPrograms;
   rows: WebGLProgram;
   line: WebGLProgram;
 }
@@ -221,15 +252,17 @@ export interface GlInstance {
   samples: number;
   // Default program (color + optional texture)
   program: WebGLProgram;
-  positionBuf: WebGLBuffer;
   store: EntityStore;
   clearColor: [number, number, number, number];
   rafId: number | null;
   /** Set when it is torn down, for what still finishes later not to draw it over the next one. */
   destroyed: boolean;
   dirty: boolean;
-  /** Whether physics has stepped since the last frame, which may have moved something. */
+  /** Whether physics has stepped since the last frame. */
   stepped: boolean;
+  /** What the clock of the store was once the last frame was drawn, and how far between two steps that was. */
+  drawnClock: number;
+  drawnAlpha: number;
   /** Whether what was drawn last changes with time: a frame animation, or a shader that reads `u_time`. */
   playing: boolean;
   // Default program uniforms/attribs
@@ -273,16 +306,18 @@ export interface GlInstance {
   /** The cameras with a name, and the pictures of those that were drawn. */
   cameras: Map<string, GlCamera>;
   pictures: Map<string, CameraPicture>;
-  textures: Map<string, TextureInfo>;
+  textures: CountedMap<TextureInfo>;
   loading: Set<string>; // names of the mesh textures on their way
   textCache: Map<string, { tex: WebGLTexture; w: number; h: number }>;
   atlases: Map<string, { texture: string; frames: [number, number, number, number][] }>;
   tilemaps: Map<string, { vbo: WebGLBuffer; tiles: number; textureName: string; z: number; dirty: boolean; data: number[][]; atlas: string; tileW: number; tileH: number }>;
-  shaders: Map<string, CustomShader>;
+  shaders: CountedMap<CustomShader>;
+  /** How often a mesh was put on the card, taken off it or given simpler versions. */
+  meshChanges: number;
   /** Registered MSDF fonts (atlas texture + parsed metrics), keyed by glFont name.
    *  glText with `font` matching a key renders via the MSDF path (crisp at any
    *  scale); any other font string falls back to the canvas texture (Tier 1). */
-  msdfFonts: Map<string, { font: MsdfFont; tex: WebGLTexture; w: number; h: number }>;
+  msdfFonts: CountedMap<{ font: MsdfFont; tex: WebGLTexture; w: number; h: number }>;
   /** Active equirectangular env backdrop: a registered `textures` entry (LDR
    *  panorama OR float HDR) drawn as a skybox sampled by view direction, plus its
    *  draw settings. Null = use the `skyTop`/`skyBottom` gradient sky instead. Set
@@ -302,8 +337,8 @@ export interface GlInstance {
   passTimer: PassTimer | null;
   /** Draws flat entities, trails and tilemaps. */
   batch: FlatBatch;
-  /** Draws what is flat. It is made for the first frame. */
-  flatPass: FlatPass | null;
+  /** Draws what is flat: a scene in 2D, and MSDF text over one in 3D. */
+  flatPass: FlatPass;
   /** Draws the entities of a scene in 3D. Null in 2D, and where its programs couldn't be made. */
   scenePass: ScenePass | null;
   // Post-processing (lazily allocated)
@@ -332,28 +367,27 @@ export interface GlInstance {
   tweens: GlTween[];
   // 3D mode
   mode3d: boolean;
-  prog3dBuf: WebGLBuffer | null;
-  /** The vertices and indices of the built-in shapes drawn so far. */
-  shapeBuffers: Map<Float32Array, { vbo: WebGLBuffer; ibo: WebGLBuffer }>;
-  instanceBuf: WebGLBuffer | null;
-  instanceData: Float32Array;
-  /** The model matrix of each visible entity in 3D this frame, 16 numbers for every slot. */
-  models: Float32Array;
+  /** The rows of the store on the card. */
+  rowTable: RowTable;
+  /** What each entity is drawn as in 3D. */
+  looks: Looks;
+  /** The shapes drawn so far, by their vertices: built-in ones, and those that entities in 3D have of their own. */
+  shapes: Map<Float32Array, GpuShape>;
+  /** The copies that are drawn next, see `packCopy`. */
+  copyBuf: WebGLBuffer;
+  /** Draws different meshes with one call, those that `meshPool` has together. Null where the browser can't, and in 2D. */
+  multiDraw: MultiDraw | null;
+  meshPool: MeshPool | null;
   /** The sphere around each entity: its center and radius, 4 numbers for every slot. A hidden one has a radius of -Infinity. */
   spheres: Float32Array;
   /** How far along the view each slot's entity is in 3D this frame, Infinity when it isn't seen, be it out of view, hidden or only casting a shadow. */
   distances: Float32Array;
-  /** What each slot's matrix and sphere were last worked out from, see `hasMoved`. */
-  placed: Float64Array;
-  /** The bounds of the mesh each slot had then. */
-  placedBounds: (Bounds | undefined)[];
   /** Where the bones of meshes that bend have their vertices. */
   bones: BoneTable;
   /** Which version of its mesh would do for each entity, by its place among the `versions` of that. */
   levels: Uint8Array;
-  /** How much of each entity is gone as it is too far away, all of it at 1, and whether it is for every camera. */
+  /** How much of each entity is gone for the camera as it is too far away, all of it at 1. */
   gone: Float32Array;
-  beyond: Uint8Array;
   /** The cameras that the scene is drawn through in this frame. */
   eyes: Eye[];
   ambientColor: [number, number, number];
@@ -416,10 +450,9 @@ export interface GlInstance {
   shadowSize: number;
   /** What is in it, for each cascade. */
   shadowDrawn: DrawnPart[];
-  /** What casts shadows, to find what of it changes. */
-  casters: Casters;
-  shadowPass: DepthPass | null;
-  /** What draws depth for shadows, SSAO and finding what is hidden. */
+  /** What draws them, once there are any, where the card can't clamp depth. */
+  clampedPrograms: DepthPrograms | null;
+  /** What draws all other depth: for shadows, SSAO and finding what is hidden. */
   depthPrograms: DepthPrograms;
   /** What to enable for the card to clamp depth, or undefined where it can't. */
   shadowClamp?: number;

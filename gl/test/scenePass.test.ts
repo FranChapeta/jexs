@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { COPY_ATTRIB } from "../src/gl/shaders.js";
 import { createScene } from "./scene.js";
 
 const mesh = (id: string, roughnessFactor?: number) => ({
@@ -40,10 +41,7 @@ test("each look is drawn with its own surface in every frame, and its vertices a
 test("solids are uploaded at once, and each look is read from where its copies are", async t => {
   const starts: number[] = [];
   const { run, frame, uploads } = await createScene(t, { perspective: true }, undefined, {
-    // The first column of a copy's matrix, whose attributes are all at 0 here
-    vertexAttribPointer: (_at: number, size: number, _type: unknown, _fixed: boolean, stride: number, from: number) => {
-      if (size === 4 && stride === 112 && from % 112 === 0) starts.push(from / 112);
-    },
+    vertexAttribIPointer: (at: number, _size: number, _type: unknown, _stride: number, from: number) => { if (at === COPY_ATTRIB) starts.push(from / 4); },
   });
   await run({ $glCamera: true, x: 0, y: 0, z: 20, lookAt: [0, 0, 0] });
   // From the nearest to the farthest: two of one mesh, one of another, and a ball
@@ -52,7 +50,7 @@ test("solids are uploaded at once, and each look is read from where its copies a
     await run({ $entityAdd: `e${i}`, type: "mesh", mesh: name, translation: [0, 0, 9 - i], scale: [1, 1, 1] });
   }
   await run(ball("ball"));
-  const sizes = () => [...uploads.values()].flat().filter(({ length }) => length % 28 === 0).map(({ length }) => length / 28);
+  const sizes = () => [...uploads.values()].flat().filter(list => list instanceof Uint32Array).map(({ length }) => length);
 
   frame();
   assert.deepEqual(sizes(), [4]);
@@ -72,7 +70,7 @@ test("solids are uploaded at once, and each look is read from where its copies a
 });
 
 /** The parts that the shaders of the copies drawn in the last frame have, once each. */
-const drawnParts = (shaders: string[]): string[] => [...new Set(shaders.filter(source => source.includes("a_extra"))
+const drawnParts = (shaders: string[]): string[] => [...new Set(shaders.filter(source => source.includes("u_glow;"))
   .map(source => [...source.matchAll(/#define (HOLES|LIGHT_SHADOWS)\b/g)].map(([, part]) => part).join(" ")))].sort();
 
 const ball = (id: string, more: object = {}) => ({ $entityAdd: id, type: "sphere", translation: [0, 0, 0], scale: [1, 1, 1], ...more });

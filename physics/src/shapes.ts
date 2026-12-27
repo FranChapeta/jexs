@@ -52,7 +52,8 @@ export function put3(out: Float64Array, at: number, v: Float64Array): void {
 
 /** Write the axes a unit quaternion turns x, y and z to. */
 function setAxes(m: Float64Array, qx: number, qy: number, qz: number, qw: number): void {
-  const x2 = qx + qx, y2 = qy + qy, z2 = qz + qz;
+  // In 32 bits it is only about as long as 1, and the axes are to be exactly that
+  const s = 2 / (qx * qx + qy * qy + qz * qz + qw * qw || 1), x2 = qx * s, y2 = qy * s, z2 = qz * s;
   const xx = qx * x2, xy = qx * y2, xz = qx * z2;
   const yy = qy * y2, yz = qy * z2, zz = qz * z2;
   const wx = qw * x2, wy = qw * y2, wz = qw * z2;
@@ -63,21 +64,16 @@ function setAxes(m: Float64Array, qx: number, qy: number, qz: number, qw: number
 
 /** Read into `out` the solid an entity is. A mesh is read as its box. */
 export function readSolid(store: EntityStore, slot: number, out: Solid): Solid {
-  const d = store.data, b = slot * STRIDE;
+  const d = store.rows, b = slot * STRIDE;
   const shape = store.shapeType[slot], box = store.getBox(slot), thin = box[5] === 0;
   // A solid shape stays one however thin a flat parent makes it
-  out.flat = thin && (store.meshIndex[slot] !== -1 || d[b + F_SZ] === 0);
+  out.flat = thin && (store.meshIndex[slot] !== -1 || store.ownNumbers(slot)[store.ownBase(slot) + F_SZ] === 0);
   for (let k = 0; k < 3; k++) {
     const size = box[k + 3];
     out.center[k] = box[k] + size / 2;
     out.half[k] = Math.abs(size) / 2;
   }
-  if (store.meta[slot]?.parent) {
-    const wt = store.getWorldTransform(slot);
-    setAxes(out.axes, wt[6], wt[7], wt[8], wt[9]);
-  } else {
-    setAxes(out.axes, d[b + F_QX], d[b + F_QY], d[b + F_QZ], d[b + F_QW]);
-  }
+  setAxes(out.axes, d[b + F_QX], d[b + F_QY], d[b + F_QZ], d[b + F_QW]);
   // One with no depth lies at the bottom of what it gets
   if (thin) {
     out.half[2] = FLAT_DEPTH / 2;

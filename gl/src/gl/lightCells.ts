@@ -5,10 +5,10 @@
  * so many lights that each reach a little cost no more than the few around each pixel.
  */
 
-import { STRIDE, F_CR, F_FLAGS, FLAG_VISIBLE, type EntityMeta, type EntityStore } from "@jexs/physics";
+import { STRIDE, F_CR, F_FLAGS, F_SX, FLAG_VISIBLE, type EntityMeta, type EntityStore } from "@jexs/physics";
 import type { GlInstance, SceneLights } from "./types.js";
 import { setCameraMatrices } from "./camera.js";
-import { inSight, viewPlanes } from "./entity3d.js";
+import { inSight, readPlace, viewPlanes } from "./entity3d.js";
 import { WIDEST_CONE, bindLightShadows, createLightShadows, placeTiles } from "./lightShadows.js";
 import { mat4ModelQuat, mat4Multiply, toLinear, _projM, _viewM } from "./math.js";
 import { PICTURE_UNITS } from "./lighting.js";
@@ -29,15 +29,15 @@ export function createLights(): SceneLights {
 const _turn = new Float32Array(16);
 
 /** The way a light shines, turned with it, as a unit vector. */
-function findAim(meta: EntityMeta, [qx, qy, qz, qw]: Iterable<number>): number[] {
-  mat4ModelQuat(_turn, 0, 0, 0, 0, 1, 1, 1, qx, qy, qz, qw);
+function findAim(meta: EntityMeta, place: Float64Array): number[] {
+  mat4ModelQuat(_turn, 0, 0, 0, 0, 1, 1, 1, place[3], place[4], place[5], place[6]);
   const dir = [meta.dirX ?? 0, meta.dirY ?? 0, meta.dirZ ?? -1], length = Math.hypot(...dir) || 1;
   return [0, 1, 2].map(i => (_turn[i] * dir[0] + _turn[4 + i] * dir[1] + _turn[8 + i] * dir[2]) / length);
 }
 
 /** Its color in linear light, and how bright that looks. */
-function readLight({ data }: EntityStore, slot: number): { color: number[]; bright: number } {
-  const color = [F_CR, F_CR + 1, F_CR + 2].map(field => toLinear(data[slot * STRIDE + field]));
+function readLight({ rows }: EntityStore, slot: number): { color: number[]; bright: number } {
+  const color = [F_CR, F_CR + 1, F_CR + 2].map(field => toLinear(rows[slot * STRIDE + field]));
   const [red, green, blue] = color.map(Math.abs);
   return { color, bright: 0.2126 * red + 0.7152 * green + 0.0722 * blue };
 }
@@ -47,8 +47,8 @@ function findSuns(inst: GlInstance): void {
   const { store, lights } = inst;
   const found = inst.lightSlots.flatMap(slot => {
     const meta = store.meta[slot], light = readLight(store, slot);
-    if (!meta?.directional || !(store.data[slot * STRIDE + F_FLAGS] & FLAG_VISIBLE) || light.bright === 0) return [];
-    return { ...light, meta, dir: findAim(meta, store.getWorldTransform(slot, true).slice(6)) };
+    if (!meta?.directional || !(store.rows[slot * STRIDE + F_FLAGS] & FLAG_VISIBLE) || light.bright === 0) return [];
+    return { ...light, meta, dir: findAim(meta, readPlace(store, slot)) };
   }).sort((a, b) => Number(!!b.meta.castShadow) - Number(!!a.meta.castShadow) || b.bright - a.bright).slice(0, MOST_SUNS);
 
   lights.suns = found.length;
@@ -81,17 +81,16 @@ const _sphere = new Float32Array(4);
 
 /** The visible point and spot lights that reach into the view, in the order they were added. */
 function findLights(inst: GlInstance): NearLight[] {
-  const { store, camera: cam, lightSlots } = inst, found: NearLight[] = [];
+  const { store, camera: cam, lightSlots } = inst, { rows } = store, found: NearLight[] = [];
   const planes = viewPlanes(mat4Multiply(_projM, _viewM));
   for (const slot of lightSlots) {
-    const meta = store.meta[slot];
-    if (!meta || meta.directional || !(store.data[slot * STRIDE + F_FLAGS] & FLAG_VISIBLE)) continue;
+    const meta = store.meta[slot], b = slot * STRIDE;
+    if (!meta || meta.directional || !(rows[b + F_FLAGS] & FLAG_VISIBLE)) continue;
     const { color, bright } = readLight(store, slot), radius = meta.radius ?? 30;
     if (bright === 0 || !(radius > 0)) continue;
 
     // At its center, where its parent puts it
-    const [left, bottom, back, w, h, depth, ...turn] = store.getWorldTransform(slot, true);
-    const x = left + w / 2, y = bottom + h / 2, z = back + depth / 2, [dx, dy, dz] = findAim(meta, turn);
+    const place = readPlace(store, slot), [x, y, z] = [0, 1, 2].map(k => place[k] + rows[b + F_SX + k] / 2), [dx, dy, dz] = findAim(meta, place);
 
     // A cone fits in a sphere smaller than all around it, whose center is along it
     const cone = (meta.coneAngle ?? 0) * Math.PI / 180, spot = cone > 0 && cone < Math.PI;

@@ -322,6 +322,8 @@ GPU: 0.89 ms
 
 A frame has 16.7 ms at 60 frames a second. When it is slow but the card takes far less than that, the time goes to the script instead: the entities, the physics or `onFrame`.
 
+Fewer draw calls take the script less. Entities with the same shape and picture are drawn with one call, whatever their color. So are different meshes of up to 4,096 vertices that share their pictures, in browsers with `WEBGL_multi_draw`, such as Chrome and Safari, so have small models share one picture where they can. Those that bend, have a `shader` or have `lod` set to `true` take a call for each mesh.
+
 | Pass | What it is | What it goes by |
 |---|---|---|
 | Cameras | The pictures of the cameras with a name | Their number and size |

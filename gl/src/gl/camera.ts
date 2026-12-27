@@ -3,6 +3,8 @@
  */
 
 import type { GlCamera, GlInstance } from "./types.js";
+import { STRIDE } from "@jexs/physics";
+import { readPlace } from "./entity3d.js";
 import { mat4LookAt, mat4Ortho, mat4Perspective } from "./math.js";
 
 const DEG2RAD = Math.PI / 180;
@@ -25,20 +27,21 @@ export function setCameraMatrices(inst: GlInstance): void {
 }
 
 /**
- * Update camera position to follow the target entity.
+ * Update camera position to follow the target entity, where that is drawn: between two steps of the physics.
  * Returns true if camera moved (dirty).
  */
 export function updateCameraFollow(inst: GlInstance): boolean {
-  const cam = inst.camera;
+  const { camera: cam, store } = inst;
   if (!cam.follow) return false;
 
-  const slot = inst.store.slot(cam.follow);
+  const slot = store.slot(cam.follow);
   if (slot === -1) return false;
 
+  // The center of the box collision reads in x/y, so a body turning about its middle turns about the camera
+  const box = store.getBox(slot), drawn = readPlace(store, slot);
+  const [x, y, ez] = [0, 1, 2].map(k => box[k] + drawn[k] - store.rows[slot * STRIDE + k]), [, , , w, h, entityH] = box;
   if (inst.mode3d) {
-    // Follow the center of the box collision reads in x/y, so a body turning
-    // about its middle turns about the camera
-    const [x, y, ez, w, h, entityH] = inst.store.getBox(slot); // ez: entity bottom Z (followOffsetZ is relative to this)
+    // ez: entity bottom Z (followOffsetZ is relative to this)
     const cx = x + w / 2;
     const cy = y + h / 2;
 
@@ -76,7 +79,6 @@ export function updateCameraFollow(inst: GlInstance): boolean {
     }
   } else {
     const [vw, vh] = viewSize(inst);
-    const [x, y, , w, h] = inst.store.getBox(slot);
     cam.x = x + w / 2 - vw / 2;
     cam.y = y + h / 2 - vh / 2;
   }

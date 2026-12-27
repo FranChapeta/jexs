@@ -6,7 +6,7 @@
  * the pose the parts are in, all at once or over the time it fades in for.
  */
 
-import { STRIDE, F_FLAGS, FLAG_VISIBLE, type EntityMeta, type EntityStore } from "./EntityStore.js";
+import { STRIDE, LOCAL, F_TX, F_QX, F_SX, F_FLAGS, FLAG_VISIBLE, type EntityMeta, type EntityStore } from "./EntityStore.js";
 import type { MeshAnimation, Part } from "./Mesh.js";
 import { partId } from "./parts.js";
 
@@ -47,12 +47,11 @@ export interface Playing {
   missing?: string;
 }
 
-/** Numbers of a transform, in the order the store has them: place, size and rotation. */
-const SIZE = 10;
+/** Where the `locals` of the store have each part's place, size and rotation. A pose has them there too. */
 const PLACES = {
-  translation: { at: 0, length: 3, bit: 1 },
-  scale: { at: 3, length: 3, bit: 2 },
-  rotation: { at: 6, length: 4, bit: 4 },
+  translation: { at: F_TX, length: 3, bit: 1 },
+  scale: { at: F_SX, length: 3, bit: 2 },
+  rotation: { at: F_QX, length: 4, bit: 4 },
 } as const;
 const KINDS = Object.values(PLACES);
 
@@ -77,7 +76,7 @@ function findRig(parts: Part[]): Rig {
   if (!rig) {
     const places = new Map(parts.map(({ name }, i) => [name, i]));
     rig = {
-      rest: Float64Array.from(parts.flatMap(({ translation, scale, rotation }) => [...translation, ...scale, ...rotation])),
+      rest: Float64Array.from(parts.flatMap(({ translation, scale, rotation }) => [...translation, 0, ...rotation, ...scale, 0])),
       parents: parts.map(({ parent }) => parent === null ? -1 : places.get(parent) ?? -1),
       bindings: new WeakMap(),
     };
@@ -95,7 +94,7 @@ function findBinding({ bindings }: Rig, parts: Part[], animation: MeshAnimation)
       // A mesh that bends is where its bones are, whatever its own node does
       if (part === undefined || parts[part].bends || track.times.length === 0) return [];
       bits[part] |= bit;
-      return { track, at: part * SIZE + at, length };
+      return { track, at: part * LOCAL + at, length };
     });
     bindings.set(animation, binding = { bits, tracks });
   }
@@ -200,9 +199,9 @@ let _pose = new Float64Array(0), _changed = new Uint8Array(0);
 
 /** Write where the parts of an entity are now. Gives whether any is elsewhere than it was. */
 function pose(store: EntityStore, playing: Playing, rig: Rig, binding: Binding | null): boolean {
-  const { data, prevPositions } = store, { parts, moved, metas, slots, from, left, fade } = playing;
+  const { parts, moved, metas, slots, from, left, fade } = playing;
   if (_changed.length < parts.length) {
-    _pose = new Float64Array(parts.length * SIZE);
+    _pose = new Float64Array(parts.length * LOCAL);
     _changed = new Uint8Array(parts.length);
   }
   _pose.set(rig.rest);
@@ -211,30 +210,34 @@ function pose(store: EntityStore, playing: Playing, rig: Rig, binding: Binding |
   const part = from ? 1 - left / fade : 1;
   let any = false;
   for (let i = 0; i < parts.length; i++) {
-    const bits = moved[i] |= binding ? binding.bits[i] : 0, above = rig.parents[i], isUnder = above !== -1 && _changed[above] !== 0;
-    _changed[i] = Number(isUnder);
-    const slot = slots[i];
+    const bits = moved[i] |= binding ? binding.bits[i] : 0, slot = slots[i];
+    _changed[i] = 0;
     if (bits === 0 || metas[i] === null) continue;
-    const p = i * SIZE, b = slot * STRIDE;
-    let changed = false;
+    const p = i * LOCAL, own = store.ownNumbers(slot), b = store.ownBase(slot);
     for (const { at, length, bit } of KINDS) {
       if (!(bits & bit)) continue;
       if (from && length === 4) slerp(from, p + at, _pose, p + at, part, _pose, p + at);
       for (let k = at; k < at + length; k++) {
-        const value = from && length === 3 ? from[p + k] + (_pose[p + k] - from[p + k]) * part : _pose[p + k];
-        if (data[b + k] === value) continue;
-        data[b + k] = value;
-        changed = true;
+        const value = Math.fround(from && length === 3 ? from[p + k] + (_pose[p + k] - from[p + k]) * part : _pose[p + k]);
+        if (own[b + k] === value) continue;
+        own[b + k] = value;
+        _changed[i] = 1;
+        any = true;
       }
     }
-    if (!changed) continue;
-    any = true;
-    _changed[i] = 1;
-    // It is drawn where it is now, not on its way there from the last step
-    for (let k = 0; k < 3; k++) prevPositions[slot * 3 + k] = data[b + k];
-    if (!isUnder) store.invalidateWorldTransform(slot);
   }
-  return any;
+  if (!any) return false;
+  for (let i = 0; i < parts.length; i++) {
+    const above = rig.parents[i], slot = slots[i];
+    // One on another that moved goes with that
+    if (above !== -1 && _changed[above] !== 0 && store.parents[slot] === slots[above]) _changed[i] = 1;
+    else if (_changed[i] !== 0) {
+      store.place(slot);
+      // It is drawn where it is now, not on its way there from the last step
+      store.settle(slot, true);
+    }
+  }
+  return true;
 }
 
 /** Find the entities that the parts are, which others may have taken the place of. */
@@ -283,14 +286,16 @@ export function playAnimations(store: EntityStore, dt: number): boolean {
     if (playing.left > 0) {
       if (playing.from) playing.left = Math.max(0, playing.left - dt);
       else {
-        const from = playing.from = new Float64Array(meta.parts.length * SIZE);
-        playing.slots.forEach((part, i) => { if (part !== -1) from.set(store.data.subarray(part * STRIDE, part * STRIDE + SIZE), i * SIZE); });
+        const from = playing.from = new Float64Array(meta.parts.length * LOCAL);
+        playing.slots.forEach((part, i) => {
+          if (part !== -1) from.set(store.ownNumbers(part).subarray(store.ownBase(part), store.ownBase(part) + LOCAL), i * LOCAL);
+        });
       }
     }
     if (animation && advance(playing, animation, dt) && playing.onEnd) ends.push(playing.onEnd);
 
     const rig = findRig(meta.parts), binding = animation ? findBinding(rig, meta.parts, animation) : null;
-    const isVisible = (store.data[slot * STRIDE + F_FLAGS] & FLAG_VISIBLE) !== 0;
+    const isVisible = (store.rows[slot * STRIDE + F_FLAGS] & FLAG_VISIBLE) !== 0;
     if (isVisible && pose(store, playing, rig, binding)) any = true;
     if (playing.left > 0) continue;
     playing.from = null;
