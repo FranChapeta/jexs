@@ -4,7 +4,7 @@
  * and one that lands on a corner tips over. Each solid gives the face, side or point it
  * meets the other with, and they touch where the two cover each other.
  */
-import { addSupport, type Solid, type Touch } from "./shapes.js";
+import { addSupport, put3, type Solid, type Touch } from "./shapes.js";
 
 /** A place two solids touch: the way from A to B there, and how deep they overlap. Less than nothing is how far apart. */
 export interface ContactPoint { x: number; y: number; z: number; nx: number; ny: number; nz: number; depth: number }
@@ -32,7 +32,7 @@ function readFace(s: Solid, dx: number, dy: number, dz: number, out: Float64Arra
     for (let i = 0; i < 9; i++) out[i] = s.corners[i] + s.center[i % 3];
     return 3;
   }
-  const m = s.axes, [hx, hy, hz] = s.half;
+  const m = s.axes, h = s.half, hx = h[0], hy = h[1], hz = h[2];
   const lx = m[0] * dx + m[1] * dy + m[2] * dz;
   const ly = m[3] * dx + m[4] * dy + m[5] * dz;
   const lz = m[6] * dx + m[7] * dy + m[8] * dz;
@@ -40,7 +40,7 @@ function readFace(s: Solid, dx: number, dy: number, dz: number, out: Float64Arra
 
   switch (s.kind) {
     case "sphere":
-      out.set(s.center);
+      put3(out, 0, s.center);
       addSupport(s, dx, dy, dz, 1, out);
       return 1;
     case "cylinder":
@@ -109,11 +109,11 @@ const _corners = new Float64Array(24);
 
 /** As `readFace`, for the outline a solid has in the xy plane: a side of two corners, or a point. */
 function readEdge(s: Solid, dx: number, dy: number, out: Float64Array): number {
-  _far.set(s.center);
+  put3(_far, 0, s.center);
   addSupport(s, dx, dy, 0, 1, _far);
-  out.set(_far);
+  put3(out, 0, _far);
   if (s.kind === "sphere" || s.kind === "cylinder" || s.kind === "cone") return 1;
-  const [hx, hy, hz] = s.half;
+  const h = s.half, hx = h[0], hy = h[1], hz = h[2];
   let count = 0;
   for (const z of [-hz, hz]) {
     if (s.kind === "triangle") {
@@ -148,7 +148,7 @@ const add = (x: number, y: number, z: number, depth: number): void => {
 /** Add the point of a solid that is farthest into the other, `way` being 1 for A and -1 for B. */
 function addFarthest(s: Solid, way: number, plane: boolean): void {
   const { nx, ny, nz, depth } = _touch, half = way * depth / 2;
-  _far.set(s.center);
+  put3(_far, 0, s.center);
   addSupport(s, nx * way, ny * way, plane ? 0 : nz * way, 1, _far);
   add(_far[0] - nx * half, _far[1] - ny * half, _far[2] - nz * half, depth);
 }

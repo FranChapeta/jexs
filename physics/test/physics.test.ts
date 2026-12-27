@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createResolver, coreNodes, childContext, runJobs, type Context, type WorkerLike, type TaskWorkerLike } from "@jexs/core";
 import { detectCollision } from "../src/collision.js";
 import { wakeAround } from "../src/sleep.js";
-import { EntityNode, PhysicsNode, CollisionNode, JointNode, MeshNode, EntityStore, STRIDE, F_TX, F_TY, F_TZ, F_SX, F_QX, F_VX, F_WX, F_WY, F_WZ, F_FLAGS, FLAG_SLEEPING, FLAG_VISIBLE, physicsStep, wakeBody, offloadWorld, physicsJob, buildMeshEntry, type PhysicsConfig, type Constraint } from "../src/index.js";
+import { EntityNode, PhysicsNode, CollisionNode, JointNode, MeshNode, EntityStore, STRIDE, F_TX, F_TY, F_TZ, F_SX, F_QX, F_VX, F_WX, F_WY, F_WZ, F_FLAGS, FLAG_SLEEPING, FLAG_VISIBLE, physicsStep, applyImpulse, wakeBody, offloadWorld, physicsJob, buildMeshEntry, type PhysicsConfig, type Constraint } from "../src/index.js";
 
 const physicsResolver = () =>
   createResolver([...coreNodes(), new EntityNode(), new PhysicsNode(), new CollisionNode(), new JointNode()]);
@@ -987,6 +987,24 @@ test("an entity is pinned with the one it is attached to", async () => {
 });
 
 // ─── Entities with a parent ─────────────────────────────────────────────────
+
+test("a body carried by one that turns is as hard to turn as on its own", () => {
+  /** What a push at its corner turns a small box by. */
+  const strikeBox = (carried: boolean): number[] => {
+    const store = new EntityStore();
+    const add = (id: string, scale: number[]) => store.add(id, "quad", "all", ["all"], undefined, { translation: [0, 0, 0], scale, physics: true });
+    add("wheel", [8, 2, 4]);
+    add("box", carried ? [1 / 8, 1 / 2, 1 / 4] : [1, 1, 1]);
+    if (carried) store.setParent("box", "wheel");
+    store.data[store.slot("wheel") * STRIDE + F_WZ] = 3;
+    const box = store.slot("box"), [x, y, z] = store.getWorldTransform(box);
+    applyImpulse(store, box, 0, 0, 1, [x + 1, y + 1, z + 0.5]);
+    return [...store.data.subarray(box * STRIDE + F_WX, box * STRIDE + F_WX + 3)];
+  };
+  const alone = strikeBox(false);
+  assert.ok(Math.hypot(...alone) > 1);
+  strikeBox(true).forEach((spin, k) => assert.ok(Math.abs(spin - alone[k]) < 1e-9, `${spin} and ${alone[k]} about axis ${k}`));
+});
 
 test("a child is met where its parent puts it", async () => {
   const { r, context, add, step, get } = await ccdWorld({ ccd: false, vx: 120, translation: [0, 80] });

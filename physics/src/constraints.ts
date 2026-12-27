@@ -84,6 +84,8 @@ const ALONG = 0.9;
 const STILL = 1e-3;
 
 const dot = (a: ArrayLike<number>, b: ArrayLike<number>): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+/** How long a vector is. */
+const measure = (v: ArrayLike<number>): number => Math.hypot(v[0], v[1], v[2]);
 const cross = (a: ArrayLike<number>, b: ArrayLike<number>): number[] =>
   [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 
@@ -183,7 +185,7 @@ function easeAlong({ a, b, ra, rb, fromA, fromB }: Held, v: number[]): number {
 
 /** The cosine between two arms, 1 for ones without a length. */
 const cosine = (a: number[], b: number[]): number => {
-  const size = Math.hypot(...a) * Math.hypot(...b);
+  const size = measure(a) * measure(b);
   return size > 1e-9 ? dot(a, b) / size : 1;
 };
 
@@ -221,7 +223,7 @@ export function loadJoints(store: EntityStore, held: Held[]): number {
     h.b = useBody(store, h.slotB);
     if (h.a === h.b || inverseMass(h.a) + inverseMass(h.b) === 0) continue;
     readAnchors(store, h);
-    const length = Math.hypot(...h.gap), moved = joint.seen === undefined || Math.abs(joint.seen - length) > STILL;
+    const length = measure(h.gap), moved = joint.seen === undefined || Math.abs(joint.seen - length) > STILL;
     if (!moved && !isAwake(store, h.a) && !isAwake(store, h.b)) continue;
     for (const body of [h.a, h.b]) if (inverseMass(body) > 0) wakeBody(store, slotAt(body));
     groupBodies(h.a, h.b);
@@ -268,13 +270,13 @@ function twist(h: Held, v: number[], by: number): void {
 function partBy(h: Held, v: number[]): number {
   const e = h.ease;
   pull(h, [e[0] * v[0] + e[1] * v[1] + e[2] * v[2], e[3] * v[0] + e[4] * v[1] + e[5] * v[2], e[6] * v[0] + e[7] * v[1] + e[8] * v[2]]);
-  return Math.hypot(...v);
+  return measure(v);
 }
 
 /** Turn the bodies of a hinge so that they turn from each other by `v` more a second, other than about it. */
 function alignBy(h: Held, v: number[]): void {
   const { axis } = h, side = Math.abs(axis[0]) < 0.6 ? [1, 0, 0] : [0, 1, 0];
-  const s = cross(axis, side), len = Math.hypot(...s), p = s.map(x => x / len), q = cross(axis, p);
+  const s = cross(axis, side), len = measure(s), p = s.map(x => x / len), q = cross(axis, p);
   // Both ways at once, as each turns the other
   const ip = turnFrom(h.a, p).map((x, k) => x + turnFrom(h.b, p)[k]), iq = turnFrom(h.a, q).map((x, k) => x + turnFrom(h.b, q)[k]);
   const pp = dot(ip, p), pq = dot(ip, q), qq = dot(iq, q), det = pp * qq - pq * pq;
@@ -295,7 +297,7 @@ export function recallJoints(dt: number): void {
   const groups = new Map<number, { fits: number; does: number }>(), carried = _held.filter(({ joint }) => joint.pull && joint.type !== "spring");
   const parts = carried.map(h => readChange(h, B_V0, B_W0));
   for (const h of carried) {
-    const { pull: last = NONE, twist: turn = NONE } = h.joint, length = Math.hypot(...h.before);
+    const { pull: last = NONE, twist: turn = NONE } = h.joint, length = measure(h.before);
     if (isPin(h)) pull(h, last, dt);
     else if (length > 1e-6) pull(h, h.before, dot(last, h.before) / (length * length) * dt);
     if (h.joint.type === "hinge") twist(h, turn, dt);
@@ -356,12 +358,12 @@ export function pullJoints(dt: number): number {
       most = Math.max(most, partBy(h, before.map((b, k) => (b - h.gap[k]) / dt - now[k])));
       continue;
     }
-    const gap = h.gap.map((g, k) => g + part[k] * dt), length = Math.hypot(...before);
+    const gap = h.gap.map((g, k) => g + part[k] * dt), length = measure(before);
     if (length < 1e-6) continue;
     const along = dot(gap, before) / length, room = along * along - dot(gap, gap) + length * length;
     // Past a quarter turn in one step, straight at each other is all that is left
-    const straight = along > 0 && room > 0, way = (straight ? before : gap).map(x => x / (Math.hypot(...(straight ? before : gap)) || 1));
-    const by = straight ? Math.sqrt(room) - along : length - Math.hypot(...gap);
+    const straight = along > 0 && room > 0, way = (straight ? before : gap).map(x => x / (measure((straight ? before : gap)) || 1));
+    const by = straight ? Math.sqrt(room) - along : length - measure(gap);
     pull(h, way, by / (dt * easeAlong(h, way)));
     most = Math.max(most, Math.abs(by) / dt);
   }
@@ -390,7 +392,7 @@ export function keepJoints(): number {
     }
     const { part } = readChange(h, 0, 0), off = h.speed.map((s, k) => s - part[k]);
     if (isPin(h)) { most = Math.max(most, partBy(h, off)); continue; }
-    const length = Math.hypot(...h.gap);
+    const length = measure(h.gap);
     if (length < 1e-6) continue;
     const way = h.gap.map(g => g / length);
     pull(h, way, dot(off, way) / easeAlong(h, way));
@@ -402,7 +404,7 @@ export function keepJoints(): number {
 /** Let the springs pull. A stiff one is let give way to its own pull, so it never pulls back harder than it was stretched. */
 export function applySprings(dt: number): void {
   for (const h of _held) {
-    const { type, restLength, stiffness, damping } = h.joint, length = Math.hypot(...h.gap);
+    const { type, restLength, stiffness, damping } = h.joint, length = measure(h.gap);
     if (type !== "spring" || length < 1e-6) continue;
     const way = h.gap.map(g => g / length), parting = dot(readChange(h, 0, 0).part, way);
     const size = stiffness * (length - restLength + parting * dt) + damping * parting;
@@ -420,7 +422,7 @@ export function closeJoints(store: EntityStore, dt: number): void {
   const rigid = _held.filter(h => h.joint.type !== "spring");
   if (rigid.length > 0) repair(store, rigid);
   for (const h of _held) {
-    const length = h.joint.seen = Math.hypot(...readGap(store, h.slotA, h.slotB, h.joint));
+    const length = h.joint.seen = measure(readGap(store, h.slotA, h.slotB, h.joint));
     if (h.joint.type === "spring" || Math.abs(length - (isPin(h) ? 0 : h.joint.restLength)) <= SETTLED * smallerReach(h)) continue;
     keepAwake(h.a);
     keepAwake(h.b);
@@ -446,11 +448,11 @@ function repair(store: EntityStore, rigid: Held[]): void {
       if (joint.type === "hinge") {
         const { turn } = readChange(h, 0, 0), off = h.off.map((x, k) => -x - turn[k]);
         const past = pastLimit(h, h.angle + dot(turn, h.axis)), ease = dot(h.axis, turnFrom(h.a, h.axis)) + dot(h.axis, turnFrom(h.b, h.axis));
-        worst = Math.max(worst, Math.hypot(...off.map((x, k) => x - dot(off, h.axis) * h.axis[k])), Math.abs(past));
+        worst = Math.max(worst, measure(off.map((x, k) => x - dot(off, h.axis) * h.axis[k])), Math.abs(past));
         alignBy(h, off);
         if (past !== 0 && ease > 0) twist(h, h.axis, -past / ease);
       }
-      const { part } = readChange(h, 0, 0), gap = h.gap.map((g, k) => g + part[k]), length = Math.hypot(...gap);
+      const { part } = readChange(h, 0, 0), gap = h.gap.map((g, k) => g + part[k]), length = measure(gap);
       const rest = isPin(h) ? 0 : joint.restLength;
       worst = Math.max(worst, Math.abs(length - rest) / small);
       if (isPin(h)) { partBy(h, gap.map(g => -g)); continue; }

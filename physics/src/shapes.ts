@@ -45,6 +45,11 @@ export function makeSolid(kind: SolidKind = "box"): Solid {
   };
 }
 
+/** Write the three numbers of `v` to `out`, from `at` on. For so few, `set` takes many times as long. */
+export function put3(out: Float64Array, at: number, v: Float64Array): void {
+  out[at] = v[0]; out[at + 1] = v[1]; out[at + 2] = v[2];
+}
+
 /** Write the axes a unit quaternion turns x, y and z to. */
 function setAxes(m: Float64Array, qx: number, qy: number, qz: number, qw: number): void {
   const x2 = qx + qx, y2 = qy + qy, z2 = qz + qz;
@@ -108,8 +113,8 @@ export function addSupport(s: Solid, dx: number, dy: number, dz: number, scale: 
     return;
   }
 
-  const m = s.axes, [hx, hy, hz] = s.half;
-  const lx = m[0] * dx + m[1] * dy + m[2] * dz;
+  const m = s.axes, h = s.half, hx = h[0], hy = h[1], hz = h[2];
+  const lx =m[0] * dx + m[1] * dy + m[2] * dz;
   const ly = m[3] * dx + m[4] * dy + m[5] * dz;
   const lz = m[6] * dx + m[7] * dy + m[8] * dz;
   let x = lx < 0 ? -hx : hx, y = ly < 0 ? -hy : hy, z = lz < 0 ? -hz : hz;
@@ -176,7 +181,7 @@ export function readBounds(store: EntityStore, slot: number, out: Float64Array, 
 
 /** How far the solid reaches from its center toward the unit vector (dx, dy, dz). */
 export function reachAlong(s: Solid, dx: number, dy: number, dz: number): number {
-  _reach.fill(0);
+  _reach[0] = _reach[1] = _reach[2] = 0;
   addSupport(s, dx, dy, dz, 1, _reach);
   return _reach[0] * dx + _reach[1] * dy + _reach[2] * dz;
 }
@@ -196,14 +201,14 @@ const _w = new Float64Array(3);
 
 /** The radius of a solid that is round all over, or 0. */
 function roundness(s: Solid): number {
-  const [hx, hy, hz] = s.half;
+  const h = s.half, hx = h[0], hy = h[1], hz = h[2];
   if (s.kind === "sphere") return hx === hy && hy === hz ? hx : 0;
   return _plane && s.kind === "cylinder" && hx === hy && s.axes[8] === 1 ? hx : 0;
 }
 
 /** Set `_w` to the farthest point of A - B toward (dx, dy, dz). */
 function farthest(dx: number, dy: number, dz: number): void {
-  _w.set(_offset);
+  put3(_w, 0, _offset);
   if (!_pointA) addSupport(_a, dx, dy, dz, 1, _w);
   if (!_pointB) addSupport(_b, -dx, -dy, -dz, -1, _w);
   if (_plane) _w[2] = 0;
@@ -299,15 +304,15 @@ function nearestOnTriangle(i: number, j: number, l: number): number {
       _best[0] = s[a] + ux * wb + vx * wc; _best[1] = s[a + 1] + uy * wb + vy * wc; _best[2] = s[a + 2] + uz * wb + vz * wc;
       bits = 1 << i | 1 << j | 1 << l;
       least = _best[0] * _best[0] + _best[1] * _best[1] + _best[2] * _best[2];
-      if (n2 > 1e-12 * (ux * ux + uy * uy + uz * uz) * (vx * vx + vy * vy + vz * vz)) { _near.set(_best); return bits; }
+      if (n2 > 1e-12 * (ux * ux + uy * uy + uz * uz) * (vx * vx + vy * vy + vz * vz)) { put3(_near, 0, _best); return bits; }
     }
   }
-  for (const [p, q] of [[i, j], [j, l], [l, i]]) {
-    const on = nearestOnSegment(p, q);
+  for (let side = 0; side < 3; side++) {
+    const on = side === 0 ? nearestOnSegment(i, j) : side === 1 ? nearestOnSegment(j, l) : nearestOnSegment(l, i);
     const d2 = _near[0] * _near[0] + _near[1] * _near[1] + _near[2] * _near[2];
-    if (d2 < least) { least = d2; bits = on; _best.set(_near); }
+    if (d2 < least) { least = d2; bits = on; put3(_best, 0, _near); }
   }
-  _near.set(_best);
+  put3(_near, 0, _best);
   return bits;
 }
 
@@ -318,13 +323,14 @@ const _nearest = new Float64Array(3);
 function reduceSimplex(): void {
   const s = _simplex;
   let bits = 1;
-  if (_count === 1) _near.set(s.subarray(0, 3));
+  if (_count === 1) put3(_near, 0, s);
   else if (_count === 2) bits = nearestOnSegment(0, 1);
   else if (_count === 3) bits = nearestOnTriangle(0, 1, 2);
   else {
     let least = Infinity, enclosed = true;
-    for (const [i, j, l, rest] of FACES) {
-      const a = i * 3, b = j * 3, c = l * 3, o = rest * 3;
+    for (let f = 0; f < 4; f++) {
+      const face = FACES[f], i = face[0], j = face[1], l = face[2];
+      const a = i * 3, b = j * 3, c = l * 3, o = face[3] * 3;
       const ux = s[b] - s[a], uy = s[b + 1] - s[a + 1], uz = s[b + 2] - s[a + 2];
       const vx = s[c] - s[a], vy = s[c + 1] - s[a + 1], vz = s[c + 2] - s[a + 2];
       const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
@@ -333,15 +339,15 @@ function reduceSimplex(): void {
       if (!(origin * inside > 0)) enclosed = false; // the origin is on the outer side of this face
       const on = nearestOnTriangle(i, j, l);
       const d2 = _near[0] * _near[0] + _near[1] * _near[1] + _near[2] * _near[2];
-      if (d2 < least) { least = d2; bits = on; _nearest.set(_near); }
+      if (d2 < least) { least = d2; bits = on; put3(_nearest, 0, _near); }
     }
-    if (enclosed) { _near.fill(0); return; }
-    _near.set(_nearest);
+    if (enclosed) { _near[0] = _near[1] = _near[2] = 0; return; }
+    put3(_near, 0, _nearest);
   }
   let kept = 0;
   for (let i = 0; i < _count; i++) {
     if (!(bits & 1 << i)) continue;
-    if (kept !== i) s.copyWithin(kept * 3, i * 3, i * 3 + 3);
+    if (kept !== i) for (let k = 0; k < 3; k++) s[kept * 3 + k] = s[i * 3 + k];
     kept++;
   }
   _count = kept;
@@ -353,8 +359,8 @@ function reduceSimplex(): void {
  */
 function gjk(radius: number, eps: number): number {
   farthest(-_offset[0], -_offset[1], -_offset[2]);
-  _simplex.set(_w);
-  _near.set(_w);
+  put3(_simplex, 0, _w);
+  put3(_near, 0, _w);
   _count = 1;
   for (let i = 0; i < 64; i++) {
     const near2 = _near[0] * _near[0] + _near[1] * _near[1] + _near[2] * _near[2];
@@ -363,13 +369,13 @@ function gjk(radius: number, eps: number): number {
     const along = _near[0] * _w[0] + _near[1] * _w[1] + _near[2] * _w[2];
     if (along > 0 && along * along >= radius * radius * near2) return -1;
     if (near2 - along <= 1e-10 * near2) break; // nothing of A - B is nearer
-    _last.set(_near);
-    _simplex.set(_w, _count++ * 3);
+    put3(_last, 0, _near);
+    put3(_simplex, _count++ * 3, _w);
     reduceSimplex();
     if (_count === 4) return 0;
     if (_plane && _count === 3) return 0;
     if (_near[0] * _near[0] + _near[1] * _near[1] + _near[2] * _near[2] >= near2) {
-      _near.set(_last); // as near as rounding lets it get
+      put3(_near, 0, _last); // as near as rounding lets it get
       break;
     }
   }
@@ -401,13 +407,23 @@ function addSide(a: number, b: number, c: number): void {
   _sides.push({ a, b, c, nx, ny, nz, dist: nx * p[i] + ny * p[i + 1] + nz * p[i + 2] });
 }
 
+/** The edges around the sides that are taken out, each as one number for the two points it goes from and to. */
+const _rim: number[] = [];
+
+/** Take in an edge of a side that is taken out. One that two of them share isn't on the rim. */
+function addRim(from: number, to: number): void {
+  const shared = _rim.indexOf(to << 10 | from);
+  if (shared === -1) _rim.push(from << 10 | to);
+  else _rim.splice(shared, 1);
+}
+
 /** Add to the simplex the first of `directions`' farthest points that `far` accepts, trying each both ways. */
 function growSimplex(directions: readonly (readonly number[])[], far: () => boolean): boolean {
   for (const [x, y, z] of directions) {
     for (const sign of [1, -1]) {
       farthest(x * sign, y * sign, z * sign);
       if (!far()) continue;
-      _simplex.set(_w, _count++ * 3);
+      put3(_simplex, _count++ * 3, _w);
       return true;
     }
   }
@@ -483,20 +499,21 @@ function epa(eps: number, tolerance: number): Touch {
     if (depth - dist <= tolerance) break;
 
     // Replace the sides the new point is outside of by ones from their rim to it
-    const kept: Side[] = [], rim = new Map<number, [number, number]>();
+    const kept: Side[] = [];
+    _rim.length = 0;
     for (const side of _sides) {
       if (side !== nearest && !(side.nx * _w[0] + side.ny * _w[1] + side.nz * _w[2] > side.dist + eps)) {
         kept.push(side);
         continue;
       }
-      for (const [p, q] of [[side.a, side.b], [side.b, side.c], [side.c, side.a]]) {
-        if (!rim.delete(q * 1024 + p)) rim.set(p * 1024 + q, [p, q]);
-      }
+      addRim(side.a, side.b);
+      addRim(side.b, side.c);
+      addRim(side.c, side.a);
     }
     const added = _hull.length / 3;
     _hull.push(_w[0], _w[1], _w[2]);
     _sides = kept;
-    for (const [p, q] of rim.values()) addSide(p, q, added);
+    for (const edge of _rim) addSide(edge >> 10, edge & 1023, added);
   }
   return _touch;
 }

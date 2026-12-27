@@ -192,7 +192,8 @@ export function useBody(store: EntityStore, slot: number): number {
     for (let k = 0; k < 3; k++) _w[k] += turn[k];
   }
 
-  readSolid(store, body, _solid);
+  // What carries it was read into the same solid
+  if (findParent(store, body) !== -1) readSolid(store, body, _solid);
   const { half: h, axes: m } = s, flags = d[b + F_FLAGS];
   o[i + B_X] = x; o[i + B_X + 1] = y; o[i + B_X + 2] = z;
   for (let k = 0; k < 3; k++) {
