@@ -25,6 +25,7 @@ import { parseMsdfFont, entityTextLayout } from "../gl/msdfText.js";
 import { decodeHdr } from "../gl/hdr.js";
 import { isSolidPicture } from "../gl/pictureFile.js";
 import { takeTurn } from "../gl/uploads.js";
+import { packVertices } from "../gl/vertices.js";
 import { Culling } from "../gl/culling.js";
 import { eyeOf, makeVersions, simplify } from "../gl/levels.js";
 import type { Geometry } from "../gl/simplify.js";
@@ -344,7 +345,7 @@ export class GlNode extends Node {
       type: "string",
       output: "string",
       outputDescription: "The mesh's id.",
-      markdownDescription: "Uploads an imported mesh's geometry to the GPU and stores the handle on\n`MeshEntry.gpu` (interleaved layout: pos3 + normal3 + uv2 = 32 bytes/vert).\nIt replaces the mesh with the same id, for the entities that use it too, and frees what that one had\non the GPU. Uploading the same data again does nothing.\n\nRegisters it in the physics EntityStore as well, so the separate `meshRegister` step can be skipped. If a baseColor texture URI is\npresent on the material, a texture load is also kicked off.\n\nWith `lod`, simpler versions of it are drawn where it is small, made in the background or given.\n\nWith a `scene`, everything in a file is registered at once, and `entityAdd` with that mesh adds all of it.",
+      markdownDescription: "Uploads an imported mesh's geometry to the GPU and stores the handle on\n`MeshEntry.gpu` (20 bytes a vertex, or 24 when some of its `uvs` are outside 0 to 1).\nIt replaces the mesh with the same id, for the entities that use it too, and frees what that one had\non the GPU. Uploading the same data again does nothing.\n\nRegisters it in the physics EntityStore as well, so the separate `meshRegister` step can be skipped. If a baseColor texture URI is\npresent on the material, a texture load is also kicked off.\n\nWith `lod`, simpler versions of it are drawn where it is small, made in the background or given.\n\nWith a `scene`, everything in a file is registered at once, and `entityAdd` with that mesh adds all of it.",
       examples: [
         "{ \"$glRegisterMesh\": \"boat\", \"scene\": { \"$parseGLB\": { \"$fetch\": \"/models/boat.glb\" } } }",
         "{ \"$foreach\": { \"$values\": { \"$var\": \"scene.meshes\" } }, \"item\": \"m\", \"do\": {\n    \"$glRegisterMesh\": { \"$var\": \"m.id\" },\n    \"bounds\":    { \"$var\": \"m.bounds\" },\n    \"positions\": { \"$var\": \"m.positions\" },\n    \"normals\":   { \"$var\": \"m.normals\" },\n    \"uvs\":       { \"$var\": \"m.uvs\" },\n    \"indices\":   { \"$var\": \"m.indices\" },\n    \"material\":  { \"$var\": \"m.material\" }\n} }",
@@ -1246,33 +1247,10 @@ export class GlNode extends Node {
     const gl = inst.gl, { positions, normals, uvs } = entry;
     if (!positions) return;
     const vertexCount = positions.length / 3;
-
-    const interleaved = new Float32Array(vertexCount * 8); // pos3 + normal3 + uv2
-    const hasUvs = !!uvs && uvs.length === vertexCount * 2;
-    const hasNormals = !!normals && normals.length === vertexCount * 3;
-    for (let i = 0; i < vertexCount; i++) {
-      const o = i * 8;
-      interleaved[o]     = positions[i * 3];
-      interleaved[o + 1] = positions[i * 3 + 1];
-      interleaved[o + 2] = positions[i * 3 + 2];
-      if (hasNormals) {
-        interleaved[o + 3] = normals![i * 3];
-        interleaved[o + 4] = normals![i * 3 + 1];
-        interleaved[o + 5] = normals![i * 3 + 2];
-      } else {
-        interleaved[o + 3] = 0; interleaved[o + 4] = 1; interleaved[o + 5] = 0;
-      }
-      if (hasUvs) {
-        interleaved[o + 6] = uvs![i * 2];
-        interleaved[o + 7] = uvs![i * 2 + 1];
-      } else {
-        interleaved[o + 6] = 0; interleaved[o + 7] = 0;
-      }
-    }
-
+    const hasUvs = uvs?.length === vertexCount * 2, { vertices, stride } = packVertices({ positions, normals, uvs });
     const vbo = gl.createBuffer()!;
     gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-    gl.bufferData(gl.ARRAY_BUFFER, interleaved, gl.STATIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
 
     // An entity's color is as the screen shows it, and a material's in linear light
     const [cr, cg, cb, ca] = entry.material?.baseColorFactor ?? WHITE;
@@ -1285,7 +1263,7 @@ export class GlNode extends Node {
     const glow = emissiveFactor ?? (emissiveUri ? [1, 1, 1] : undefined);
     // Every one has all of the fields, as they are read for each entity in each frame, which is slower for objects that differ in those
     const gpu: GpuMesh = {
-      vbo, vertCount: vertexCount, ...GlNode.uploadIndices(gl, entry.indices), color: [toScreen(cr), toScreen(cg), toScreen(cb), ca],
+      vbo, stride, vertCount: vertexCount, ...GlNode.uploadIndices(gl, entry.indices), color: [toScreen(cr), toScreen(cg), toScreen(cb), ca],
       roughness: roughnessFactor, metalness: metallicFactor, alphaCutoff,
       texture: load(baseColorUri, true), normalMap: load(normalUri), normalScale, surfaceMap: load(metallicRoughnessUri),
       glow, glowMap: load(emissiveUri, hasUvs && glow?.some(c => c > 0)), versions: undefined,
@@ -1319,7 +1297,7 @@ export class GlNode extends Node {
   }
 
   /** The triangles of a mesh from the card, which has to finish what it is doing first. */
-  private static readBack({ gl, destroyed }: GlInstance, { vbo, vertCount, ibo, indexCount, indexType, follows }: GpuMesh): Triangles | null {
+  private static readBack({ gl, destroyed }: GlInstance, { vbo, stride, vertCount, ibo, indexCount, indexType, follows }: GpuMesh): Triangles | null {
     if (destroyed || gl.isContextLost()) return null;
     const read = <T extends Float32Array | Uint16Array | Uint32Array>(from: WebGLBuffer, to: T): T => {
       gl.bindBuffer(gl.COPY_READ_BUFFER, from);
@@ -1327,8 +1305,8 @@ export class GlNode extends Node {
       gl.bindBuffer(gl.COPY_READ_BUFFER, null);
       return to;
     };
-    const vertices = read(vbo, new Float32Array(vertCount * 8)), positions = new Float32Array(vertCount * 3);
-    for (let i = 0; i < vertCount; i++) for (let k = 0; k < 3; k++) positions[i * 3 + k] = vertices[i * 8 + k];
+    const size = stride / 4, vertices = read(vbo, new Float32Array(vertCount * size)), positions = new Float32Array(vertCount * 3);
+    for (let i = 0; i < vertCount; i++) for (let k = 0; k < 3; k++) positions[i * 3 + k] = vertices[i * size + k];
     return {
       positions, indices: ibo && read(ibo, indexType === gl.UNSIGNED_INT ? new Uint32Array(indexCount) : new Uint16Array(indexCount)),
       follows: follows && unpackFollows(read(follows, new Uint16Array(vertCount * 8))),

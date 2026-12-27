@@ -101,7 +101,7 @@ test("a mesh is only kept on the card, and comes back from there once for what g
   const { run, frame, calls, store } = await createScene(t, { perspective: true }, undefined, {
     getBufferSubData: (_target: unknown, _from: number, to: Float32Array | Uint16Array) => {
       reads.push(to.length);
-      if (to instanceof Float32Array) [0, 0, 0, 1, 0, 0, 0, 1, 0].forEach((x, i) => { to[Math.floor(i / 3) * 8 + i % 3] = x; });
+      if (to instanceof Float32Array) [0, 0, 0, 1, 0, 0, 0, 1, 0].forEach((x, i) => { to[Math.floor(i / 3) * 5 + i % 3] = x; });
       else to.set([0, 1, 2]);
     },
   });
@@ -115,7 +115,7 @@ test("a mesh is only kept on the card, and comes back from there once for what g
   const hits = () => run({ $glRaycast: true, from: [0.2, 0.2, 5], dir: [0, 0, -1] });
   const [hit] = await hits() as { distance: number }[];
   assert.ok(Math.abs(hit.distance - 5) < 1e-6);
-  assert.deepEqual(reads, [24, 3]);
+  assert.deepEqual(reads, [15, 3]);
   await hits();
   assert.equal(reads.length, 2);
 

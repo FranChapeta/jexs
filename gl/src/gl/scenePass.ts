@@ -9,13 +9,14 @@ import {
   drawCopies, entityColor, entityDrawMode, entityGeometry, findCutoff, findSeeThrough, instanceRoom, isOutline, meshOf, pictureOf, shapeBuffer, skinOf, sortNearest,
 } from "./entity3d.js";
 import { bindFollows } from "./boneTable.js";
+import { bindVertices } from "./vertices.js";
 import { CUBE_VERTS } from "./geometry.js";
 import { uploadLights } from "./lightCells.js";
 import { PICTURE_UNITS, SceneBlock, surfaceUniform } from "./lighting.js";
 import { _projM, _viewM, bindTex } from "./math.js";
 import { finishProgram, setBlendMode, startProgram, type ProgramBuild } from "./program.js";
 import {
-  BONE_ATTRIBS, COPY_ATTRIBS, FRAG_3D_SRC, INST_STRIDE_BYTES, MESH_STRIDE, MESH_STRIDE_BYTES, MODEL_ATTRIBS, STRIDE_3D, STRIDE_3D_BYTES, VERTEX_ATTRIBS,
+  BONE_ATTRIBS, COPY_ATTRIBS, FRAG_3D_SRC, INST_STRIDE_BYTES, MESH_STRIDE, MODEL_ATTRIBS, STRIDE_3D, STRIDE_3D_BYTES, VERTEX_ATTRIBS,
   PART_ATTRIBS, VERT_3D_INST_SRC, VERT_3D_SRC, bend,
 } from "./shaders.js";
 import { compressPicture, keepCoverage } from "./textures.js";
@@ -494,16 +495,13 @@ export class ScenePass {
     if (!(shape instanceof Float32Array)) shape.vaos.push(layout);
 
     // Every program has what a vertex carries at the same places
-    gl.bindBuffer(gl.ARRAY_BUFFER, shape instanceof Float32Array ? shapeBuffer(inst, shape) : shape.vbo);
-    if (!(shape instanceof Float32Array)) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, shape.ibo);
-    for (const [attr, size, from] of [[at.a_position, 3, 0], [at.a_normal, 3, 3], [at.a_uv, 2, 6]]) {
-      gl.enableVertexAttribArray(attr);
-      gl.vertexAttribPointer(attr, size, gl.FLOAT, false, MESH_STRIDE_BYTES, from * 4);
-    }
+    const mesh = shape instanceof Float32Array ? null : shape;
+    bindVertices(gl, shape instanceof Float32Array ? shapeBuffer(inst, shape) : shape.vbo, mesh, true);
+    if (mesh) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.ibo);
 
     // What is told of each copy, by where its 4 numbers start
     const { u_model: aModel, u_color: aColor } = COPY_ATTRIBS;
-    const bends = skinOf(shape), mesh = shape instanceof Float32Array ? null : shape;
+    const bends = skinOf(shape);
     if (mesh) bindFollows(gl, mesh);
     const attrs = custom
       ? [[aModel, 0], [aModel + 1, 4], [aModel + 2, 8], [aModel + 3, 12], [aColor, 16], [at.a_color, 16]]

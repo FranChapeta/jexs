@@ -11,7 +11,8 @@ import { setCameraMatrices } from "./camera.js";
 import { eyeOf, pickLevel, settleVersions, type Eye } from "./levels.js";
 import { CUBE_VERTS, FLAT_QUAD_VERTS, SHAPE_3D, SHAPE_FLAT, getRoundedCubeVerts } from "./geometry.js";
 import { bindFollows } from "./boneTable.js";
-import { BONE_ATTRIBS, COPY_ATTRIBS, INST_STRIDE, MESH_STRIDE, MESH_STRIDE_BYTES, MODEL_ATTRIBS, VERTEX_ATTRIBS } from "./shaders.js";
+import { BONE_ATTRIBS, COPY_ATTRIBS, INST_STRIDE, MESH_STRIDE, MODEL_ATTRIBS } from "./shaders.js";
+import { bindVertices } from "./vertices.js";
 
 /** Whether an entity is given as points to join or dot, not as a surface. */
 export function isOutline(meta: EntityMeta): boolean {
@@ -478,7 +479,7 @@ function drawWith(inst: GlInstance, solids: Solids[], view: number, pass: DepthP
   gl.bindVertexArray(null);
 }
 
-const POSITION = VERTEX_ATTRIBS.indexOf("a_position"), UV = VERTEX_ATTRIBS.indexOf("a_uv"), COLUMNS = MODEL_ATTRIBS.map((_, i) => COPY_ATTRIBS.u_model + i);
+const COLUMNS = MODEL_ATTRIBS.map((_, i) => COPY_ATTRIBS.u_model + i);
 
 /** Have the copies of a shape read from its vertices, and their matrices from the `first` of the instance buffer on. Both are kept for the next time in this view. */
 function useLayout(inst: GlInstance, pass: DepthPass, { shape, own, starts, firstBones }: Solids, view: number): void {
@@ -491,18 +492,14 @@ function useLayout(inst: GlInstance, pass: DepthPass, { shape, own, starts, firs
     layouts[view] = layout = { vao: gl.createVertexArray(), first: -1 };
     if (!(shape instanceof Float32Array)) shape.vaos.push(layout.vao);
     gl.bindVertexArray(layout.vao);
-    const isShape = shape instanceof Float32Array;
-    gl.bindBuffer(gl.ARRAY_BUFFER, !isShape ? shape.vbo : own ? inst.prog3dBuf : shapeBuffer(inst, shape));
-    if (!isShape) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, shape.ibo);
-    for (const [attr, size, from] of [[POSITION, 3, 0], [UV, 2, 24]]) {
-      gl.enableVertexAttribArray(attr);
-      gl.vertexAttribPointer(attr, size, gl.FLOAT, false, MESH_STRIDE_BYTES, from);
-    }
+    const mesh = shape instanceof Float32Array ? null : shape;
+    bindVertices(gl, shape instanceof Float32Array ? own ? inst.prog3dBuf : shapeBuffer(inst, shape) : shape.vbo, mesh, false);
+    if (mesh) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.ibo);
     for (const column of COLUMNS) {
       gl.enableVertexAttribArray(column);
       gl.vertexAttribDivisor(column, 1);
     }
-    if (!isShape) bindFollows(gl, shape);
+    if (mesh) bindFollows(gl, mesh);
   }
   if (bends) {
     gl.bindBuffer(gl.ARRAY_BUFFER, inst.instanceBuf);

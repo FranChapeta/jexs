@@ -27,7 +27,8 @@ export type CreateProgram = (gl: WebGL2RenderingContext, vert: string, frag: str
  * in the env-agnostic physics package) and cast on read here in the GL layer.
  */
 export interface GpuMesh {
-  vbo: WebGLBuffer;        // interleaved pos3 + normal3 + uv2 (Float32Array layout)
+  vbo: WebGLBuffer;        // its vertices, see `packVertices`
+  stride: number;          // how many bytes each of them takes
   ibo: WebGLBuffer | null; // index buffer when the mesh is indexed
   vaos: WebGLVertexArrayObject[]; // how passes read them, which keep them on the card
   vertCount: number;       // for drawArrays
