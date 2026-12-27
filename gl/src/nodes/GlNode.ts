@@ -2109,10 +2109,9 @@ export class GlNode extends Node {
     const main = inst.camera;
     inst.metricsDrawCalls = 0;
     inst.playing = false;
-    inst.eyes = [eyeOf(camera, target.height)];
-    for (const other of inst.cameras.values()) if (other.size) inst.eyes.push(eyeOf(other, other.size[1]));
     try {
       lookThrough(inst, camera, target);
+      inst.eyes = [eyeOf(camera, target.height)];
       if (inst.cameras.size > 0 && GlNode.drawPictures(inst)) lookThrough(inst, camera, target);
       drawFrame(inst, delta);
       if (inst.playing || (inst.scenePass && hasActiveParticles(inst))) {
@@ -2137,6 +2136,7 @@ export class GlNode extends Node {
       const { width, height, scene: { fbo } } = picture, view = { camera, picture, fbo, width, height, transparent: false, effects: false };
       views.set(name, view);
       lookThrough(inst, camera, view);
+      inst.eyes.push(eyeOf(camera, height));
       for (const other of findShown(inst)) shown.add(other);
     }
     // One in a picture was found after it, and is drawn before it

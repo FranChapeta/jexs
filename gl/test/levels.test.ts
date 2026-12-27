@@ -192,8 +192,8 @@ test("an entity fades out toward the distance it is drawn to, and casts no shado
   await run({ $entityUpdate: "far", drawDistance: 20 });
   assert.equal(await run({ $entityGet: "far", prop: "drawDistance" }), 20);
   /** How many cast a shadow, and how much is gone of each that is drawn: the last of the 28 numbers of a copy has that. */
-  const look = async (z: number) => {
-    await run({ $glCamera: true, x: 1.5, y: 0.5, z: z + 0.5, lookAt: [1.5, 0.5, 0], fov: 90, far: 500 });
+  const look = async (z: number, fov = 90) => {
+    await run({ $glCamera: true, x: 1.5, y: 0.5, z: z + 0.5, lookAt: [1.5, 0.5, 0], fov, far: 500 });
     frame();
     const lists = uploads.get("ARRAY_BUFFER") ?? [], gone = lists.flatMap(list => list.length === 28 || list.length === 56
       ? Array.from({ length: list.length / 28 }, (_, i) => list[i * 28 + 27] % 1) : []);
@@ -204,6 +204,15 @@ test("an entity fades out toward the distance it is drawn to, and casts no shado
   assert.deepEqual([shadows, none], [2, 0]);
   assert.ok(Math.abs(half - 0.5) < 0.05, String(half));
   assert.deepEqual(await look(21), { shadows: 1, gone: [0] });
+  assert.deepEqual(await look(21, 60), { shadows: 1, gone: [0] });
+  assert.deepEqual(await look(35, 30), { shadows: 2, gone: [0, 0] }, "zoomed in");
+  assert.deepEqual(await look(44, 30), { shadows: 1, gone: [0] });
+  // One that looks from above and never goes by how far things are counts only while its picture is seen
+  await run({ $glCamera: "map", x: 0, y: 50, z: 0.01, lookAt: [0, 0, 0], ortho: true, fov: 40, width: 16, height: 16 });
+  assert.deepEqual((await look(21)).shadows, 1);
+  await run({ $entityUpdate: "near", texture: "map" });
+  assert.deepEqual((await look(21)).shadows, 2);
+  await run({ $glCameraRemove: "map" });
   await run({ $glSettings: true, distanceScale: 1.5 });
   assert.deepEqual(await look(21), { shadows: 2, gone: [0, 0] });
   assert.deepEqual(await look(31), { shadows: 1, gone: [0] });

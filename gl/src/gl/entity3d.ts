@@ -8,7 +8,7 @@ import type { DepthPass, DepthProgram } from "./depthPass.js";
 import { keepCoverage } from "./textures.js";
 import { mat4Billboard, mat4ModelQuat, mat4Multiply, turnInPlace, _projM, _viewM } from "./math.js";
 import { setCameraMatrices } from "./camera.js";
-import { pickLevel, settleVersions, type Eye } from "./levels.js";
+import { eyeOf, pickLevel, settleVersions, type Eye } from "./levels.js";
 import { CUBE_VERTS, FLAT_QUAD_VERTS, SHAPE_3D, SHAPE_FLAT, getRoundedCubeVerts } from "./geometry.js";
 import { bindFollows } from "./boneTable.js";
 import { BONE_ATTRIBS, COPY_ATTRIBS, INST_STRIDE, MESH_STRIDE, MESH_STRIDE_BYTES, MODEL_ATTRIBS, VERTEX_ATTRIBS } from "./shaders.js";
@@ -48,18 +48,18 @@ export function makeSlotRoom(inst: GlInstance): void {
 /** Over which part of the distance it is drawn to an entity fades out. */
 const FADE = 0.1;
 
-/** How much of a placed entity is gone for an eye, as it is no longer drawn at `far` from it. */
-function findGone({ spheres }: GlInstance, slot: number, far: number, { x, y, z, ortho }: Pick<Eye, "x" | "y" | "z" | "ortho">): number {
+/** How much of a placed entity is gone for an eye, as it is no longer drawn at `far` from it, or further when that is zoomed in. */
+function findGone({ spheres }: GlInstance, slot: number, far: number, { x, y, z, ortho, zoom }: Eye): number {
   if (ortho) return 0;
   const s = slot * 4, away = Math.hypot(spheres[s] - x, spheres[s + 1] - y, spheres[s + 2] - z);
-  return Math.min(Math.max((away / far - 1 + FADE) / FADE, 0), 1);
+  return Math.min(Math.max((away / (far * zoom) - 1 + FADE) / FADE, 0), 1);
 }
 
 /** Work out where every entity is this frame: its model matrix, whether it is in view and how far away. */
 export function placeModels(inst: GlInstance): void {
   makeSlotRoom(inst);
   const { store, spheres, distances, placed, camera: cam, gone, beyond, eyes, distanceScale } = inst;
-  const eye = { x: cam.x + cam.shakeX, y: cam.y + cam.shakeY, z: cam.z, ortho: cam.ortho };
+  const eye = eyeOf(cam, inst.vpHeight);
   setCameraMatrices(inst);
   const planes = viewPlanes(mat4Multiply(_projM, _viewM)), picked: MeshVersions[] = [], bent: number[] = [];
   for (let slot = 0; slot < store.count; slot++) {

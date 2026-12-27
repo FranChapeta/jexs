@@ -136,6 +136,8 @@ What doesn't have to be seen from afar at all, such as grass or small stones, ca
 
 It fades out over the last tenth of that, and past it is neither drawn nor casts a shadow. It still collides.
 
+Through a scope or binoculars things are seen from further away: with a `fov` under 60, the distance grows as much as things look larger. At a `fov` of 30 that is a bit over twice.
+
 For a slower device, or as a setting of a game, `distanceScale` changes all of these distances at once. It is on `$glInit`, or at any time on `$glSettings`:
 
 ```json

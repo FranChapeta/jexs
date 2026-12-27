@@ -19,6 +19,9 @@ const WORTH_DRAWING = 10_000;
 /** How long the worker is kept when it has nothing to do, in ms. */
 const IDLE_MS = 10_000;
 
+/** `tall` at 60 degrees, the angle of view a camera starts with. */
+const USUAL_TALL = 0.5 / Math.tan(Math.PI / 6);
+
 /** Where a camera is, and how tall something of size 1 is at a distance of 1, or in ortho at any: as a part of its view, and in pixels. */
 export interface Eye {
   x: number;
@@ -28,11 +31,13 @@ export interface Eye {
   ortho: boolean;
   tall: number;
   pixels: number;
+  /** How many times as large things look as at the angle of view a camera starts with, or 1 when it is wider. */
+  zoom: number;
 }
 
 export function eyeOf({ x, y, z, shakeX, shakeY, near, fov, ortho }: GlCamera, height: number): Eye {
   const tall = 1 / (ortho ? fov : 2 * Math.tan(fov * Math.PI / 360));
-  return { x: x + shakeX, y: y + shakeY, z, near, ortho, tall, pixels: height * tall };
+  return { x: x + shakeX, y: y + shakeY, z, near, ortho, tall, pixels: height * tall, zoom: Math.max(1, tall / USUAL_TALL) };
 }
 
 export function makeVersions(meshes: GpuMesh[], errors: number[], given = false): MeshVersions {

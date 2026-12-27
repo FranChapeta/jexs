@@ -349,7 +349,7 @@ export interface GlInstance {
   /** How much of each entity is gone as it is too far away, all of it at 1, and whether it is for every camera. */
   gone: Float32Array;
   beyond: Uint8Array;
-  /** The cameras that see the scene in this frame. */
+  /** The cameras that the scene is drawn through in this frame. */
   eyes: Eye[];
   ambientColor: [number, number, number];
   ambient: number;
