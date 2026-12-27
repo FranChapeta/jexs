@@ -91,8 +91,6 @@ export function drawEquirectSky(
   invViewProj: Float32Array, intensity: number, rotation: number, linear: boolean,
 ): void {
   gl.useProgram(sky.program);
-  gl.depthMask(false);          // don't write depth — it's the backdrop
-  gl.disable(gl.DEPTH_TEST);
   gl.bindBuffer(gl.ARRAY_BUFFER, sky.buffer);
   gl.enableVertexAttribArray(sky.aPos);
   gl.vertexAttribPointer(sky.aPos, 2, gl.FLOAT, false, 0, 0);
@@ -106,13 +104,33 @@ export function drawEquirectSky(
   gl.uniform1i(sky.uLinear, linear ? 1 : 0);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
   gl.bindSampler(0, null);
-  gl.depthMask(true);
-  gl.enable(gl.DEPTH_TEST);
 }
 
-/** Draw what is behind the scene, if it has anything: its panorama, or else its gradient. Gives how many draws it took. */
+/** The panorama of a scene, once it is loaded. */
+const findPanorama = ({ envSky, textures }: GlInstance) => envSky ? textures.get(envSky.texture) : undefined;
+
+/** Whether there is anything behind the scene for `drawSky` to draw. */
+export function hasSky(inst: GlInstance): boolean {
+  return !!findPanorama(inst) || !!(inst.skyTop && inst.skyBottom && inst.skyboxProg);
+}
+
+/**
+ * Draw what is behind the scene, if it has anything: its panorama, or else its gradient. It is as far as can be, so what
+ * is drawn already hides it. Gives how many draws it took.
+ */
 export function drawSky(inst: GlInstance, createProgram: CreateProgram): number {
-  const { gl, envSky } = inst, picture = envSky ? inst.textures.get(envSky.texture) : undefined;
+  const { gl } = inst;
+  // Where nothing is drawn, the depth is that of the sky
+  gl.depthFunc(gl.LEQUAL);
+  gl.depthMask(false);
+  const draws = drawBackdrop(inst, createProgram);
+  gl.depthMask(true);
+  gl.depthFunc(gl.LESS);
+  return draws;
+}
+
+function drawBackdrop(inst: GlInstance, createProgram: CreateProgram): number {
+  const { gl, envSky } = inst, picture = findPanorama(inst);
   if (!envSky || !picture) return drawGradientSky(inst);
   inst.envSkyProg ??= initEquirectSky(gl, createProgram);
   const invViewProj = mat4Invert(mat4Multiply(_projM, _viewM));
@@ -137,8 +155,6 @@ function drawGradientSky(inst: GlInstance): number {
   const sunX = ahead ? (p[0] * vx + p[4] * vy + p[8] * vz + p[12] * vw) / w : 100;
   const sunY = ahead ? (p[1] * vx + p[5] * vy + p[9] * vz + p[13] * vw) / w : 100;
 
-  gl.depthMask(false);
-  gl.disable(gl.DEPTH_TEST);
   gl.useProgram(skyboxProg);
   gl.uniform3fv(at.uSkyTop, skyTop);
   gl.uniform3fv(at.uSkyBottom, skyBottom);
@@ -149,7 +165,5 @@ function drawGradientSky(inst: GlInstance): number {
   gl.vertexAttribPointer(at.aPosition, 2, gl.FLOAT, false, 0, 0);
   gl.drawArrays(gl.TRIANGLES, 0, 6);
   gl.disableVertexAttribArray(at.aPosition);
-  gl.enable(gl.DEPTH_TEST);
-  gl.depthMask(true);
   return 1;
 }

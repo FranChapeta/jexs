@@ -16,7 +16,7 @@ import { renderGpuParticles } from "./particleSystem.js";
 import { applyPostProcessing, ensureFBOs, hasEffects } from "./postProcess.js";
 import { createProgram } from "./program.js";
 import { renderShadowPass } from "./shadows.js";
-import { drawSky } from "./skybox.js";
+import { hasSky } from "./skybox.js";
 import { renderTextTexture } from "./textRendering.js";
 import { createTexture } from "./textures.js";
 
@@ -30,8 +30,9 @@ export function drawFrame(inst: GlInstance, delta: number): void {
   time("Scene");
 
   const { width, height, transparent } = target, [red, green, blue, alpha] = inst.clearColor;
-  // Nothing is behind the picture of a camera to be seen through it
-  const clearColor: GlInstance["clearColor"] = transparent ? [0, 0, 0, 0] : [red, green, blue, target.effects ? alpha : 1];
+  // Nothing is behind the picture of a camera to be seen through it, nor behind a sky
+  const isSolid = !target.effects || (mode3d && hasSky(inst));
+  const clearColor: GlInstance["clearColor"] = transparent ? [0, 0, 0, 0] : [red, green, blue, isSolid ? 1 : alpha];
   const [vw, vh] = viewSize(inst);
 
   const outlined = mode3d && target.effects ? findOutlined(store) : [];
@@ -68,10 +69,7 @@ export function drawFrame(inst: GlInstance, delta: number): void {
   // The passes above draw to viewports of their own
   gl.viewport(inst.vpOffsetX, height - inst.vpOffsetY - inst.vpHeight, inst.vpWidth, inst.vpHeight);
   const flat = inst.flatPass ??= new FlatPass(inst), scene = inst.scenePass;
-  if (scene) {
-    scene.open();
-    if (!transparent) inst.metricsDrawCalls += drawSky(inst, createProgram);
-  }
+  scene?.open();
   flat.open(vw, vh);
   if (!scene) flat.drawGround();
 
@@ -106,7 +104,7 @@ export function drawFrame(inst: GlInstance, delta: number): void {
   flat.flush();
 
   if (scene) {
-    scene.drawScene();
+    scene.drawScene(!transparent && hasSky(inst));
     if (inst.gpuParticles.size > 0) time("Particles");
     inst.metricsDrawCalls += renderGpuParticles(inst, gl, cam.x + cam.shakeX, cam.y + cam.shakeY, cam.z, delta);
     inst.metricsDrawCalls += drawOutlines(inst, outlined.filter(({ over }) => !over), createProgram);

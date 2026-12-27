@@ -37,6 +37,40 @@ test("each look is drawn with its own surface in every frame, and its vertices a
   }
 });
 
+test("solids are uploaded at once, and each look is read from where its copies are", async t => {
+  const starts: number[] = [];
+  const { run, frame, uploads } = await createScene(t, { perspective: true }, undefined, {
+    // The first column of a copy's matrix, whose attributes are all at 0 here
+    vertexAttribPointer: (_at: number, size: number, _type: unknown, _fixed: boolean, stride: number, from: number) => {
+      if (size === 4 && stride === 112 && from % 112 === 0) starts.push(from / 112);
+    },
+  });
+  await run({ $glCamera: true, x: 0, y: 0, z: 20, lookAt: [0, 0, 0] });
+  // From the nearest to the farthest: two of one mesh, one of another, and a ball
+  for (const [i, name] of ["a", "a", "b"].entries()) {
+    if (i !== 1) await run(mesh(name));
+    await run({ $entityAdd: `e${i}`, type: "mesh", mesh: name, translation: [0, 0, 9 - i], scale: [1, 1, 1] });
+  }
+  await run(ball("ball"));
+  const sizes = () => [...uploads.values()].flat().filter(({ length }) => length % 28 === 0).map(({ length }) => length / 28);
+
+  frame();
+  assert.deepEqual(sizes(), [4]);
+  assert.deepEqual(starts, [0, 2, 3]);
+
+  // The other mesh comes first, and is read from elsewhere
+  starts.length = 0;
+  await run({ $entityUpdate: "e2", translation: [0, 0, 12] });
+  frame();
+  assert.deepEqual(sizes(), [4]);
+  assert.deepEqual(starts, [0, 1]);
+  // Nothing is read from elsewhere where the order stays
+  starts.length = 0;
+  await run({ $glCamera: true, x: 0.1 });
+  frame();
+  assert.deepEqual(starts, []);
+});
+
 /** The parts that the shaders of the copies drawn in the last frame have, once each. */
 const drawnParts = (shaders: string[]): string[] => [...new Set(shaders.filter(source => source.includes("a_extra"))
   .map(source => [...source.matchAll(/#define (HOLES|LIGHT_SHADOWS)\b/g)].map(([, part]) => part).join(" ")))].sort();

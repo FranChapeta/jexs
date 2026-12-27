@@ -26,6 +26,29 @@ const solids = (): Step[] => [
   })),
 ];
 
+/** A picture of a sky all around, as a file. */
+function paintPanorama(): string {
+  const canvas = document.createElement("canvas"), context = canvas.getContext("2d");
+  canvas.width = 2048;
+  canvas.height = 1024;
+  if (!context) throw new Error("No panorama can be painted");
+  const sky = context.createLinearGradient(0, 0, 0, canvas.height);
+  for (const [at, shade] of [[0, "#2255aa"], [0.5, "#cce0f5"], [0.51, "#665544"], [1, "#332211"]] as const) sky.addColorStop(at, shade);
+  context.fillStyle = sky;
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL();
+}
+
+/** A pyramid of its own for each entity, so nothing is drawn together. */
+const meshes = (): Step[] => Array.from({ length: 500 }, (_, i) => {
+  const corners = [[0, 1, 0], [-1, 0, 1], [1, 0, 1], [1, 0, -1], [-1, 0, -1]].map(at => at.map(x => x * (0.5 + random())));
+  const positions = [[0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 1]].flatMap(side => side.flatMap(corner => corners[corner]));
+  return [
+    { $glRegisterMesh: `m${i}`, positions: new Float32Array(positions), normals: new Float32Array(positions.map((_, at) => at % 3 === 1 ? 1 : 0)) },
+    { $entityAdd: `e${i}`, type: "mesh", mesh: `m${i}`, translation: [random() * 50 - 25, random() * 4, random() * 50 - 25], scale: [1, 1, 1], color: color() },
+  ];
+}).flat();
+
 const scenes: Record<string, () => Step[]> = {
   flat: () => [
     { $glInit: "#stage", metrics: true },
@@ -34,6 +57,11 @@ const scenes: Record<string, () => Step[]> = {
     })),
   ],
   solids: () => [...init(), ...solids()],
+  sky: () => [...init(), ...solids(), { $glTexture: "panorama", src: paintPanorama() }, { $glSettings: true, skybox: "panorama" }],
+  gradient: () => [...init({ skyTop: [0.1, 0.3, 0.7], skyBottom: [0.8, 0.7, 0.6] }), sun, ...solids()],
+  meshes: () => [...init(), ...meshes()],
+  // The same, but the camera goes around, so what is nearest changes
+  around: () => [...init(), ...meshes()],
   lights: () => [
     ...init(), ...solids(),
     ...Array.from({ length: 200 }, (_, i) => ({ $entityAdd: `l${i}`, type: "light", translation: [random() * 50 - 25, 3 + random() * 2, random() * 50 - 25], radius: 6, color: color() })),
@@ -72,6 +100,7 @@ async function draw(name: string): Promise<void> {
       store.data[slot * STRIDE + F_TX] += Math.sin(time / 500 + slot) * 0.01;
       store.invalidateWorldTransform(slot);
     }
+    if (name === "around") void resolve({ $glCamera: true, x: Math.sin(time / 500) * 34, z: Math.cos(time / 500) * 34 }, context);
     // A still scene isn't drawn again, so have it asked for every frame
     store.onChange?.();
     requestAnimationFrame(ask);
@@ -80,7 +109,7 @@ async function draw(name: string): Promise<void> {
   await wait(WARM_UP);
   const reads: string[] = [];
   for (let i = 0; i < READS; i++) { await wait(500); reads.push(stage.innerText); }
-  if (asked.has("pictures") && !["particles", "moving"].includes(name)) {
+  if (asked.has("pictures") && !["particles", "moving", "around"].includes(name)) {
     const picture = await resolve({ $glSnapshot: true }, context);
     if (picture instanceof Blob) await send(`/picture/${name}`, picture);
   }

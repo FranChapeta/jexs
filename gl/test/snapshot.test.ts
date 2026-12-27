@@ -29,6 +29,21 @@ function stubPictures(t: { after: (run: () => void) => void }): void {
   t.after(() => { if (before) Object.defineProperty(globalThis, "ImageData", before); else Reflect.deleteProperty(globalThis, "ImageData"); });
 }
 
+test("a transparent snapshot has no sky", async t => {
+  const { run, shaders } = await createScene(t, { perspective: true, skyTop: [0, 0, 1], skyBottom: [1, 1, 1] }, undefined, {
+    fenceSync: () => ({}),
+    clientWaitSync: () => "ALREADY_SIGNALED",
+    getError: () => 0,
+    getParameter: (name: unknown) => name === "MAX_VIEWPORT_DIMS" ? [4096, 4096] : 4096,
+  });
+  stubPictures(t);
+  for (const transparent of [false, true]) {
+    shaders.length = 0;
+    await run({ $glSnapshot: true, width: 8, height: 4, transparent });
+    assert.equal(shaders.some(source => source.includes("u_skyTop")), !transparent);
+  }
+});
+
 test("a snapshot waits for the card without holding anything up, and keeps the buffers the canvas is drawn with", async t => {
   const card = { made: false }, waits: string[] = [];
   const { run, frame, calls } = await createScene(t, { perspective: true, bloom: { intensity: 1 } }, undefined, {

@@ -14,11 +14,12 @@ import { CUBE_VERTS } from "./geometry.js";
 import { uploadLights } from "./lightCells.js";
 import { PICTURE_UNITS, SceneBlock, surfaceUniform } from "./lighting.js";
 import { _projM, _viewM, bindTex } from "./math.js";
-import { finishProgram, setBlendMode, startProgram, type ProgramBuild } from "./program.js";
+import { createProgram, finishProgram, setBlendMode, startProgram, type ProgramBuild } from "./program.js";
 import {
-  BONE_ATTRIBS, COPY_ATTRIBS, FRAG_3D_SRC, INST_STRIDE_BYTES, MESH_STRIDE, MODEL_ATTRIBS, STRIDE_3D, STRIDE_3D_BYTES, VERTEX_ATTRIBS,
+  BONE_ATTRIBS, COPY_ATTRIBS, FRAG_3D_SRC, INST_STRIDE, INST_STRIDE_BYTES, MESH_STRIDE, MODEL_ATTRIBS, STRIDE_3D, STRIDE_3D_BYTES, VERTEX_ATTRIBS,
   PART_ATTRIBS, VERT_3D_INST_SRC, VERT_3D_SRC, bend,
 } from "./shaders.js";
+import { drawSky } from "./skybox.js";
 import { compressPicture, keepCoverage } from "./textures.js";
 
 type Shape = Float32Array | GpuMesh;
@@ -74,6 +75,19 @@ interface Look {
   used: boolean;
   /** The solids that have it, in the scene and in what nothing hides. */
   slots: [number[], number[]];
+}
+
+/** How copies of a shape are read, from the one at `first` of the instance buffer on. */
+interface Layout {
+  vao: WebGLVertexArrayObject;
+  first: number;
+}
+
+/** Copies that are drawn together, and which of those in the instance buffer is the first. */
+interface Batch {
+  look: Look;
+  first: number;
+  copies: number;
 }
 
 /** What an entity looks like, before it is known whether there is a look like it. The next entity's is written over it. */
@@ -133,7 +147,7 @@ export class ScenePass {
   /** Whether what is being drawn hides all that is behind it, but for the holes of its picture. */
   private hiding = false;
   /** How copies of each shape are read: by the default program, and by custom ones, which have all at the same places. */
-  private readonly layouts = new WeakMap<Shape, [WebGLVertexArrayObject?, WebGLVertexArrayObject?]>();
+  private readonly layouts = new WeakMap<Shape, [Layout?, Layout?]>();
   /** What the uniforms that differ between looks were last given. */
   private readonly told = new Map<WebGLUniformLocation | null, number[]>();
   private bias = 0;
@@ -147,6 +161,8 @@ export class ScenePass {
   /** What is told of each, and how much of that is written. */
   private data: Float32Array;
   private written = 0;
+  /** While solids are taken in, what is to be drawn once all of them are uploaded. */
+  private batches: Batch[] | null = null;
   /** What every program is told of the scene. */
   private readonly block: SceneBlock;
 
@@ -331,8 +347,9 @@ export class ScenePass {
     return look;
   }
 
-  drawScene(): void {
-    this.drawLayer(this.scene);
+  /** Draw the scene, with the sky behind it if `sky`. */
+  drawScene(sky: boolean): void {
+    this.drawLayer(this.scene, sky);
     // What is drawn between the layers binds textures of its own
     this.texture = null;
   }
@@ -345,28 +362,46 @@ export class ScenePass {
     gl.clear(gl.DEPTH_BUFFER_BIT);
     // The occlusion at a pixel is that of what is behind it
     this.block.clearOcclusion();
-    this.drawLayer(this.over);
+    this.drawLayer(this.over, false);
     return true;
   }
 
+  /** Draw the sky where nothing is drawn yet. */
+  private drawBehind(): void {
+    const { inst } = this;
+    this.useDepthBias(0);
+    this.leaveOut(0);
+    inst.gl.bindVertexArray(null);
+    this.using = this.texture = null;
+    inst.metricsDrawCalls += drawSky(inst, createProgram);
+  }
+
   /** Draw the entities of a layer, those that are nearer over the others. */
-  private drawLayer({ at, solids, inOrder, seeThrough }: Layer): void {
+  private drawLayer({ at, solids, inOrder, seeThrough }: Layer, sky: boolean): void {
     const { gl, distances } = this.inst;
     this.using = null;
     setBlendMode(gl, undefined);
+    // After the solids it is only worked out where it is seen. What it may be seen through needs it to be there before
+    const skyFirst = inOrder.length > 0 || solids.some(({ picture, holes, cutoff }) => picture && holes && cutoff < 0);
+    if (sky && skyFirst) this.drawBehind();
     for (const slots of inOrder) for (const slot of slots) this.draw(slot);
 
     // The nearest solids first, for the pixels they cover not to be worked out for what is behind them,
     // and those that look the same together
     this.flush();
     this.hiding = true;
+    const batches: Batch[] = this.batches = [];
     for (const { slots } of solids) sortNearest(slots[at], distances);
     for (const look of solids.sort((a, b) => distances[a.slots[at][0]] - distances[b.slots[at][0]])) {
       this.useLook(look);
       for (const slot of look.slots[at]) this.write(slot, look);
     }
     this.flush();
+    this.batches = null;
+    if (batches.length > 0) this.upload();
+    for (const batch of batches) this.drawBatch(batch);
     this.hiding = false;
+    if (sky && !skyFirst) this.drawBehind();
 
     // The occlusion at a pixel is that of the solid behind it
     if (seeThrough.length > 0) this.block.clearOcclusion();
@@ -434,8 +469,6 @@ export class ScenePass {
       && look.normalMap === now.normalMap && look.normalScale === now.normalScale && look.depthBias === now.depthBias
       && look.unseen === now.unseen) return;
     this.flush();
-    this.useDepthBias(look.depthBias);
-    this.leaveOut(look.unseen);
     this.look = look;
   }
 
@@ -460,11 +493,34 @@ export class ScenePass {
     this.copies++;
   }
 
-  /** Draw the copies taken in so far. */
+  /** Draw the copies taken in so far, or have them drawn along with the other solids. */
   private flush(): void {
-    const { inst, look } = this, { gl } = inst;
+    const { look, copies, batches } = this;
     this.look = null;
-    if (!look || this.copies === 0) return;
+    this.copies = 0;
+    if (!look || copies === 0) return;
+    const batch = { look, copies, first: this.written / INST_STRIDE - copies };
+    if (batches) {
+      batches.push(batch);
+      return;
+    }
+    this.upload();
+    this.drawBatch(batch);
+  }
+
+  /** Upload what is written of the copies. */
+  private upload(): void {
+    const { gl, instanceBuf } = this.inst;
+    gl.bindBuffer(gl.ARRAY_BUFFER, instanceBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, this.data.subarray(0, this.written), gl.DYNAMIC_DRAW);
+    this.written = 0;
+  }
+
+  /** Draw copies that are uploaded. */
+  private drawBatch({ look, first, copies }: Batch): void {
+    const { inst } = this, { gl } = inst;
+    this.useDepthBias(look.depthBias);
+    this.leaveOut(look.unseen);
     const { shape, shader, picture, blend, smoothCut, holes } = look, bends = !!skinOf(shape);
     const copied = shader ? null : this.findCopied(holes || !this.hiding, bends);
     if (shader) {
@@ -476,52 +532,49 @@ export class ScenePass {
       this.useMaps(look, copied);
       // All of its picture, for a layout that has no part of it
       if (bends) gl.vertexAttrib4f(PART_ATTRIBS.a_uvRect, 0, 0, 1, 1);
-    } else {
-      this.copies = this.written = 0;
-      return;
-    }
-    if (!this.using) gl.bindBuffer(gl.ARRAY_BUFFER, inst.instanceBuf);
+    } else return;
     this.using = copied;
-    this.useLayout(shape, shader ? 1 : 0);
-    gl.bufferData(gl.ARRAY_BUFFER, this.data.subarray(0, this.written), gl.DYNAMIC_DRAW);
+    this.useLayout(shape, shader ? 1 : 0, first);
 
     if (picture) this.texture = bindTex(gl, picture, this.texture);
     this.openBlend(blend, smoothCut);
-    drawCopies(gl, shape, gl.TRIANGLES, this.copies);
+    drawCopies(gl, shape, gl.TRIANGLES, copies);
     this.closeBlend(blend, smoothCut);
-    this.copies = this.written = 0;
   }
 
-  /** Have copies of a shape read from its buffers and that of what is told of them, which is left bound. */
-  private useLayout(shape: Shape, custom: 0 | 1): void {
+  /** Have copies of a shape read from its buffers and, from the `first` on, that of what is told of them, which is left bound. */
+  private useLayout(shape: Shape, custom: 0 | 1, first: number): void {
     const { inst, copied: { attribs: at } } = this, { gl } = inst;
     let layouts = this.layouts.get(shape);
     if (!layouts) this.layouts.set(shape, layouts = []);
-    const known = layouts[custom];
-    const layout = known ?? (layouts[custom] = gl.createVertexArray());
-    gl.bindVertexArray(layout);
-    if (known) return;
-    if (!(shape instanceof Float32Array)) shape.vaos.push(layout);
+    const known = layouts[custom], layout = known ?? (layouts[custom] = { vao: gl.createVertexArray(), first });
+    gl.bindVertexArray(layout.vao);
+    if (known?.first === first) return;
+    layout.first = first;
 
     // Every program has what a vertex carries at the same places
     const mesh = shape instanceof Float32Array ? null : shape;
-    bindVertices(gl, shape instanceof Float32Array ? shapeBuffer(inst, shape) : shape.vbo, mesh, true);
-    if (mesh) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.ibo);
+    if (!known) {
+      mesh?.vaos.push(layout.vao);
+      bindVertices(gl, shape instanceof Float32Array ? shapeBuffer(inst, shape) : shape.vbo, mesh, true);
+      if (mesh) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.ibo);
+      if (mesh) bindFollows(gl, mesh);
+      gl.bindBuffer(gl.ARRAY_BUFFER, inst.instanceBuf);
+    }
 
     // What is told of each copy, by where its 4 numbers start
     const { u_model: aModel, u_color: aColor } = COPY_ATTRIBS;
-    const bends = skinOf(shape);
-    if (mesh) bindFollows(gl, mesh);
+    const bends = skinOf(shape), start = first * INST_STRIDE_BYTES;
     const attrs = custom
       ? [[aModel, 0], [aModel + 1, 4], [aModel + 2, 8], [aModel + 3, 12], [aColor, 16], [at.a_color, 16]]
       : [...MODEL_ATTRIBS.map((name, i) => [at[name], i * 4]), [at.a_color, 16], ...bends ? [] : [[at.a_uvRect, 20]], [at.a_extra, 24]];
-    gl.bindBuffer(gl.ARRAY_BUFFER, inst.instanceBuf);
     for (const [attr, from] of attrs) {
+      gl.vertexAttribPointer(attr, 4, gl.FLOAT, false, INST_STRIDE_BYTES, start + from * 4);
+      if (known) continue;
       gl.enableVertexAttribArray(attr);
-      gl.vertexAttribPointer(attr, 4, gl.FLOAT, false, INST_STRIDE_BYTES, from * 4);
       gl.vertexAttribDivisor(attr, 1);
     }
-    if (bends) gl.vertexAttribPointer(BONE_ATTRIBS.a_firstBone, 1, gl.FLOAT, false, INST_STRIDE_BYTES, 80);
+    if (bends) gl.vertexAttribPointer(BONE_ATTRIBS.a_firstBone, 1, gl.FLOAT, false, INST_STRIDE_BYTES, start + 80);
   }
 
   /** Give a uniform of the program in use one number or three, unless it has them. */
