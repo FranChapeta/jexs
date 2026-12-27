@@ -2,10 +2,10 @@
  * Cascaded shadow map initialization and cascade computation.
  */
 
-import type { CreateProgram, GlInstance } from "./types.js";
+import type { GlInstance } from "./types.js";
 import { mat4LookAt, mat4Ortho, mat4Multiply } from "./math.js";
-import { CLAMPED_DEPTH_FRAG_SRC, CLAMPED_DEPTH_VERT_SRC, DEPTH_FRAG_SRC, DEPTH_VERT_SRC } from "./shaders.js";
-import { DepthPass, createDepthMap } from "./depthPass.js";
+import { CLAMPED_DEPTH_FRAG_SRC, CLAMPED_DEPTH_VERT_SRC } from "./shaders.js";
+import { DepthPass, DepthPrograms, createDepthMap } from "./depthPass.js";
 import { DrawnPart, drawParts } from "./depthMaps.js";
 import { viewPlanes } from "./entity3d.js";
 
@@ -26,20 +26,19 @@ function sizeMaps(inst: GlInstance, resolution: number): void {
 }
 
 /** What is nearer the light than a map goes back casts its shadow too, so it must not be cut off there: the card sees to that, or the shaders do. */
-function initShadow(inst: GlInstance, createProgram: CreateProgram): DepthPass {
+function initShadow(inst: GlInstance): DepthPass {
   const { gl } = inst;
   inst.shadowClamp = gl.getExtension("EXT_depth_clamp")?.DEPTH_CLAMP_EXT;
-  const [vert, frag] = inst.shadowClamp ? [DEPTH_VERT_SRC, DEPTH_FRAG_SRC] : [CLAMPED_DEPTH_VERT_SRC, CLAMPED_DEPTH_FRAG_SRC];
-  return new DepthPass(gl, vert, frag, ["u_viewProjection"], createProgram);
+  return new DepthPass(inst.shadowClamp ? inst.depthPrograms : new DepthPrograms(gl, CLAMPED_DEPTH_VERT_SRC, CLAMPED_DEPTH_FRAG_SRC, ["u_viewProjection"]));
 }
 
 /**
  * Render the cascaded shadow depth pass of the first directional light, if it casts shadows.
  * Writes depth into the shadow atlas FBO. Restores GL state afterward, but for the viewport.
  */
-export function renderShadowPass(inst: GlInstance, createProgram: CreateProgram): void {
+export function renderShadowPass(inst: GlInstance): void {
   if (!inst.shadow) return;
-  const pass = inst.shadowPass ??= initShadow(inst, createProgram);
+  const pass = inst.shadowPass ??= initShadow(inst);
 
   const gl = inst.gl;
   const casters = computeShadowCascades(inst);

@@ -14,7 +14,8 @@ import { CELL, CoverMap, ENCODE_DISTANCE, NOTHING, type CoverView } from "./cove
 import { DepthPass } from "./depthPass.js";
 import { drawSolids, findBounds, findCutoff, findSeeThrough, findUnseen, gatherSolids, inSight, isOutline, meshOf, pictureOf, viewPlanes } from "./entity3d.js";
 import { countTriangles } from "./levels.js";
-import { DEPTH_FRAG_SRC, DEPTH_VERT_SRC, POST_VERT_SRC } from "./shaders.js";
+import { POST_VERT_SRC } from "./shaders.js";
+import { PixelReader } from "./pixelReader.js";
 import { createFBO, drawFullscreenQuad, initPostQuad } from "./postProcess.js";
 import { createProgram } from "./program.js";
 import { _projM, _viewM, mat4Multiply } from "./math.js";
@@ -31,8 +32,11 @@ const AROUND = 0.1;
 /** A picture has no more pixels than this, or is made at half the size. */
 const MOST_PIXELS = 3_000_000;
 
-/** How many frames go by until the next picture after one that wasn't worth it, or that is still of what the camera sees. */
+/** How many frames go by until the next picture after one that wasn't worth it, or that is still of what the camera sees: twice as many each time for that. */
 const WAIT = 30;
+
+/** Where reading a picture takes longer than this, in ms, as in Chrome 150 to 159, which waits for the card, the next one is asked for after `REST` times as long. */
+const SLOW_MS = 4, REST = 50;
 
 /** For how long something that moved isn't taken for one that hides others, in ms: twice as long each time, up to the most. */
 const RESTLESS_MS = 500, MOST_RESTLESS_MS = 16_000;
@@ -61,7 +65,7 @@ interface Buffers {
   height: number;
   depth: { fbo: WebGLFramebuffer; tex: WebGLTexture };
   cells: { fbo: WebGLFramebuffer; tex: WebGLTexture };
-  read: WebGLBuffer;
+  reader: PixelReader;
 }
 
 /** The nearest and farthest distance in each cell, as the numbers `CoverMap` reads. */
@@ -109,23 +113,23 @@ export class Culling {
   private seen: number[] = [];
   /** How many frames the picture has been of just what the camera sees. */
   private age = 0;
-  private asked: (Picture & { sync: WebGLSync }) | null = null;
+  private asked: Picture | null = null;
   /** How many frames until the next picture. */
   private wait = 0;
+  /** When the next picture may be asked for, for reading them to take little of the time. */
+  private rested = 0;
   /** Until when something that hid others and moved isn't asked to again, and how long that was. */
   private readonly restless = new WeakMap<EntityMeta, { until: number; ms: number }>();
   /** How many entities were left out of the last frame. */
   hidden = 0;
 
   constructor(private readonly inst: GlInstance) {
-    this.depth = new DepthPass(inst.gl, DEPTH_VERT_SRC, DEPTH_FRAG_SRC, ["u_viewProjection"], createProgram);
+    this.depth = new DepthPass(inst.depthPrograms);
   }
 
   delete(): void {
     const { gl } = this.inst;
-    this.depth.delete();
     if (this.cells) gl.deleteProgram(this.cells.program);
-    if (this.asked) gl.deleteSync(this.asked.sync);
     this.asked = this.map = null;
     this.deleteBuffers();
   }
@@ -137,7 +141,7 @@ export class Culling {
       gl.deleteFramebuffer(fbo);
       gl.deleteTexture(tex);
     }
-    gl.deleteBuffer(buffers.read);
+    buffers.reader.delete();
     this.buffers = null;
   }
 
@@ -146,24 +150,30 @@ export class Culling {
    * all the same. It leaves another framebuffer and viewport when it takes a picture, which it gives whether it did.
    */
   run(kept: Set<number>): boolean {
-    this.take();
-    const now = performance.now();
-    if (this.map && !this.isAsItWas(this.covers, now)) this.map = null;
+    const before = performance.now(), taken = this.take(), now = performance.now();
+    if (taken && now - before > SLOW_MS) this.rested = now + (now - before) * REST;
+    if (this.map && !this.isAsItWas(this.covers, now)) this.forget();
     const seen = describeView(this.inst), isSame = seen.every((x, i) => x === this.seen[i]);
     const load = this.leaveOut(kept);
     // From elsewhere the picture may be off by a little, which isn't to stay when nothing moves anymore
     if (this.hidden > 0 && !isSame) this.inst.playing = true;
     if (load < WORTH_LOOKING) {
-      this.map = null;
+      this.forget();
       return false;
     }
-    this.age = this.map && isSame ? this.age + 1 : 0;
-    if (this.asked || (this.age > 0 && this.age % WAIT !== 0)) return false;
-    if (this.wait > 0) {
+    this.age = isSame ? this.age + 1 : 0;
+    if (this.asked || now < this.rested || (this.age > 0 && (this.age % WAIT !== 0 || !Number.isInteger(Math.log2(this.age / WAIT))))) return false;
+    if (!isSame && this.wait > 0) {
       this.wait--;
       return false;
     }
     return this.ask(now, seen);
+  }
+
+  /** Have the next picture be asked for as if there had been none. */
+  private forget(): void {
+    this.map = null;
+    this.seen = [];
   }
 
   /** Whether all of what hid others in a picture still does, in the same place. */
@@ -205,21 +215,15 @@ export class Culling {
     return !picture || cutoff === 0 || (cutoff === undefined && picture.clear === false);
   }
 
-  /** Read the picture that is on its way, if the card has made it. */
-  private take(): void {
-    const { inst: { gl }, asked, buffers } = this;
-    if (!asked || !buffers) return;
-    const state = gl.clientWaitSync(asked.sync, 0, 0);
-    if (state !== gl.ALREADY_SIGNALED && state !== gl.CONDITION_SATISFIED) return;
-    gl.deleteSync(asked.sync);
+  /** Read the picture that is on its way, if the card has made it. Gives whether it has. */
+  private take(): boolean {
+    const { asked, buffers } = this, cells = asked && buffers?.reader.take();
+    if (!cells) return false;
     this.asked = null;
-    const cells = new Uint8Array(Math.ceil(asked.view.width / CELL) * Math.ceil(asked.view.height / CELL) * 4);
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffers.read);
-    gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, cells);
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
     this.map = new CoverMap(asked.view, cells);
     this.covers = asked.covers;
     this.seen = asked.seen;
+    return true;
   }
 
   /** Leave out what the picture hides. Gives how much there is to draw without that, in triangles. */
@@ -316,18 +320,13 @@ export class Culling {
     gl.uniform2f(cells.at("u_range"), cam.near, cam.far);
     gl.uniform1i(cells.at("u_ortho"), cam.ortho ? 1 : 0);
     drawFullscreenQuad(inst, cells.program, gl.getAttribLocation(cells.program, "a_position"));
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffers.read);
-    gl.readPixels(0, 0, cols, rows, gl.RGBA, gl.UNSIGNED_BYTE, 0);
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    buffers.reader.ask();
     gl.bindTexture(gl.TEXTURE_2D, null);
     gl.enable(gl.BLEND);
     gl.enable(gl.DEPTH_TEST);
 
-    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-    if (!sync) return true;
-    gl.flush();
     this.asked = {
-      sync, seen,
+      seen,
       view: {
         matrix, eye, width, height, pixels, ortho: cam.ortho, near: cam.near,
         back: [_viewM[2], _viewM[6], _viewM[10], _viewM[14]],
@@ -359,17 +358,14 @@ export class Culling {
     if (this.buffers?.width === width && this.buffers.height === height) return this.buffers;
     this.deleteBuffers();
     const { gl } = this.inst, cols = Math.ceil(width / CELL), rows = Math.ceil(height / CELL);
-    const cells = createFBO(gl, cols, rows), read = gl.createBuffer(), fbo = gl.createFramebuffer(), tex = gl.createTexture();
-    if (!cells || !read || !fbo || !tex) return null;
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, read);
-    gl.bufferData(gl.PIXEL_PACK_BUFFER, cols * rows * 4, gl.STREAM_READ);
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    const cells = createFBO(gl, cols, rows), fbo = gl.createFramebuffer(), tex = gl.createTexture();
+    if (!cells || !fbo || !tex) return null;
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, width, height);
     for (const filter of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, filter, gl.NEAREST);
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, tex, 0);
     gl.drawBuffers([gl.NONE]);
-    return this.buffers = { width, height, depth: { fbo, tex }, cells, read };
+    return this.buffers = { width, height, depth: { fbo, tex }, cells, reader: new PixelReader(gl, cols, rows) };
   }
 }

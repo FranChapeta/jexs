@@ -26,12 +26,21 @@ export function deleteFBOs(inst: GlInstance): void {
   inst.bloomFbos = [];
 }
 
+/** Have the FBOs made anew for something of another size. Gives what lets go of those and puts these back. */
+export function setFBOsAside(inst: GlInstance): () => void {
+  const { fboMask, fboScene, fboA, fboB, fboTexA, fboTexB, bloomFbos, fboWidth, fboHeight } = inst;
+  inst.fboMask = inst.fboScene = inst.fboA = inst.fboB = inst.fboTexA = inst.fboTexB = null;
+  inst.bloomFbos = [];
+  return () => {
+    deleteFBOs(inst);
+    Object.assign(inst, { fboMask, fboScene, fboA, fboB, fboTexA, fboTexB, bloomFbos, fboWidth, fboHeight });
+  };
+}
+
 /** A framebuffer to draw a scene into that is like the canvas, as smooth at its edges and with 24 bits of depth, or that of another scene of its size. */
-export function createSceneFBO(gl: WebGL2RenderingContext, width: number, height: number, shared?: WebGLRenderbuffer): SceneFBO | null {
+export function createSceneFBO({ gl, samples }: GlInstance, width: number, height: number, shared?: WebGLRenderbuffer): SceneFBO | null {
   const fbo = gl.createFramebuffer(), color = gl.createRenderbuffer(), depth = shared ?? gl.createRenderbuffer();
   if (!fbo || !color || !depth) return null;
-  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-  const samples = gl.getParameter(gl.SAMPLES);
   gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
   for (const [buffer, format, attachment] of [
     [color, gl.RGBA8, gl.COLOR_ATTACHMENT0], [depth, gl.DEPTH_COMPONENT24, gl.DEPTH_ATTACHMENT],
@@ -65,7 +74,7 @@ function resizeFBOs(inst: GlInstance, w: number, h: number): boolean {
   inst.fboWidth = w; inst.fboHeight = h;
 
   // Turning an effect on brings neither jagged edges nor z-fighting
-  inst.fboScene = createSceneFBO(gl, w, h);
+  inst.fboScene = createSceneFBO(inst, w, h);
   return true;
 }
 

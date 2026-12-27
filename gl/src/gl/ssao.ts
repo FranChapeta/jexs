@@ -2,7 +2,7 @@
 
 import type { CreateProgram, GlInstance } from "./types.js";
 import { createFBO, drawFullscreenQuad, initPostQuad } from "./postProcess.js";
-import { DEPTH_FRAG_SRC, DEPTH_VERT_SRC, POST_VERT_SRC, SSAO_BLUR_FRAG_SRC, SSAO_FRAG_SRC } from "./shaders.js";
+import { POST_VERT_SRC, SSAO_BLUR_FRAG_SRC, SSAO_FRAG_SRC } from "./shaders.js";
 import { DepthPass } from "./depthPass.js";
 import { _projM, _viewM, mat4Multiply } from "./math.js";
 import { setCameraMatrices } from "./camera.js";
@@ -37,7 +37,7 @@ export class SsaoPass {
     const { gl } = inst;
     initPostQuad(inst);
     const sample = createProgram(gl, POST_VERT_SRC, SSAO_FRAG_SRC), blur = createProgram(gl, POST_VERT_SRC, SSAO_BLUR_FRAG_SRC);
-    return sample && blur && new SsaoPass(inst, new DepthPass(gl, DEPTH_VERT_SRC, DEPTH_FRAG_SRC, ["u_viewProjection"], createProgram), sample, blur);
+    return sample && blur && new SsaoPass(inst, new DepthPass(inst.depthPrograms), sample, blur);
   }
 
   /** What the last `render` made, as the red of a picture. */
@@ -47,7 +47,6 @@ export class SsaoPass {
 
   delete(): void {
     const { gl } = this.inst;
-    this.depth.delete();
     gl.deleteProgram(this.sample);
     gl.deleteProgram(this.blur);
     this.deleteBuffers();

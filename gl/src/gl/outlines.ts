@@ -7,7 +7,7 @@
 
 import type { EntityStore, OutlineLook } from "@jexs/physics";
 import type { CreateProgram, GlInstance, OutlinePasses } from "./types.js";
-import { DepthPass } from "./depthPass.js";
+import { DepthPass, DepthPrograms } from "./depthPass.js";
 import { drawSolids, gatherSolids } from "./entity3d.js";
 import { _projM, _viewM } from "./math.js";
 import { createSceneFBO, drawFullscreenQuad } from "./postProcess.js";
@@ -52,7 +52,7 @@ export function findOutlined(store: EntityStore): Outlined[] {
 function createPasses(inst: GlInstance, createProgram: CreateProgram): OutlinePasses | null {
   const { gl } = inst;
   const rows = createProgram(gl, POST_VERT_SRC, OUTLINE_ROWS_FRAG_SRC), line = createProgram(gl, POST_VERT_SRC, OUTLINE_FRAG_SRC);
-  return rows && line && { mark: new DepthPass(gl, SAME_DEPTH_VERT_SRC, MARK_FRAG_SRC, ["u_projection", "u_view"], createProgram), rows, line };
+  return rows && line && { mark: new DepthPass(new DepthPrograms(gl, SAME_DEPTH_VERT_SRC, MARK_FRAG_SRC, ["u_projection", "u_view"])), rows, line };
 }
 
 /**
@@ -64,7 +64,7 @@ export function drawOutlines(inst: GlInstance, outlined: Outlined[], createProgr
   const inView = outlined.filter(({ slots }) => [...slots].some(slot => distances[slot] !== Infinity));
   if (inView.length === 0 || !fboScene) return 0;
   const passes = inst.outlinePasses ??= createPasses(inst, createProgram);
-  const mask = inst.fboMask ??= createSceneFBO(gl, fboWidth, fboHeight, fboScene.depth);
+  const mask = inst.fboMask ??= createSceneFBO(inst, fboWidth, fboHeight, fboScene.depth);
   if (!passes || !mask) return 0;
   inst.passTimer?.start("Outlines");
 
@@ -139,6 +139,6 @@ export function drawOutlines(inst: GlInstance, outlined: Outlined[], createProgr
 }
 
 export function deleteOutlinePasses({ gl, outlinePasses }: GlInstance): void {
-  outlinePasses?.mark.delete();
+  outlinePasses?.mark.programs.delete();
   for (const program of [outlinePasses?.rows, outlinePasses?.line]) gl.deleteProgram(program ?? null);
 }

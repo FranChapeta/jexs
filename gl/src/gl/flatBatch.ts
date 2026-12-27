@@ -135,8 +135,8 @@ export class FlatBatch {
     gl.uniform1iv(gl.getUniformLocation(program, "u_pictures"), Array.from({ length: PICTURES }, (_, i) => i));
   }
 
-  static create(gl: WebGL2RenderingContext, createProgram: CreateProgram): FlatBatch | null {
-    const program = createProgram(gl, VERT, (gl.getParameter(gl.SAMPLES) > 0 ? "#define SMOOTH_EDGES\n" : "") + FRAG);
+  static create(gl: WebGL2RenderingContext, samples: number, createProgram: CreateProgram): FlatBatch | null {
+    const program = createProgram(gl, VERT, (samples > 0 ? "#define SMOOTH_EDGES\n" : "") + FRAG);
     return program && new FlatBatch(gl, program);
   }
 

@@ -45,6 +45,7 @@ export function drawFrame(inst: GlInstance, delta: number): void {
   if (store.zDirty) store.sortByZ();
 
   if (mode3d) {
+    inst.depthPrograms.finishReady();
     placeModels(inst);
     // The picture of a camera has too few pixels to be worth it, and a snapshot is of this very moment
     if (inst.culling && !cam.size && !target.fbo) {
@@ -55,8 +56,8 @@ export function drawFrame(inst: GlInstance, delta: number): void {
     collectLights(inst);
     inst.casters.known = undefined;
     if (inst.shadow || inst.lights.shadows.used.length > 0) time("Shadows");
-    renderShadowPass(inst, createProgram);
-    renderLightShadows(inst, createProgram);
+    renderShadowPass(inst);
+    renderLightShadows(inst);
     if (inst.ssao && inst.ssaoPass && target.effects) {
       time("SSAO");
       inst.ssaoPass.render();

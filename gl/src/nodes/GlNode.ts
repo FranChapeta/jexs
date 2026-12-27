@@ -13,7 +13,8 @@ import { createLights } from "../gl/lightCells.js";
 import { PICTURE_UNITS, bindScene } from "../gl/lighting.js";
 import { BoneTable, packFollows, unpackFollows } from "../gl/boneTable.js";
 import { Casters } from "../gl/depthMaps.js";
-import { hasEffects, createFBO, deleteFBOs } from "../gl/postProcess.js";
+import { DepthPrograms } from "../gl/depthPass.js";
+import { createFBO, deleteFBOs, setFBOsAside } from "../gl/postProcess.js";
 import { deleteOutlinePasses } from "../gl/outlines.js";
 import { PassTimer } from "../gl/passTimer.js";
 import { SNAPSHOT_FORMATS, encodePicture, findMostPixels, readFrame, sizeSnapshot } from "../gl/snapshot.js";
@@ -34,7 +35,7 @@ import { drawFrame } from "../gl/frame.js";
 import { fitCanvas } from "../gl/resolution.js";
 import { readSettings } from "../gl/settings.js";
 import { createProgram } from "../gl/program.js";
-import { bend, readPerCopy, readScene, VERT_SRC, FRAG_SRC, GPU_PARTICLE_INST_STRIDE } from "../gl/shaders.js";
+import { DEPTH_FRAG_SRC, DEPTH_VERT_SRC, bend, readPerCopy, readScene, VERT_SRC, FRAG_SRC, GPU_PARTICLE_INST_STRIDE } from "../gl/shaders.js";
 import { FlatBatch, RECORD, writeTile } from "../gl/flatBatch.js";
 import { unprojectRay, toScreen, _projM, _viewM } from "../gl/math.js";
 import { playAnimations, rayEntity, raycastStore, EntityNode, STORE_SIBLING, SHARED_SIBLING, MESH_INPUTS, registerMesh, releaseMesh, resolveRotation, type MeshEntry, type MeshMaterial, type TextureWrap, type Triangles } from "@jexs/physics";
@@ -734,7 +735,8 @@ export class GlNode extends Node {
 
     const program = createProgram(gl, VERT_SRC, FRAG_SRC);
     if (!program) return null;
-    const batch = FlatBatch.create(gl, createProgram);
+    const samples: number = gl.getParameter(gl.SAMPLES);
+    const batch = FlatBatch.create(gl, samples, createProgram);
     if (!batch) return null;
     if (r.depth) gl.enable(gl.DEPTH_TEST);
     gl.enable(gl.BLEND);
@@ -755,6 +757,7 @@ export class GlNode extends Node {
     const inst: GlInstance = {
       canvas,
       gl,
+      samples,
       program,
       positionBuf: gl.createBuffer()!,
       uTransform: gl.getUniformLocation(program, "u_transform")!,
@@ -857,7 +860,7 @@ export class GlNode extends Node {
       shadow: null,
       shadowCascadeSplits: new Float32Array(3),
       shadowFbo: null, shadowTex: null, shadowSize: 0, shadowDrawn: [], casters: new Casters(), bones: new BoneTable(gl),
-      shadowPass: null,
+      shadowPass: null, depthPrograms: new DepthPrograms(gl, DEPTH_VERT_SRC, DEPTH_FRAG_SRC, ["u_viewProjection"]),
       shadowLightVP: new Float32Array(48),
       ssao: null, ssaoPass: null, culling: null,
     };
@@ -1013,7 +1016,8 @@ export class GlNode extends Node {
       camera.size ?? [inst.pageWidth, inst.pageHeight], r.width == null ? undefined : Number(r.width), r.height == null ? undefined : Number(r.height),
     );
     GlNode.checkPicture("$glSnapshot", inst, width, height);
-    return encodePicture(GlNode.drawSnapshot(inst, camera, width, height, transparent), format, r.quality == null ? undefined : Number(r.quality));
+    return GlNode.drawSnapshot(inst, camera, width, height, transparent)
+      .then(image => encodePicture(image, format, r.quality == null ? undefined : Number(r.quality)));
   }
 
   /** Refuse to draw a picture that is bigger than the device can. */
@@ -1274,6 +1278,7 @@ export class GlNode extends Node {
       gl.bindBuffer(gl.ARRAY_BUFFER, gpu.follows);
       gl.bufferData(gl.ARRAY_BUFFER, packFollows(entry.skin.follows), gl.STATIC_DRAW);
       inst.scenePass?.startBent();
+      if (inst.mode3d) inst.depthPrograms.start(true);
     }
     entry.gpu = gpu;
 
@@ -1860,11 +1865,11 @@ export class GlNode extends Node {
     gl.deleteTexture(inst.lights.cellsTex);
     gl.deleteTexture(inst.lights.shadows.tex);
     gl.deleteFramebuffer(inst.lights.shadows.fbo);
-    inst.lights.shadows.pass?.delete();
     // Shadow cleanup
     if (inst.shadowFbo) gl.deleteFramebuffer(inst.shadowFbo);
     if (inst.shadowTex) gl.deleteTexture(inst.shadowTex);
-    inst.shadowPass?.delete();
+    inst.shadowPass?.programs.delete();
+    inst.depthPrograms.delete();
     inst.ssaoPass?.delete();
     inst.culling?.delete();
     // 3D cleanup
@@ -2062,24 +2067,27 @@ export class GlNode extends Node {
     if (inst.tweens.length > 0 || finished) GlNode.scheduleRender(inst);
   }
 
-  /** Draw the scene as a camera sees it now, without any time going by, into a picture of its own. */
-  private static drawSnapshot(inst: GlInstance, camera: GlCamera, width: number, height: number, transparent: boolean): ImageData {
+  /** Draw the scene as a camera sees it now, without any time going by, into a picture of its own. Its pixels are there a little later. */
+  private static async drawSnapshot(inst: GlInstance, camera: GlCamera, width: number, height: number, transparent: boolean): Promise<ImageData> {
     const { gl, store } = inst;
     const frame = createFBO(gl, width, height);
     if (!frame) throw new Error("$glSnapshot could not draw the picture");
+    let pixels: Promise<ImageData>;
+    const goBack = setFBOsAside(inst);
     try {
       updateCameraFollow(inst);
       store.computeRenderPositions(inst.camera.follow ? store.slot(inst.camera.follow) : -1);
       GlNode.draw(inst, 0, camera, { fbo: frame.fbo, width, height, transparent, effects: true });
-      return readFrame(inst, frame.tex, width, height, createProgram);
+      pixels = readFrame(inst, frame.tex, width, height, createProgram);
     } finally {
       gl.deleteFramebuffer(frame.fbo);
       gl.deleteTexture(frame.tex);
-      if (!hasEffects(inst)) deleteFBOs(inst);
-      // The next frame has the shadows and buffers fit the canvas again
+      goBack();
+      // The next frame has the shadows fit the canvas again
       inst.dirty = true;
       GlNode.scheduleRender(inst);
     }
+    return pixels;
   }
 
   /** Draw what a camera sees, after the pictures of others that are on something in it. */

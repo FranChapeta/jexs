@@ -87,7 +87,7 @@ export function findPicture(inst: GlInstance, name: string, [width, height]: [nu
   if (old?.width === width && old.height === height) return old;
   removePicture(inst, name);
 
-  const scene = createSceneFBO(gl, width, height), flat = createFBO(gl, width, height), shown = createFBO(gl, width, height);
+  const scene = createSceneFBO(inst, width, height), flat = createFBO(gl, width, height), shown = createFBO(gl, width, height);
   if (!scene || !flat || !shown) return null;
   gl.bindTexture(gl.TEXTURE_2D, shown.tex);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);

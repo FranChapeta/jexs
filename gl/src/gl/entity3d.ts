@@ -483,7 +483,7 @@ export function drawSolids(
   const seen = solids.filter(({ starts }) => starts[view + 3] > starts[view]);
   for (const [holes, bent] of [[false, false], [false, true], [true, false], [true, true]]) {
     const some = seen.filter(({ picture, shape }) => !!picture === holes && !!skinOf(shape) === bent);
-    const found = some.length > 0 ? pass.findProgram(holes, bent) : null;
+    const found = some.length > 0 ? pass.programs.find(holes, bent) : null;
     if (!found) continue;
     inst.gl.useProgram(found.program);
     setView(found.at);

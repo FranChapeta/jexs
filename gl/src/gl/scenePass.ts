@@ -167,7 +167,7 @@ export class ScenePass {
 
   /** The pass of a scene in 3D, or null where its programs couldn't be made. */
   static create(inst: GlInstance): ScenePass | null {
-    const { gl } = inst, smoothCuts = gl.getParameter(gl.SAMPLES) > 0, frag = fragWith(allParts(smoothCuts));
+    const { gl } = inst, smoothCuts = inst.samples > 0, frag = fragWith(allParts(smoothCuts));
     const [single, copied] = [VERT_3D_SRC, VERT_3D_INST_SRC].map(vert => startProgram(gl, vert, frag)).map(build => finishProgram(gl, build));
     return single && copied && new ScenePass(inst, findPlaces(gl, single), findPlaces(gl, copied), smoothCuts);
   }

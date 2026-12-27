@@ -147,11 +147,12 @@ test("in ortho, moving aside uncovers nothing, and looking another way anything"
  * away everywhere, once it has `made` the picture.
  */
 async function createWall(t: TestContext, init: object = {}) {
-  const card = { distance: 5, made: true, pictures: 0 };
+  const card = { distance: 5, made: true, pictures: 0, wait: () => {} };
   const scene = await createScene(t, { perspective: true, cameraZ: 0, ...init }, undefined, {
     fenceSync: () => { card.pictures++; return {}; },
     clientWaitSync: () => card.made ? "ALREADY_SIGNALED" : "TIMEOUT_EXPIRED",
     getBufferSubData: (_target: unknown, _from: number, cells: Uint8Array) => {
+      card.wait();
       const code = Math.round(encodeDistance(card.distance));
       for (let i = 0; i < cells.length; i += 2) cells.set([code >> 8, code & 255], i);
     },
@@ -253,6 +254,40 @@ test("where nothing is hidden pictures are only taken now and then, and where th
   const before = card.pictures;
   for (let i = 0; i < 500; i++) isDrawn();
   assert.equal(card.pictures, before);
+});
+
+test("a view that stays the same is looked at again after twice as long each time", async t => {
+  const { card, isDrawn } = await createWall(t);
+  for (const distance of [5, 90]) {
+    card.distance = distance;
+    const taken: number[] = [];
+    for (let i = 0; i < 1000; i++) {
+      const before = card.pictures;
+      isDrawn();
+      if (card.pictures > before) taken.push(i);
+    }
+    assert.ok(taken.length > 0 && taken.length <= 7, `${taken} were taken`);
+  }
+});
+
+test("where reading a picture makes all wait, the next is only asked for much later", async t => {
+  const { run, card, isDrawn } = await createWall(t);
+  let now = 1000;
+  t.mock.method(performance, "now", () => now);
+  const move = async (i: number) => {
+    await run({ $glCamera: true, x: i / 1000, y: 0, z: 0, lookAt: [i / 1000, 0, -1] });
+    now += 16;
+    return isDrawn();
+  };
+  for (const [ms, most] of [[0, 200], [20, 5]]) {
+    card.wait = () => { now += ms; };
+    const before = card.pictures;
+    let drawn = 0;
+    for (let i = 0; i < 200; i++) if (await move(i)) drawn++;
+    const taken = card.pictures - before;
+    assert.ok(taken <= most && (ms > 0 || taken > 50), `${taken} were taken at ${ms} ms`);
+    assert.ok(drawn < 5, `it was drawn ${drawn} times`);
+  }
 });
 
 test("a scene that is left alone after the camera moved is drawn until the picture is of what it sees, and no longer", async t => {

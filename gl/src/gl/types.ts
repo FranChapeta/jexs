@@ -9,7 +9,7 @@ import type { EquirectSkyProgram } from "./skybox.js";
 import type { FlatBatch } from "./flatBatch.js";
 import type { FlatPass } from "./flatPass.js";
 import type { ScenePass } from "./scenePass.js";
-import type { DepthPass } from "./depthPass.js";
+import type { DepthPass, DepthPrograms } from "./depthPass.js";
 import type { Casters, DrawnPart } from "./depthMaps.js";
 import type { PassTimer } from "./passTimer.js";
 import type { SsaoPass } from "./ssao.js";
@@ -217,6 +217,8 @@ export interface GlInstance {
   canvas: HTMLCanvasElement;
   target: FrameTarget;
   gl: WebGL2RenderingContext;
+  /** How many samples each pixel of the canvas has, 0 without `antialias`. Asking the card has it finish all it was given first. */
+  samples: number;
   // Default program (color + optional texture)
   program: WebGLProgram;
   positionBuf: WebGLBuffer;
@@ -416,6 +418,8 @@ export interface GlInstance {
   /** What casts shadows, to find what of it changes. */
   casters: Casters;
   shadowPass: DepthPass | null;
+  /** What draws depth for shadows, SSAO and finding what is hidden. */
+  depthPrograms: DepthPrograms;
   /** What to enable for the card to clamp depth, or undefined where it can't. */
   shadowClamp?: number;
   /** Light view-projection matrix (computed per frame, used by both shadow pass and main pass). */

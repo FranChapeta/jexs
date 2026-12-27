@@ -1,11 +1,11 @@
 /** The shadows of spot lights: what each light sees of the scene, as depth, in a tile of one picture. */
 
-import type { CreateProgram, GlInstance, LightShadows, SceneLights } from "./types.js";
+import type { GlInstance, LightShadows, SceneLights } from "./types.js";
 import { DrawnPart, drawParts } from "./depthMaps.js";
 import { viewPlanes } from "./entity3d.js";
 import { mat4LookAt, mat4Multiply, mat4Perspective } from "./math.js";
 import { PICTURE_UNITS } from "./lighting.js";
-import { DEPTH_FRAG_SRC, DEPTH_VERT_SRC, LIGHT_STRIDE, MOST_TILES, TILES_SIZE } from "./shaders.js";
+import { LIGHT_STRIDE, MOST_TILES, TILES_SIZE } from "./shaders.js";
 import { DepthPass, createDepthMap } from "./depthPass.js";
 
 /** The widest cone, in radians from its middle to its edge, that one flat picture shows well. */
@@ -69,10 +69,10 @@ export function bindLightShadows({ gl, lights: { shadows } }: GlInstance): void 
 }
 
 /** Draw what each light with a tile sees. It leaves the state as it was, but for the viewport. */
-export function renderLightShadows(inst: GlInstance, createProgram: CreateProgram): void {
+export function renderLightShadows(inst: GlInstance): void {
   const { gl, lights: { shadows } } = inst;
   if (shadows.used.length === 0) return;
-  const pass = shadows.pass ??= new DepthPass(gl, DEPTH_VERT_SRC, DEPTH_FRAG_SRC, ["u_viewProjection"], createProgram);
+  const pass = shadows.pass ??= new DepthPass(inst.depthPrograms);
   if (!shadows.fbo) {
     makeTiles(gl, shadows, TILES_SIZE);
     shadows.fbo = gl.createFramebuffer();

@@ -7,7 +7,8 @@ import { inSight, placeModels, viewPlanes } from "../src/gl/entity3d.js";
 import { collectLights, createLights } from "../src/gl/lightCells.js";
 import { renderLightShadows } from "../src/gl/lightShadows.js";
 import { computeShadowCascades, renderShadowPass } from "../src/gl/shadows.js";
-import { COPY_ATTRIBS, VERTEX_ATTRIBS } from "../src/gl/shaders.js";
+import { DepthPrograms } from "../src/gl/depthPass.js";
+import { COPY_ATTRIBS, DEPTH_FRAG_SRC, DEPTH_VERT_SRC, VERTEX_ATTRIBS } from "../src/gl/shaders.js";
 import type { GlInstance, TextureInfo } from "../src/gl/types.js";
 
 type Vec = [number, number, number];
@@ -60,6 +61,7 @@ function createCard() {
       if (what === "CULL_FACE") unseen = 0;
     },
     cullFace: (which: number) => { unseen = which; },
+    getExtension: () => null, createProgram: () => ({}), getProgramParameter: () => true,
     viewport: (...next: number[]) => { port = next; }, scissor: (...next: number[]) => { box = next; },
     clear: () => {
       count.clears++;
@@ -111,6 +113,7 @@ function createInstance(store: EntityStore, camera: object) {
     textures: new Map([["leaves", LEAVES], ["poster", POSTER]]), geoVBOs: new Map(), instanceBuf: card.gl.createBuffer(), instanceData: new Float32Array(0),
     prog3dBuf: card.gl.createBuffer(), shadow: null, shadowCascadeSplits: new Float32Array(3), shadowLightVP: new Float32Array(48),
     shadowFbo: null, shadowTex: null, shadowSize: 0, shadowDrawn: [], casters: new Casters(), bones: new BoneTable({} as WebGL2RenderingContext), shadowPass: null,
+    depthPrograms: new DepthPrograms(card.gl, DEPTH_VERT_SRC, DEPTH_FRAG_SRC, ["u_viewProjection"]),
   } as unknown as GlInstance;
   /** Draw a frame's shadow maps, and give how many draws and clears that took. */
   const draw = () => {
@@ -119,8 +122,8 @@ function createInstance(store: EntityStore, camera: object) {
     placeModels(inst);
     collectLights(inst);
     inst.casters.known = undefined;
-    renderShadowPass(inst, () => ({}));
-    renderLightShadows(inst, () => ({}));
+    renderShadowPass(inst);
+    renderLightShadows(inst);
     return { ...card.count };
   };
   /** What is in the part of a map for each light, by what the light shows. */

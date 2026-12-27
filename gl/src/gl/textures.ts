@@ -7,6 +7,7 @@
 import type { TextureWrap } from "@jexs/physics";
 import { compressTexture, type Holds } from "./compress.js";
 import type { CreateProgram, GlInstance, TextureInfo } from "./types.js";
+import { PixelReader } from "./pixelReader.js";
 import { createProgram, setBlendMode } from "./program.js";
 import { CUT_EDGE } from "./shaders.js";
 import { stepAside } from "./stepAside.js";
@@ -258,30 +259,22 @@ export function keepCoverage(inst: GlInstance, texture: TextureInfo, cutoff: num
     gl.uniform1f(copier.at("u_alpha"), -1 - level);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
-  const size = LOOKED_AT * LOOKED_AT * levels * 4, read = gl.createBuffer();
-  gl.bindBuffer(gl.PIXEL_PACK_BUFFER, read);
-  gl.bufferData(gl.PIXEL_PACK_BUFFER, size, gl.STREAM_READ);
-  gl.readPixels(0, 0, LOOKED_AT, LOOKED_AT * levels, gl.RGBA, gl.UNSIGNED_BYTE, 0);
-  gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-  const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+  const reader = new PixelReader(gl, LOOKED_AT, LOOKED_AT * levels);
+  reader.ask();
   gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
   gl.deleteTexture(looked);
   goBack();
-  gl.flush();
 
   const finish = () => {
     if (inst.destroyed) return;
-    if (sync && gl.clientWaitSync(sync, 0, 0) === gl.TIMEOUT_EXPIRED) {
+    const pixels = reader.take();
+    if (!pixels) {
       setTimeout(look, 4);
       return;
     }
-    const pixels = new Uint8Array(size), names = [...inst.textures].filter(([, info]) => info.tex === texture.tex).map(([name]) => name);
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, read);
+    reader.delete();
     // It may have been freed meanwhile
-    if (names.length > 0) gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, pixels);
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-    gl.deleteBuffer(read);
-    gl.deleteSync(sync);
+    const names = [...inst.textures].filter(([, info]) => info.tex === texture.tex).map(([name]) => name);
     if (names.length === 0) return;
     let kept = texture;
     if (thicken(gl, copier, texture, cutoff, levels, pixels)) {
