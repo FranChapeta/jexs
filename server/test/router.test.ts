@@ -44,6 +44,24 @@ test("a do handler yields its last step", async () => {
   assert.equal(await get(routes), "ab");
 });
 
+test("a HEAD runs the GET handler of a node without its own", async () => {
+  const handler = { do: [{ $concat: ["get"] }] };
+  const routes = {
+    methods: { GET: handler },
+    children: {
+      own: { methods: { GET: handler, HEAD: { do: [{ $concat: ["head"] }] } } },
+      post: { methods: { POST: handler } },
+      files: { children: { "**": { methods: { GET: handler } } } },
+    },
+  };
+  const head = (path: string) => get(routes, { request: { method: "HEAD", path } });
+  assert.equal(await head("/"), "get");
+  assert.equal(await head("/own"), "head");
+  assert.equal(await head("/files/a/b"), "get");
+  await assert.rejects(head("/post"), /Not Found/);
+  await assert.rejects(get(routes, { request: { method: "PUT", path: "/own" } }), /Not Found/);
+});
+
 test("a do handler may be a single step", async () => {
   const routes = { methods: { GET: { do: { $concat: ["one ", "step"] } } } };
   assert.equal(await get(routes), "one step");

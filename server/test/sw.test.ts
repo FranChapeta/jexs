@@ -67,6 +67,11 @@ test("sw.js starts the runtime with the config inline, settings resolved", async
   assert.equal(unchanged.status, 304);
   assert.equal(unchanged.headers.get("service-worker-allowed"), "/");
 
+  const head = await fetch(`${base}/jexs/sw.js`, { method: "HEAD" });
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get("etag"), res.headers.get("etag"));
+  assert.equal(head.headers.get("content-length"), res.headers.get("content-length"));
+
   const script = await res.text();
   assert.ok(script.startsWith('import{startServiceWorker}from"./sw-runtime.js";'));
   const call = /startServiceWorker\((.*),(\{"version":"[0-9a-f]+"\})\);/.exec(script);

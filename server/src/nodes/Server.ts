@@ -392,7 +392,7 @@ async function handleRequest(
     const query = Object.fromEntries(url.searchParams);
 
     // The service worker is generated, not a file: its bytes carry the config.
-    if (method === "GET" && listener.sw !== null && requestPath === listener.sw.path) {
+    if ((method === "GET" || method === "HEAD") && listener.sw !== null && requestPath === listener.sw.path) {
       const script = await serviceWorkerScript(listener.sw.config, listener.sw.dir);
       const headers = {
         "Cache-Control": chooseCacheControl(requestPath, true),
@@ -588,7 +588,7 @@ async function tryServeStatic(
   res: http.ServerResponse,
   listener: Listener,
 ): Promise<boolean> {
-  if (method !== "GET") return false;
+  if (method !== "GET" && method !== "HEAD") return false;
 
   const ext = path.extname(requestPath).toLowerCase();
   if (!STATIC_EXTENSIONS.has(ext)) return false;
@@ -702,8 +702,15 @@ async function sendStaticFile(
     return;
   }
 
-  const content = await fs.promises.readFile(copy?.path ?? filePath);
   if (copy) headers["Content-Encoding"] = copy.encoding;
+  // A HEAD gets the headers alone, and the stat has all they need.
+  if (req.method === "HEAD") {
+    res.writeHead(200, { ...headers, "Content-Length": String(copy?.size ?? stat.size) });
+    res.end();
+    return;
+  }
+
+  const content = await fs.promises.readFile(copy?.path ?? filePath);
   // Length from the buffer in hand rather than from the stat, which is one
   // filesystem round trip out of date by now. Without it every asset goes out
   // chunked, which costs framing and denies the client a total to count against.
@@ -748,12 +755,12 @@ async function compressedCopy(
   req: http.IncomingMessage,
   filePath: string,
   stat: fs.Stats,
-): Promise<{ encoding: string; path: string } | null> {
+): Promise<{ encoding: string; path: string; size: number } | null> {
   for (const encoding of acceptedEncodings(req.headers["accept-encoding"])) {
     const copyPath = filePath + COPY_SUFFIXES[encoding];
     try {
       const copyStat = await fs.promises.stat(copyPath);
-      if (copyStat.isFile() && copyStat.mtimeMs >= stat.mtimeMs) return { encoding, path: copyPath };
+      if (copyStat.isFile() && copyStat.mtimeMs >= stat.mtimeMs) return { encoding, path: copyPath, size: copyStat.size };
     } catch (err) {
       if (!isMissingFile(err)) throw err;
     }

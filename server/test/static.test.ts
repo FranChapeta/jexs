@@ -85,6 +85,25 @@ test("a static file carries validators", async () => {
   assert.match(res.headers.get("etag") ?? "", /^W\/"[0-9a-f]+-[0-9a-f]+"$/);
 });
 
+test("a HEAD gets the headers of the GET, and no body", async () => {
+  // fetch closes the connection after a HEAD, so what is said of it differs.
+  const sent = (res: Response) => [...res.headers].filter(([name]) => !["date", "connection", "keep-alive"].includes(name));
+  // big.js is sent as the precompressed copy, so its length is the copy's.
+  for (const file of ["/app.css", "/jexs/big.js"]) for (const encoding of ["identity", "br", "gzip"]) {
+    const headers = { "Accept-Encoding": encoding };
+    const whole = await fetch(base + file, { headers });
+    const head = await fetch(base + file, { method: "HEAD", headers });
+    assert.equal(head.status, 200);
+    assert.ok(head.headers.get("content-length"));
+    assert.deepEqual(sent(head), sent(whole));
+    assert.equal(await head.text(), "");
+    await whole.arrayBuffer();
+  }
+
+  const etag = (await get()).headers.get("etag") as string;
+  assert.equal((await get({ method: "HEAD", headers: { "If-None-Match": etag } })).status, 304);
+});
+
 test("If-None-Match on the current tag gets a bodiless 304", async () => {
   const etag = (await get()).headers.get("etag") as string;
   const res = await get({ headers: { "If-None-Match": etag } });
