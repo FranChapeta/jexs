@@ -998,8 +998,10 @@ export class GlNode extends Node {
     const wx = mx * cos - my * sin + cam.x - cam.shakeX + store.width / 2;
     const wy = mx * sin + my * cos + cam.y - cam.shakeY + store.height / 2;
 
-    for (let i = store.order.length - 1; i >= 0; i--) {
-      const slot = store.order[i], meta = store.meta[slot]!;
+    // What was changed since the last frame counts too
+    inst.flatPass.update();
+    for (let i = store.count - 1; i >= 0; i--) {
+      const slot = inst.flatPass.order[i], meta = store.meta[slot]!;
       if (!canHit(slot, meta)) continue;
       // Straight down on it, from above anything there is
       const pinned = store.isPinned(slot);
@@ -1560,7 +1562,6 @@ export class GlNode extends Node {
       slot = inst.store.add(id, "quad", "default", ["default"], undefined, {
         translation: [x, y, z], scale: [1, 1, 0], color: [1, 1, 1, 1], visible: true, pinned,
       });
-      if (z !== 0) { inst.store.zDirty = true; inst.store.zDirtyCount++; }
     }
     const { store } = inst, meta = store.meta[slot]!, own = store.ownNumbers(slot), b = store.ownBase(slot);
 

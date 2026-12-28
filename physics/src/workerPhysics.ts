@@ -26,10 +26,10 @@ const NO_TRIANGLES: Triangles = { positions: new Float32Array(0) };
 
 /** The arrays of a store that go to the worker, side by side in one buffer. */
 type Slots = Pick<EntityStore,
-  "motion" | "rows" | "locals" | "parents" | "groupId" | "maskBits" | "meshIndex" | "sleepFrames" | "shapeType">;
+  "motion" | "rows" | "locals" | "parents" | "groupId" | "maskBits" | "meshIndex" | "sleepFrames" | "shapeType" | "touched">;
 
 /** How many bytes all of them have for a slot. */
-const SLOT_BYTES = MOTION * 8 + (STRIDE + LOCAL + 4) * 4 + 2 + 1;
+const SLOT_BYTES = (MOTION + 1) * 8 +(STRIDE + LOCAL + 4) * 4 + 2 + 1;
 
 function viewSlots(buffer: ArrayBuffer): Slots {
   const capacity = buffer.byteLength / SLOT_BYTES;
@@ -38,6 +38,7 @@ function viewSlots(buffer: ArrayBuffer): Slots {
   const take = (bytes: number): number => (end += capacity * bytes) - capacity * bytes;
   return {
     motion: new Float64Array(buffer, take(MOTION * 8), capacity * MOTION),
+    touched: new Float64Array(buffer, take(8), capacity),
     rows: new Float32Array(buffer, take(STRIDE * 4), capacity * STRIDE),
     locals: new Float32Array(buffer, take(LOCAL * 4), capacity * LOCAL),
     parents: new Int32Array(buffer, take(4), capacity),
@@ -56,6 +57,7 @@ function copySlots(store: EntityStore, slots: number[], places: Int32Array, to: 
     for (end = i + 1; end < slots.length && slots[end] === slots[end - 1] + 1;) end++;
     const from = slots[i], many = end - i;
     copyRun(store.motion, from, to.motion, i, many, MOTION);
+    copyRun(store.touched, from, to.touched, i, many);
     copyRun(store.rows, from, to.rows, i, many, STRIDE);
     copyRun(store.locals, from, to.locals, i, many, LOCAL);
     copyRun(store.groupId, from, to.groupId, i, many);
@@ -86,6 +88,8 @@ interface Batch {
   joints: Constraint[] | null;
   holds: Float64Array<ArrayBuffer>;
   steps: number; count: number; width: number; height: number; drawn3d: boolean;
+  /** Where the clock of the worker's store goes on from: between two whole numbers, for what it tells of not to be taken for what was told of here. */
+  clock: number;
 }
 /** What it gives back: the same buffer, what the joints hold now, and the contacts of all the steps. */
 interface Stepped { buffer: ArrayBuffer; holds: Float64Array<ArrayBuffer>; contacts: Float64Array<ArrayBuffer> }
@@ -190,7 +194,7 @@ export class WorkerWorld {
     const isSame = joints.length === this.joints.length && joints.every((joint, i) => joint === this.joints[i]);
     if (!isSame) this.joints = joints.slice();
     const holds = readHolds(joints, id => places[store.slot(id)]);
-    const batch: Batch = { buffer, meshes: this.readMeshes(), joints: isSame ? null : joints, holds, steps, count, width, height, drawn3d };
+    const batch: Batch = { buffer, meshes: this.readMeshes(), joints: isSame ? null : joints, holds, steps, count, width, height, drawn3d, clock: store.clock + 0.5 };
     this.job.run(batch, [buffer, holds.buffer]);
   }
 

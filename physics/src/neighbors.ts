@@ -4,12 +4,12 @@
  * is only compared with those that begin before it ends. That needs no size to be known
  * of a world, be it in pixels or meters, or of what is in it.
  *
- * What is at rest is only compared with what isn't, and while it hasn't changed since the
- * last step it isn't read or put in order again: a level costs little however much there
- * is of it.
+ * What is at rest is only compared with what isn't, and while the store wasn't told that it
+ * changed it isn't read or put in order again: a level costs little however much there is
+ * of it.
  */
 import {
-  EntityStore, STRIDE, F_FLAGS, F_SZ, FLAG_SLEEPING, FLAG_TRIGGER, MOTION, M_INV_MASS,
+  EntityStore, STRIDE, F_FLAGS, FLAG_SLEEPING, FLAG_TRIGGER, MOTION, M_INV_MASS,
 } from "./EntityStore.js";
 import { maskAllows } from "./collision.js";
 import { pairKey } from "./bodies.js";
@@ -17,8 +17,6 @@ import { readBounds } from "./shapes.js";
 
 /** How far apart, of the smaller one's size, two bodies are still held apart: ones that lie on each other touch by nothing. */
 const NEAR = 0.01;
-/** Numbers kept of what a body was in the last step: its row up to its size, and what it may touch. */
-const SEEN = F_SZ + 4;
 /** How much more spread out along another axis the bodies have to be to go through them along that one. */
 const TURN_AXIS = 1.5;
 /** Added to the key of a pair whose second body doesn't move, to come after all others. */
@@ -47,6 +45,7 @@ export class Neighbors {
   private reach = new Float64Array(0);
   /** Which of them are flat. */
   private flat = new Uint8Array(0);
+  /** What the store's `touched` had for each when it was last read, or NaN if it was awake. */
   private seen = new Float64Array(0);
   /** Which list each is in, or 0 for neither. */
   private list = new Uint8Array(0);
@@ -79,7 +78,7 @@ export class Neighbors {
     this.bounds = new Float64Array(count * 12);
     this.reach = new Float64Array(count * 12);
     this.flat = new Uint8Array(count * 2);
-    this.seen = new Float64Array(count * 2 * SEEN).fill(NaN);
+    this.seen = new Float64Array(count * 2).fill(NaN);
     this.list = new Uint8Array(count * 2);
     this.readIn = new Float64Array(count * 2);
     this.active.length = this.resting.length = 0;
@@ -91,30 +90,19 @@ export class Neighbors {
     this.flat[slot] = readBounds(this.store, slot, this.bounds, slot * 6) ? 1 : 0;
   }
 
-  /** Whether a body is as it was in the last step. Takes in how it is now. */
-  private isAsSeen(slot: number): boolean {
-    const { store, seen } = this, d = store.rows, b = slot * STRIDE, s = slot * SEEN, end = s + F_SZ + 1;
-    const shape = store.shapeType[slot], group = store.groupId[slot], mask = store.maskBits[slot];
-    let same = seen[end] === shape && seen[end + 1] === group && seen[end + 2] === mask;
-    for (let k = 0; k <= F_SZ; k++) {
-      const now = k === F_FLAGS ? d[b + k] & ~FLAG_SLEEPING : d[b + k];
-      if (seen[s + k] !== now) { seen[s + k] = now; same = false; }
-    }
-    if (!same) { seen[end] = shape; seen[end + 1] = group; seen[end + 2] = mask; }
-    return same;
-  }
-
   /** Take in a body that went by `move` in this step, as part of `body`. */
   read(slot: number, body: number, move: Float64Array): void {
-    const { store } = this;
-    if (this.readIn[slot] !== this.step - 1 || this.step === 1) this.seen[slot * SEEN] = NaN;
-    this.readIn[slot] = this.step;
+    const { store, seen, readIn, step } = this, { rows, touched } = store;
+    const awake = store.motion[body * MOTION + M_INV_MASS] > 0 && !(rows[body * STRIDE + F_FLAGS] & FLAG_SLEEPING);
+    // What a step moves is told of when it is over. Of what isn't awake, that is only what something else carries along
+    const isMoved = awake || readIn[slot] !== step - 1 || seen[slot] !== touched[slot] || (store.parents[slot] !== -1 && store.isBetween(slot));
+    readIn[slot] = step;
+    // An awake one may end the step elsewhere than it is now
+    seen[slot] = awake ? NaN : touched[slot];
 
-    const awake = store.motion[body * MOTION + M_INV_MASS] > 0 && !(store.rows[body * STRIDE + F_FLAGS] & FLAG_SLEEPING);
-    const same = this.isAsSeen(slot);
-    let active = awake || !same || (store.rows[slot * STRIDE + F_FLAGS] & FLAG_TRIGGER) !== 0;
+    let active = isMoved || (rows[slot * STRIDE + F_FLAGS] & FLAG_TRIGGER) !== 0;
     // A mesh may be registered after the entity that is drawn with it
-    if (!same || awake || store.meshIndex[slot] !== -1) active = this.readReach(slot, move) || active;
+    if (isMoved || store.meshIndex[slot] !== -1) active = this.readReach(slot, move) || active;
 
     if (!active) this.restingRead++;
     if (this.list[slot] === (active ? ACTIVE : RESTING)) return;

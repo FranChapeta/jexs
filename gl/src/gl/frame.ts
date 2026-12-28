@@ -6,8 +6,8 @@ import { setCameraMatrices, viewSize } from "./camera.js";
 import { playFrames } from "./frameAnimation.js";
 import { collectLights } from "./lightCells.js";
 import { renderLightShadows } from "./lightShadows.js";
-import { ANIMATED, OUTLINED } from "./looks.js";
-import { drawOutlines, findOutlined } from "./outlines.js";
+import { ANIMATED, NO_OUTLINES } from "./looks.js";
+import { drawOutlines } from "./outlines.js";
 import { renderGpuParticles } from "./particleSystem.js";
 import { applyPostProcessing, ensureFBOs, hasEffects } from "./postProcess.js";
 import { createProgram } from "./program.js";
@@ -28,7 +28,7 @@ export function drawFrame(inst: GlInstance, delta: number): void {
   const isSolid = !target.effects || (mode3d && hasSky(inst));
   const clearColor: GlInstance["clearColor"] = transparent ? [0, 0, 0, 0] : [red, green, blue, isSolid ? 1 : alpha];
 
-  const outlined = scene && target.effects && inst.looks.all & OUTLINED ? findOutlined(store) : [];
+  const { outlined, within } = scene && target.effects ? inst.looks.findOutlines() : NO_OUTLINES;
   const needsPost = target.effects && (target.fbo !== null || hasEffects(inst) || outlined.length > 0) && ensureFBOs(inst, createProgram);
   inst.drawnTo = needsPost && inst.fboScene ? inst.fboScene.fbo : target.fbo;
   gl.bindFramebuffer(gl.FRAMEBUFFER, inst.drawnTo);
@@ -36,9 +36,7 @@ export function drawFrame(inst: GlInstance, delta: number): void {
   gl.clearColor(...clearColor);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
-  // In 3D only the few that are drawn by their z are sorted, by the pass that draws them
   if (scene) setCameraMatrices(inst);
-  else if (store.zDirty) store.sortByZ();
   inst.rowTable.face(inst);
 
   const useView = () => gl.viewport(inst.vpOffsetX, height - inst.vpOffsetY - inst.vpHeight, inst.vpWidth, inst.vpHeight), [vw, vh] = viewSize(inst);
@@ -46,7 +44,7 @@ export function drawFrame(inst: GlInstance, delta: number): void {
     useView();
     inst.flatPass.drawScene(vw, vh, delta);
   } else {
-    preparePasses(inst, new Set(outlined.flatMap(({ slots }) => [...slots])), delta, time);
+    preparePasses(inst, within, delta, time);
     // The passes before it draw to viewports of their own
     useView();
     scene.open();
@@ -77,7 +75,7 @@ export function drawFrame(inst: GlInstance, delta: number): void {
 }
 
 /** Find what is in view in 3D, all of `kept` with it, and draw the shadows and the occlusion that the scene is drawn with. */
-function preparePasses(inst: GlInstance, kept: Set<number>, delta: number, time: (pass: Pass) => void): void {
+function preparePasses(inst: GlInstance, kept: ReadonlySet<number>, delta: number, time: (pass: Pass) => void): void {
   const { gl, store, looks, distances, rowTable, target } = inst;
   inst.depthPrograms.finishReady();
   inst.clampedPrograms?.finishReady();

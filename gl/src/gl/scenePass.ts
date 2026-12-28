@@ -1,10 +1,10 @@
 /** Draws the entities of a 3D scene, those of one shape and look together. */
 
-import { F_TZ } from "@jexs/physics";
+import { F_TZ, sortSlots } from "@jexs/physics";
 import type { GlInstance } from "./types.js";
 import { setCameraMatrices } from "./camera.js";
 import type { CustomProgram } from "./customShader.js";
-import { cullSide, drawCopies, groupCopies, sortByDistance, uploadCopies } from "./entity3d.js";
+import { cullSide, drawCopies, groupCopies, uploadCopies } from "./entity3d.js";
 import { uploadLights } from "./lightCells.js";
 import { PICTURE_UNITS, SceneBlock, bindShared } from "./lighting.js";
 import { ALONG, CLEAR_ALL, CLEAR_PARTS, LAID, OVER, TEXT, type Look } from "./looks.js";
@@ -233,7 +233,7 @@ export class ScenePass {
         solids[many++] = slot;
         continue;
       }
-      // Sorting goes by the bits of it, which aren't the same for 0 and -0 unless something is added
+      // With 0 added, there is no -0 to be sorted before it
       depths[slot] = store.ownNumbers(slot)[store.ownBase(slot) + F_TZ] + 0;
       if (rest > 0 && depths[slot] < depths[ordered[rest - 1]]) isSorted = false;
       ordered[rest++] = slot;
@@ -241,7 +241,7 @@ export class ScenePass {
     // What is flat may be one over another in one plane, and a custom shader may let what is behind it show
     const laid: number[] = [], along = new Map<number, number[]>();
     let seeThrough = 0;
-    if (!isSorted) sortByDistance(ordered, rest, depths);
+    if (!isSorted) sortSlots(ordered, rest, depths);
     for (let i = 0; i < rest; i++) {
       const slot = ordered[i], kind = kinds[slot];
       if (kind & TEXT) this.texts.push(slot);
@@ -267,9 +267,9 @@ export class ScenePass {
     }
     // The nearest solids first, for the pixels they cover not to be worked out for what is behind them,
     // and those that look the same together
-    sortByDistance(solids, many, distances);
+    sortSlots(solids, many, distances);
     this.writeSolids(middle, many);
-    sortByDistance(clear, seeThrough, distances, true);
+    sortSlots(clear, seeThrough, distances, true);
     for (let i = 0; i < seeThrough; i++) this.write(over, clear[i], true, (kinds[clear[i]] & CLEAR_PARTS) !== 0);
     this.upload([...under, ...middle, ...over]);
 

@@ -1,7 +1,7 @@
 /** Draws what is flat: the entities of a 2D scene with its tilemaps and trails, and the MSDF text over a 3D one. */
 
 import {
-  STRIDE, F_CR, F_FLAGS, F_OPACITY, F_PQX, F_PX, F_QZ, F_SX, F_SY, F_U, FLAG_ORIGIN, FLAG_PINNED, FLAG_VISIBLE, type EntityMeta,
+  STRIDE, F_CR, F_FLAGS, F_OPACITY, F_PQX, F_PX, F_QZ, F_SX, F_SY, F_TZ, F_U, FLAG_ORIGIN, FLAG_PINNED, FLAG_VISIBLE, sortSlots, type EntityMeta,
 } from "@jexs/physics";
 import type { GlInstance, TextureInfo } from "./types.js";
 import { CIRCLE_VERTS, QUAD_VERTS, TRI_VERTS, flatShape } from "./geometry.js";
@@ -60,6 +60,11 @@ export class FlatPass {
   private readonly looks: (FlatLook | null)[] = [];
   private seen = -1;
   private changes = -1;
+
+  /** The slots of a 2D scene in the order they are drawn, as `update` left it: by their own z, and by slot where that is the same. */
+  order = new Uint32Array(0);
+  /** The z each slot is sorted by. */
+  private depths = new Float32Array(0);
 
   /** What is drawn in this frame, in order, and what all that is in the batch shares. */
   private readonly steps: Step[] = [];
@@ -125,10 +130,37 @@ export class FlatPass {
     }
     const changes = textures.changes + shaders.changes + msdfFonts.changes, again = changes !== this.changes;
     if (store.clock === seen && !again) return;
-    for (let slot = 0; slot < count; slot++) if (again || lookTouched[slot] > seen) looks[slot] = this.findLook(slot, metas[slot]);
+    if (this.depths.length < count) {
+      const { depths } = this;
+      this.order = new Uint32Array(store.capacity);
+      this.depths = new Float32Array(store.capacity);
+      this.depths.set(depths);
+    }
+    const { depths } = this, { placed } = store;
+    let reordered = looks.length !== count;
+    for (let slot = 0; slot < count; slot++) {
+      if (again || lookTouched[slot] > seen) looks[slot] = this.findLook(slot, metas[slot]);
+      if (placed[slot] <= seen) continue;
+      // With 0 added, there is no -0 to be sorted before it
+      const z = store.ownNumbers(slot)[store.ownBase(slot) + F_TZ] + 0;
+      if (z === depths[slot]) continue;
+      depths[slot] = z;
+      reordered = true;
+    }
     looks.length = count;
+    if (reordered) this.sort(count);
     this.seen = store.clock;
     this.changes = changes;
+  }
+
+  private sort(count: number): void {
+    const { order, depths } = this;
+    let isSorted = true;
+    for (let slot = 0; slot < count; slot++) {
+      order[slot] = slot;
+      if (slot > 0 && depths[slot] < depths[slot - 1]) isSorted = false;
+    }
+    if (!isSorted) sortSlots(order, count, depths);
   }
 
   /** What a slot is drawn as, or null when it isn't. */
@@ -144,11 +176,11 @@ export class FlatPass {
 
   /** Draw a 2D scene of `vw` by `vh`, with its animations `delta` seconds further. */
   drawScene(vw: number, vh: number, delta: number): void {
-    const { inst, looks } = this, { store, batch, camera } = inst, { rows, parents, order } = store;
+    const { inst, looks, order } = this, { store, batch, camera } = inst, { rows, parents, count } = store;
     this.open(vw, vh);
     // What is drawn is on its way from where it was a step before
     const back = store.between ? 1 - store.interpolationAlpha : 0;
-    for (let i = 0; i < order.length; i++) {
+    for (let i = 0; i < count; i++) {
       const slot = order[i], look = looks[slot];
       if (!look) continue;
       const b = slot * STRIDE, pinned = (rows[b + F_FLAGS] & FLAG_PINNED) !== 0 || (parents[slot] !== -1 && store.isPinned(slot));

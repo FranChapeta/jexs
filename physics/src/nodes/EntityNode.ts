@@ -613,7 +613,6 @@ export class EntityNode extends Node {
 
     // `add` packed the collision arrays before the mesh was set.
     store.repackCollision(slot);
-    if (translation && (r["translation"] as number[])[2] !== undefined) { store.zDirty = true; store.zDirtyCount++; }
 
     if (r["parent"] !== undefined) {
       store.setParent(id, r["parent"] ? String(r["parent"]) : undefined);
@@ -648,11 +647,7 @@ export class EntityNode extends Node {
     const own = store.ownNumbers(slot), b = store.ownBase(slot);
     wakeAround(store, slot);
 
-    if (r["translation"] !== undefined) {
-      const t = r["translation"] as number[];
-      write(own, b + F_TX, t, 3);
-      if (t[2] !== undefined) { store.zDirty = true; store.zDirtyCount++; }
-    }
+    if (r["translation"] !== undefined) write(own, b + F_TX, r["translation"] as number[], 3);
     const rot = resolveRotation(r);
     if (rot) write(own, b + F_QX, rot, 4);
 
@@ -687,12 +682,7 @@ export class EntityNode extends Node {
       if (isOwnedKey(key) || key === "store" || key === "animation") continue;
       const v = r[key];
       switch (key) {
-        case "translation": {
-          const t = v as number[];
-          setOwn(F_TX, t, 3);
-          if (t[2] !== undefined) { store.zDirty = true; store.zDirtyCount++; }
-          break;
-        }
+        case "translation": setOwn(F_TX, v as number[], 3); break;
         case "scale":    setOwn(F_SX, v as number[], 3); break;
         case "rotation": turn(v as number[]); break;
         case "angle":    turn(angleToQuat(Number(v))); break;
@@ -726,27 +716,32 @@ export class EntityNode extends Node {
         case "physics": {
           if (toBooleanValue(v)) d[b + F_FLAGS] |= FLAG_PHYSICS;
           else                   d[b + F_FLAGS] &= ~FLAG_PHYSICS;
+          store.touch(slot);
           break;
         }
         case "fixed": {
           if (toBooleanValue(v)) d[b + F_FLAGS] |= FLAG_FIXED;
           else                   d[b + F_FLAGS] &= ~FLAG_FIXED;
           store.repackMass(slot);
+          store.touch(slot);
           break;
         }
         case "trigger": {
           if (toBooleanValue(v)) d[b + F_FLAGS] |= FLAG_TRIGGER;
           else                   d[b + F_FLAGS] &= ~FLAG_TRIGGER;
+          store.touch(slot);
           break;
         }
         case "fixedRotation": {
           if (toBooleanValue(v)) d[b + F_FLAGS] |= FLAG_FIXED_ROTATION;
           else                   d[b + F_FLAGS] &= ~FLAG_FIXED_ROTATION;
+          store.touch(slot);
           break;
         }
         case "ccd": {
           if (toBooleanValue(v)) d[b + F_FLAGS] |= FLAG_CCD;
           else                   d[b + F_FLAGS] &= ~FLAG_CCD;
+          store.touch(slot);
           break;
         }
         case "pinned": {

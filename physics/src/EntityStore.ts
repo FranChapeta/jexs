@@ -8,12 +8,11 @@
  * A row has where its entity is in the world, attached to another or not. What an attached one has as
  * its own, from what it is attached to, is in `locals`, and `place` works out its row from that.
  *
- * Whoever writes to a row tells: `place` after its place, size or rotation, `touch` after a color or
- * the part of a picture, and `touchLook` after anything in `meta` that is drawn. What isn't told isn't
- * drawn.
+ * Whoever writes to a row tells: `place` after its place, size or rotation, `touch` after a flag, a color
+ * or the part of a picture, and `touchLook` after anything in `meta` that is drawn. What isn't told isn't
+ * drawn, nor met by what moves.
  *
  * Removal moves the last entity to the slot of the one that goes, so slots are always without gaps.
- * Draw order is tracked in a separate index array.
  */
 
 import type { Playing } from "./animate.js";
@@ -241,9 +240,6 @@ export class EntityStore {
 
   meta: (EntityMeta | null)[] = [];
   idToSlot: Map<string, number> = new Map();
-  order: number[] = [];
-  /** Reverse index: slot → position in `order` array, for every slot in use. Enables O(1) removal. */
-  private slotToOrderIdx: number[] = [];
   /** The ids of those that are to be attached to one that isn't there, by its id. */
   private readonly waiting = new Map<string, Set<string>>();
   count = 0;
@@ -262,10 +258,6 @@ export class EntityStore {
   onMeshReplaced: ((entry: MeshEntry | null, old: MeshEntry) => void) | null = null;
   /** Set by a renderer that draws the store in 3D before anything is in it, where a child is scaled by a flat parent too. */
   drawn3d = false;
-  /** Set true by EntityNode when z changes. Renderer resets after sorting. */
-  zDirty = false;
-  /** Count of z-dirty entities since last sort. Used to pick insertion vs built-in sort. */
-  zDirtyCount = 0;
   /** Entity pool free lists keyed by type (e.g. "quad", "circle"). Opt-in via `pooled: true`. */
   pool: Map<string, number[]> = new Map();
   static readonly POOL_MAX_PER_TYPE = 50;
@@ -469,14 +461,6 @@ export class EntityStore {
     this.repackCollision(slot);
     this.touchAll(slot);
     this.idToSlot.set(id, slot);
-    if (reused === undefined) {
-      this.slotToOrderIdx[slot] = this.order.length;
-      this.order.push(slot);
-    } else {
-      // It keeps its place in the draw order, which may not suit its new z.
-      this.zDirty = true;
-      this.zDirtyCount++;
-    }
 
     const waiting = this.waiting.get(id);
     if (waiting) {
@@ -522,13 +506,6 @@ export class EntityStore {
     if (meta) this.playing.delete(meta);
     this.idToSlot.delete(id);
 
-    // Remove from draw order (swap-and-pop for O(1))
-    const orderIdx = this.slotToOrderIdx[slot], movedSlot = this.order[this.order.length - 1];
-    this.order[orderIdx] = movedSlot;
-    this.slotToOrderIdx[movedSlot] = orderIdx;
-    this.order.pop();
-    this.zDirty = true; // swap-and-pop may disturb draw order; re-sort next frame
-
     if (slot !== last) this.moveSlot(last, slot);
     this.meta[last] = null;
     this.count--;
@@ -562,9 +539,6 @@ export class EntityStore {
       this.idToSlot.set(meta.id, to);
     }
 
-    const movedOrderIdx = this.slotToOrderIdx[from];
-    this.order[movedOrderIdx] = to;
-    this.slotToOrderIdx[to] = movedOrderIdx;
     this.touchAll(to);
   }
 
@@ -607,8 +581,6 @@ export class EntityStore {
     this.count = 0;
     this.idToSlot.clear();
     this.waiting.clear();
-    this.order.length = 0;
-    this.slotToOrderIdx.length = 0;
     this.pool.clear();
     this.playing.clear();
     this.deferredRemovals.length = 0;
@@ -648,12 +620,11 @@ export class EntityStore {
   }
 
   /** Have the entities of these arrays, which have room for `capacity`, in place of its own. It can step them, but not add or remove any. */
-  adopt(arrays: Pick<EntityStore, "rows" | "locals" | "motion" | "parents" | "groupId" | "maskBits" | "meshIndex" | "sleepFrames" | "shapeType">, count: number, capacity: number): void {
+  adopt(arrays: Pick<EntityStore, "rows" | "locals" | "motion" | "parents" | "groupId" | "maskBits" | "meshIndex" | "sleepFrames" | "shapeType" | "touched">, count: number, capacity: number): void {
     Object.assign(this, arrays, { count });
     if (this.capacity !== capacity) {
       this.firstChild = new Int32Array(capacity);
       this.nextSibling = new Int32Array(capacity);
-      this.touched = new Float64Array(capacity);
       this.placed = new Float64Array(capacity);
       this.lookTouched = new Float64Array(capacity);
       this.capacity = capacity;
@@ -684,6 +655,8 @@ export class EntityStore {
         else this.waiting.set(parentId, new Set([childId]));
       }
     }
+    // An outline goes around all that is attached
+    this.touchLook(slot);
     this.place(slot);
     this.settle(slot, true);
     this.updateVisible(slot);
@@ -873,34 +846,6 @@ export class EntityStore {
     // Its parts weren't moved while it was hidden
     if (visible && meta.animation) this.playing.add(meta);
     for (let i = this.firstChild[slot]; i !== -1; i = this.nextSibling[i]) this.updateVisible(i);
-  }
-
-  /**
-   * Sort draw order by each entity's own Z ascending and rebuild the slotToOrderIdx reverse index.
-   * Must be called instead of sorting `order` directly — any external sort would
-   * leave slotToOrderIdx stale, causing subsequent remove() calls to corrupt order.
-   */
-  sortByZ(): void {
-    const { order } = this, z = (slot: number) => this.ownNumbers(slot)[this.ownBase(slot) + F_TZ];
-    if (this.zDirtyCount < Math.max(10, order.length / 64)) {
-      // Insertion sort: fast for nearly-sorted arrays (few Z changes per frame)
-      for (let i = 1; i < order.length; i++) {
-        const key = order[i];
-        const keyZ = z(key);
-        let j = i - 1;
-        while (j >= 0 && z(order[j]) > keyZ) {
-          order[j + 1] = order[j];
-          j--;
-        }
-        order[j + 1] = key;
-      }
-    } else {
-      order.sort((a, b) => z(a) - z(b));
-    }
-    // Rebuild reverse index — the sort changes every entry's position.
-    for (let i = 0; i < order.length; i++) this.slotToOrderIdx[order[i]] = i;
-    this.zDirty = false;
-    this.zDirtyCount = 0;
   }
 
   /** Have room for this many entities. The arrays are other ones after it. */

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EntityStore } from "@jexs/physics";
-import { findCutoff, findUnseen, readModel, sortByDistance } from "../src/gl/entity3d.js";
+import { findCutoff, findUnseen, readModel } from "../src/gl/entity3d.js";
 import { createCamera } from "../src/gl/cameras.js";
 import { setCameraMatrices } from "../src/gl/camera.js";
 import { RowTable } from "../src/gl/rowTable.js";
@@ -63,15 +63,4 @@ test("only the front of triangles is drawn, unless the entity or its mesh is dou
   assert.deepEqual(["box", "turned", "mirrored", "twice", "flat", "own", "both"].map(id => find(id)), [2, 2, 1, 2, 0, 0, 0]);
   // A mesh is as its material says, and an entity goes before it
   assert.deepEqual([find("flat", {}), find("box", { doubleSided: true }), find("one", { doubleSided: true }), find("both", {})], [2, 0, 2, 0]);
-});
-
-test("slots are put in the order of their distance, those as far as each other staying as they are", () => {
-  const far = [3, -1, 0, 1e-30, 3, -0.5, 1e9, 3, -1e9, 0.1], distances = new Float32Array(far), slots = far.map((_, slot) => slot).reverse();
-  const sort = (farthest: boolean) => {
-    const sorted = new Uint32Array([...slots, 99]);
-    sortByDistance(sorted, slots.length, distances, farthest);
-    return [...sorted];
-  };
-  assert.deepEqual(sort(false), [...[...slots].sort((a, b) => distances[a] - distances[b]), 99]);
-  assert.deepEqual(sort(true), [...[...slots].sort((a, b) => distances[b] - distances[a]), 99]);
 });

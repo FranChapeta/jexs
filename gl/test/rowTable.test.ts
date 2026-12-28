@@ -1,8 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { STRIDE, F_TX } from "@jexs/physics";
+import { isDeepStrictEqual } from "node:util";
+import { STRIDE, F_FLAGS, F_TX, F_TZ, FLAG_VISIBLE } from "@jexs/physics";
 import { setCameraMatrices } from "../src/gl/camera.js";
 import { FlatPass } from "../src/gl/flatPass.js";
+import { findOutlined } from "../src/gl/outlines.js";
 import { BEYOND, DRAWN, Looks } from "../src/gl/looks.js";
 import { ROWS_ACROSS, ROW_TEXELS } from "../src/gl/shaders.js";
 import type { GlInstance } from "../src/gl/types.js";
@@ -125,7 +127,7 @@ test("after any change the card has the rows of the store, and entities are draw
   await run({ $glCamera: true, x: 0, y: 0, z: 30, lookAt: [0, 0, 0] });
   // Each new renderer says once more which mesh isn't there
   t.mock.method(console, "warn", () => {});
-  let compared = 0;
+  let compared = 0, seenLines = 0;
   /** What a slot is drawn as, but for what tells it from others of the same look. */
   const lookOf = ({ looks }: GlInstance, slot: number) => [looks.looks.list[looks.numbers[slot]], looks.solids.list[looks.solidIds[slot]]].map(kept => {
     if (!kept) return null;
@@ -145,6 +147,10 @@ test("after any change the card has the rows of the store, and entities are draw
     fresh.looks.settle();
     fresh.looks.findInView();
     assert.deepEqual(inst.lightSlots, store.meta.slice(0, count).flatMap((meta, slot) => meta?.type === "light" ? slot : []), where);
+    const { outlined, within } = inst.looks.findOutlines(), lines = findOutlined(store).filter(({ slots }) => slots.some(slot => store.rows[slot * STRIDE + F_FLAGS] & FLAG_VISIBLE));
+    for (const line of lines) assert.ok(outlined.some(other => isDeepStrictEqual(other, line)), where);
+    assert.deepEqual(within, new Set(outlined.flatMap(({ slots }) => slots)), where);
+    if (outlined.length > 0) seenLines++;
     // Nothing asks whether any is too far away
     assert.equal(inst.looks.all & ~BEYOND, fresh.looks.all & ~BEYOND, where);
     for (let slot = 0; slot < count; slot++) {
@@ -159,6 +165,7 @@ test("after any change the card has the rows of the store, and entities are draw
     }
     compared++;
   });
+  assert.ok(seenLines > compared / 2, `${seenLines} frames had lines`);
   // None is kept for what is gone
   await run({ $entityClear: true });
   scene.frame();
@@ -172,5 +179,9 @@ test("in 2D, after any change the card has the rows of the store, and entities a
     const fresh = new FlatPass(inst);
     fresh.update();
     assert.deepEqual(Reflect.get(inst.flatPass, "looks"), Reflect.get(fresh, "looks"), where);
+    // Drawn by their own z, and those that share one by slot
+    const z = (slot: number) => store.ownNumbers(slot)[store.ownBase(slot) + F_TZ];
+    const sorted = Array.from({ length: store.count }, (_, slot) => slot).sort((a, b) => z(a) - z(b));
+    assert.deepEqual([...inst.flatPass.order.subarray(0, store.count)], sorted, where);
   });
 });

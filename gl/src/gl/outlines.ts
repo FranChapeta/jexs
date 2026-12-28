@@ -18,7 +18,7 @@ export interface Outlined {
   look: OutlineLook;
   /** Whether they are those with `depthTest: false`, drawn over the rest. */
   over: boolean;
-  slots: Set<number>;
+  slots: number[];
 }
 
 /** The farthest from a pixel that the passes look, which is what a channel of the mask can hold. */
@@ -26,7 +26,7 @@ const MOST_REACH = 255;
 
 /** Every entity with an outline, along with all attached to it that has none of its own, by how the line looks. */
 export function findOutlined(store: EntityStore): Outlined[] {
-  const found = new Map<string, Outlined>();
+  const found = new Map<string, { look: OutlineLook; over: boolean; slots: Set<number> }>();
   for (let first = 0; first < store.count; first++) {
     const look = store.meta[first]?.outline;
     if (!look || !(look.width > 0)) continue;
@@ -43,7 +43,7 @@ export function findOutlined(store: EntityStore): Outlined[] {
       for (const child of store.findChildren(slot)) if (store.meta[child]?.outline === undefined) slots.push(child);
     }
   }
-  return [...found.values()];
+  return Array.from(found.values(), ({ look, over, slots }) => ({ look, over, slots: [...slots] }));
 }
 
 function createPasses(inst: GlInstance, createProgram: CreateProgram): OutlinePasses | null {
@@ -58,7 +58,7 @@ function createPasses(inst: GlInstance, createProgram: CreateProgram): OutlinePa
  */
 export function drawOutlines(inst: GlInstance, outlined: Outlined[], createProgram: CreateProgram): number {
   const { gl, distances, looks, store, fboScene, fboWidth, fboHeight, vpWidth, vpHeight, vpOffsetX } = inst;
-  const inView = outlined.filter(({ slots }) => [...slots].some(slot => distances[slot] !== Infinity));
+  const inView = outlined.filter(({ slots }) => slots.some(slot => distances[slot] !== Infinity));
   if (inView.length === 0 || !fboScene) return 0;
   const passes = inst.outlinePasses ??= createPasses(inst, createProgram);
   const mask = inst.fboMask ??= createSceneFBO(inst, fboWidth, fboHeight, fboScene.depth);

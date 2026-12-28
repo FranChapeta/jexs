@@ -13,6 +13,7 @@ import { entityDrawMode, entityGeometry, findCutoff, findShape, findUnseen, inSi
 import { SHAPE_3D } from "./geometry.js";
 import { eyeOf, pickLevel, settleVersions, type Eye } from "./levels.js";
 import { _projM, _viewM, mat4Multiply } from "./math.js";
+import { findOutlined, type Outlined } from "./outlines.js";
 import { measureText } from "./textRendering.js";
 import { compressPicture, keepCoverage } from "./textures.js";
 
@@ -171,6 +172,14 @@ function widen<T extends Float32Array | Uint32Array | Uint8Array>(old: T, Ctor: 
   return wide;
 }
 
+/** The lines around entities, and the slots of all that is within any. */
+interface Outlines {
+  outlined: Outlined[];
+  within: ReadonlySet<number>;
+}
+
+export const NO_OUTLINES: Outlines = { outlined: [], within: new Set() };
+
 /** The sphere an entity was in, before it is placed. */
 const _before = new Float32Array(4);
 
@@ -213,6 +222,8 @@ export class Looks {
   /** The parts of shadow maps that are as they would be drawn. */
   private fresh: DrawnPart[] = [];
   private readonly missing = new Set<string>();
+  /** Null once anything changes that they go by. */
+  private outlines: Outlines | null = null;
 
   constructor(private readonly inst: GlInstance) {}
 
@@ -270,8 +281,9 @@ export class Looks {
       const was = kinds[slot], solid = this.solidIds[slot], isPlaced = placed[slot] > seen;
       const looked = again || lookTouched[slot] > seen || (isPlaced && (was & DRAWN) !== 0 && (was & FORM) !== findForm(store.rows, slot * STRIDE));
       let kind = looked ? this.findKind(slot, store.meta[slot]) : was;
+      if (looked) this.outlines = null;
       if (isPlaced) kind = store.isBetween(slot) ? kind | MOVING : kind & ~MOVING;
-      if (!(kind & DRAWN)) kind &= LIGHT;
+      if (!(kind & DRAWN)) kind &= LIGHT | OUTLINED;
       if ((was ^ kind) & LIGHT) inst.lightsDirty = true;
       kinds[slot] = kind;
       this.all |= kind;
@@ -293,6 +305,7 @@ export class Looks {
       if (casts(kinds[slot])) this.spoil(spheres, slot);
       if (kinds[slot] & LIGHT) inst.lightsDirty = true;
       kinds[slot] = this.forget(slot);
+      this.outlines = null;
     }
     this.seen = clock;
     this.count = count;
@@ -311,11 +324,14 @@ export class Looks {
   /** Find what kind of thing a slot has now, and what it looks like. */
   private findKind(slot: number, meta: EntityMeta | null): number {
     const { inst } = this, { gl, store, textures, shaders, gone } = inst, { rows } = store, b = slot * STRIDE;
-    if (meta?.type === "light") return this.forget(slot) | LIGHT;
+    const isVisible = (rows[b + F_FLAGS] & FLAG_VISIBLE) !== 0;
+    // It goes around all that is attached to it, whether or not it is drawn itself
+    const outlined = isVisible && meta?.outline && meta.outline.width > 0 ? OUTLINED : 0;
+    if (meta?.type === "light") return this.forget(slot) | LIGHT | outlined;
     // A pivot isn't drawn, whatever is attached to it, and of a whole file its parts are
-    if (!meta || !(rows[b + F_FLAGS] & FLAG_VISIBLE) || meta.type === "pivot" || meta.model) return this.forget(slot);
+    if (!meta || !isVisible || meta.type === "pivot" || meta.model) return this.forget(slot) | outlined;
 
-    let kind = DRAWN | findForm(rows, b) | this.kinds[slot] & MOVING;
+    let kind = DRAWN | outlined | findForm(rows, b) | this.kinds[slot] & MOVING;
     if (meta.depthTest === false) kind |= OVER;
     if (meta.castShadow === "only") kind |= ONLY_SHADOW;
     if (meta.drawDistance !== undefined) {
@@ -324,7 +340,6 @@ export class Looks {
     } else gone[slot] = 0;
     if (meta.billboard) kind |= FACES;
     if (meta.anim) kind |= ANIMATED;
-    if (meta.outline && meta.outline.width > 0) kind |= OUTLINED;
     if (meta.vertices || meta.text?.msdf) kind |= ANYWHERE;
     if (meta.text?.msdf) {
       this.forget(slot);
@@ -470,6 +485,14 @@ export class Looks {
     if (!meta?.meshId || this.missing.has(meta.meshId)) return;
     this.missing.add(meta.meshId);
     console.warn(`[GL] '${meta.id}' isn't drawn: no mesh '${meta.meshId}' (register it with $glRegisterMesh)`);
+  }
+
+  /** Find the lines around entities, once they are up to date. */
+  findOutlines(): Outlines {
+    if (!(this.all & OUTLINED)) return NO_OUTLINES;
+    if (this.outlines) return this.outlines;
+    const outlined = findOutlined(this.inst.store);
+    return this.outlines = { outlined, within: new Set(outlined.flatMap(({ slots }) => slots)) };
   }
 
   /** Write the slots of what casts a shadow within planes, and give how many there are. */

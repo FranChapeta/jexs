@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createResolver, coreNodes, childContext, runJobs, type Context, type WorkerLike, type TaskWorkerLike } from "@jexs/core";
 import { detectCollision } from "../src/collision.js";
 import { wakeAround } from "../src/sleep.js";
-import { EntityNode, PhysicsNode, CollisionNode, JointNode, MeshNode, EntityStore, STRIDE, F_TX, F_TY, F_TZ, F_SX, F_QX, F_CR, F_FLAGS, MOTION, M_VX, M_VY, M_VZ, M_WX, M_WY, M_WZ, FLAG_SLEEPING, FLAG_VISIBLE, physicsStep, applyImpulse, wakeBody, physicsJob, buildMeshEntry, type PhysicsConfig, type Constraint } from "../src/index.js";
+import { EntityNode, PhysicsNode, CollisionNode, JointNode, MeshNode, EntityStore, STRIDE, F_TX, F_TY, F_TZ, F_SX, F_QX, F_CR, F_FLAGS, MOTION, M_VX, M_VY, M_VZ, M_WX, M_WY, M_WZ, LOCAL, FLAG_SLEEPING, FLAG_VISIBLE, sortSlots, physicsStep, applyImpulse, wakeBody, physicsJob, buildMeshEntry, type PhysicsConfig, type Constraint } from "../src/index.js";
 
 const physicsResolver = () =>
   createResolver([...coreNodes(), new EntityNode(), new PhysicsNode(), new CollisionNode(), new JointNode()]);
@@ -1222,6 +1222,23 @@ test("a threaded world does what one on this thread does, when it does", async (
   }
 });
 
+test("a worker meets a fixed body where it was moved to since, and no longer where it was", async (t) => {
+  const { tick, both, store, other } = await threadedWorld(t, { gravity: [0, 0] }, [
+    box("wall", { fixed: true, translation: [300, 0] }), box("gate", { fixed: true, translation: [300, 200] }),
+    box("stopped", { translation: [0, 200], vx: 300 }), box("free", { translation: [0, 0], vx: 300 }),
+  ]);
+  for (let i = 0; i < 10; i++) await tick();
+  assert.notEqual(store.disturbed, null, "a worker steps it");
+  await both({ "$entityUpdate": "wall", translation: [200, 200] });
+  await both({ "$entityUpdate": "gate", trigger: true });
+  for (let i = 0; i < 90; i++) await tick();
+  for (const from of [store, other]) {
+    const x = (id: string) => from.rows[from.slot(id) * STRIDE + F_TX];
+    assert.ok(x("stopped") < 161, `it is at ${x("stopped")}, past the wall`);
+    assert.ok(x("free") > 400, `it is at ${x("free")}, stopped by nothing`);
+  }
+});
+
 test("a threaded world carries what is attached as one on this thread does", async (t) => {
   for (const drawn3d of [false, true]) {
     const { tick, threaded: { r, context }, store, other } = await threadedWorld(t, { gravity: [0, 980] }, [
@@ -1665,6 +1682,7 @@ test("a joint wakes a sleeping body it has to move, and lets it sleep otherwise"
   step(200);
   assert.ok(asleep(), "it rests");
   store.rows[pin * STRIDE + F_TY] = -50;
+  store.place(pin);
   step(1);
   assert.ok(!asleep(), "it is pulled along");
   about(store.rows[ball * STRIDE + F_TY], 50, 0.01, "where it is pulled to");
@@ -2104,10 +2122,11 @@ test("a body that moves among sleeping ones hits the one in its way", () => {
   add("ball", [-10, 12, 0], [1, 1, 1], { type: "sphere", vx: 20 });
   step(35);
   assert.deepEqual(rows.filter(slot => !at(slot).asleep), [rows[30]], "the one it hit is awake");
-  // Put straight into one, without a word to the engine
+  // Put straight into one, which nothing but the store is told of
   const wall = add("wall", [100, 100, 0], [1, 1, 1], { fixed: true });
   step(2);
   store.rows.set([20 - 0.2, 20 - 0.5, -0.5], wall * STRIDE + F_TX);
+  store.place(wall);
   step(1);
   assert.ok(!at(rows[55]).asleep, "the one the wall is in is awake");
 });
@@ -2124,11 +2143,28 @@ test("a change to a fixed body among many is met in the next step", () => {
   assert.deepEqual(touching(store), []);
 
   // Written straight to the store, as a tween does
-  store.rows[store.slot("wall3") * STRIDE + F_TX] += 5 - 0.1;
+  const move = (id: string, x: number) => {
+    store.rows[store.slot(id) * STRIDE + F_TX] += x;
+    store.place(store.slot(id));
+  };
+  move("wall3", 5 - 0.1);
   assert.deepEqual(touching(store), ["box3 wall3"], "moved");
-  store.rows[store.slot("wall3") * STRIDE + F_TX] -= 5 - 0.1;
+  move("wall3", 0.1 - 5);
   step(1);
   assert.deepEqual(touching(store), [], "moved back");
+
+  // One that sleeps is carried along by what it is attached to, from the first step that moves
+  const cart = add("cart", [35, 50, 0], [1, 1, 1]), rider = add("rider", [0, 0, 0], [1, 1, 1]);
+  store.setParent("rider", "cart");
+  store.locals.set([0, -40, 0], rider * LOCAL);
+  store.place(rider);
+  step(100);
+  assert.ok(at(cart).asleep && at(rider).asleep);
+  store.rows[cart * STRIDE + F_FLAGS] &= ~FLAG_SLEEPING;
+  store.motion[cart * MOTION + M_VY] = -9.5 * 60;
+  assert.deepEqual(touching(store), ["box3 rider"], "carried into another");
+  store.remove("cart");
+  step(1);
 
   add("new", [75, 0.9, 0], [1, 1, 1], { fixed: true, trigger: true });
   assert.deepEqual(touching(store), ["box7 new"], "added");
@@ -2178,36 +2214,15 @@ test("a text update keeps what it leaves out", async () => {
   }
 });
 
-test("the draw order goes by z, through entities added, moved, removed and reused", () => {
-  const store = new EntityStore();
-  let added = 0, turn = 0;
-  // Spread out, and the same every time
-  const next = (count: number) => (turn = (turn * 73 + 41) % 10007) % count;
-  const add = () => {
-    store.add(`e${added++}`, "cube", "", [], undefined, { translation: [0, 0, next(500)] }, true);
-    store.zDirty = true;
-    store.zDirtyCount++;
+test("slots are put in the order of a number they have, those with the same one staying as they are", () => {
+  const numbers = [3, -1, 0, 1e-30, 3, -0.5, 1e9, 3, -1e9, 0.1], by = new Float32Array(numbers), slots = numbers.map((_, slot) => slot).reverse();
+  const sort = (highest: boolean) => {
+    const sorted = new Uint32Array([...slots, 99]);
+    sortSlots(sorted, slots.length, by, highest);
+    return [...sorted];
   };
-  for (let i = 0; i < 1500; i++) add();
-  // Few changes at a time and many
-  for (const changes of [0, 3, 20, 400, 5, 900, 1]) {
-    for (let i = 0; i < changes; i++) {
-      const { id } = store.meta[next(store.count)]!, slot = store.slot(id);
-      // A released one is no longer found by its id
-      if (slot === -1 || i % 4 === 0) add();
-      else if (i % 4 === 1) store.remove(id);
-      else if (i % 4 === 2) store.poolRelease(id);
-      else {
-        store.rows[slot * STRIDE + F_TZ] = next(500);
-        store.zDirty = true;
-        store.zDirtyCount++;
-      }
-    }
-    store.sortByZ();
-    assert.deepEqual([...store.order].sort((a, b) => a - b), Array.from({ length: store.count }, (_, slot) => slot));
-    const depths = store.order.map(slot => store.rows[slot * STRIDE + F_TZ]);
-    assert.deepEqual(depths, [...depths].sort((a, b) => a - b));
-  }
+  assert.deepEqual(sort(false), [...[...slots].sort((a, b) => by[a] - by[b]), 99]);
+  assert.deepEqual(sort(true), [...[...slots].sort((a, b) => by[b] - by[a]), 99]);
 });
 
 test("what hasn't moved is drawn exactly where it is between two steps", () => {

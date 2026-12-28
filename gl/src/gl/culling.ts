@@ -159,7 +159,7 @@ export class Culling {
    * Have what is hidden be as far away as what is out of view, once everything is placed. What is in `kept` is drawn
    * all the same. It leaves another framebuffer and viewport when it takes a picture, which it gives whether it did.
    */
-  run(kept: Set<number>): boolean {
+  run(kept: ReadonlySet<number>): boolean {
     const before = performance.now(), taken = this.take(), now = performance.now();
     if (taken && now - before > SLOW_MS) this.rested = now + (now - before) * REST;
     if (this.map && !this.isAsItWas(this.covers, now)) this.forget();
@@ -235,7 +235,7 @@ export class Culling {
   }
 
   /** Leave out what the picture hides of what the camera sees, which `describeView` gave. Gives how much there is to draw without that, in triangles. */
-  private leaveOut(kept: Set<number>, seen: number[]): number {
+  private leaveOut(kept: ReadonlySet<number>, seen: number[]): number {
     const { inst, last } = this, { store, distances, looks, spheres, camera: cam } = inst, { kinds, version } = looks, { clock, placed, lookTouched } = store;
     let map = this.map, load = 0, saved = 0, shift = 0, margin: number | null = null;
     this.hidden = 0;

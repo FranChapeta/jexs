@@ -2,7 +2,7 @@
  * Tween system for animating entity properties over time.
  */
 
-import { MOTION, STRIDE, F_CA, F_OPACITY, F_QX, F_QW, F_SZ, F_TZ, type EntityStore } from "@jexs/physics";
+import { MOTION, STRIDE, F_CA, F_OPACITY, F_QX, F_QW, F_SZ, type EntityStore } from "@jexs/physics";
 import type { GlInstance, GlTween } from "./types.js";
 
 /** The array with a field of an entity that tweens change, and where in that it is. */
@@ -19,7 +19,6 @@ function tellWritten(store: EntityStore, slot: number, fields: number[]): void {
   else store.touch(slot);
   if (fields.some(field => field <= F_SZ)) store.place(slot);
   if (fields.some(field => field >= F_QX && field <= F_QW)) store.settle(slot);
-  if (fields.includes(F_TZ)) { store.zDirty = true; store.zDirtyCount++; }
 }
 
 /**

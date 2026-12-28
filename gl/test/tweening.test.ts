@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { EntityStore, STRIDE, F_TX, F_TZ, F_QX } from "@jexs/physics";
+import { EntityStore, STRIDE, F_TX, F_QX } from "@jexs/physics";
 import { EASINGS } from "../src/gl/easing.js";
 import { cancelConflictingTweens, tickTweens } from "../src/gl/tweening.js";
 import { GlNode } from "../src/nodes/GlNode.js";
@@ -75,17 +75,20 @@ test("a new tween takes over what it has in common with an older one of the same
   assert.deepEqual([settled, inst.tweens.map(tw => tw.id)], [["a"], ["b"]]);
 });
 
-test("in 2D what is tweened in z is drawn over what it passes", () => {
-  const { store, inst, add, tween } = createTweens();
-  add("card", 0, 0);
-  add("table", 0, 1);
-  store.sortByZ();
-  tween("card", F_TZ, 0, 2);
-  tickTweens(inst, 1);
-  // The renderer sorts again only when it is marked
-  assert.equal(store.zDirty, true);
-  store.sortByZ();
-  assert.deepEqual([...store.order].map(slot => store.meta[slot]!.id), ["table", "card"]);
+test("in 2D what is moved or tweened in z is over what it passes, also to be hit", async t => {
+  const { run, frame, store, inst } = await createScene(t), hit = () => run({ $glHit: true, x: 50, y: 50 });
+  const drawn = () => [...inst.flatPass.order.subarray(0, store.count)].map(slot => store.meta[slot]!.id);
+  for (const [id, z] of [["card", 0], ["table", 1]] as const) await run({ $entityAdd: id, type: "quad", translation: [0, 0, z], scale: [100, 100] });
+  // Before any frame has drawn them
+  assert.equal(await hit(), "table");
+  void run({ $glTween: "card", tz: 2, duration: 0.05, easing: "linear" });
+  await new Promise(done => setImmediate(done));
+  for (let i = 0; i < 6; i++) frame();
+  assert.deepEqual([drawn(), await hit()], [["table", "card"], "card"]);
+  await run({ $entityUpdate: "table", translation: [0, 0, 3] });
+  assert.equal(await hit(), "table");
+  frame();
+  assert.deepEqual(drawn(), ["card", "table"]);
 });
 
 test("every easing the schema offers is there, and goes from 0 to 1", () => {

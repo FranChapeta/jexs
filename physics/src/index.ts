@@ -19,6 +19,7 @@ export {
   FLAG_ORIGIN, FLAG_EMISSIVE, FLAG_BILLBOARD,
   SHAPE_RECT, SHAPE_CIRCLE, SHAPE_RAMP, SHAPE_MESH, SHAPE_SPHERE, SHAPE_CONE, MAX_GROUPS,
 } from "./EntityStore.js";
+export { sortSlots } from "./sortSlots.js";
 
 // ── Entity Node ──
 export { EntityNode, STORE_SIBLING, SHARED_SIBLING, resolveRotation } from "./nodes/EntityNode.js";
