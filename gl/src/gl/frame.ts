@@ -36,8 +36,9 @@ export function drawFrame(inst: GlInstance, delta: number): void {
   gl.clearColor(...clearColor);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
-  if (store.zDirty) store.sortByZ();
+  // In 3D only the few that are drawn by their z are sorted, by the pass that draws them
   if (scene) setCameraMatrices(inst);
+  else if (store.zDirty) store.sortByZ();
   inst.rowTable.face(inst);
 
   const useView = () => gl.viewport(inst.vpOffsetX, height - inst.vpOffsetY - inst.vpHeight, inst.vpWidth, inst.vpHeight), [vw, vh] = viewSize(inst);

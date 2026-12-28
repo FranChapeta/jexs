@@ -58,11 +58,13 @@ export function findShown(inst: GlInstance): string[] {
     setCameraMatrices(inst);
     planes = viewPlanes(mat4Multiply(_projM, _viewM));
   }
-  return store.order.flatMap(slot => {
+  const shown: string[] = [];
+  for (let slot = 0; slot < store.count; slot++) {
     const name = store.meta[slot]?.textureName;
-    if (!name || !cameras.has(name) || !(store.rows[slot * STRIDE + F_FLAGS] & FLAG_VISIBLE)) return [];
-    return !planes || ((kinds[slot] & (DRAWN | ONLY_SHADOW)) === DRAWN && inSight(spheres, slot, planes)) ? name : [];
-  });
+    if (!name || !cameras.has(name) || !(store.rows[slot * STRIDE + F_FLAGS] & FLAG_VISIBLE)) continue;
+    if (!planes || ((kinds[slot] & (DRAWN | ONLY_SHADOW)) === DRAWN && inSight(spheres, slot, planes))) shown.push(name);
+  }
+  return shown;
 }
 
 /** The picture of a camera, made when it is first drawn and when it has another size. Entities find it among the textures. */

@@ -69,6 +69,33 @@ test("solids are uploaded at once, and each look is read from where its copies a
   assert.deepEqual(starts, []);
 });
 
+test("flat shapes are drawn by their own z, and those that share it as they were added, and the last is the one that is hit", async t => {
+  const { run, frame, uploads, store } = await createScene(t, { perspective: true });
+  await run({ $glCamera: true, x: 0, y: 0, z: 40, lookAt: [0, 0, 0] });
+  const quad = (id: string, z: number, more: object = {}) => run({ $entityAdd: id, type: "quad", translation: [-5, -5, z], scale: [10, 10, 0], ...more });
+  /** The ids in the order they are drawn in. */
+  const drawn = () => {
+    frame();
+    return [...uploads.values()].flat().filter(list => list instanceof Uint32Array).flatMap(list => [...list].map(copy => store.meta[copy & 0xffff]?.id));
+  };
+  await run({ $entityAdd: "pivot", type: "pivot", translation: [0, 0, 9], scale: [1, 1, 1] });
+  await quad("a", 3);
+  await quad("b", 0);
+  // It is where `a` is, as its own z is from its parent
+  await quad("c", -6, { parent: "pivot" });
+  await quad("d", -0);
+  await quad("e", 1);
+  assert.deepEqual(drawn(), ["c", "b", "d", "e", "a"]);
+  assert.equal(await run({ $glHit: true, x: 50, y: 50 }), "a");
+
+  await run({ $entityUpdate: "e", translation: [-5, -5, -2] });
+  assert.deepEqual(drawn(), ["c", "e", "b", "d", "a"]);
+  await run({ $entityUpdate: "a", translation: [-5, -5, 0] });
+  assert.deepEqual(drawn(), ["c", "e", "a", "b", "d"]);
+  await run({ $entityRemove: "c" });
+  assert.equal(await run({ $glHit: true, x: 50, y: 50 }), "d");
+});
+
 /** The parts that the shaders of the copies drawn in the last frame have, once each. */
 const drawnParts = (shaders: string[]): string[] => [...new Set(shaders.filter(source => source.includes("u_glow;"))
   .map(source => [...source.matchAll(/#define (HOLES|LIGHT_SHADOWS)\b/g)].map(([, part]) => part).join(" ")))].sort();

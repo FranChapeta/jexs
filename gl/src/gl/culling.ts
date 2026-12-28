@@ -4,7 +4,8 @@
  * The big and simple things in view are drawn into a picture of how far they are, which is read
  * back once the card has made it, a frame or two later, so that nothing waits for it. What is
  * behind them in it isn't drawn. A picture that has something in it that has changed since isn't
- * used anymore. Where little is found to be hidden, pictures are only taken now and then.
+ * used anymore. What is hidden is looked at again in each frame, for it never to be seen too late, and what is
+ * seen in turns. Where little is found to be hidden, pictures are only taken now and then.
  */
 
 import type { EntityMeta } from "@jexs/physics";
@@ -13,7 +14,7 @@ import { setCameraMatrices } from "./camera.js";
 import { CELL, CoverMap, ENCODE_DISTANCE, NOTHING, type CoverView } from "./coverMap.js";
 import { drawSolids, findBounds, gatherSolids, inSight, readModel, viewPlanes } from "./entity3d.js";
 import { countTriangles } from "./levels.js";
-import { HIDES, OVER } from "./looks.js";
+import { HIDES, MOVING, OVER, POSED } from "./looks.js";
 import { POST_VERT_SRC } from "./shaders.js";
 import { PixelReader } from "./pixelReader.js";
 import { createFBO, drawFullscreenQuad, initPostQuad } from "./postProcess.js";
@@ -41,7 +42,13 @@ const SLOW_MS = 4, REST = 50;
 /** For how long something that moved isn't taken for one that hides others, in ms: twice as long each time, up to the most. */
 const RESTLESS_MS = 500, MOST_RESTLESS_MS = 16_000;
 
-const CUBE_LOW = [0, 0, 0], CUBE_HIGH = [1, 1, 1];
+/** In how many frames all that is seen is looked at again, a part of it in each. It is drawn until it is found to be hidden. */
+const TURNS = 4;
+
+/** What was found of a slot in the last frame. It is `NEW` when it wasn't in view, or is drawn all the same. */
+const NEW = 0, SEEN = 1, HIDDEN = 2;
+
+const CUBE_LOW =[0, 0, 0], CUBE_HIGH = [1, 1, 1];
 
 const _model = new Float32Array(16);
 
@@ -121,6 +128,10 @@ export class Culling {
   private rested = 0;
   /** Until when something that hid others and moved isn't asked to again, and how long that was. */
   private readonly restless = new WeakMap<EntityMeta, { until: number; ms: number }>();
+  /** What was found of each slot in the last frame, and what that went by. */
+  private found = new Uint8Array(0);
+  private last: { map: CoverMap | null; seen: number[]; clock: number; version: number } = { map: null, seen: [], clock: 0, version: 0 };
+  private turn = 0;
   /** How many entities were left out of the last frame. */
   hidden = 0;
 
@@ -153,7 +164,7 @@ export class Culling {
     if (taken && now - before > SLOW_MS) this.rested = now + (now - before) * REST;
     if (this.map && !this.isAsItWas(this.covers, now)) this.forget();
     const seen = describeView(this.inst), isSame = seen.every((x, i) => x === this.seen[i]);
-    const load = this.leaveOut(kept);
+    const load = this.leaveOut(kept, seen);
     // From elsewhere the picture may be off by a little, which isn't to stay when nothing moves anymore
     if (this.hidden > 0 && !isSame) this.inst.playing = true;
     if (load < WORTH_LOOKING) {
@@ -223,9 +234,9 @@ export class Culling {
     return true;
   }
 
-  /** Leave out what the picture hides. Gives how much there is to draw without that, in triangles. */
-  private leaveOut(kept: Set<number>): number {
-    const { inst } = this, { store, distances, looks, spheres, camera: cam } = inst;
+  /** Leave out what the picture hides of what the camera sees, which `describeView` gave. Gives how much there is to draw without that, in triangles. */
+  private leaveOut(kept: Set<number>, seen: number[]): number {
+    const { inst, last } = this, { store, distances, looks, spheres, camera: cam } = inst, { kinds, version } = looks, { clock, placed, lookTouched } = store;
     let map = this.map, load = 0, saved = 0, shift = 0, margin: number | null = null;
     this.hidden = 0;
     if (map && map.view.ortho === cam.ortho && map.view.near === cam.near) {
@@ -234,16 +245,30 @@ export class Culling {
       margin = map.findMargin(eye, along(0, 1 / _projM[0]), along(1, 1 / _projM[5]), along(2, -1));
     }
     if (margin === null) map = this.map = null;
+    if (this.found.length < store.count) this.found = new Uint8Array(store.count * 2);
+    const { found } = this, isStill = map === last.map && version === last.version && seen.every((x, i) => x === last.seen[i]);
+    // Nothing is known of what the first picture hides
+    if (!last.map) found.fill(NEW);
+    this.turn = (this.turn + 1) % TURNS;
     for (let slot = 0; slot < store.count; slot++) {
+      const was = found[slot];
+      found[slot] = NEW;
       if (distances[slot] === Infinity) continue;
       const look = looks.looks.list[looks.numbers[slot]], cost = ENTITY + (look?.mesh ? countTriangles(look.mesh) : 0);
       load += cost;
-      if (!map || margin === null || spheres[slot * 4 + 3] === Infinity || looks.kinds[slot] & OVER || (kept.size > 0 && kept.has(slot))) continue;
+      if (!map || margin === null || spheres[slot * 4 + 3] === Infinity || kinds[slot] & OVER || (kept.size > 0 && kept.has(slot))) continue;
       // Drawn over what is nearer, or wider than it is
       if (!look || look.depthBias !== 0 || look.eitherWay) continue;
-      const bounds = findBounds(inst, slot);
-      readModel(inst, slot, _model, 0);
-      if (!map.hides(_model, 0,bounds?.min ?? CUBE_LOW, bounds?.max ?? CUBE_HIGH, shift, margin)) continue;
+      found[slot] = SEEN;
+      if (was === SEEN && slot % TURNS !== this.turn) continue;
+      // What follows bones or is between two steps moves without being placed again
+      const isSame = isStill && was === HIDDEN && placed[slot] <= last.clock && lookTouched[slot] <= last.clock && !(kinds[slot] & (MOVING | POSED));
+      if (!isSame) {
+        const bounds = findBounds(inst, slot);
+        readModel(inst, slot, _model, 0);
+        if (!map.hides(_model, 0, bounds?.min ?? CUBE_LOW, bounds?.max ?? CUBE_HIGH, shift, margin)) continue;
+      }
+      found[slot] = HIDDEN;
       distances[slot] = Infinity;
       saved += cost;
       this.hidden++;
@@ -252,6 +277,7 @@ export class Culling {
       this.wait = WAIT;
       this.map = null;
     }
+    this.last = { map: this.map, seen, clock, version };
     return load;
   }
 
@@ -272,8 +298,9 @@ export class Culling {
 
     const found: { slot: number; tall: number }[] = [];
     for (let slot = 0; slot < store.count; slot++) {
+      if (!this.canHide(slot)) continue;
       const s = slot * 4, radius = spheres[s + 3], meta = store.meta[slot];
-      if (!meta || !(radius > 0) || !this.canHide(slot) || !inSight(spheres, slot, planes)) continue;
+      if (!meta || !(radius > 0) || !inSight(spheres, slot, planes)) continue;
       const away = cam.ortho ? 1 : Math.sqrt((spheres[s] - eye[0]) ** 2 + (spheres[s + 1] - eye[1]) ** 2 + (spheres[s + 2] - eye[2]) ** 2) - radius;
       const tall = away > 0 ? 2 * radius * pixels / away : Infinity;
       if (tall < TALL || now < (this.restless.get(meta)?.until ?? 0)) continue;

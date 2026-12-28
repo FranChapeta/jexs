@@ -1,6 +1,6 @@
 import { Node, Context, childContext } from "@jexs/core";
 import { getResolver, runSteps, toBooleanValue } from "@jexs/core";
-import { EntityStore, STRIDE, F_SX, F_SY, F_QX, F_CR, F_CG, F_CB, F_CA, F_FLAGS, F_U, FLAG_VISIBLE, type EntityMeta } from "@jexs/physics";
+import { EntityStore, STRIDE, F_TZ, F_SX, F_SY, F_QX, F_CR, F_CG, F_CB, F_CA, F_FLAGS, F_U, FLAG_VISIBLE, type EntityMeta } from "@jexs/physics";
 
 import { CountedMap, type GlInstance, type GpuParticleEmitter } from "../gl/types.js";
 export type { GlCamera, GlInstance } from "../gl/types.js";
@@ -917,7 +917,6 @@ export class GlNode extends Node {
     // Entity mutations (via EntityNode) and physics steps trigger rendering
     store.onChange = () => {
       inst.dirty = true;
-      inst.lightsDirty = true;
       GlNode.scheduleRender(inst);
     };
     store.onMeshReplaced = (entry, old) => {
@@ -972,18 +971,19 @@ export class GlNode extends Node {
       const [ox, oy, oz] = ray.origin;
       const [rdx, rdy, rdz] = ray.dir;
 
-      // The nearest of all it hits, or of those drawn over the scene when it hits any
-      let bestDist = Infinity, bestOver = false;
+      // The nearest of all it hits, or of those drawn over the scene when it hits any. Of those as near, the one with the highest z
+      let bestDist = Infinity, bestOver = false, bestZ = 0;
       let bestId: string | null = null;
-      for (let i = store.order.length - 1; i >= 0; i--) {
-        const slot = store.order[i], meta = store.meta[slot]!;
+      for (let slot = store.count - 1; slot >= 0; slot--) {
+        const meta = store.meta[slot]!;
         if (!canHit(slot, meta)) continue;
         const over = meta.depthTest === false;
         if (bestOver && !over) continue;
-        const t = rayEntity(store, slot, ox, oy, oz, rdx, rdy, rdz);
-        if (t >= 0 && (t < bestDist || over !== bestOver)) {
+        const t = rayEntity(store, slot, ox, oy, oz, rdx, rdy, rdz), z = store.ownNumbers(slot)[store.ownBase(slot) + F_TZ];
+        if (t >= 0 && (t < bestDist || over !== bestOver || (t === bestDist && z > bestZ))) {
           bestDist = t;
           bestOver = over;
+          bestZ = z;
           bestId = meta.owner ?? meta.id;
         }
       }
@@ -1943,7 +1943,7 @@ export class GlNode extends Node {
 
       // Update tweens (animations are ticked inline during render)
       GlNode.tickTweensAndSchedule(inst, delta);
-      if (playAnimations(inst.store, delta)) inst.dirty = inst.lightsDirty = true;
+      if (playAnimations(inst.store, delta)) inst.dirty = true;
       if (inst.store.playing.size > 0) GlNode.scheduleRender(inst);
 
       // Update trail positions (auto-remove if entity gone)

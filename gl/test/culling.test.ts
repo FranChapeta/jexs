@@ -196,6 +196,35 @@ test("what is behind a wall isn't drawn once the card has told, and is again whe
   assert.equal(isDrawn(), true);
 });
 
+test("what comes out from behind a wall is drawn at once, whether or not the camera moves, and what goes behind it is left out soon", async t => {
+  const { run, isDrawn, card } = await createWall(t);
+  // Big enough for what is hidden to be worth it while the other mesh is seen
+  await run({ $entityAdd: "other", type: "mesh", mesh: "big", translation: [2, 0, -20], scale: [1, 1, 1] });
+  isDrawn();
+  assert.equal(isDrawn(), false);
+  const look = (x: number) => run({ $glCamera: true, x, y: 0, z: 0, lookAt: [x, 0, -1] });
+  for (let i = 0; i < 24; i++) {
+    const moves = i % 2 === 0;
+    await run({ $entityUpdate: "big", translation: [0, 0, -4] });
+    if (moves) await look(i / 1000);
+    assert.equal(isDrawn(), true);
+    // A frame in which nothing is new
+    assert.equal(isDrawn(), true);
+    await run({ $entityUpdate: "big", translation: [0, 0, -20] });
+    let frames = 0;
+    while (isDrawn()) {
+      if (moves) await look(i / 1000 + ++frames / 10_000);
+      else frames++;
+      assert.ok(frames < 4, `it is still drawn after ${frames} frames`);
+    }
+  }
+  // The card says that all is further away now, which is known with the next picture
+  card.distance = 90;
+  const before = card.pictures;
+  for (let i = 1; card.pictures === before; i++) await look(i / 10), isDrawn();
+  assert.equal(isDrawn(), true);
+});
+
 test("a wall that another entity's removal gives another slot still hides what is behind it", async t => {
   const { run, isDrawn } = await createWall(t);
   await run({ $entityAdd: "last", type: "quad", translation: [50, 50, 50], scale: [1, 1, 1] });

@@ -4,7 +4,8 @@
  * WebGL is a stub that only counts, so the times leave out the browser's own
  * work for each call and the graphics card's: judge those by the calls, the
  * draws and the bytes. Each scene is drawn as everything in it moves, as only
- * the camera does, as one entity does, and as nothing does. Name scenes to run only those:
+ * the camera does, as in a game (the camera, and an update of 20 entities), as one
+ * entity does, and as nothing does. Name scenes to run only those:
  * `npm run bench:gl -- circles`.
  *
  * It imports the tsc build, so build first. Never time the sources through tsx:
@@ -16,7 +17,7 @@ import { EntityNode, STRIDE, F_TX } from "@jexs/physics";
 const FRAMES = 100, WARM_UP = 60;
 
 /** What moves from one frame to the next. */
-const MOVES = ["all", "camera", "one", "nothing"] as const;
+const MOVES = ["all", "camera", "game", "one", "nothing"] as const;
 type Moves = (typeof MOVES)[number];
 
 // ─── WebGL that only counts ─────────────────────────────────────────────────
@@ -32,6 +33,17 @@ const answers: Record<string, (...args: never[]) => unknown> = {
     : name === "KHR_parallel_shader_compile" ? { COMPLETION_STATUS_KHR: stub.COMPLETION_STATUS_KHR } : null,
   getParameter: () => 16,
   isEnabled: () => false,
+  // What is read back is how far away things are: in every other 16 cells there is a wall, about 60 from the camera, and nothing elsewhere
+  getBufferSubData: (_target: unknown, _from: number, into: Uint8Array) => {
+    const wall = (Math.log2(60) + 6) * 2048;
+    for (let i = 0; i < into.length; i += 4) {
+      const code = i >> 6 & 1 ? wall : 0xffff;
+      into[i] = into[i + 2] = code >> 8;
+      into[i + 1] = into[i + 3] = code & 255;
+    }
+  },
+  fenceSync: () => ({}),
+  clientWaitSync: () => stub.ALREADY_SIGNALED,
   checkFramebufferStatus: () => stub.FRAMEBUFFER_COMPLETE,
   getUniformLocation: (_program: unknown, name: string) => ({ name }),
   getAttribLocation: (_program: unknown, name: string) => {
@@ -124,6 +136,26 @@ const meshes = (): Step[] => [
 
 const sun: Step = { $entityAdd: "sun", type: "light", directional: true, dirX: -0.4, dirY: -1, dirZ: -0.3, castShadow: true };
 
+/** An open world seen from the ground: things that are only drawn up to some distance, a few with a shader of their own, lamps, and walls that hide others. */
+const world = (): Step[] => [
+  { $glInit: "#canvas", perspective: true, far: 420 },
+  { $glCamera: true, x: 0, y: 2, z: 0, lookAt: [100, 2, 20] },
+  sun,
+  { $glShader: "leaf", vert: "void main() {}", frag: "void main() {}" },
+  ...Array.from({ length: 200 }, (_, i) => ({
+    $glRegisterMesh: `m${i}`,
+    positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+    normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
+    bounds: { min: [0, 0, 0], max: [1, 1, 1] },
+  })),
+  ...Array.from({ length: 30 }, (_, i) => ({ $entityAdd: `wall${i}`, type: "sphere", translation: [40 + random() * 40, 0, random() * 80 - 40], scale: [10, 10, 10] })),
+  ...Array.from({ length: 20 }, (_, i) => ({ $entityAdd: `lamp${i}`, type: "light", translation: [random() * 200, 4, random() * 200 - 100], radius: 12 })),
+  ...Array.from({ length: 13_000 }, (_, i) => ({
+    $entityAdd: `e${i}`, type: "mesh", mesh: `m${i % 200}`, translation: [random() * 600 - 300, random() * 3, random() * 600 - 300], scale: [2, 2, 2],
+    drawDistance: 80 + i % 3 * 100, ...i % 40 === 0 ? { shader: "leaf" } : {},
+  })),
+];
+
 const scenes: Record<string, () => Step[]> = {
   quads: () => flat("quad"),
   circles: () => flat("circle"),
@@ -133,6 +165,7 @@ const scenes: Record<string, () => Step[]> = {
   meshes: () => [...init3d, ...meshes()],
   // In the depth of the sun's shadows and of the occlusion too
   meshShadows: () => [...init3d, sun, { $glSettings: true, ssao: true }, ...meshes()],
+  world,
 };
 
 // ─── The runs ───────────────────────────────────────────────────────────────
@@ -153,7 +186,11 @@ for (const [name, build] of Object.entries(scenes)) {
   let time = 0;
   /** Draw a frame. Returns how long it took, which is nothing if none was asked for. */
   const draw = async (moves: Moves): Promise<number> => {
-    if (moves === "camera") await resolve({ $glCamera: true, x: Math.sin(time) }, context);
+    if (moves === "camera" || moves === "game") await resolve({ $glCamera: true, x: Math.sin(time) }, context);
+    for (let i = 0; i < (moves === "game" ? 20 : 0); i++) {
+      const slot = store.slot(`e${i * 7}`), [x, y, z] = store.rows.subarray(slot * STRIDE + F_TX);
+      await resolve({ $entityUpdate: `e${i * 7}`, translation: [x, y, z + Math.sin(time + i) * 0.01] }, context);
+    }
     for (let slot = 0; slot < (moves === "all" ? store.count : moves === "one" ? 1 : 0); slot++) {
       store.rows[slot * STRIDE + F_TX] += Math.sin(time + slot) * 0.01;
       store.place(slot);

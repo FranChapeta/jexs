@@ -61,6 +61,8 @@ export const POSED = 2097152;
 export const ALONG = 4194304;
 /** It has depth, and its size turns it inside out. Both change what it is drawn as. */
 const DEEP = 8388608, MIRRORED = 16777216, FORM = DEEP | MIRRORED;
+/** It is a light, which isn't drawn. */
+const LIGHT = 33554432;
 
 const findForm = (rows: Float32Array, b: number): number =>
   (rows[b + F_SZ] > 0 ? DEEP : 0) | (rows[b + F_SX] * rows[b + F_SY] * (rows[b + F_SZ] || 0.01) < 0 ? MIRRORED : 0);
@@ -179,6 +181,8 @@ export class Looks {
   /** The ids of the look of each slot and of its solid, 0 for none. */
   numbers = new Uint32Array(0);
   solidIds = new Uint32Array(0);
+  /** How far away each slot that is `FAR` is drawn. */
+  private limits = new Float32Array(0);
   /** How many entities have their own vertices on the card, by those. */
   private readonly ownUsers = new Map<GpuShape, number>();
   /** How often there was another look, or what one is drawn with may have changed. */
@@ -219,6 +223,7 @@ export class Looks {
     this.kinds = widen(this.kinds, Uint32Array, room);
     this.numbers = widen(this.numbers, Uint32Array, room);
     this.solidIds = widen(this.solidIds, Uint32Array, room);
+    this.limits = widen(this.limits, Float32Array, room);
     inst.spheres = widen(inst.spheres, Float32Array, room * 4);
     inst.distances = widen(inst.distances, Float32Array, room);
     inst.gone = widen(inst.gone, Float32Array, room);
@@ -263,15 +268,16 @@ export class Looks {
     this.all = 0;
     for (let slot = 0; slot < count; slot++) {
       const was = kinds[slot], solid = this.solidIds[slot], isPlaced = placed[slot] > seen;
-      const looked = again || lookTouched[slot] > seen || (isPlaced && was !== 0 && (was & FORM) !== findForm(store.rows, slot * STRIDE));
+      const looked = again || lookTouched[slot] > seen || (isPlaced && (was & DRAWN) !== 0 && (was & FORM) !== findForm(store.rows, slot * STRIDE));
       let kind = looked ? this.findKind(slot, store.meta[slot]) : was;
       if (isPlaced) kind = store.isBetween(slot) ? kind | MOVING : kind & ~MOVING;
-      if (!(kind & DRAWN)) kind = 0;
+      if (!(kind & DRAWN)) kind &= LIGHT;
+      if ((was ^ kind) & LIGHT) inst.lightsDirty = true;
       kinds[slot] = kind;
       this.all |= kind;
-      if (kind === 0) {
+      if (!(kind & DRAWN)) {
         if (casts(was)) this.spoil(spheres, slot);
-        if (was !== 0) spheres[slot * 4 + 3] = -Infinity;
+        if (was & DRAWN) spheres[slot * 4 + 3] = -Infinity;
         continue;
       }
       const moves = isPlaced || (turned && (kind & MOVING) !== 0), watched = this.fresh.length > 0 && (casts(was) || casts(kind));
@@ -285,6 +291,7 @@ export class Looks {
     }
     for (let slot = count; slot < this.count; slot++) {
       if (casts(kinds[slot])) this.spoil(spheres, slot);
+      if (kinds[slot] & LIGHT) inst.lightsDirty = true;
       kinds[slot] = this.forget(slot);
     }
     this.seen = clock;
@@ -304,14 +311,17 @@ export class Looks {
   /** Find what kind of thing a slot has now, and what it looks like. */
   private findKind(slot: number, meta: EntityMeta | null): number {
     const { inst } = this, { gl, store, textures, shaders, gone } = inst, { rows } = store, b = slot * STRIDE;
+    if (meta?.type === "light") return this.forget(slot) | LIGHT;
     // A pivot isn't drawn, whatever is attached to it, and of a whole file its parts are
-    if (!meta || !(rows[b + F_FLAGS] & FLAG_VISIBLE) || meta.type === "pivot" || meta.type === "light" || meta.model) return this.forget(slot);
+    if (!meta || !(rows[b + F_FLAGS] & FLAG_VISIBLE) || meta.type === "pivot" || meta.model) return this.forget(slot);
 
     let kind = DRAWN | findForm(rows, b) | this.kinds[slot] & MOVING;
     if (meta.depthTest === false) kind |= OVER;
     if (meta.castShadow === "only") kind |= ONLY_SHADOW;
-    if (meta.drawDistance !== undefined) kind |= FAR | this.kinds[slot] & BEYOND;
-    else gone[slot] = 0;
+    if (meta.drawDistance !== undefined) {
+      kind |= FAR | this.kinds[slot] & BEYOND;
+      this.limits[slot] = meta.drawDistance;
+    } else gone[slot] = 0;
     if (meta.billboard) kind |= FACES;
     if (meta.anim) kind |= ANIMATED;
     if (meta.outline && meta.outline.width > 0) kind |= OUTLINED;
@@ -375,26 +385,29 @@ export class Looks {
     return kind;
   }
 
-  /** How much of an entity is gone for an eye, as it is no longer drawn at `far` from it, or further when that is zoomed in. */
-  private findGone(slot: number, far: number, { x, y, z, ortho, zoom }: Eye): number {
+  /** How much of an entity is gone for an eye, as it is no longer drawn at its limit from there, or further when that is zoomed in. */
+  private findGone(slot: number, { x, y, z, ortho, zoom }: Eye): number {
     if (ortho) return 0;
-    const { spheres } = this.inst, s = slot * 4, away = Math.hypot(spheres[s] - x, spheres[s + 1] - y, spheres[s + 2] - z);
-    return Math.min(Math.max((away / (far * zoom) - 1 + FADE) / FADE, 0), 1);
+    const { limits, inst: { spheres, distanceScale } } = this, s = slot * 4, dx = spheres[s] - x, dy = spheres[s + 1] - y, dz = spheres[s + 2] - z;
+    const away = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    return Math.min(Math.max((away / (limits[slot] * distanceScale * zoom) - 1 + FADE) / FADE, 0), 1);
   }
 
   /** Settle what depends on all of the cameras of a frame, once `eyes` has them: what is too far from every one, which version of a mesh does, and the bones of what bends. */
   settle(): void {
     // The pictures of cameras may be new
     this.update();
-    const { inst, kinds } = this, { store, eyes, spheres, distanceScale, bones } = inst;
+    const { inst, kinds } = this, { store, eyes, spheres, gone, bones } = inst;
     if (!(this.all & (FAR | LEVELS | BENDS))) return;
     this.findFresh();
     if (this.all & FAR) {
+      const only = eyes.length === 1 ? eyes[0] : null;
       for (let slot = 0; slot < store.count; slot++) {
         const was = kinds[slot];
         if (!(was & FAR)) continue;
-        const far = (store.meta[slot]?.drawDistance ?? 0) * distanceScale;
-        kinds[slot] = eyes.every(eye => this.findGone(slot, far, eye) === 1) ? was | BEYOND : was & ~BEYOND;
+        // For a single camera, what is gone for it is known from here on
+        const isBeyond = only ? (gone[slot] = this.findGone(slot, only)) === 1 : eyes.every(eye => this.findGone(slot, eye) === 1);
+        kinds[slot] = isBeyond ? was | BEYOND : was & ~BEYOND;
         if (casts(was) !== casts(kinds[slot])) this.spoil(spheres, slot);
       }
     }
@@ -440,11 +453,11 @@ export class Looks {
 
   /** Find what the camera whose matrices are set sees, and how far along the view that is. */
   findInView(): void {
-    const { inst, kinds } = this, { store, spheres, distances, gone, camera, distanceScale } = inst, eye = eyeOf(camera, inst.vpHeight);
+    const { inst, kinds } = this, { store, spheres, distances, gone, camera, eyes } = inst, eye = eyes.length === 1 ? null : eyeOf(camera, inst.vpHeight);
     const planes = viewPlanes(mat4Multiply(_projM, _viewM)), x = _viewM[2], y = _viewM[6], z = _viewM[10], back = _viewM[14];
     for (let slot = 0, s = 0; slot < store.count; slot++, s += 4) {
       const kind = kinds[slot];
-      if (kind & FAR) gone[slot] = this.findGone(slot, (store.meta[slot]?.drawDistance ?? 0) * distanceScale, eye);
+      if (eye && kind & FAR) gone[slot] = this.findGone(slot, eye);
       distances[slot] = Infinity;
       if ((kind & (DRAWN | ONLY_SHADOW | BEYOND)) !== DRAWN || gone[slot] === 1 || !inSight(spheres, slot, planes)) continue;
       if (kind & MISSING) this.tellMissing(store.meta[slot]);

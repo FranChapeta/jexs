@@ -1,5 +1,6 @@
 /** Draws the entities of a 3D scene, those of one shape and look together. */
 
+import { F_TZ } from "@jexs/physics";
 import type { GlInstance } from "./types.js";
 import { setCameraMatrices } from "./camera.js";
 import type { CustomProgram } from "./customShader.js";
@@ -90,9 +91,12 @@ export class ScenePass {
   /** The slots of the solids of a layer, and of what in it is see-through, and all of it as it is uploaded. */
   private solids = new Uint32Array(0);
   private clear = new Uint32Array(0);
+  /** The slots of what is drawn by its own z, and that z of each slot of them. */
+  private ordered = new Uint32Array(0);
+  private depths = new Float32Array(0);
   private copies = new Uint32Array(0);
   private written = 0;
-  /** The slots of the MSDF text that is in view, in the order of the store. */
+  /** The slots of the MSDF text that is in view, by its own z. */
   readonly texts: number[] = [];
   /** What every program is told of the scene. */
   private readonly block: SceneBlock;
@@ -213,39 +217,43 @@ export class ScenePass {
 
   /** Draw the entities in view that are of a layer, those that are nearer over the others. */
   private drawLayer(layer: number, sky: boolean): void {
-    const { inst, solids, clear } = this, { gl, distances, looks, store: { count, order } } = inst, { kinds, numbers } = looks;
+    const { inst, solids, clear, ordered, depths } = this, { gl, distances, looks, store } = inst, { count } = store, { kinds, numbers } = looks;
     if (count > solids.length) {
-      [this.solids, this.clear] = [0, 1].map(() => new Uint32Array(count * 2));
+      [this.solids, this.clear, this.ordered] = [0, 1, 2].map(() => new Uint32Array(count * 2));
+      this.depths = new Float32Array(count * 2);
       this.copies = new Uint32Array(MultiDraw.roomFor(count * 2));
       return this.drawLayer(layer, sky);
     }
-    let many = 0, rest = 0;
+    let many = 0, rest = 0, isSorted = true;
     for (let slot = 0; slot < count; slot++) {
       if (distances[slot] === Infinity) continue;
       const kind = kinds[slot];
-      if (kind & (LAID | CLEAR_ALL | CLEAR_PARTS | TEXT)) rest++;
-      else if ((kind & OVER) === layer) solids[many++] = slot;
+      if (kind & TEXT ? layer !== 0 : (kind & OVER) !== layer) continue;
+      if (!(kind & (LAID | CLEAR_ALL | CLEAR_PARTS | TEXT))) {
+        solids[many++] = slot;
+        continue;
+      }
+      // Sorting goes by the bits of it, which aren't the same for 0 and -0 unless something is added
+      depths[slot] = store.ownNumbers(slot)[store.ownBase(slot) + F_TZ] + 0;
+      if (rest > 0 && depths[slot] < depths[ordered[rest - 1]]) isSorted = false;
+      ordered[rest++] = slot;
     }
     // What is flat may be one over another in one plane, and a custom shader may let what is behind it show
     const laid: number[] = [], along = new Map<number, number[]>();
     let seeThrough = 0;
-    if (rest > 0) {
-      for (const slot of order) {
-        if (distances[slot] === Infinity) continue;
-        const kind = kinds[slot];
-        if (kind & TEXT) {
-          if (layer === 0) this.texts.push(slot);
-        } else if ((kind & OVER) !== layer) continue;
-        else if (kind & (CLEAR_ALL | CLEAR_PARTS)) clear[seeThrough++] = slot;
-        else if ((kind & (LAID | ALONG)) === LAID) laid.push(slot);
-        else if (kind & LAID) {
-          // Solids with one shader and picture are drawn along with the first of them
-          const others = along.get(numbers[slot]);
-          if (others) others.push(slot);
-          else {
-            along.set(numbers[slot], [slot]);
-            laid.push(slot);
-          }
+    if (!isSorted) sortByDistance(ordered, rest, depths);
+    for (let i = 0; i < rest; i++) {
+      const slot = ordered[i], kind = kinds[slot];
+      if (kind & TEXT) this.texts.push(slot);
+      else if (kind & (CLEAR_ALL | CLEAR_PARTS)) clear[seeThrough++] = slot;
+      else if (!(kind & ALONG)) laid.push(slot);
+      else {
+        // Solids with one shader and picture are drawn along with the first of them
+        const others = along.get(numbers[slot]);
+        if (others) others.push(slot);
+        else {
+          along.set(numbers[slot], [slot]);
+          laid.push(slot);
         }
       }
     }

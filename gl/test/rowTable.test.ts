@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { STRIDE, F_TX } from "@jexs/physics";
 import { setCameraMatrices } from "../src/gl/camera.js";
 import { FlatPass } from "../src/gl/flatPass.js";
-import { BEYOND, Looks } from "../src/gl/looks.js";
+import { BEYOND, DRAWN, Looks } from "../src/gl/looks.js";
 import { ROWS_ACROSS, ROW_TEXELS } from "../src/gl/shaders.js";
 import type { GlInstance } from "../src/gl/types.js";
 import { createScene } from "./scene.js";
@@ -66,7 +66,7 @@ const TRIANGLE = [0, 0, 0, 1, 0, 0, 0, 1, 0];
 /** Run `check` after each of many frames, between which entities, what they are drawn with and cameras change. */
 async function changeAtRandom(scene: Awaited<ReturnType<typeof createScene>>, flat: boolean, check: (where: string) => void): Promise<void> {
   const { run, frame, store, inst } = scene, { random, pick, between, fields } = createChanges(flat ? 5 : 7, flat);
-  const types = ["quad", "circle", "triangle", "line", "pivot", ...flat ? [] : ["sphere", "cone", "mesh"]];
+  const types = ["quad", "circle", "triangle", "line", "pivot", ...flat ? [] : ["sphere", "cone", "mesh", "light"]];
   let added = 0;
   const update = (id: string, names = [pick(Object.keys(fields))]) =>
     run({ $entityUpdate: id, ...Object.fromEntries(names.map(name => [name, fields[name]()])) });
@@ -144,13 +144,14 @@ test("after any change the card has the rows of the store, and entities are draw
     fresh.looks.update();
     fresh.looks.settle();
     fresh.looks.findInView();
+    assert.deepEqual(inst.lightSlots, store.meta.slice(0, count).flatMap((meta, slot) => meta?.type === "light" ? slot : []), where);
     // Nothing asks whether any is too far away
     assert.equal(inst.looks.all & ~BEYOND, fresh.looks.all & ~BEYOND, where);
     for (let slot = 0; slot < count; slot++) {
       const here = `${store.meta[slot]?.id} (${slot}) in ${where}`;
       assert.equal(inst.looks.kinds[slot], fresh.looks.kinds[slot], here);
       assert.equal(inst.distances[slot], fresh.distances[slot], here);
-      if (fresh.looks.kinds[slot] === 0) continue;
+      if (!(fresh.looks.kinds[slot] & DRAWN)) continue;
       assert.deepEqual(inst.spheres.slice(slot * 4, slot * 4 + 4), fresh.spheres.slice(slot * 4, slot * 4 + 4), here);
       assert.equal(inst.gone[slot], fresh.gone[slot], here);
       // Comparing them is slow, and what is off stays off
