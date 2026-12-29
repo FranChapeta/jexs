@@ -546,13 +546,111 @@ test("the nearest entity is found by where it is in the world, and along z when 
     await r({ "$entityAdd": "ship", type: "pivot", translation: [100, 0, 0] }, context);
     await r({ "$entityAdd": "gun", type: "pivot", group: "e", parent: "ship", translation: [1, 0, 0] }, context);
     await r({ "$entityAdd": "far", type: "pivot", group: "e", translation: [3, 4, 50] }, context);
-    await r({ "$entityAdd": "near", type: "light", group: "e", translation: [0, 6, 0] }, context);
+    await r({ "$entityAdd": "near", type: "light", group: "e", translation: [-1, 5, -1], scale: [2, 2, 2] }, context);
     assert.deepEqual(await nearest({}), ["far", 5]);
     assert.deepEqual(await nearest({ z: 0 }), ["near", 6]);
     assert.deepEqual(await nearest({ x: 102 }), ["gun", 1]);
     assert.deepEqual(await nearest({ x: 100, "$entityNearest": true }), ["ship", 0]);
     assert.deepEqual(await nearest({ type: "light" }), ["near", 6]);
     assert.equal(await nearest({ type: "mesh" }), null);
+  } finally {
+    r.destroy();
+  }
+});
+
+test("how near an entity is goes by its center, whatever it is, turned or attached", async () => {
+  const { r, context, get } = await meshWorld();
+  try {
+    const add = (id: string, fields: object) => r({ "$entityAdd": id, ...fields }, context);
+    await r({ "$meshRegister": "post", bounds: { min: [0, 0, 0], max: [2, 4, 2] }, positions: [0, 0, 0, 2, 4, 2, 2, 0, 0] }, context);
+    await add("wide", { translation: [100, 0], scale: [100, 100] });
+    await add("turned", { translation: [200, 0], scale: [40, 20], angle: 30 });
+    await add("post", { type: "mesh", mesh: "post", translation: [10, 0, 0], scale: [1, 2, 1], angle: 90 });
+    await add("unknown", { type: "mesh", mesh: "gone", translation: [7, 7, 7] });
+    await add("arm", { type: "pivot", translation: [50, 0, 0] });
+    await add("hand", { parent: "arm", scale: [10, 10] });
+    await add("small", { translation: [109, 9], scale: [2, 2] });
+    for (const [id, center] of Object.entries({ wide: [150, 50, 0], turned: [220, 10, 0], post: [6, 1, 1], unknown: [7, 7, 7], arm: [50, 0, 0], hand: [55, 5, 0] })) {
+      assert.deepEqual((await get(id, "worldCenter") as number[]).map(Math.round), center, id);
+    }
+
+    // Its corner is farther from there than all of the small one
+    const { id, distance } = await r({ "$entityNearest": true, x: 150, y: 50 }, context) as { id: string; distance: number };
+    assert.deepEqual([id, distance], ["wide", 0]);
+    assert.deepEqual(await r({ "$entityList": true, near: { "$entityGet": "small", prop: "worldCenter" }, prop: "id", limit: 3 }, context), ["small", "hand", "wide"]);
+  } finally {
+    r.destroy();
+  }
+});
+
+test("entities are found by their properties, with values, ranges, lists and paths", async () => {
+  const r = physicsResolver();
+  try {
+    const context: Context = { low: 5 };
+    const find = async (where: unknown, more = {}) => (await r({ "$entityList": true, where, prop: "id", ...more }, context) as string[]).sort().join("");
+    await r({ "$entityInit": "#game" }, context);
+    await r({ "$entityAdd": "a", group: "e", hp: 5, name: "bob", stats: { armor: 1 }, tags: ["loot", "red"], opacity: 0.1 }, context);
+    await r({ "$entityAdd": "b", group: "e", hp: 10, name: "ann", stats: { armor: 2 }, tags: ["red"], visible: false }, context);
+    await r({ "$entityAdd": "c", hp: "10", boss: true, mask: ["e"], texture: "wood" }, context);
+
+    assert.equal(await find({ hp: 10 }), "b");
+    assert.equal(await find({ hp: { min: { "$var": "low" } } }), "ab");
+    assert.equal(await find({ hp: { above: 5 } }), "b");
+    assert.equal(await find({ hp: { max: 10 } }), "ab");
+    assert.equal(await find({ hp: { min: 5, below: 10 } }), "a");
+    assert.equal(await find({ name: { above: "ann" } }), "a");
+    assert.equal(await find({ "stats.armor": 2 }), "b");
+    assert.equal(await find({ "stats.armor": null }), "c");
+    assert.equal(await find({ tags: { has: "red" } }), "ab");
+    assert.equal(await find({ tags: { has: "red" }, hp: { min: 1 }, "stats.armor": { max: 1 } }), "a");
+    assert.equal(await find({ mask: { has: "e" } }), "c");
+    assert.equal(await find({ boss: true }), "c");
+    assert.equal(await find({ visible: false }), "b");
+    assert.equal(await find({ texture: null }), "ab");
+    assert.equal(await find({ opacity: 0.1 }), "a");
+    assert.equal(await find({}), "abc");
+    assert.equal(await find({ hp: { min: 1 } }, { "$entityList": "e", limit: 1 }).then(ids => ids.length), 1);
+
+    await assert.rejects(async () => find({ hp: { "$var": "gone" } }), /`hp` is compared with a number, text, true, false or null, not undefined/);
+    await assert.rejects(async () => find({ hp: { least: 1 } }), /a range of `min`, `max`, `above` and `below`, not `least`/);
+    await assert.rejects(async () => find({ hp: { min: 1, above: 1 } }), /`min` or `above`, not both/);
+    await assert.rejects(async () => find({ hp: { has: 1, min: 1 } }), /`has` alone/);
+    await assert.rejects(async () => find({ hp: { min: true } }), /between numbers or text, not true/);
+    await assert.rejects(async () => find({ "$var": "gone" }), /`where` is a query, \{ field: value \}, not undefined/);
+  } finally {
+    r.destroy();
+  }
+});
+
+test("entities near a point are listed from the nearest, as far as asked", async () => {
+  const r = physicsResolver();
+  try {
+    const context: Context = {};
+    const ids = (step: Record<string, unknown>) => r({ "$entityList": "e", prop: "id", ...step }, context);
+    await r({ "$entityInit": "#game" }, context);
+    await r({ "$entityAdd": "ship", type: "pivot", translation: [100, 0, 0] }, context);
+    for (const [id, translation, more] of [["far", [0, 9, 0]], ["mid", [3, 4, 50], { hp: 1 }], ["near", [1, 0, 0]], ["gun", [2, 0, 0], { parent: "ship" }]] as const) {
+      await r({ "$entityAdd": id, type: "pivot", group: "e", translation, hp: 0, ...more }, context);
+    }
+    assert.deepEqual(await ids({ near: [0, 0] }), ["near", "mid", "far", "gun"]);
+    assert.deepEqual(await ids({ near: [0, 0], within: 5 }), ["near", "mid"]);
+    assert.deepEqual(await ids({ near: [0, 0, 0], within: 9 }), ["near", "far"]);
+    assert.deepEqual(await ids({ near: [0, 0], limit: 1 }), ["near"]);
+    assert.deepEqual(await ids({ near: [0, 0], where: { hp: 0 }, limit: 2 }), ["near", "far"]);
+    assert.deepEqual(await ids({ near: [102, 0], within: 0 }), ["gun"]);
+    assert.deepEqual(await ids({ "$entityList": true, near: [99, 0], within: 1 }), ["ship"]);
+    const [mid] = await r({ "$entityList": "e", near: [0, 0], where: { hp: 1 } }, context) as Record<string, unknown>[];
+    assert.deepEqual([mid.id, mid.distance, mid.hp], ["mid", 5, 1]);
+
+    const nearest = async (step: Record<string, unknown>) => (await r({ "$entityNearest": "e", x: 0, y: 0, ...step }, context) as { id: string } | null)?.id;
+    assert.equal(await nearest({ where: { hp: 1 } }), "mid");
+    assert.equal(await nearest({ within: 1 }), "near");
+    assert.equal(await nearest({ within: 0.5 }), undefined);
+
+    await assert.rejects(async () => ids({ within: 5 }), /`within` is how far from `near`, which it needs/);
+    await assert.rejects(async () => ids({ near: { "$var": "gone" } }), /Expected a vector of 2 or 3 numbers/);
+    await assert.rejects(async () => ids({ near: [0, 0], within: -1 }), /`within` is how far to look/);
+    await assert.rejects(async () => ids({ limit: 0 }), /`limit` is how many to give at most/);
   } finally {
     r.destroy();
   }

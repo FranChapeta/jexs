@@ -65,8 +65,22 @@ Adding something under an id in use replaces it: an entity (with its children), 
 ]
 ```
 
+Both also take `where`, a query by any property `$entityGet` takes, your own included, written as `$storage` of `@jexs/client` takes one. `near` lists what is around a point, the nearest first, each with its `distance`:
+
+```json
+[
+  { "$entityList": "enemies", "where": { "state": "asleep", "stats.hp": { "min": 1, "below": 20 } } },
+  { "$entityList": true, "where": { "tags": { "has": "loot" }, "visible": true } },
+  { "$entityList": "enemies", "near": [400, 300], "within": 150, "limit": 5 },
+  { "$entityNearest": "enemies", "x": 400, "y": 300, "within": 200, "where": { "hp": { "above": 0 } } }
+]
+```
+
+- All of a `where` has to be so. `min` and `max` include the bound, and `above` and `below` don't. `null` finds those without the property.
+- How far away an entity is goes by its center, not by its `translation` or its edge. That of a mesh is the middle of its bounds, and a `pivot` is a point. z only counts when the point has one.
+- For what is around another entity, use its center: `"near": { "$entityGet": "player", "prop": "worldCenter" }`. In 2D with things at several z, give only its x and y.
 - With `prop` you get that property of each and not the whole entity, which is much faster for many.
-- They come in no order to count on.
+- Without `near` they come in no order to count on.
 - There can be any number of groups, but bodies with `physics` can only use 32, in their `group` and `mask`.
 
 ## Whole files

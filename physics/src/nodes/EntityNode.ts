@@ -12,23 +12,24 @@
  * - { "$entityMove": id, x, y, angle }
  * - { "$entityUpdate": id, ... }
  * - { "$entityClear": true }
- * - { "$entityList": group | true, type, prop }
- * - { "$entityNearest": group | true, type, x, y, z }
+ * - { "$entityList": group | true, type, where, near, within, limit, prop }
+ * - { "$entityNearest": group | true, x, y, z, type, where, within }
  * - { "$entityGet": id, prop }         — single property
  * - { "$entityGet": id }               — full entity object
  */
 
-import { Node, Context, getResolver, isObject, isOwnedKey, isStep, resolve, runStepsDetached, toBooleanValue, toVec } from "@jexs/core";
+import { Node, Context, getResolver, isObject, isOwnedKey, isStep, resolve, runStepsDetached, toBooleanValue, toVec, SPACE_DIMS, type Vec } from "@jexs/core";
 import {
   EntityStore, EntityMeta, OutlineLook, FIELD_OFFSETS, MOTION_OFFSETS,
   ENTITY_TYPES, BLEND_MODES,
   STRIDE, F_TX, F_SX, F_QX, F_CR, F_U, F_OPACITY, F_FLAGS,
   MOTION, M_VX, M_WX, M_WY, M_WZ, M_MASS, M_MOVE_X, M_MOVE_Y,
-  FLAG_HIDDEN, FLAG_PHYSICS, FLAG_FIXED, FLAG_TRIGGER, FLAG_CCD, FLAG_PINNED, FLAG_FIXED_ROTATION,
+  FLAG_HIDDEN, FLAG_ORIGIN, FLAG_PHYSICS, FLAG_FIXED, FLAG_TRIGGER, FLAG_CCD, FLAG_PINNED, FLAG_FIXED_ROTATION,
 } from "../EntityStore.js";
 import { setAnimation } from "../animate.js";
 import { fitParts, passLooks } from "../parts.js";
 import { wakeAround } from "../sleep.js";
+import { compileWhere } from "../where.js";
 import type { JexsNodeSchema, JexsPropertySchema, Step } from "@jexs/core";
 
 type P = JexsPropertySchema;
@@ -44,8 +45,12 @@ export const STORE_SIBLING: P = {
   description: "The entity store to act on, by the name `entityInit` gave it or the canvas selector `glInit` drew into. Needed when there are several; with one, that one is used.",
 };
 
-/** The sibling of the ops that look for entities by their shape. */
-const TYPE_FILTER: P = { type: "string", enum: [...ENTITY_TYPES], description: "Only look at entities of this shape." };
+/** The siblings of the ops that look for entities. */
+const FILTERS: Record<string, P> = {
+  type: { type: "string", enum: [...ENTITY_TYPES], description: "Only look at entities of this shape." },
+  where: { type: "object", description: "Only look at entities whose properties are as this query says, `{ property: value }`, as `$storage` takes one: any property `$entityGet` takes, your own included, or a path into one, such as `stats.hp`. A value is a number, text, `true`, `false`, or `null` for one it hasn't. `{ min, max, above, below }` is a range (`min` and `max` include the bound, `above` and `below` don't), and `{ has: item }` finds a list that holds the item. All of them have to be so." },
+  within: { type: "number", description: "Only look at entities at most this far from the point." },
+};
 
 /** What makes a store shared, for the ops that make one. */
 export const SHARED_SIBLING: P = {
@@ -242,6 +247,17 @@ function entityToObject(store: EntityStore, slot: number): Record<string, unknow
   };
 }
 
+/**
+ * The middle of what an entity takes up in the world, in the first 3 numbers of a shared array that the next call
+ * overwrites. A pivot is only a point, as is one whose mesh isn't registered.
+ */
+function findCenter(store: EntityStore, slot: number): Float64Array {
+  const box = store.getBox(slot);
+  if (store.rows[slot * STRIDE + F_FLAGS] & FLAG_ORIGIN && !store.findMesh(slot)) return box;
+  for (let k = 0; k < 3; k++) box[k] += box[k + 3] / 2;
+  return box;
+}
+
 /** One property of an entity, or `null` if it has none of that name (shared by entityList and entityGet). */
 function readProp(store: EntityStore, slot: number, prop: string): unknown {
   const v = slot * MOTION;
@@ -314,8 +330,23 @@ function readProp(store: EntityStore, slot: number, prop: string): unknown {
   if (prop === "worldX") return short(d[b + F_TX]);
   if (prop === "worldY") return short(d[b + F_TX + 1]);
   if (prop === "worldZ") return short(d[b + F_TX + 2]);
+  if (prop === "worldCenter") return Array.from(findCenter(store, slot).subarray(0, 3), short);
 
   return prop in meta.custom ? meta.custom[prop] : null;
+}
+
+/** How far the center of an entity is from a point in the world, which counts z only if it has one. */
+function measure(store: EntityStore, slot: number, point: Vec): number {
+  const center = findCenter(store, slot);
+  const dx = center[0] - point[0], dy = center[1] - point[1], dz = point.length > 2 ? center[2] - point[2] : 0;
+  return Math.sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+/** The `within` of a step: how far to look, which is anywhere without it. */
+function readReach(op: string, step: Step, within: unknown): number {
+  if (!("within" in step)) return Infinity;
+  if (typeof within === "number" && within >= 0) return within;
+  throw new Error(`$${op}: \`within\` is how far to look, a number from 0 up, not ${String(within)}`);
 }
 
 /** Have an entity play what a step's `animation` says, which is as it was written. */
@@ -496,12 +527,19 @@ export class EntityNode extends Node {
       type: ["string", "boolean"],
       enum: [true],
       output: { type: "array", items: { $ref: "#/$defs/_entity" } },
-      markdownDescription: "Lists the entities of a group, or with `true` those of all groups, in no order to count on.\n`type` narrows it to one shape, and `prop` gives only that property of each, which is much faster for many entities.",
+      markdownDescription: "Lists the entities of a group, or with `true` those of all groups, in no order to count on.\n`type` narrows it to one shape, `where` to those with certain properties, and `near` with `within` to those around a point, the nearest first. `prop` gives only that property of each, which is much faster for many entities.",
       examples: [
         "{ \"$entityList\": \"enemies\" }",
         "{ \"$entityList\": true, \"type\": \"light\", \"prop\": \"id\" }",
+        "{ \"$entityList\": \"enemies\", \"where\": { \"state\": \"asleep\", \"hp\": { \"above\": 0 } } }",
+        "{ \"$entityList\": \"enemies\", \"near\": { \"$entityGet\": \"player\", \"prop\": \"worldCenter\" }, \"within\": 150, \"limit\": 5 }",
       ],
-      siblings: { type: TYPE_FILTER, store: STORE_SIBLING },
+      siblings: {
+        ...FILTERS,
+        near: point("A point in the world to list them from, the nearest first, each with its `distance` from it. It goes by the center of each, which `$entityGet` gives as `worldCenter`: that of a mesh is the middle of its bounds, and a `pivot` is a point. With `[x, y]`, how far away things are along z doesn't count."),
+        limit: { type: "number", description: "Give at most this many." },
+        store: STORE_SIBLING,
+      },
       variantBy: "sibling",
       variants: {
         prop: {
@@ -517,9 +555,10 @@ export class EntityNode extends Node {
       enum: [true],
       output: { $ref: "#/$defs/_entity" },
       outputDescription: "The nearest entity, with its `distance` from the point, or `null` when there is none.",
-      markdownDescription: "Returns the entity of a group, or with `true` of all groups, closest to a point in the world, with an added `distance` field. It goes by the `worldX`, `worldY` and `worldZ` of each, so one with a `parent` counts where it is and not by its own `translation`.",
+      markdownDescription: "Returns the entity of a group, or with `true` of all groups, closest to a point in the world, with an added `distance` field. It goes by the center of each, which `$entityGet` gives as `worldCenter`. For several, `$entityList` takes `near`.",
       examples: [
-        "{ \"$entityNearest\": \"enemies\", \"x\": { \"$entityGet\": \"player\", \"prop\": \"worldX\" }, \"y\": { \"$entityGet\": \"player\", \"prop\": \"worldY\" } }",
+        "{ \"$entityNearest\": \"enemies\", \"x\": 400, \"y\": 300, \"within\": 200, \"where\": { \"hp\": { \"above\": 0 } } }",
+        "[{ \"$entityGet\": \"player\", \"prop\": \"worldCenter\", \"$as\": \"at\" }, { \"$entityNearest\": \"enemies\", \"x\": { \"$var\": \"at.0\" }, \"y\": { \"$var\": \"at.1\" } }]",
       ],
       siblings: {
         x: {
@@ -534,13 +573,13 @@ export class EntityNode extends Node {
           type: "number",
           description: "Z of the point. Without it, how far away things are along z doesn't count.",
         },
-        type: TYPE_FILTER,
+        ...FILTERS,
         store: STORE_SIBLING,
       },
     },
     entityGet: {
       type: "string",
-      markdownDescription: "Gets a single property or the full object for an entity. Pass `id` as the value and `prop` for a single field.\nOmit `prop` to get the full entity object. Supports all data fields plus `worldX`, `worldY`, `worldZ`.",
+      markdownDescription: "Gets a single property or the full object for an entity. Pass `id` as the value and `prop` for a single field.\nOmit `prop` to get the full entity object. Supports all data fields plus `worldX`, `worldY`, `worldZ`, and `worldCenter`, the `[x, y, z]` of its center.",
       output: { $ref: "#/$defs/_entity" },
       outputDescription: "The entity, or `null` for an id the store doesn't have.",
       examples: [
@@ -919,27 +958,42 @@ export class EntityNode extends Node {
 
   // ── entityList ──────────────────────────────────────────────────────
 
-  entityList(value: string | boolean, { type, prop, store: name }: Readonly<Record<string, unknown>>, context: Context, def: Step): unknown {
+  entityList(value: string | boolean, { type, where, near, within, limit, prop, store: name }: Readonly<Record<string, unknown>>, context: Context, def: Step): unknown {
     const store = EntityNode.getStore(context, name);
-    const slots = store.findSlots(value === true || value === "" ? undefined : String(value), type == null ? undefined : String(type));
-    if (!("prop" in def)) return slots.map(slot => entityToObject(store, slot));
-    const wanted = String(prop);
-    return slots.map(slot => readProp(store, slot, wanted));
+    const isWanted = "where" in def ? compileWhere("entityList", where, readProp) : null;
+    const point = "near" in def ? toVec(near, SPACE_DIMS) : null, reach = readReach("entityList", def, within);
+    if (!point && "within" in def) throw new Error("$entityList: `within` is how far from `near`, which it needs");
+    if ("limit" in def && !(Number.isInteger(limit) && Number(limit) > 0)) throw new Error(`$entityList: \`limit\` is how many to give at most, a whole number from 1 up, not ${String(limit)}`);
+    const most = "limit" in def ? Number(limit) : Infinity;
+
+    const found: { slot: number; distance: number }[] = [];
+    for (const slot of store.findSlots(value === true || value === "" ? undefined : String(value), type == null ? undefined : String(type))) {
+      if (!point && found.length === most) break;
+      const distance = point ? measure(store, slot, point) : 0;
+      if (distance <= reach && (!isWanted || isWanted(store, slot))) found.push({ slot, distance });
+    }
+    if (point) found.sort((a, b) => a.distance - b.distance);
+    if (found.length > most) found.length = most;
+
+    if ("prop" in def) {
+      const wanted = String(prop);
+      return found.map(({ slot }) => readProp(store, slot, wanted));
+    }
+    return found.map(({ slot, distance }) => point ? { ...entityToObject(store, slot), distance } : entityToObject(store, slot));
   }
 
   // ── entityNearest ───────────────────────────────────────────────────
 
-  entityNearest(value: string | boolean, { x, y, z, type, store: name }: Readonly<Record<string, unknown>>, context: Context): unknown {
-    const store = EntityNode.getStore(context, name), { rows } = store;
-    const px = Number(x), py = Number(y), pz = z == null ? null : Number(z);
-    let nearest = -1, least = Infinity;
+  entityNearest(value: string | boolean, { x, y, z, type, where, within, store: name }: Readonly<Record<string, unknown>>, context: Context, def: Step): unknown {
+    const store = EntityNode.getStore(context, name);
+    const isWanted = "where" in def ? compileWhere("entityNearest", where, readProp) : null, reach = readReach("entityNearest", def, within);
+    const point = z == null ? [Number(x), Number(y)] : [Number(x), Number(y), Number(z)];
+    let nearest = -1, distance = Infinity;
     for (const slot of store.findSlots(value === true ? undefined : String(value), type == null ? undefined : String(type))) {
-      const b = slot * STRIDE + F_TX;
-      const dx = rows[b] - px, dy = rows[b + 1] - py, dz = pz === null ? 0 : rows[b + 2] - pz;
-      const squared = dx * dx + dy * dy + dz * dz;
-      if (squared < least) { least = squared; nearest = slot; }
+      const far = measure(store, slot, point);
+      if (far < distance && far <= reach && (!isWanted || isWanted(store, slot))) { distance = far; nearest = slot; }
     }
-    return nearest === -1 ? null : { ...entityToObject(store, nearest), distance: Math.sqrt(least) };
+    return nearest === -1 ? null : { ...entityToObject(store, nearest), distance };
   }
 
   // ── entityGet ───────────────────────────────────────────────────────
