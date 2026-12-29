@@ -80,7 +80,7 @@ Both also take `where`, a query by any property `$entityGet` takes, your own inc
 - All of a `where` has to be so. `min` and `max` include the bound, and `above` and `below` don't. `null` finds those without the property.
 - How far away an entity is goes by its center, not by its `translation` or its edge. That of a mesh is the middle of its bounds, and a `pivot` is a point. z only counts when the point has one.
 - For what is around another entity, use its center: `"near": { "$entityGet": "player", "prop": "worldCenter" }`. In 2D with things at several z, give only its x and y.
-- With `prop` you get that property of each and not the whole entity, which is much faster for many.
+- With `prop` you get that property of each and not the whole entity, which is much faster for many. With a list of them, as `$entityGet` takes too, each is an object with those: `"prop": ["id", "hp"]` gives `{ id, hp }`. After a search near a point, `distance` is one as well.
 - Without `near` they come in no order to count on.
 - There can be any number of groups, but bodies with `physics` can only use 32, in their `group` and `mask`.
 
@@ -98,7 +98,7 @@ Both also take `where`, a query by any property `$entityGet` takes, your own inc
 
 - What you read is a copy, but an object or a list in one of your fields is the one the entity has: `h.stats.hp` changes the entity at once, and `h.hp` only when it is saved.
 - What the engine keeps, such as `translation`, `rotation`, `vx` or `mass`, isn't saved from it, as physics may have changed it since. Give those beside `$entityUpdate`.
-- One of your own fields that something else changed since you read the entity is overwritten.
+- One of your own fields that something else changed since you read the entity is overwritten. To save only some, read only those, with the `id`: `{ "$entityGet": "horse", "prop": ["id", "hp"] }`.
 
 `$entityUpdate`, `$entityMove` and `$entityRemove` also take a list of ids, and do the same to each:
 

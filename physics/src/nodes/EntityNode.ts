@@ -13,8 +13,8 @@
  * - { "$entityUpdate": id | entity | a list of them, ... }
  * - { "$entityClear": true }
  * - { "$entityList": group | true, type, where, near, within, limit, prop }
- * - { "$entityNearest": group | true, x, y, z, type, where, within }
- * - { "$entityGet": id, prop }         — single property
+ * - { "$entityNearest": group | true, x, y, z, type, where, within, prop }
+ * - { "$entityGet": id, prop }         — single property, or an object with those of a list
  * - { "$entityGet": id }               — full entity object
  */
 
@@ -240,7 +240,15 @@ function write(to: Float32Array, at: number, values: number[], many: number): vo
   for (let k = 0; k < many; k++) if (values[k] !== undefined) to[at + k] = values[k];
 }
 
-/** Build a plain object from entity slot (shared by entityList, entityNearest, entityGet). */
+/**
+ * Make an entity's own fields quick to read and copy, after it got new ones. V8 keeps an object that is given many keys
+ * one by one as a dictionary, which is slow to copy, as each `$entityGet` does. A copy of it is an ordinary object again.
+ */
+function packOwn(meta: EntityMeta): void {
+  meta.custom = { ...meta.custom };
+}
+
+/** Build a plain object from entity slot. */
 function entityToObject(store: EntityStore, slot: number): Record<string, unknown> {
   const { motion } = store, v = slot * MOTION;
   const m = store.meta[slot]!;
@@ -293,10 +301,12 @@ const LISTS: [prop: string, at: number, many: number][] = [
 const ITEM_READERS = new Map(LISTS.flatMap(([prop, at, many]) =>
   Array.from({ length: many }, (_, k): [string, Read] => [`${prop}.${k}`, readNumber(at + k)])));
 
-/** What reads each property an entity has besides its own fields. */
+/** What reads a single number by a short name, such as `tx` or `v`. An entity's own field of that name goes before it. */
+const SHORT_READERS = new Map(Object.entries(FIELD_OFFSETS).map(([prop, at]): [string, Read] => [prop, readNumber(at)]));
+
+/** What reads each property an entity has besides its own fields, which can't have these names. */
 const READERS = new Map<string, Read>([
   ...Object.entries(MOTION_OFFSETS).map(([prop, at]): [string, Read] => [prop, readMotion(at)]),
-  ...Object.entries(FIELD_OFFSETS).map(([prop, at]): [string, Read] => [prop, readNumber(at)]),
   ...LISTS.map(([prop, at, many]): [string, Read] => [prop, readNumbers(at, many)]),
   ...Object.entries<Read>({
     id: readMeta(meta => meta.id),
@@ -337,6 +347,7 @@ const READERS = new Map<string, Read>([
     ccd: readFlag(FLAG_CCD),
     fixedRotation: readFlag(FLAG_FIXED_ROTATION),
     pinned: readFlag(FLAG_PINNED),
+    opacity: readRow(F_OPACITY),
     moveX: readPace(M_MOVE_X),
     moveY: readPace(M_MOVE_Y),
     spinX: readSpin(M_WX),
@@ -353,12 +364,34 @@ const READERS = new Map<string, Read>([
   }),
 ]);
 
-/** One property of an entity, or `null` if it has none of that name (shared by entityList and entityGet). */
+/** The names an editor offers for a property, which may also be one of the entity's own fields. */
+const PROP_NAMES = [...new Set([...READERS.keys(), ...SHORT_READERS.keys()])];
+
+/** The `prop` of an op that reads entities: a property, or several. */
+const PROPS = { type: ["string", "array"], items: { type: "string", examples: PROP_NAMES }, examples: PROP_NAMES } satisfies P;
+
+/** One property of an entity, or `null` if it has none of that name. */
 function readProp(store: EntityStore, slot: number, prop: string): unknown {
   const read = READERS.get(prop);
   if (read) return read(store, slot);
   const { custom } = store.meta[slot]!;
-  return prop in custom ? custom[prop] : null;
+  return prop in custom ? custom[prop] : SHORT_READERS.get(prop)?.(store, slot) ?? null;
+}
+
+/**
+ * What a step gets of an entity: all of it, the property its `prop` names, or an object with those a list of them names.
+ * One that measured how far away the entity is gives that as its `distance`.
+ */
+function readAsked(store: EntityStore, slot: number, step: Step, prop: unknown, distance?: number): unknown {
+  if (!("prop" in step)) {
+    const entity = entityToObject(store, slot);
+    if (distance !== undefined) entity.distance = distance;
+    return entity;
+  }
+  if (!Array.isArray(prop)) return prop === "distance" && distance !== undefined ? distance : readProp(store, slot, String(prop));
+  const asked: Record<string, unknown> = {};
+  for (const name of prop) asked[name] = readAsked(store, slot, step, name, distance);
+  return asked;
 }
 
 /** What reads a property, or with a path, such as `stats.hp`, what is there in it. It is found once, to read many entities with. */
@@ -366,7 +399,7 @@ function findReader(field: string): Read {
   const item = ITEM_READERS.get(field);
   if (item) return item;
   const [prop] = field.split(".", 1), path = field.slice(prop.length + 1);
-  const read = READERS.get(prop) ?? readMeta(({ custom }) => custom[prop]);
+  const read = READERS.get(prop) ?? (SHORT_READERS.has(prop) ? (store, slot) => readProp(store, slot, prop) : readMeta(({ custom }) => custom[prop]));
   return path === "" ? read : (store, slot) => getNestedValue(read(store, slot), path);
 }
 
@@ -384,18 +417,24 @@ function readReach(op: string, step: Step, within: unknown): number {
   throw new Error(`$${op}: \`within\` is how far to look, a number from 0 up, not ${String(within)}`);
 }
 
-/** What `entityToObject` gives of an entity besides its own fields. */
-const GIVEN_KEYS = new Set(["id", "group", "type", "translation", "scale", "rotation", "vx", "vy", "vz", "spinX", "spinY", "spinZ", "mass"]);
+/** What is read of an entity besides its own fields: all that `entityToObject` gives, and where it is in the world. */
+const GIVEN_KEYS = new Set([
+  "id", "group", "type", "translation", "scale", "rotation", "vx", "vy", "vz", "spinX", "spinY", "spinZ", "mass",
+  "worldX", "worldY", "worldZ", "worldCenter",
+]);
 
 /** Keep the own fields of an entity as they are in an object that was read of it. The rest may have changed since, so that isn't. */
 function saveOwn(store: EntityStore, read: Record<string, unknown>, id: string): void {
-  const { custom } = store.meta[store.slot(id)]!;
+  const meta = store.meta[store.slot(id)]!, { custom } = meta;
+  let hasNew = false;
   for (const [key, value] of Object.entries(read)) {
     // A search adds how far away it is
     if (GIVEN_KEYS.has(key) || isOwnedKey(key) || (key === "distance" && !Object.hasOwn(custom, key))) continue;
     if (KNOWN_KEYS.has(key)) throw new Error(`$entityUpdate: only an entity's own fields are saved from what was read of it, so give \`${key}\` beside \`$entityUpdate\``);
+    hasNew ||= !Object.hasOwn(custom, key);
     custom[key] = value;
   }
+  if (hasNew) packOwn(meta);
 }
 
 /** Have entities play what a step's `animation` says, which is as it was written. */
@@ -583,12 +622,13 @@ export class EntityNode extends Node {
       type: ["string", "boolean"],
       enum: [true],
       output: { type: "array", items: { $ref: "#/$defs/_entity" } },
-      markdownDescription: "Lists the entities of a group, or with `true` those of all groups, in no order to count on.\n`type` narrows it to one shape, `where` to those with certain properties, and `near` with `within` to those around a point, the nearest first. `prop` gives only that property of each, which is much faster for many entities.",
+      markdownDescription: "Lists the entities of a group, or with `true` those of all groups, in no order to count on.\n`type` narrows it to one shape, `where` to those with certain properties, and `near` with `within` to those around a point, the nearest first. `prop` gives only that property of each, or an object with those of a list, which is much faster for many entities.",
       examples: [
         "{ \"$entityList\": \"enemies\" }",
         "{ \"$entityList\": true, \"type\": \"light\", \"prop\": \"id\" }",
         "{ \"$entityList\": \"enemies\", \"where\": { \"state\": \"asleep\", \"hp\": { \"above\": 0 } } }",
         "{ \"$entityList\": \"enemies\", \"near\": { \"$entityGet\": \"player\", \"prop\": \"worldCenter\" }, \"within\": 150, \"limit\": 5 }",
+        "{ \"$foreach\": { \"$entityList\": \"enemies\", \"prop\": [\"id\", \"hp\"] }, \"item\": \"e\", \"do\": { \"$entityUpdate\": { \"$var\": \"e.id\" }, \"visible\": { \"$gt\": [{ \"$var\": \"e.hp\" }, 0] } } }",
       ],
       siblings: {
         ...FILTERS,
@@ -599,10 +639,10 @@ export class EntityNode extends Node {
       variantBy: "sibling",
       variants: {
         prop: {
-          type: "string",
+          ...PROPS,
           output: "array",
-          description: "The property to give of each, any that `$entityGet` takes (omit for the full entity objects).",
-          outputDescription: "That property of each entity.",
+          description: "The property to give of each, any that `$entityGet` takes, and with `near` its `distance` too. With a list, such as `[\"id\", \"hp\"]`, each is an object with those. Omit it for the full entity objects.",
+          outputDescription: "That property of each entity, or an object with those of the list.",
         },
       },
     },
@@ -632,24 +672,34 @@ export class EntityNode extends Node {
         ...FILTERS,
         store: STORE_SIBLING,
       },
+      variantBy: "sibling",
+      variants: {
+        prop: {
+          ...PROPS,
+          output: "any",
+          description: "The property to give of it, any that `$entityGet` takes, or its `distance`. With a list, such as `[\"id\", \"distance\"]`, it gives an object with those. Omit it for the full entity object.",
+          outputDescription: "That property's value, or an object with those of the list. `null` when there is no entity.",
+        },
+      },
     },
     entityGet: {
       type: "string",
-      markdownDescription: "Gets a single property or the full object for an entity. Pass `id` as the value and `prop` for a single field.\nOmit `prop` to get the full entity object. Supports all data fields plus `worldX`, `worldY`, `worldZ`, and `worldCenter`, the `[x, y, z]` of its center.",
+      markdownDescription: "Gets a single property, several, or the full object for an entity. Pass `id` as the value and `prop` for a single field, or a list of them for an object with those.\nOmit `prop` to get the full entity object. Supports the fields of `$entityAdd`, your own included, plus `id`, `worldX`, `worldY`, `worldZ`, and `worldCenter`, the `[x, y, z]` of its center.\nSingle numbers have short names: `tx`, `ty`, `tz` of `translation`, `sx`, `sy`, `sz` of `scale`, `qx`, `qy`, `qz`, `qw` of `rotation`, and `u`, `v`, `uW`, `uH` of `uv`. A field of your own with one of those names goes before it.",
       output: { $ref: "#/$defs/_entity" },
       outputDescription: "The entity, or `null` for an id the store doesn't have.",
       examples: [
-        "{ \"$entityGet\": \"player\", \"prop\": \"x\" }",
+        "{ \"$entityGet\": \"player\", \"prop\": \"translation\" }",
+        "{ \"$entityGet\": \"player\", \"prop\": [\"id\", \"hp\"] }",
       ],
       siblings: {
         store: STORE_SIBLING,
       },
       variants: {
         prop: {
-          type: "string",
+          ...PROPS,
           output: "any",
-          description: "Property name to get (omit to return the full entity object).",
-          outputDescription: "That property's value.",
+          description: "Property name to get, or a list of them for an object with each (omit to return the full entity object).",
+          outputDescription: "That property's value, or an object with those of the list.",
         },
       },
     },
@@ -805,6 +855,7 @@ export class EntityNode extends Node {
     for (const key of keys) {
       if (!KNOWN_KEYS.has(key) && !isOwnedKey(key)) meta.custom[key] = r[key];
     }
+    packOwn(meta);
 
     // `add` packed the collision arrays before the mesh was set.
     store.repackCollision(slot);
@@ -881,7 +932,7 @@ export class EntityNode extends Node {
     const meta = store.meta[slot]!;
     if (Object.keys(def).some(key => MOTION_FIELDS.has(key))) wakeAround(store, slot);
 
-    let isPlaced = false, isTurned = false, isLook = false;
+    let isPlaced = false, isTurned = false, isLook = false, hasNew = false;
     /** Write some of what it has as its own, which is elsewhere once it gets a parent. */
     const setOwn = (at: number, values: number[], many: number): void => {
       write(store.ownNumbers(slot), store.ownBase(slot) + at, values, many);
@@ -1005,10 +1056,12 @@ export class EntityNode extends Node {
           break;
         }
         default:
+          hasNew ||= !Object.hasOwn(meta.custom, key);
           meta.custom[key] = v;
           break;
       }
     }
+    if (hasNew) packOwn(meta);
 
     if (isLook) store.touchLook(slot);
     if (isPlaced) store.place(slot);
@@ -1045,16 +1098,12 @@ export class EntityNode extends Node {
     if (point) found.sort((a, b) => a.distance - b.distance);
     if (found.length > most) found.length = most;
 
-    if ("prop" in def) {
-      const wanted = String(prop);
-      return found.map(({ slot }) => readProp(store, slot, wanted));
-    }
-    return found.map(({ slot, distance }) => point ? { ...entityToObject(store, slot), distance } : entityToObject(store, slot));
+    return found.map(({ slot, distance }) => readAsked(store, slot, def, prop, point ? distance : undefined));
   }
 
   // ── entityNearest ───────────────────────────────────────────────────
 
-  entityNearest(value: string | boolean, { x, y, z, type, where, within, store: name }: Readonly<Record<string, unknown>>, context: Context, def: Step): unknown {
+  entityNearest(value: string | boolean, { x, y, z, type, where, within, prop, store: name }: Readonly<Record<string, unknown>>, context: Context, def: Step): unknown {
     const store = EntityNode.getStore(context, name);
     const isWanted = "where" in def ? compileWhere("entityNearest", where, findReader) : null, reach = readReach("entityNearest", def, within);
     const point = z == null ? [Number(x), Number(y)] : [Number(x), Number(y), Number(z)];
@@ -1063,7 +1112,7 @@ export class EntityNode extends Node {
       const far = measure(store, slot, point);
       if (far < distance && far <= reach && (!isWanted || isWanted(store, slot))) { distance = far; nearest = slot; }
     }
-    return nearest === -1 ? null : { ...entityToObject(store, nearest), distance };
+    return nearest === -1 ? null : readAsked(store, nearest, def, prop, distance);
   }
 
   // ── entityGet ───────────────────────────────────────────────────────
@@ -1071,7 +1120,6 @@ export class EntityNode extends Node {
   entityGet(id: string, { store: name, prop }: Readonly<Record<string, unknown>>, context: Context, def: Step): unknown {
     const store = EntityNode.getStore(context, name);
     const slot = store.slot(id);
-    if (slot === -1) return null;
-    return "prop" in def ? readProp(store, slot, String(prop)) : entityToObject(store, slot);
+    return slot === -1 ? null : readAsked(store, slot, def, prop);
   }
 }

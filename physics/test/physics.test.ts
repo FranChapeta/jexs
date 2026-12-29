@@ -748,6 +748,75 @@ test("an entity that was read is saved with its own fields, and the engine's sta
   }
 });
 
+test("several properties of entities are read as an object, whose own fields can be saved", async () => {
+  const r = physicsResolver();
+  try {
+    const context: Context = {};
+    await r({ "$entityInit": "#game" }, context);
+    await r({ "$entityAdd": "a", type: "pivot", group: "g", translation: [3, 4, 0], hp: 5, name: "bob" }, context);
+    await r({ "$entityAdd": "b", type: "pivot", group: "g", translation: [30, 40, 0], hp: 6 }, context);
+    const prop = ["id", "hp", "name", "translation"];
+    const a = { id: "a", hp: 5, name: "bob", translation: [3, 4, 0] }, b = { id: "b", hp: 6, name: null, translation: [30, 40, 0] };
+    assert.deepEqual(await r({ "$entityGet": "a", prop }, context), a);
+    assert.equal(await r({ "$entityGet": "gone", prop }, context), null);
+    assert.deepEqual(await r({ "$entityList": "g", prop }, context), [a, b]);
+    assert.deepEqual(await r({ "$entityList": "g", prop: [] }, context), [{}, {}]);
+
+    // How far away it is only a search near a point knows
+    const near = [0, 0], far = ["id", "distance"];
+    assert.deepEqual(await r({ "$entityList": "g", near, prop: far }, context), [{ id: "a", distance: 5 }, { id: "b", distance: 50 }]);
+    assert.deepEqual(await r({ "$entityList": "g", near, prop: "distance" }, context), [5, 50]);
+    assert.deepEqual(await r({ "$entityList": "g", prop: "distance" }, context), [null, null]);
+    assert.deepEqual(await r({ "$entityNearest": "g", x: 0, y: 0, prop: far }, context), { id: "a", distance: 5 });
+    assert.equal(await r({ "$entityNearest": "g", x: 0, y: 0, prop: "id" }, context), "a");
+    assert.equal(await r({ "$entityNearest": "none", x: 0, y: 0, prop: "id" }, context), null);
+
+    await r({ "$setVars": { p: { "$entityGet": "a", prop: ["id", "hp", "worldX"] } } }, context);
+    await r({ "$setVars": { "p.hp": 1 } }, context);
+    await r({ "$entityUpdate": { "$var": "p" }, translation: [7, 0, 0] }, context);
+    assert.deepEqual(await r({ "$entityGet": "a", prop: ["hp", "name", "worldX"] }, context), { hp: 1, name: "bob", worldX: 7 });
+  } finally {
+    r.destroy();
+  }
+});
+
+test("an own field goes before a number of the same short name", async () => {
+  const r = physicsResolver();
+  try {
+    const context: Context = {};
+    await r({ "$entityInit": "#game" }, context);
+    await r({ "$entityAdd": "a", translation: [3, 0, 0], v: 12, tx: 99 }, context);
+    await r({ "$entityAdd": "b", translation: [4, 0, 0] }, context);
+    assert.deepEqual(await r({ "$entityGet": "a", prop: ["v", "tx"] }, context), { v: 12, tx: 99 });
+    assert.deepEqual(await r({ "$entityGet": "b", prop: ["v", "tx"] }, context), { v: 0, tx: 4 });
+    assert.equal(await r({ "$entityGet": "a", prop: "v" }, context), 12);
+    assert.deepEqual(await r({ "$entityList": true, where: { v: { above: 10 } }, prop: "id" }, context), ["a"]);
+    assert.deepEqual(await r({ "$entityList": true, where: { tx: 4 }, prop: "id" }, context), ["b"]);
+  } finally {
+    r.destroy();
+  }
+});
+
+test("an entity keeps many fields of its own, added at once and one by one", async () => {
+  const r = physicsResolver();
+  try {
+    const context: Context = {}, own: Record<string, unknown> = {};
+    for (let k = 0; k < 40; k++) own[`f${k}`] = k;
+    await r({ "$entityInit": "#game" }, context);
+    await r({ "$entityAdd": "a", ...own }, context);
+    await r({ "$entityAdd": "b" }, context);
+    for (const [key, value] of Object.entries(own)) await r({ "$entityUpdate": "b", [key]: value }, context);
+    await r({ "$entityAdd": "c" }, context);
+    await r({ "$entityUpdate": { id: "c", ...own } }, context);
+    for (const id of ["a", "b", "c"]) {
+      const entity = await r({ "$entityGet": id }, context) as Record<string, unknown>;
+      for (const [key, value] of Object.entries(own)) assert.equal(entity[key], value, `${key} of ${id}`);
+    }
+  } finally {
+    r.destroy();
+  }
+});
+
 test("several entities are updated, moved and removed at once, telling the renderer once", async () => {
   const r = physicsResolver();
   try {
