@@ -8,9 +8,9 @@
  * Supported operations:
  * - { "$entityInit": "store-id", "width": 800, "height": 600 }
  * - { "$entityAdd": id, type, group, mask, translation, scale, ... }
- * - { "$entityRemove": id }
- * - { "$entityMove": id, x, y, angle }
- * - { "$entityUpdate": id, ... }
+ * - { "$entityRemove": id | ids }
+ * - { "$entityMove": id | ids, translation, angle }
+ * - { "$entityUpdate": id | entity | a list of them, ... }
  * - { "$entityClear": true }
  * - { "$entityList": group | true, type, where, near, within, limit, prop }
  * - { "$entityNearest": group | true, x, y, z, type, where, within }
@@ -44,6 +44,9 @@ export const STORE_SIBLING: P = {
   type: "string",
   description: "The entity store to act on, by the name `entityInit` gave it or the canvas selector `glInit` drew into. Needed when there are several; with one, that one is used.",
 };
+
+/** The value of an op that takes the id of an entity, or of several. */
+const IDS = { type: ["string", "array"], items: { type: "string" } } satisfies P;
 
 /** The siblings of the ops that look for entities. */
 const FILTERS: Record<string, P> = {
@@ -349,22 +352,38 @@ function readReach(op: string, step: Step, within: unknown): number {
   throw new Error(`$${op}: \`within\` is how far to look, a number from 0 up, not ${String(within)}`);
 }
 
-/** Have an entity play what a step's `animation` says, which is as it was written. */
-function animate(store: EntityStore, id: string, step: Step, context: Context): unknown {
+/** What `entityToObject` gives of an entity besides its own fields. */
+const GIVEN_KEYS = new Set(["id", "group", "type", "translation", "scale", "rotation", "vx", "vy", "vz", "spinX", "spinY", "spinZ", "mass"]);
+
+/** Keep the own fields of an entity as they are in an object that was read of it. The rest may have changed since, so that isn't. */
+function saveOwn(store: EntityStore, read: Record<string, unknown>, id: string): void {
+  const { custom } = store.meta[store.slot(id)]!;
+  for (const [key, value] of Object.entries(read)) {
+    // A search adds how far away it is
+    if (GIVEN_KEYS.has(key) || isOwnedKey(key) || (key === "distance" && !Object.hasOwn(custom, key))) continue;
+    if (KNOWN_KEYS.has(key)) throw new Error(`$entityUpdate: only an entity's own fields are saved from what was read of it, so give \`${key}\` beside \`$entityUpdate\``);
+    custom[key] = value;
+  }
+}
+
+/** Have entities play what a step's `animation` says, which is as it was written. */
+function animate(store: EntityStore, ids: string[], step: Step, context: Context): unknown {
   const written = step.animation;
   const { onEnd, ...options }: Record<string, unknown> = isObject(written) && !isStep(written) ? written : {};
   return resolve(isStep(written) || written === null ? written : options, context, given => {
-    const meta = store.meta[store.slot(id)];
-    if (!meta || given === undefined) return null;
+    if (given === undefined) return null;
     const { name, loop, fade, speed, offset } = isObject(given) ? given : { name: null };
-    setAnimation(store, meta, {
-      name: name == null ? name : String(name),
-      loop: loop == null ? undefined : toBooleanValue(loop),
-      fade: fade == null ? undefined : Number(fade),
-      speed: speed == null ? undefined : Number(speed),
-      offset: offset == null ? undefined : Number(offset),
-      onEnd: onEnd === undefined ? undefined : () => { void runStepsDetached(onEnd, context, { step, logAs: "Error in the `onEnd` of an animation:" }); },
-    });
+    for (const id of ids) {
+      const meta = store.meta[store.slot(id)];
+      if (meta) setAnimation(store, meta, {
+        name: name == null ? name : String(name),
+        loop: loop == null ? undefined : toBooleanValue(loop),
+        fade: fade == null ? undefined : Number(fade),
+        speed: speed == null ? undefined : Number(speed),
+        offset: offset == null ? undefined : Number(offset),
+        onEnd: onEnd === undefined ? undefined : () => { void runStepsDetached(onEnd, context, { step, logAs: "Error in the `onEnd` of an animation:" }); },
+      });
+    }
     store.onChange?.();
     return null;
   });
@@ -472,11 +491,12 @@ export class EntityNode extends Node {
       },
     },
     entityRemove: {
-      type: "string",
+      ...IDS,
       output: "null",
-      markdownDescription: "Removes an entity from the store by id, and its children with it. With `pooled: true` its slot is kept for the next `entityAdd` of the same `type` that is also `pooled`.",
+      markdownDescription: "Removes an entity from the store by id, or each of a list of ids, and its children with it. With `pooled: true` its slot is kept for the next `entityAdd` of the same `type` that is also `pooled`.",
       examples: [
         "{ \"$entityRemove\": \"bullet-1\" }",
+        "{ \"$entityRemove\": { \"$entityList\": \"bullets\", \"prop\": \"id\" } }",
       ],
       siblings: {
         pooled: {
@@ -487,9 +507,9 @@ export class EntityNode extends Node {
       },
     },
     entityMove: {
-      type: "string",
+      ...IDS,
       output: "null",
-      markdownDescription: "Moves and/or turns an entity: its `translation`, and its `rotation` or one of the shorthands that build it. Cheaper than `entityUpdate` for transform-only changes.",
+      markdownDescription: "Moves and/or turns an entity, or each of a list of ids to the same place: its `translation`, and its `rotation` or one of the shorthands that build it. Cheaper than `entityUpdate` for transform-only changes.",
       examples: [
         "{ \"$entityMove\": \"player\", \"translation\": { \"$vectorAdd\": [{ \"$entityGet\": \"player\", \"prop\": \"translation\" }, [4, 0]] } }",
       ],
@@ -504,11 +524,15 @@ export class EntityNode extends Node {
       },
     },
     entityUpdate: {
-      type: "string",
+      type: ["string", "array", "object"],
+      items: { type: ["string", "object"] },
       output: "null",
-      markdownDescription: "Updates writable fields on an existing entity, by the id in `entityUpdate`. Every field `entityAdd` takes (except `type` and `pooled`, both fixed once a slot is allocated), plus `text`.\nA no-op when no entity has that id.",
+      markdownDescription: "Updates writable fields on an existing entity, by its id. Every field `entityAdd` takes (except `type` and `pooled`, both fixed once a slot is allocated), plus `text`. Nothing happens when no entity has that id.\n\nIt also takes an entity as `$entityGet`, `$entityList` or `$entityNearest` gave it, and saves all of your own fields as they are in it now, such as `hp` after `$setVars` of `h.hp`. What the engine keeps, such as `translation`, `rotation` or `vx`, may have changed since it was read, so that is only written when given beside `$entityUpdate`.\n\nA list updates each of the entities in it, with the same values: a list or an object given as one is shared by them.",
       examples: [
         "{ \"$entityUpdate\": \"player\", \"translation\": [{ \"$var\": \"x\" }, 0, 0], \"color\": [1, 0, 0, 1] }",
+        "[{ \"$entityGet\": \"horse\", \"$as\": \"h\" }, { \"$setVars\": { \"h.hp\": { \"$subtract\": [{ \"$var\": \"h.hp\" }, 5] }, \"h.scared\": true } }, { \"$entityUpdate\": { \"$var\": \"h\" } }]",
+        "{ \"$entityUpdate\": [\"rain\", \"glow\"], \"visible\": false }",
+        "{ \"$entityUpdate\": { \"$entityList\": \"built\", \"where\": { \"kind\": \"bed\" }, \"prop\": \"id\" }, \"taken\": false }",
       ],
       siblings: {
         ...ENTITY_FIELDS,
@@ -759,51 +783,67 @@ export class EntityNode extends Node {
     fitParts(store, id);
 
     store.onChange?.();
-    return "animation" in def ? animate(store, id, def, context) : null;
+    return "animation" in def ? animate(store, [id], def, context) : null;
   }
 
   // ── entityRemove ────────────────────────────────────────────────────
 
-  entityRemove(value: string, r: Readonly<Record<string, unknown>>, context: Context): unknown {
+  entityRemove(value: string | string[], r: Readonly<Record<string, unknown>>, context: Context): unknown {
     const store = EntityNode.getStore(context, r.store);
-    const id     = value;
     const pooled = r["pooled"] !== undefined && toBooleanValue(r["pooled"]);
-    const slot = store.slot(id);
-    if (slot !== -1) wakeAround(store, slot);
-    if (pooled) store.poolRelease(id);
-    else store.remove(id);
+    for (const id of [value].flat()) {
+      const slot = store.slot(id);
+      if (slot !== -1) wakeAround(store, slot);
+      if (pooled) store.poolRelease(id);
+      else store.remove(id);
+    }
     store.onChange?.();
     return null;
   }
 
   // ── entityMove ──────────────────────────────────────────────────────
 
-  entityMove(value: string, r: Readonly<Record<string, unknown>>, context: Context): unknown {
+  entityMove(value: string | string[], r: Readonly<Record<string, unknown>>, context: Context): unknown {
     const store = EntityNode.getStore(context, r.store);
-    const slot = store.slot(value);
-    if (slot === -1) return null;
+    const slots = [value].flat().map(id => store.slot(id)).filter(slot => slot !== -1);
+    if (slots.length === 0) return null;
 
-    const own = store.ownNumbers(slot), b = store.ownBase(slot);
-    wakeAround(store, slot);
-
-    if (r["translation"] !== undefined) write(own, b + F_TX, r["translation"] as number[], 3);
     const rot = resolveRotation(r);
-    if (rot) write(own, b + F_QX, rot, 4);
+    for (const slot of slots) {
+      const own = store.ownNumbers(slot), b = store.ownBase(slot);
+      wakeAround(store, slot);
 
-    store.place(slot);
-    if (rot) store.settle(slot);
+      if (r["translation"] !== undefined) write(own, b + F_TX, r["translation"] as number[], 3);
+      if (rot) write(own, b + F_QX, rot, 4);
+
+      store.place(slot);
+      if (rot) store.settle(slot);
+    }
     store.onChange?.();
     return null;
   }
 
   // ── entityUpdate ────────────────────────────────────────────────────
 
-  entityUpdate(value: string, r: Readonly<Record<string, unknown>>, context: Context, def: Step): unknown {
-    const store = EntityNode.getStore(context, r.store);
-    const id   = value;
-    const slot = store.slot(id);
-    if (slot === -1) return null;
+  entityUpdate(value: unknown, r: Readonly<Record<string, unknown>>, context: Context, def: Step): unknown {
+    const store = EntityNode.getStore(context, r.store), updated: string[] = [];
+    for (const target of Array.isArray(value) ? value : [value]) {
+      const given = isObject(target) ? target.id : target;
+      if (isObject(target) && typeof given !== "string") throw new Error("$entityUpdate takes an id, or an entity as `$entityGet` gives it, not an object without an `id`");
+      const id = String(given ?? "");
+      if (store.slot(id) === -1) continue;
+      if (isObject(target)) saveOwn(store, target, id);
+      EntityNode.updateFields(store, id, r, def);
+      updated.push(id);
+    }
+    if (updated.length === 0) return null;
+    store.onChange?.();
+    return "animation" in def ? animate(store, updated, def, context) : null;
+  }
 
+  /** Write the fields a step gives to an entity that is there. */
+  private static updateFields(store: EntityStore, id: string, r: Readonly<Record<string, unknown>>, def: Step): void {
+    const slot = store.slot(id);
     const d    = store.rows, b = slot * STRIDE;
     const m    = store.motion, w = slot * MOTION;
     const meta = store.meta[slot]!;
@@ -943,8 +983,6 @@ export class EntityNode extends Node {
     if (isTurned) store.settle(slot);
     if ("mesh" in def || "skeleton" in def) fitParts(store, id);
     passLooks(store, id, Object.keys(def));
-    store.onChange?.();
-    return "animation" in def ? animate(store, id, def, context) : null;
   }
 
   // ── entityClear ─────────────────────────────────────────────────────

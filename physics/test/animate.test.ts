@@ -149,6 +149,20 @@ test("the steps of `onEnd` run once at the end, and may have another play", asyn
   assert.equal((await run({ $entityGet: "a", prop: "animation" }) as { name: string }).name, "go");
 });
 
+test("several entities are told to play an animation at once, and each ends its own", async t => {
+  const { run, near, tick, context, store } = await createRobot(t, { $entityAdd: "b", mesh: "robot" }, { $entityAdd: "c", mesh: "robot" });
+  await run({ $entityUpdate: ["a", "gone", "b"], animation: { name: { $concat: ["g", "o"] }, onEnd: [{ $push: [{ $var: "ended" }, "go"] }] } });
+  assert.equal(store.playing.size, 2);
+  tick(0);
+  tick(1);
+  await near("a/arm", "translation", [2, 1, 0]);
+  await near("b/arm", "translation", [2, 1, 0]);
+  await near("c/arm", "translation", [0, 1, 0]);
+  await run({ $entityUpdate: "b", animation: null });
+  tick(5);
+  assert.deepEqual(context.ended, ["go"]);
+});
+
 test("an animation set before the mesh is there starts with it, and a world steps it when nothing draws", async t => {
   const { run, near, store } = await createRobot(t, { $meshRemove: "robot" }, { $physicsInit: true, start: false }, { $entityAdd: "b", mesh: "robot", animation: { name: "go" } });
   await run({ $physicsStep: true, dt: 0.5 });

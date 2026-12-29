@@ -663,6 +663,77 @@ test("entities near a point are listed from the nearest, as far as asked", async
   }
 });
 
+test("an entity that was read is saved with its own fields, and the engine's stay as they are", async () => {
+  const r = physicsResolver();
+  try {
+    const context: Context = {};
+    const get = (id: string, prop: string) => r({ "$entityGet": id, prop }, context);
+    await r({ "$entityInit": "#game" }, context);
+    await r({ "$entityAdd": "h", group: "g", hp: 9, name: "Bess", mine: true }, context);
+    await r({ "$setVars": { h: { "$entityGet": "h" } } }, context);
+    await r({ "$setVars": { "h.hp": 4, "h.fed": 2, "h.mine": null, "h.translation": [9, 9, 9], "h.vx": 9 } }, context);
+    assert.equal(await get("h", "hp"), 9);
+    // It moves on after it was read
+    await r({ "$entityUpdate": "h", translation: [5, 0, 0], vx: 3 }, context);
+    await r({ "$entityUpdate": { "$var": "h" } }, context);
+    for (const [prop, value] of Object.entries({ hp: 4, fed: 2, mine: null, name: "Bess", translation: [5, 0, 0], vx: 3 })) assert.deepEqual(await get("h", prop), value, prop);
+
+    // What is given beside it counts over what is in it
+    await r({ "$entityUpdate": { "$var": "h" }, hp: 7, translation: [6, 0, 0] }, context);
+    assert.deepEqual([await get("h", "hp"), await get("h", "translation")], [7, [6, 0, 0]]);
+
+    // How far away a search found it is no field of its own, unless it has one of that name
+    await r({ "$entityUpdate": { "$entityList": "g", near: [0, 0] } }, context);
+    assert.equal(await get("h", "distance"), null);
+    await r({ "$entityUpdate": "h", distance: 1 }, context);
+    await r({ "$setVars": { "h.distance": 2 } }, context);
+    await r({ "$entityUpdate": { "$var": "h" } }, context);
+    assert.equal(await get("h", "distance"), 2);
+
+    await r({ "$setVars": { "h.visible": false } }, context);
+    await assert.rejects(async () => r({ "$entityUpdate": { "$var": "h" } }, context), /give `visible` beside `\$entityUpdate`/);
+    await assert.rejects(async () => r({ "$entityUpdate": { hp: 1 } }, context), /not an object without an `id`/);
+    // One that is gone, or was never there
+    await r({ "$entityRemove": "h" }, context);
+    await r({ "$setVars": { h: { id: "h", hp: 1 } } }, context);
+    for (const gone of [{ "$var": "h" }, { "$entityGet": "h" }, { "$var": "nothing" }, "h"]) assert.equal(await r({ "$entityUpdate": gone, hp: 1 }, context), null);
+    assert.deepEqual(await r({ "$entityList": true }, context), []);
+  } finally {
+    r.destroy();
+  }
+});
+
+test("several entities are updated, moved and removed at once, telling the renderer once", async () => {
+  const r = physicsResolver();
+  try {
+    const context: Context = {};
+    const all = (prop: string) => Promise.all(["a", "b", "c"].map(id => r({ "$entityGet": id, prop }, context)));
+    await r({ "$entityInit": "#game" }, context);
+    for (const id of ["a", "b", "c"]) await r({ "$entityAdd": id, group: id === "c" ? "other" : "g", hp: 1, scale: [2, 2] }, context);
+    let told = 0;
+    EntityNode.getStore(context, undefined).onChange = () => { told++; };
+
+    await r({ "$entityUpdate": ["a", "gone", "c"], visible: false, hp: 5 }, context);
+    assert.deepEqual([await all("visible"), await all("hp")], [[false, true, false], [5, 1, 5]]);
+    await r({ "$entityUpdate": { "$entityList": "g", prop: "id" }, hp: 6 }, context);
+    assert.deepEqual(await all("hp"), [6, 6, 5]);
+    await r({ "$entityUpdate": { "$entityList": "g" }, hp: 7 }, context);
+    assert.deepEqual(await all("hp"), [7, 7, 5]);
+    await r({ "$entityMove": ["b", "gone", "c"], translation: [3, 4], angle: 90 }, context);
+    assert.deepEqual([await all("translation"), await all("angle")], [[[0, 0, 0], [3, 4, 0], [3, 4, 0]], [0, 90, 90]]);
+    assert.equal(told, 4);
+    await r({ "$entityUpdate": [], hp: 0 }, context);
+    await r({ "$entityMove": [], angle: 0 }, context);
+    assert.equal(told, 4);
+
+    await r({ "$entityRemove": ["a", "gone", "c"] }, context);
+    assert.deepEqual(await r({ "$entityList": true, prop: "id" }, context), ["b"]);
+    assert.equal(told, 5);
+  } finally {
+    r.destroy();
+  }
+});
+
 test("only the groups of bodies count toward the 32 there can be", async () => {
   const r = physicsResolver();
   try {

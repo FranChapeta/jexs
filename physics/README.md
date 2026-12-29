@@ -84,6 +84,33 @@ Both also take `where`, a query by any property `$entityGet` takes, your own inc
 - Without `near` they come in no order to count on.
 - There can be any number of groups, but bodies with `physics` can only use 32, in their `group` and `mask`.
 
+## Changing entities
+
+`$entityUpdate` takes an id and the fields to change. After changing an entity you read, give it the entity to save all of your own fields at once:
+
+```json
+[
+  { "$entityGet": "horse", "$as": "h" },
+  { "$setVars": { "h.hp": { "$subtract": [{ "$var": "h.hp" }, 5] }, "h.scared": true } },
+  { "$entityUpdate": { "$var": "h" } }
+]
+```
+
+- What you read is a copy, but an object or a list in one of your fields is the one the entity has: `h.stats.hp` changes the entity at once, and `h.hp` only when it is saved.
+- What the engine keeps, such as `translation`, `rotation`, `vx` or `mass`, isn't saved from it, as physics may have changed it since. Give those beside `$entityUpdate`.
+- One of your own fields that something else changed since you read the entity is overwritten.
+
+`$entityUpdate`, `$entityMove` and `$entityRemove` also take a list of ids, and do the same to each:
+
+```json
+[
+  { "$entityUpdate": ["rain", "glow"], "visible": false },
+  { "$entityRemove": { "$entityList": "bullets", "prop": "id" } }
+]
+```
+
+A list or an object given as a field is then shared by all of them.
+
 ## Whole files
 
 Register a parsed file as one mesh, and an entity with it gets everything in the file, bones included:
