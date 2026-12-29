@@ -601,6 +601,13 @@ test("entities are found by their properties, with values, ranges, lists and pat
     assert.equal(await find({ name: { above: "ann" } }), "a");
     assert.equal(await find({ "stats.armor": 2 }), "b");
     assert.equal(await find({ "stats.armor": null }), "c");
+    await r({ "$entityMove": "b", translation: [100, 7, 0] }, context);
+    await r({ "$entityUpdate": "c", inv: [{ t: "axe", n: 2 }] }, context);
+    assert.equal(await find({ "translation.0": { min: 100 } }), "b");
+    assert.equal(await find({ "translation.0": 0, "translation.1": { below: 7 } }), "ac");
+    assert.equal(await find({ "tags.1": "red" }), "a");
+    assert.equal(await find({ "inv.0.t": "axe" }), "c");
+    assert.equal(await find({ "translation.3": null }), "abc");
     assert.equal(await find({ tags: { has: "red" } }), "ab");
     assert.equal(await find({ tags: { has: "red" }, hp: { min: 1 }, "stats.armor": { max: 1 } }), "a");
     assert.equal(await find({ mask: { has: "e" } }), "c");

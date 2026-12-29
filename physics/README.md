@@ -76,6 +76,7 @@ Both also take `where`, a query by any property `$entityGet` takes, your own inc
 ]
 ```
 
+- A path goes into objects by name and into lists by index: `{ "translation.0": { "min": 100 } }`.
 - All of a `where` has to be so. `min` and `max` include the bound, and `above` and `below` don't. `null` finds those without the property.
 - How far away an entity is goes by its center, not by its `translation` or its edge. That of a mesh is the middle of its bounds, and a `pivot` is a point. z only counts when the point has one.
 - For what is around another entity, use its center: `"near": { "$entityGet": "player", "prop": "worldCenter" }`. In 2D with things at several z, give only its x and y.

@@ -48,7 +48,7 @@ export const STORE_SIBLING: P = {
 /** The siblings of the ops that look for entities. */
 const FILTERS: Record<string, P> = {
   type: { type: "string", enum: [...ENTITY_TYPES], description: "Only look at entities of this shape." },
-  where: { type: "object", description: "Only look at entities whose properties are as this query says, `{ property: value }`, as `$storage` takes one: any property `$entityGet` takes, your own included, or a path into one, such as `stats.hp`. A value is a number, text, `true`, `false`, or `null` for one it hasn't. `{ min, max, above, below }` is a range (`min` and `max` include the bound, `above` and `below` don't), and `{ has: item }` finds a list that holds the item. All of them have to be so." },
+  where: { type: "object", description: "Only look at entities whose properties are as this query says, `{ property: value }`, as `$storage` takes one: any property `$entityGet` takes, your own included, or a path into one, such as `stats.hp` or `translation.0`. A value is a number, text, `true`, `false`, or `null` for one it hasn't. `{ min, max, above, below }` is a range (`min` and `max` include the bound, `above` and `below` don't), and `{ has: item }` finds a list that holds the item. All of them have to be so." },
   within: { type: "number", description: "Only look at entities at most this far from the point." },
 };
 

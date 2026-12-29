@@ -109,7 +109,7 @@ export function coreNodes(): Node[] {
 export default coreNodes;
 
 // ── Helpers ──
-export { randomString, collectTransferables, isObject, isPrototypeKey, setOwn, freezeData, toBooleanValue, Html, escapeHtml, toMarkup, safeAttr, BLOCKED_URL, splitSegments, matchesSegments } from "./helpers.js";
+export { randomString, collectTransferables, getNestedValue, isObject, isPrototypeKey, setOwn, freezeData, toBooleanValue, Html, escapeHtml, toMarkup, safeAttr, BLOCKED_URL, splitSegments, matchesSegments } from "./helpers.js";
 
 // ── Generic worker offload (run units over SABs; one worker, many units) ──
 // The SAB/Atomics control-block handshake is private to this module; only the
