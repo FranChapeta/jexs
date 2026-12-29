@@ -933,7 +933,10 @@ function buildCall(
   }
   const made = madeAt.map(i => optionArgs[i]);
   const madeKeys = madeAt.map(i => optionKeys[i]);
-  return new Call(entry, valueArgs, width, base, made, madeKeys, late.length === 0 ? NO_LATE : late, step);
+  // Every call copies the options. V8 keeps an object built key by key, as `base` is, as a dictionary once it has many
+  // keys, which is slow to copy. A copy of it is an ordinary object again, which is fast to.
+  const options = base === null ? null : { ...base };
+  return new Call(entry, valueArgs, width, options, made, madeKeys, late.length === 0 ? NO_LATE : late, step);
 }
 
 const NO_LATE: readonly Late[] = [];

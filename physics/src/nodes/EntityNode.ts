@@ -18,7 +18,7 @@
  * - { "$entityGet": id }               — full entity object
  */
 
-import { Node, Context, getResolver, isObject, isOwnedKey, isStep, resolve, runStepsDetached, toBooleanValue, toVec, SPACE_DIMS, type Vec } from "@jexs/core";
+import { Node, Context, getNestedValue, getResolver, isObject, isOwnedKey, isStep, resolve, runStepsDetached, toBooleanValue, toVec, SPACE_DIMS, type Vec } from "@jexs/core";
 import {
   EntityStore, EntityMeta, OutlineLook, FIELD_OFFSETS, MOTION_OFFSETS,
   ENTITY_TYPES, BLEND_MODES,
@@ -217,9 +217,15 @@ function parseOutline(v: unknown): OutlineLook | false {
 
 /** A number of a row as it was written: the digits that 32 bits keep of it. */
 function short(value: number): number {
-  // Making text of it is slow, and a whole number of up to 7 digits is kept as it is
+  // A whole number of up to 7 digits is kept as it is
   const whole = value | 0;
-  return whole === value && whole < 1e7 && whole > -1e7 ? whole : Number(value.toPrecision(7));
+  if (whole === value && whole < 1e7 && whole > -1e7) return whole;
+  const size = Math.abs(value);
+  // Making text of it is slow. One of 32 bits times a power of 10 this small is exact, so it rounds to the same digits
+  if (size < 1e-6 || size >= 1e7 || Math.fround(value) !== value) return Number(value.toPrecision(7));
+  let scale = 1;
+  while (size * scale < 1e6) scale *= 10;
+  return Math.sign(value) * Math.floor(size * scale + 0.5) / scale;
 }
 
 /** `many` numbers of what an entity has as its own, from one of its place, rotation or size on. */
@@ -261,81 +267,107 @@ function findCenter(store: EntityStore, slot: number): Float64Array {
   return box;
 }
 
+type Read = (store: EntityStore, slot: number) => unknown;
+
+const readMeta = (read: (meta: EntityMeta) => unknown): Read => (store, slot) => read(store.meta[slot]!);
+const readFlag = (flag: number): Read => (store, slot) => (store.rows[slot * STRIDE + F_FLAGS] & flag) !== 0;
+const readMotion = (at: number): Read => (store, slot) => store.motion[slot * MOTION + at];
+const readSpin = (at: number): Read => (store, slot) => store.motion[slot * MOTION + at] * DEGREES;
+const readPace = (at: number): Read => (store, slot) => {
+  const pace = store.motion[slot * MOTION + at];
+  return Number.isNaN(pace) ? null : pace;
+};
+const readRow = (at: number): Read => (store, slot) => short(store.rows[slot * STRIDE + at]);
+/** An attached entity has its place, rotation and size as its own, and the rest as any other. */
+const readNumber = (at: number): Read => at < F_OPACITY ? (store, slot) => short(store.ownNumbers(slot)[store.ownBase(slot) + at]) : readRow(at);
+const readNumbers = (at: number, many: number): Read => at < F_OPACITY
+  ? (store, slot) => readOwn(store, slot, at, many)
+  : (store, slot) => Array.from(store.rows.subarray(slot * STRIDE + at, slot * STRIDE + at + many), short);
+
+/** The properties that are a list of numbers: where the first is, and how many there are. */
+const LISTS: [prop: string, at: number, many: number][] = [
+  ["translation", F_TX, 3], ["scale", F_SX, 3], ["rotation", F_QX, 4], ["color", F_CR, 4], ["uv", F_U, 4],
+];
+
+/** What reads each number of those by its path, such as `translation.0`, without the rest of the list. */
+const ITEM_READERS = new Map(LISTS.flatMap(([prop, at, many]) =>
+  Array.from({ length: many }, (_, k): [string, Read] => [`${prop}.${k}`, readNumber(at + k)])));
+
+/** What reads each property an entity has besides its own fields. */
+const READERS = new Map<string, Read>([
+  ...Object.entries(MOTION_OFFSETS).map(([prop, at]): [string, Read] => [prop, readMotion(at)]),
+  ...Object.entries(FIELD_OFFSETS).map(([prop, at]): [string, Read] => [prop, readNumber(at)]),
+  ...LISTS.map(([prop, at, many]): [string, Read] => [prop, readNumbers(at, many)]),
+  ...Object.entries<Read>({
+    id: readMeta(meta => meta.id),
+    type: readMeta(meta => meta.type),
+    group: readMeta(meta => meta.group),
+    mask: readMeta(meta => meta.mask),
+    vertices: readMeta(meta => meta.vertices ?? null),
+    mesh: readMeta(meta => meta.meshId ?? null),
+    skeleton: readMeta(meta => meta.skeleton ?? null),
+    animation: readMeta(({ animation }) => {
+      if (!animation?.name) return null;
+      const { name, loop, speed, time, ended } = animation;
+      return { name, loop, speed, offset: time ?? 0, ended };
+    }),
+    texture: readMeta(meta => meta.textureName ?? null),
+    normalMap: readMeta(meta => meta.normalMap ?? null),
+    normalScale: readMeta(meta => meta.normalScale ?? 1),
+    alphaCutoff: readMeta(meta => meta.alphaCutoff ?? null),
+    doubleSided: readMeta(meta => meta.doubleSided ?? null),
+    depthTest: readMeta(meta => meta.depthTest ?? true),
+    depthBias: readMeta(meta => meta.depthBias ?? 0),
+    drawDistance: readMeta(meta => meta.drawDistance ?? null),
+    outline: readMeta(meta => meta.outline ?? null),
+    lineWidth: readMeta(meta => meta.lineWidth ?? null),
+    shader: readMeta(meta => meta.shader ?? null),
+    blend: readMeta(meta => meta.blend ?? "normal"),
+    directional: readMeta(meta => !!meta.directional),
+    shadow: readMeta(meta => meta.shadow ?? null),
+    radius: readMeta(meta => meta.radius ?? null),
+    coneAngle: readMeta(meta => meta.coneAngle ?? null),
+    dirX: readMeta(meta => meta.dirX ?? null),
+    dirY: readMeta(meta => meta.dirY ?? null),
+    dirZ: readMeta(meta => meta.dirZ ?? null),
+    visible: (store, slot) => !(store.rows[slot * STRIDE + F_FLAGS] & FLAG_HIDDEN),
+    physics: readFlag(FLAG_PHYSICS),
+    fixed: readFlag(FLAG_FIXED),
+    trigger: readFlag(FLAG_TRIGGER),
+    ccd: readFlag(FLAG_CCD),
+    fixedRotation: readFlag(FLAG_FIXED_ROTATION),
+    pinned: readFlag(FLAG_PINNED),
+    moveX: readPace(M_MOVE_X),
+    moveY: readPace(M_MOVE_Y),
+    spinX: readSpin(M_WX),
+    spinY: readSpin(M_WY),
+    spinZ: readSpin(M_WZ),
+    angle: (store, slot) => {
+      const own = store.ownNumbers(slot), q = store.ownBase(slot) + F_QX;
+      return short(2 * Math.atan2(own[q + 2], own[q + 3]) * DEGREES);
+    },
+    worldX: readRow(F_TX),
+    worldY: readRow(F_TX + 1),
+    worldZ: readRow(F_TX + 2),
+    worldCenter: (store, slot) => Array.from(findCenter(store, slot).subarray(0, 3), short),
+  }),
+]);
+
 /** One property of an entity, or `null` if it has none of that name (shared by entityList and entityGet). */
 function readProp(store: EntityStore, slot: number, prop: string): unknown {
-  const v = slot * MOTION;
-  if (Object.hasOwn(MOTION_OFFSETS, prop)) return store.motion[v + MOTION_OFFSETS[prop]];
-  if (prop === "moveX" || prop === "moveY") {
-    const pace = store.motion[v + (prop === "moveX" ? M_MOVE_X : M_MOVE_Y)];
-    return Number.isNaN(pace) ? null : pace;
-  }
-  if (Object.hasOwn(FIELD_OFFSETS, prop)) {
-    const at = FIELD_OFFSETS[prop];
-    // An attached entity has its place, rotation and size as its own, and the rest as any other
-    return at < F_OPACITY ? readOwn(store, slot, at, 1)[0] : short(store.rows[slot * STRIDE + at]);
-  }
+  const read = READERS.get(prop);
+  if (read) return read(store, slot);
+  const { custom } = store.meta[slot]!;
+  return prop in custom ? custom[prop] : null;
+}
 
-  const meta = store.meta[slot]!;
-  if (prop === "id")        return meta.id;
-  if (prop === "type")      return meta.type;
-  if (prop === "group")     return meta.group;
-  if (prop === "mask")      return meta.mask;
-  if (prop === "vertices")  return meta.vertices ?? null;
-  if (prop === "mesh")      return meta.meshId ?? null;
-  if (prop === "skeleton")  return meta.skeleton ?? null;
-  if (prop === "animation") {
-    if (!meta.animation?.name) return null;
-    const { name, loop, speed, time, ended } = meta.animation;
-    return { name, loop, speed, offset: time ?? 0, ended };
-  }
-  if (prop === "texture")   return meta.textureName ?? null;
-  if (prop === "normalMap") return meta.normalMap ?? null;
-  if (prop === "normalScale") return meta.normalScale ?? 1.0;
-  if (prop === "alphaCutoff") return meta.alphaCutoff ?? null;
-  if (prop === "doubleSided") return meta.doubleSided ?? null;
-  if (prop === "depthTest") return meta.depthTest ?? true;
-  if (prop === "depthBias") return meta.depthBias ?? 0;
-  if (prop === "drawDistance") return meta.drawDistance ?? null;
-  if (prop === "outline")   return meta.outline ?? null;
-  if (prop === "lineWidth") return meta.lineWidth ?? null;
-  if (prop === "shader")    return meta.shader ?? null;
-  if (prop === "blend")     return meta.blend ?? "normal";
-  if (prop === "directional") return !!meta.directional;
-  if (prop === "shadow")    return meta.shadow ?? null;
-  if (prop === "radius")    return meta.radius ?? null;
-  if (prop === "coneAngle") return meta.coneAngle ?? null;
-  if (prop === "dirX")      return meta.dirX ?? null;
-  if (prop === "dirY")      return meta.dirY ?? null;
-  if (prop === "dirZ")      return meta.dirZ ?? null;
-
-  const b = slot * STRIDE;
-  const d = store.rows;
-  if (prop === "visible") return !(d[b + F_FLAGS] & FLAG_HIDDEN);
-  if (prop === "physics") return !!(d[b + F_FLAGS] & FLAG_PHYSICS);
-  if (prop === "fixed")   return !!(d[b + F_FLAGS] & FLAG_FIXED);
-  if (prop === "trigger") return !!(d[b + F_FLAGS] & FLAG_TRIGGER);
-  if (prop === "ccd")     return !!(d[b + F_FLAGS] & FLAG_CCD);
-  if (prop === "spinX")   return store.motion[v + M_WX] * DEGREES;
-  if (prop === "spinY")   return store.motion[v + M_WY] * DEGREES;
-  if (prop === "spinZ")   return store.motion[v + M_WZ] * DEGREES;
-  if (prop === "fixedRotation") return !!(d[b + F_FLAGS] & FLAG_FIXED_ROTATION);
-  if (prop === "pinned")  return !!(d[b + F_FLAGS] & FLAG_PINNED);
-  if (prop === "color")   return Array.from(d.subarray(b + F_CR, b + F_CR + 4), short);
-  if (prop === "uv")      return Array.from(d.subarray(b + F_U, b + F_U + 4), short);
-  if (prop === "translation") return readOwn(store, slot, F_TX, 3);
-  if (prop === "scale")       return readOwn(store, slot, F_SX, 3);
-  if (prop === "rotation")    return readOwn(store, slot, F_QX, 4);
-  if (prop === "angle") {
-    const own = store.ownNumbers(slot), q = store.ownBase(slot) + F_QX;
-    return short(2 * Math.atan2(own[q + 2], own[q + 3]) * DEGREES);
-  }
-
-  if (prop === "worldX") return short(d[b + F_TX]);
-  if (prop === "worldY") return short(d[b + F_TX + 1]);
-  if (prop === "worldZ") return short(d[b + F_TX + 2]);
-  if (prop === "worldCenter") return Array.from(findCenter(store, slot).subarray(0, 3), short);
-
-  return prop in meta.custom ? meta.custom[prop] : null;
+/** What reads a property, or with a path, such as `stats.hp`, what is there in it. It is found once, to read many entities with. */
+function findReader(field: string): Read {
+  const item = ITEM_READERS.get(field);
+  if (item) return item;
+  const [prop] = field.split(".", 1), path = field.slice(prop.length + 1);
+  const read = READERS.get(prop) ?? readMeta(({ custom }) => custom[prop]);
+  return path === "" ? read : (store, slot) => getNestedValue(read(store, slot), path);
 }
 
 /** How far the center of an entity is from a point in the world, which counts z only if it has one. */
@@ -998,7 +1030,7 @@ export class EntityNode extends Node {
 
   entityList(value: string | boolean, { type, where, near, within, limit, prop, store: name }: Readonly<Record<string, unknown>>, context: Context, def: Step): unknown {
     const store = EntityNode.getStore(context, name);
-    const isWanted = "where" in def ? compileWhere("entityList", where, readProp) : null;
+    const isWanted = "where" in def ? compileWhere("entityList", where, findReader) : null;
     const point = "near" in def ? toVec(near, SPACE_DIMS) : null, reach = readReach("entityList", def, within);
     if (!point && "within" in def) throw new Error("$entityList: `within` is how far from `near`, which it needs");
     if ("limit" in def && !(Number.isInteger(limit) && Number(limit) > 0)) throw new Error(`$entityList: \`limit\` is how many to give at most, a whole number from 1 up, not ${String(limit)}`);
@@ -1024,7 +1056,7 @@ export class EntityNode extends Node {
 
   entityNearest(value: string | boolean, { x, y, z, type, where, within, store: name }: Readonly<Record<string, unknown>>, context: Context, def: Step): unknown {
     const store = EntityNode.getStore(context, name);
-    const isWanted = "where" in def ? compileWhere("entityNearest", where, readProp) : null, reach = readReach("entityNearest", def, within);
+    const isWanted = "where" in def ? compileWhere("entityNearest", where, findReader) : null, reach = readReach("entityNearest", def, within);
     const point = z == null ? [Number(x), Number(y)] : [Number(x), Number(y), Number(z)];
     let nearest = -1, distance = Infinity;
     for (const slot of store.findSlots(value === true ? undefined : String(value), type == null ? undefined : String(type))) {

@@ -1,6 +1,6 @@
 /** Which entities a `where` finds, by their properties: the same queries `$storage` of @jexs/client takes. */
 
-import { getNestedValue, isObject } from "@jexs/core";
+import { isObject } from "@jexs/core";
 import type { EntityStore } from "./EntityStore.js";
 
 type Bound = number | string;
@@ -39,14 +39,14 @@ function makeRange(op: string, field: string, spec: Record<string, unknown>): (v
 
 /**
  * Whether an entity has all that `where` says: each field a value, a range as `{ min, max, above, below }`, or a list
- * with an item in it as `{ has: item }`. `read` gives a property of an entity, and what comes after a dot is looked for in that, in a list by its index.
+ * with an item in it as `{ has: item }`. `findReader` gives what reads a field, which may be a path, of any entity.
  */
 export function compileWhere(
-  op: string, where: unknown, read: (store: EntityStore, slot: number, prop: string) => unknown,
+  op: string, where: unknown, findReader: (field: string) => (store: EntityStore, slot: number) => unknown,
 ): (store: EntityStore, slot: number) => boolean {
   if (!isObject(where)) throw new Error(`$${op}: \`where\` is a query, { field: value }, not ${Array.isArray(where) ? "a list" : String(where)}`);
   const checks = Object.entries(where).map(([field, wanted]) => {
-    const [prop] = field.split(".", 1), path = field.slice(prop.length + 1);
+    const read = findReader(field);
     let isWanted = (value: unknown): boolean => value === wanted;
     if (!isObject(wanted)) checkValue(op, field, wanted);
     else if ("has" in wanted) {
@@ -56,7 +56,7 @@ export function compileWhere(
       isWanted = value => Array.isArray(value) ? value.includes(item) : value === item;
     } else isWanted = makeRange(op, field, wanted);
 
-    return (store: EntityStore, slot: number): boolean => isWanted(getNestedValue(read(store, slot, prop), path) ?? null);
+    return (store: EntityStore, slot: number): boolean => isWanted(read(store, slot) ?? null);
   });
   return (store, slot) => checks.every(check => check(store, slot));
 }

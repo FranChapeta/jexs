@@ -629,6 +629,51 @@ test("entities are found by their properties, with values, ranges, lists and pat
   }
 });
 
+test("a number of a list is found by its own value, on an attached entity too", async () => {
+  const r = physicsResolver();
+  try {
+    const context: Context = {};
+    const find = async (where: unknown) => (await r({ "$entityList": true, where, prop: "id" }, context) as string[]).sort().join("");
+    await r({ "$entityInit": "#game" }, context);
+    await r({ "$entityAdd": "a", translation: [100.1, 0.2, -3.3], scale: [2, 3, 4], rotation: [0, 0, 0.6, 0.8], color: [0.1, 0.2, 0.3, 0.4], uv: [0.5, 0.6, 0.7, 0.8] }, context);
+    await r({ "$entityAdd": "b", parent: "a", translation: [1.1, 5, 6] }, context);
+    for (const prop of ["translation", "scale", "rotation", "color", "uv"]) {
+      const values = await r({ "$entityGet": "a", prop }, context) as number[];
+      for (const [k, value] of values.entries()) assert.match(await find({ [`${prop}.${k}`]: value }), /a/, `${prop}.${k}`);
+      assert.equal(await find({ [`${prop}.${values.length}`]: null }), "ab");
+    }
+    assert.equal(await find({ "translation.0": 1.1 }), "b", "its own place, not that in the world");
+    assert.equal(await find({ "translation.0": 100.1 }), "a");
+    assert.equal(await find({ "color.3": 0.4 }), "a");
+  } finally {
+    r.destroy();
+  }
+});
+
+test("a number is read with the 7 digits that 32 bits keep of it", async () => {
+  const r = physicsResolver();
+  try {
+    const context: Context = {};
+    await r({ "$entityInit": "#game" }, context);
+    await r({ "$entityAdd": "a" }, context);
+    const bits = new Uint32Array(1), number = new Float32Array(bits.buffer);
+    const values = [0.1, -0.1, 1.5, 0.0000152587890625, 999999.95, 1234567.5, -9999999, 9999999.5, 123456792, 1e-6, 1e-7, 1e-30, 3e38, 0.00048828125, 2.0000005];
+    // Numbers of every size and sign, by their bits
+    for (let seed = 1; values.length < 3000;) {
+      bits[0] = (seed = seed * 16807 % 2147483647) * 2;
+      if (Number.isFinite(number[0])) values.push(number[0]);
+      number[0] = (seed % 2000003 - 1000001) / 2 ** (seed % 25);
+      values.push(number[0]);
+    }
+    for (const value of values) {
+      await r({ "$entityMove": "a", translation: [value, 0, 0] }, context);
+      assert.equal(await r({ "$entityGet": "a", prop: "tx" }, context), Number(Math.fround(value).toPrecision(7)), String(value));
+    }
+  } finally {
+    r.destroy();
+  }
+});
+
 test("entities near a point are listed from the nearest, as far as asked", async () => {
   const r = physicsResolver();
   try {
