@@ -18,6 +18,7 @@
 import type { Playing } from "./animate.js";
 import type { MeshEntry, Part } from "./Mesh.js";
 import { rotateVecByQuat } from "./quat.js";
+import { SlotLists } from "./SlotLists.js";
 
 // ─── What a row has ──────────────────────────────────────────────────────────
 
@@ -204,7 +205,7 @@ export const SHAPE_MESH = 3;
 export const SHAPE_SPHERE = 4;
 export const SHAPE_CONE = 5;
 
-/** Max distinct collision groups: each group is one bit of a 32-bit mask. */
+/** Max distinct groups that bodies are in or have in their mask: each is one bit of a 32-bit mask. */
 export const MAX_GROUPS = 32;
 
 /** Reallocate a typed array to a new length, copying contents. */
@@ -240,6 +241,9 @@ export class EntityStore {
 
   meta: (EntityMeta | null)[] = [];
   idToSlot: Map<string, number> = new Map();
+  /** The slots of each group and of each type, see `findSlots`. */
+  private readonly byGroup = new SlotLists();
+  private readonly byType = new SlotLists();
   /** The ids of those that are to be attached to one that isn't there, by its id. */
   private readonly waiting = new Map<string, Set<string>>();
   count = 0;
@@ -285,9 +289,9 @@ export class EntityStore {
   disturbed: Float64Array[] | null = null;
 
   // ── Packed collision metadata (one element per slot) ──
-  /** Interned group id per slot (0..MAX_GROUPS-1). */
+  /** Interned group id per slot (0..MAX_GROUPS-1). Means nothing for one without physics. */
   groupId = new Int32Array(0);
-  /** 32-bit bitset of allowed groups per slot (`1<<groupId` of each mask entry). */
+  /** 32-bit bitset of allowed groups per slot (`1<<groupId` of each mask entry). 0 for one without physics. */
   maskBits = new Int32Array(0);
   /** SHAPE_* enum per slot. */
   shapeType = new Uint8Array(0);
@@ -328,14 +332,19 @@ export class EntityStore {
 
   /**
    * Refresh a slot's packed collision arrays from its `meta` (group/mask/type/
-   * meshId). Call after `add()` and whenever any of those fields change.
+   * meshId), and what `findSlots` finds it by. Call after `add()` and whenever
+   * any of those fields change, or it gets `FLAG_PHYSICS`.
    */
   repackCollision(slot: number): void {
     const m = this.meta[slot];
     if (!m) return;
-    this.groupId[slot] = this.internGroup(m.group);
+    this.byGroup.put(slot, m.group);
+    this.byType.put(slot, m.type);
+    // Only bodies collide, so the groups of others don't count toward the most there can be
+    const isBody = (this.rows[slot * STRIDE + F_FLAGS] & FLAG_PHYSICS) !== 0;
+    this.groupId[slot] = isBody ? this.internGroup(m.group) : 0;
     let bits = 0;
-    for (const g of m.mask) bits |= 1 << this.internGroup(g);
+    if (isBody) for (const g of m.mask) bits |= 1 << this.internGroup(g);
     this.maskBits[slot] = bits;
     // Only `type: "mesh"` collides as its triangles: another shape drawn as a mesh is as big as it, and much cheaper
     this.shapeType[slot] =
@@ -505,6 +514,8 @@ export class EntityStore {
     this.unlink(slot);
     if (meta) this.playing.delete(meta);
     this.idToSlot.delete(id);
+    this.byGroup.drop(slot);
+    this.byType.drop(slot);
 
     if (slot !== last) this.moveSlot(last, slot);
     this.meta[last] = null;
@@ -529,6 +540,8 @@ export class EntityStore {
     firstChild[to] = firstChild[from];
     for (let i = firstChild[to]; i !== -1; i = nextSibling[i]) parents[i] = to;
 
+    this.byGroup.move(from, to);
+    this.byType.move(from, to);
     const meta = this.meta[from]!;
     this.meta[to] = meta;
     if (this.rows[to * STRIDE + F_FLAGS] & FLAG_POOLED) {
@@ -570,6 +583,8 @@ export class EntityStore {
     this.rows[slot * STRIDE + F_FLAGS] = FLAG_POOLED; // neither drawn nor simulated
     this.touchAll(slot);
     this.idToSlot.delete(id);
+    this.byGroup.drop(slot);
+    this.byType.drop(slot);
     freeList.push(slot);
     return true;
   }
@@ -580,6 +595,8 @@ export class EntityStore {
     for (const stamps of [this.touched, this.placed, this.lookTouched]) stamps.fill(this.clock);
     this.count = 0;
     this.idToSlot.clear();
+    this.byGroup.clear();
+    this.byType.clear();
     this.waiting.clear();
     this.pool.clear();
     this.playing.clear();
@@ -590,6 +607,25 @@ export class EntityStore {
   /** Get slot index by ID, or -1 if not found. */
   slot(id: string): number {
     return this.idToSlot.get(id) ?? -1;
+  }
+
+  /**
+   * The slots of all entities, or of those of a group, a type, or both, in no order to count on. Go through them before
+   * anything is added, removed or changes group, as the list changes with it.
+   */
+  findSlots(group?: string, type?: string): readonly number[] {
+    if (group === undefined) {
+      if (type !== undefined) return this.byType.find(type);
+      const all: number[] = [];
+      for (let slot = 0; slot < this.count; slot++) if (!(this.rows[slot * STRIDE + F_FLAGS] & FLAG_POOLED)) all.push(slot);
+      return all;
+    }
+    const grouped = this.byGroup.find(group);
+    if (type === undefined) return grouped;
+    const typed = this.byType.find(type);
+    return grouped.length < typed.length
+      ? grouped.filter(slot => this.meta[slot]!.type === type)
+      : typed.filter(slot => this.meta[slot]!.group === group);
   }
 
   // ── What is attached to what ──

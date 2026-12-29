@@ -52,6 +52,23 @@ Adding something under an id in use replaces it: an entity (with its children), 
 ]
 ```
 
+## Finding entities
+
+`$entityList` gives the entities of a `group`, of a `type`, or of both, and `$entityNearest` the one of those closest to a point in the world. Neither goes through the rest of the store.
+
+```json
+[
+  { "$entityList": "enemies" },
+  { "$entityList": true, "type": "light" },
+  { "$entityList": "enemies", "type": "sphere", "prop": "id" },
+  { "$entityNearest": "enemies", "x": 400, "y": 300 }
+]
+```
+
+- With `prop` you get that property of each and not the whole entity, which is much faster for many.
+- They come in no order to count on.
+- There can be any number of groups, but bodies with `physics` can only use 32, in their `group` and `mask`.
+
 ## Whole files
 
 Register a parsed file as one mesh, and an entity with it gets everything in the file, bones included:
@@ -132,8 +149,11 @@ console.log(store.rows[slot * STRIDE + F_TY]); // current Y
 | Its place, rotation or size | `store.place(slot)`, which takes along what is attached to it |
 | Color or part of its picture | `store.touch(slot)` |
 | Opacity, the alpha of its color, or anything in `store.meta[slot]` | `store.touchLook(slot)` |
+| Its `group`, `mask`, `type` or `meshId` in `store.meta[slot]`, or `FLAG_PHYSICS` | `store.repackCollision(slot)` |
 | Its mass | `store.repackMass(slot)` |
 | How it moves | Nothing, or `wakeBody(store, slot)` for one that may be asleep |
+
+`store.findSlots(group, type)` gives the slots of a group, of a type (`findSlots(undefined, "light")`), or of both.
 
 What an attached entity has relative to its parent is in `store.ownNumbers(slot)`, from `store.ownBase(slot)` on: write there, not to its row.
 

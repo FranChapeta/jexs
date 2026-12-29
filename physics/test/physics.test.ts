@@ -480,6 +480,105 @@ test("releasing an entity to the pool takes its children with it and leaves its 
   }
 });
 
+test("entities are listed by group, by type and by both, whole or one property of each", async () => {
+  const r = physicsResolver();
+  try {
+    const context: Context = {};
+    const list = async (step: Record<string, unknown>) => (await r({ ...step, prop: "id" }, context) as string[]).sort();
+    await r({ "$entityInit": "#game" }, context);
+    await r({ "$entityAdd": "a", group: "enemies", type: "sphere", hp: 3 }, context);
+    await r({ "$entityAdd": "b", group: "enemies", type: "light" }, context);
+    await r({ "$entityAdd": "c", type: "light" }, context);
+    assert.deepEqual(await list({ "$entityList": "enemies" }), ["a", "b"]);
+    assert.deepEqual(await list({ "$entityList": true, type: "light" }), ["b", "c"]);
+    assert.deepEqual(await list({ "$entityList": "enemies", type: "light" }), ["b"]);
+    assert.deepEqual(await list({ "$entityList": true }), ["a", "b", "c"]);
+    assert.deepEqual(await list({ "$entityList": "friends" }), []);
+    assert.deepEqual(await r({ "$entityList": "enemies", type: "sphere", prop: "hp" }, context), [3]);
+    assert.deepEqual(await r({ "$entityList": "enemies", type: "sphere" }, context), [await r({ "$entityGet": "a" }, context)]);
+
+    await r({ "$entityUpdate": "a", group: "friends" }, context);
+    assert.deepEqual(await list({ "$entityList": "enemies" }), ["b"]);
+    assert.deepEqual(await list({ "$entityList": "friends" }), ["a"]);
+    await r({ "$entityClear": true }, context);
+    assert.deepEqual(await list({ "$entityList": true, type: "light" }), []);
+  } finally {
+    r.destroy();
+  }
+});
+
+test("what is found by group and type is what going through all finds, whatever is added, removed, pooled or regrouped", () => {
+  let seed = 5;
+  const pick = (count: number) => (seed = (seed * 16807) % 2147483647) % count;
+  const store = new EntityStore(), groups = ["a", "b", "c"], types = ["quad", "sphere", "light"] as const;
+  const inOrder = (slots: Iterable<number>) => [...slots].sort((a, b) => a - b);
+  for (let i = 0; i < 4000; i++) {
+    const id = `e${pick(60)}`, slot = store.slot(id), what = pick(slot === -1 ? 1 : 5);
+    if (what === 0 && slot === -1) {
+      store.add(id, types[pick(3)], groups[pick(3)], [], undefined, {}, pick(2) === 0);
+      if (pick(4) === 0) store.setParent(id, `e${pick(60)}`);
+    } else if (what === 1) store.remove(id);
+    else if (what === 2) store.poolRelease(id);
+    else if (what === 3) {
+      store.meta[slot]!.group = groups[pick(3)];
+      store.repackCollision(slot);
+    }
+    if (pick(500) === 0) store.clear();
+
+    const all = [...store.idToSlot.values()];
+    assert.deepEqual(inOrder(store.findSlots()), inOrder(all));
+    for (const group of [undefined, ...groups]) for (const type of [undefined, ...types]) {
+      const expected = all.filter(at => (group ?? store.meta[at]!.group) === store.meta[at]!.group && (type ?? store.meta[at]!.type) === store.meta[at]!.type);
+      assert.deepEqual(inOrder(store.findSlots(group, type)), inOrder(expected), `${group} ${type}, change ${i}`);
+    }
+  }
+});
+
+test("the nearest entity is found by where it is in the world, and along z when that is given", async () => {
+  const r = physicsResolver();
+  try {
+    const context: Context = {};
+    const nearest = async (step: Record<string, unknown>) => {
+      const found = await r({ "$entityNearest": "e", x: 0, y: 0, ...step }, context) as { id: string; distance: number } | null;
+      return found && [found.id, found.distance];
+    };
+    await r({ "$entityInit": "#game" }, context);
+    await r({ "$entityAdd": "ship", type: "pivot", translation: [100, 0, 0] }, context);
+    await r({ "$entityAdd": "gun", type: "pivot", group: "e", parent: "ship", translation: [1, 0, 0] }, context);
+    await r({ "$entityAdd": "far", type: "pivot", group: "e", translation: [3, 4, 50] }, context);
+    await r({ "$entityAdd": "near", type: "light", group: "e", translation: [0, 6, 0] }, context);
+    assert.deepEqual(await nearest({}), ["far", 5]);
+    assert.deepEqual(await nearest({ z: 0 }), ["near", 6]);
+    assert.deepEqual(await nearest({ x: 102 }), ["gun", 1]);
+    assert.deepEqual(await nearest({ x: 100, "$entityNearest": true }), ["ship", 0]);
+    assert.deepEqual(await nearest({ type: "light" }), ["near", 6]);
+    assert.equal(await nearest({ type: "mesh" }), null);
+  } finally {
+    r.destroy();
+  }
+});
+
+test("only the groups of bodies count toward the 32 there can be", async () => {
+  const r = physicsResolver();
+  try {
+    const context: Context = {};
+    await r({ "$entityInit": "#game" }, context);
+    for (let i = 0; i < 40; i++) await r({ "$entityAdd": `e${i}`, group: `g${i}`, mask: [`m${i}`] }, context);
+    assert.deepEqual(await r({ "$entityList": "g39", prop: "id" }, context), ["e39"]);
+
+    // One that becomes a body meets what its mask says
+    await r({ "$physicsInit": true, gravity: [0, 0, 0], start: false }, context);
+    await r({ "$entityUpdate": "e38", mask: ["g39"], physics: true }, context);
+    await r({ "$entityUpdate": "e39", physics: true }, context);
+    assert.equal(await r({ "$physicsStep": true, dt: 0.01 }, context), 1);
+    await assert.rejects(async () => {
+      for (let i = 0; i < 38; i++) await r({ "$entityUpdate": `e${i}`, physics: true }, context);
+    }, /exceeded 32 collision groups/);
+  } finally {
+    r.destroy();
+  }
+});
+
 test("a pooled slot is still reused after another entity is removed", async () => {
   const r = physicsResolver();
   try {

@@ -12,8 +12,8 @@
  * - { "$entityMove": id, x, y, angle }
  * - { "$entityUpdate": id, ... }
  * - { "$entityClear": true }
- * - { "$entityList": group | true }
- * - { "$entityNearest": group, x, y }
+ * - { "$entityList": group | true, type, prop }
+ * - { "$entityNearest": group | true, type, x, y, z }
  * - { "$entityGet": id, prop }         — single property
  * - { "$entityGet": id }               — full entity object
  */
@@ -24,7 +24,7 @@ import {
   ENTITY_TYPES, BLEND_MODES,
   STRIDE, F_TX, F_SX, F_QX, F_CR, F_U, F_OPACITY, F_FLAGS,
   MOTION, M_VX, M_WX, M_WY, M_WZ, M_MASS, M_MOVE_X, M_MOVE_Y,
-  FLAG_HIDDEN, FLAG_PHYSICS, FLAG_FIXED, FLAG_POOLED, FLAG_TRIGGER, FLAG_CCD, FLAG_PINNED, FLAG_FIXED_ROTATION,
+  FLAG_HIDDEN, FLAG_PHYSICS, FLAG_FIXED, FLAG_TRIGGER, FLAG_CCD, FLAG_PINNED, FLAG_FIXED_ROTATION,
 } from "../EntityStore.js";
 import { setAnimation } from "../animate.js";
 import { fitParts, passLooks } from "../parts.js";
@@ -44,6 +44,9 @@ export const STORE_SIBLING: P = {
   description: "The entity store to act on, by the name `entityInit` gave it or the canvas selector `glInit` drew into. Needed when there are several; with one, that one is used.",
 };
 
+/** The sibling of the ops that look for entities by their shape. */
+const TYPE_FILTER: P = { type: "string", enum: [...ENTITY_TYPES], description: "Only look at entities of this shape." };
+
 /** What makes a store shared, for the ops that make one. */
 export const SHARED_SIBLING: P = {
   type: "boolean",
@@ -57,7 +60,7 @@ export const SHARED_SIBLING: P = {
  * verbatim on the entity's `custom` metadata rather than rejected.
  */
 const ENTITY_FIELDS: Record<string, P> = {
-  group:    { type: "string", description: "Collision group name (default `\"default\"`)." },
+  group:    { type: "string", description: "The group it is in (default `\"default\"`), which `$entityList` and `$entityNearest` find it by, and the `mask` of others. There can be any number, but bodies with `physics` can only use 32, in their `group` and `mask`." },
   mask:     { type: "array", items: { type: "string" }, description: "Collision groups this entity is tested against (default `[\"default\"]`)." },
   mesh:     { type: ["string", "null"], description: "Id of a mesh registered in the store, or `null` for none. An entity of `type: \"mesh\"` also collides as it; any other type draws it and collides as its own shape, as big as the mesh. The mesh of a whole file gives the entity all that is in it as parts: entities attached to it and named after both, such as `boat/motor` or the bone `anna/head`, in the group `parts`. Move or change those with `$entityUpdate`. The entity's color, picture, shader and such count for all of them, a ray that hits one hits the entity, and it collides as one body, as the file was made." },
   vertices: { type: "array", items: { type: "number" }, description: "Flat vertex list, for the `line`, `line-strip` and `points` types." },
@@ -205,12 +208,17 @@ function parseOutline(v: unknown): OutlineLook | false {
 }
 
 /** A number of a row as it was written: the digits that 32 bits keep of it. */
-const short = (value: number): number => Number(value.toPrecision(7));
+function short(value: number): number {
+  // Making text of it is slow, and a whole number of up to 7 digits is kept as it is
+  const whole = value | 0;
+  return whole === value && whole < 1e7 && whole > -1e7 ? whole : Number(value.toPrecision(7));
+}
 
 /** `many` numbers of what an entity has as its own, from one of its place, rotation or size on. */
 function readOwn(store: EntityStore, slot: number, at: number, many: number): number[] {
-  const b = store.ownBase(slot) + at;
-  return Array.from(store.ownNumbers(slot).subarray(b, b + many), short);
+  const own = store.ownNumbers(slot), b = store.ownBase(slot) + at, numbers: number[] = [];
+  for (let k = 0; k < many; k++) numbers.push(short(own[b + k]));
+  return numbers;
 }
 
 /** Write `many` numbers from `at` on. One that is left out stays as it is. */
@@ -232,6 +240,82 @@ function entityToObject(store: EntityStore, slot: number): Record<string, unknow
     mass: motion[v + M_MASS],
     ...m.custom,
   };
+}
+
+/** One property of an entity, or `null` if it has none of that name (shared by entityList and entityGet). */
+function readProp(store: EntityStore, slot: number, prop: string): unknown {
+  const v = slot * MOTION;
+  if (Object.hasOwn(MOTION_OFFSETS, prop)) return store.motion[v + MOTION_OFFSETS[prop]];
+  if (prop === "moveX" || prop === "moveY") {
+    const pace = store.motion[v + (prop === "moveX" ? M_MOVE_X : M_MOVE_Y)];
+    return Number.isNaN(pace) ? null : pace;
+  }
+  if (Object.hasOwn(FIELD_OFFSETS, prop)) {
+    const at = FIELD_OFFSETS[prop];
+    // An attached entity has its place, rotation and size as its own, and the rest as any other
+    return at < F_OPACITY ? readOwn(store, slot, at, 1)[0] : short(store.rows[slot * STRIDE + at]);
+  }
+
+  const meta = store.meta[slot]!;
+  if (prop === "id")        return meta.id;
+  if (prop === "type")      return meta.type;
+  if (prop === "group")     return meta.group;
+  if (prop === "mask")      return meta.mask;
+  if (prop === "vertices")  return meta.vertices ?? null;
+  if (prop === "mesh")      return meta.meshId ?? null;
+  if (prop === "skeleton")  return meta.skeleton ?? null;
+  if (prop === "animation") {
+    if (!meta.animation?.name) return null;
+    const { name, loop, speed, time, ended } = meta.animation;
+    return { name, loop, speed, offset: time ?? 0, ended };
+  }
+  if (prop === "texture")   return meta.textureName ?? null;
+  if (prop === "normalMap") return meta.normalMap ?? null;
+  if (prop === "normalScale") return meta.normalScale ?? 1.0;
+  if (prop === "alphaCutoff") return meta.alphaCutoff ?? null;
+  if (prop === "doubleSided") return meta.doubleSided ?? null;
+  if (prop === "depthTest") return meta.depthTest ?? true;
+  if (prop === "depthBias") return meta.depthBias ?? 0;
+  if (prop === "drawDistance") return meta.drawDistance ?? null;
+  if (prop === "outline")   return meta.outline ?? null;
+  if (prop === "lineWidth") return meta.lineWidth ?? null;
+  if (prop === "shader")    return meta.shader ?? null;
+  if (prop === "blend")     return meta.blend ?? "normal";
+  if (prop === "directional") return !!meta.directional;
+  if (prop === "shadow")    return meta.shadow ?? null;
+  if (prop === "radius")    return meta.radius ?? null;
+  if (prop === "coneAngle") return meta.coneAngle ?? null;
+  if (prop === "dirX")      return meta.dirX ?? null;
+  if (prop === "dirY")      return meta.dirY ?? null;
+  if (prop === "dirZ")      return meta.dirZ ?? null;
+
+  const b = slot * STRIDE;
+  const d = store.rows;
+  if (prop === "visible") return !(d[b + F_FLAGS] & FLAG_HIDDEN);
+  if (prop === "physics") return !!(d[b + F_FLAGS] & FLAG_PHYSICS);
+  if (prop === "fixed")   return !!(d[b + F_FLAGS] & FLAG_FIXED);
+  if (prop === "trigger") return !!(d[b + F_FLAGS] & FLAG_TRIGGER);
+  if (prop === "ccd")     return !!(d[b + F_FLAGS] & FLAG_CCD);
+  if (prop === "spinX")   return store.motion[v + M_WX] * DEGREES;
+  if (prop === "spinY")   return store.motion[v + M_WY] * DEGREES;
+  if (prop === "spinZ")   return store.motion[v + M_WZ] * DEGREES;
+  if (prop === "fixedRotation") return !!(d[b + F_FLAGS] & FLAG_FIXED_ROTATION);
+  if (prop === "pinned")  return !!(d[b + F_FLAGS] & FLAG_PINNED);
+  if (prop === "color")   return Array.from(d.subarray(b + F_CR, b + F_CR + 4), short);
+  if (prop === "uv")      return Array.from(d.subarray(b + F_U, b + F_U + 4), short);
+  if (prop === "translation") return readOwn(store, slot, F_TX, 3);
+  if (prop === "scale")       return readOwn(store, slot, F_SX, 3);
+  if (prop === "rotation")    return readOwn(store, slot, F_QX, 4);
+  if (prop === "angle") {
+    const own = store.ownNumbers(slot), q = store.ownBase(slot) + F_QX;
+    return short(2 * Math.atan2(own[q + 2], own[q + 3]) * DEGREES);
+  }
+
+  if (prop === "worldX") return short(d[b + F_TX]);
+  if (prop === "worldY") return short(d[b + F_TX + 1]);
+  if (prop === "worldZ") return short(d[b + F_TX + 2]);
+
+  return prop in meta.custom ? meta.custom[prop] : null;
 }
 
 /** Have an entity play what a step's `animation` says, which is as it was written. */
@@ -412,29 +496,45 @@ export class EntityNode extends Node {
       type: ["string", "boolean"],
       enum: [true],
       output: { type: "array", items: { $ref: "#/$defs/_entity" } },
-      markdownDescription: "Returns all entities in the store as an array of plain objects.\nPass a group name to filter, or `true` to return all groups.",
+      markdownDescription: "Lists the entities of a group, or with `true` those of all groups, in no order to count on.\n`type` narrows it to one shape, and `prop` gives only that property of each, which is much faster for many entities.",
       examples: [
         "{ \"$entityList\": \"enemies\" }",
+        "{ \"$entityList\": true, \"type\": \"light\", \"prop\": \"id\" }",
       ],
-      siblings: { store: STORE_SIBLING },
+      siblings: { type: TYPE_FILTER, store: STORE_SIBLING },
+      variantBy: "sibling",
+      variants: {
+        prop: {
+          type: "string",
+          output: "array",
+          description: "The property to give of each, any that `$entityGet` takes (omit for the full entity objects).",
+          outputDescription: "That property of each entity.",
+        },
+      },
     },
     entityNearest: {
-      type: "string",
+      type: ["string", "boolean"],
+      enum: [true],
       output: { $ref: "#/$defs/_entity" },
-      outputDescription: "The nearest entity, with its `distance` from the point, or `null` when the group has none.",
-      markdownDescription: "Returns the entity in `group` closest to the given `x`, `y` point, with an added `distance` field.",
+      outputDescription: "The nearest entity, with its `distance` from the point, or `null` when there is none.",
+      markdownDescription: "Returns the entity of a group, or with `true` of all groups, closest to a point in the world, with an added `distance` field. It goes by the `worldX`, `worldY` and `worldZ` of each, so one with a `parent` counts where it is and not by its own `translation`.",
       examples: [
-        "{ \"$entityNearest\": \"enemies\", \"x\": { \"$var\": \"player.x\" }, \"y\": { \"$var\": \"player.y\" } }",
+        "{ \"$entityNearest\": \"enemies\", \"x\": { \"$entityGet\": \"player\", \"prop\": \"worldX\" }, \"y\": { \"$entityGet\": \"player\", \"prop\": \"worldY\" } }",
       ],
       siblings: {
         x: {
           type: "number",
-          description: "Reference X coordinate.",
+          description: "X of the point.",
         },
         y: {
           type: "number",
-          description: "Reference Y coordinate.",
+          description: "Y of the point.",
         },
+        z: {
+          type: "number",
+          description: "Z of the point. Without it, how far away things are along z doesn't count.",
+        },
+        type: TYPE_FILTER,
         store: STORE_SIBLING,
       },
     },
@@ -716,7 +816,7 @@ export class EntityNode extends Node {
         case "physics": {
           if (toBooleanValue(v)) d[b + F_FLAGS] |= FLAG_PHYSICS;
           else                   d[b + F_FLAGS] &= ~FLAG_PHYSICS;
-          store.touch(slot);
+          store.repackCollision(slot);
           break;
         }
         case "fixed": {
@@ -819,127 +919,35 @@ export class EntityNode extends Node {
 
   // ── entityList ──────────────────────────────────────────────────────
 
-  entityList(val: string | boolean, { store: name }: Readonly<Record<string, unknown>>, context: Context): unknown {
+  entityList(value: string | boolean, { type, prop, store: name }: Readonly<Record<string, unknown>>, context: Context, def: Step): unknown {
     const store = EntityNode.getStore(context, name);
-    const groupFilter = val === true ? null : String(val);
-    const d = store.rows;
-    const results: Record<string, unknown>[] = [];
-    for (let i = 0; i < store.count; i++) {
-      const m = store.meta[i];
-      if (!m) continue;
-      if (d[i * STRIDE + F_FLAGS] & FLAG_POOLED) continue;
-      if (groupFilter && m.group !== groupFilter) continue;
-      results.push(entityToObject(store, i));
-    }
-    return results as unknown as unknown;
+    const slots = store.findSlots(value === true || value === "" ? undefined : String(value), type == null ? undefined : String(type));
+    if (!("prop" in def)) return slots.map(slot => entityToObject(store, slot));
+    const wanted = String(prop);
+    return slots.map(slot => readProp(store, slot, wanted));
   }
 
   // ── entityNearest ───────────────────────────────────────────────────
 
-  entityNearest(value: string, r: Readonly<Record<string, unknown>>, context: Context): unknown {
-    const store = EntityNode.getStore(context, r.store);
-    const group = value;
-    const px    = Number(r["x"]);
-    const py    = Number(r["y"]);
-    let bestSlot = -1;
-    let bestD2   = Infinity;
-    for (let i = 0; i < store.count; i++) {
-      const m = store.meta[i];
-      if (!m || m.group !== group) continue;
-      if (store.rows[i * STRIDE + F_FLAGS] & FLAG_POOLED) continue;
-      const own = store.ownNumbers(i), b = store.ownBase(i) + F_TX;
-      const dx = own[b] - px, dy = own[b + 1] - py;
-      const d2 = dx * dx + dy * dy;
-      if (d2 < bestD2) { bestD2 = d2; bestSlot = i; }
+  entityNearest(value: string | boolean, { x, y, z, type, store: name }: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const store = EntityNode.getStore(context, name), { rows } = store;
+    const px = Number(x), py = Number(y), pz = z == null ? null : Number(z);
+    let nearest = -1, least = Infinity;
+    for (const slot of store.findSlots(value === true ? undefined : String(value), type == null ? undefined : String(type))) {
+      const b = slot * STRIDE + F_TX;
+      const dx = rows[b] - px, dy = rows[b + 1] - py, dz = pz === null ? 0 : rows[b + 2] - pz;
+      const squared = dx * dx + dy * dy + dz * dz;
+      if (squared < least) { least = squared; nearest = slot; }
     }
-    if (bestSlot < 0) return null;
-    const result = entityToObject(store, bestSlot);
-    result.distance = Math.sqrt(bestD2);
-    return result as unknown as unknown;
+    return nearest === -1 ? null : { ...entityToObject(store, nearest), distance: Math.sqrt(least) };
   }
 
   // ── entityGet ───────────────────────────────────────────────────────
 
-  entityGet(id: string, { store: name, prop: propVal }: Readonly<Record<string, unknown>>, context: Context, def: Step): unknown {
+  entityGet(id: string, { store: name, prop }: Readonly<Record<string, unknown>>, context: Context, def: Step): unknown {
     const store = EntityNode.getStore(context, name);
     const slot = store.slot(id);
     if (slot === -1) return null;
-
-    if (!("prop" in def)) return entityToObject(store, slot) as unknown;
-
-    const prop   = String(propVal);
-    const v = slot * MOTION;
-    if (Object.hasOwn(MOTION_OFFSETS, prop)) return store.motion[v + MOTION_OFFSETS[prop]];
-    if (prop === "moveX" || prop === "moveY") {
-      const pace = store.motion[v + (prop === "moveX" ? M_MOVE_X : M_MOVE_Y)];
-      return Number.isNaN(pace) ? null : pace;
-    }
-    if (Object.hasOwn(FIELD_OFFSETS, prop)) {
-      const at = FIELD_OFFSETS[prop];
-      // An attached entity has its place, rotation and size as its own, and the rest as any other
-      return at < F_OPACITY ? readOwn(store, slot, at, 1)[0] : short(store.rows[slot * STRIDE + at]);
-    }
-
-    const meta = store.meta[slot]!;
-    if (prop === "id")        return meta.id;
-    if (prop === "type")      return meta.type;
-    if (prop === "group")     return meta.group;
-    if (prop === "mask")      return meta.mask as unknown as unknown;
-    if (prop === "vertices")  return (meta.vertices ?? null) as unknown;
-    if (prop === "mesh")      return meta.meshId ?? null;
-    if (prop === "skeleton")  return meta.skeleton ?? null;
-    if (prop === "animation") {
-      if (!meta.animation?.name) return null;
-      const { name, loop, speed, time, ended } = meta.animation;
-      return { name, loop, speed, offset: time ?? 0, ended };
-    }
-    if (prop === "texture")   return meta.textureName ?? null;
-    if (prop === "normalMap") return meta.normalMap ?? null;
-    if (prop === "normalScale") return meta.normalScale ?? 1.0;
-    if (prop === "alphaCutoff") return meta.alphaCutoff ?? null;
-    if (prop === "doubleSided") return meta.doubleSided ?? null;
-    if (prop === "depthTest") return meta.depthTest ?? true;
-    if (prop === "depthBias") return meta.depthBias ?? 0;
-    if (prop === "drawDistance") return meta.drawDistance ?? null;
-    if (prop === "outline")   return meta.outline ?? null;
-    if (prop === "lineWidth") return meta.lineWidth ?? null;
-    if (prop === "shader")    return meta.shader ?? null;
-    if (prop === "blend")     return meta.blend ?? "normal";
-    if (prop === "directional") return !!meta.directional;
-    if (prop === "shadow")    return meta.shadow ?? null;
-    if (prop === "radius")    return meta.radius ?? null;
-    if (prop === "coneAngle") return meta.coneAngle ?? null;
-    if (prop === "dirX")      return meta.dirX ?? null;
-    if (prop === "dirY")      return meta.dirY ?? null;
-    if (prop === "dirZ")      return meta.dirZ ?? null;
-
-    const b = slot * STRIDE;
-    const d = store.rows;
-    if (prop === "visible") return !(d[b + F_FLAGS] & FLAG_HIDDEN);
-    if (prop === "physics") return !!(d[b + F_FLAGS] & FLAG_PHYSICS);
-    if (prop === "fixed")   return !!(d[b + F_FLAGS] & FLAG_FIXED);
-    if (prop === "trigger") return !!(d[b + F_FLAGS] & FLAG_TRIGGER);
-    if (prop === "ccd")     return !!(d[b + F_FLAGS] & FLAG_CCD);
-    if (prop === "spinX")   return store.motion[v + M_WX] * DEGREES;
-    if (prop === "spinY")   return store.motion[v + M_WY] * DEGREES;
-    if (prop === "spinZ")   return store.motion[v + M_WZ] * DEGREES;
-    if (prop === "fixedRotation") return !!(d[b + F_FLAGS] & FLAG_FIXED_ROTATION);
-    if (prop === "pinned")  return !!(d[b + F_FLAGS] & FLAG_PINNED);
-    if (prop === "color")   return Array.from(d.subarray(b + F_CR, b + F_CR + 4), short);
-    if (prop === "uv")      return Array.from(d.subarray(b + F_U, b + F_U + 4), short);
-    if (prop === "translation") return readOwn(store, slot, F_TX, 3);
-    if (prop === "scale")       return readOwn(store, slot, F_SX, 3);
-    if (prop === "rotation")    return readOwn(store, slot, F_QX, 4);
-    if (prop === "angle") {
-      const own = store.ownNumbers(slot), q = store.ownBase(slot) + F_QX;
-      return short(2 * Math.atan2(own[q + 2], own[q + 3]) * DEGREES);
-    }
-
-    if (prop === "worldX") return short(d[b + F_TX]);
-    if (prop === "worldY") return short(d[b + F_TX + 1]);
-    if (prop === "worldZ") return short(d[b + F_TX + 2]);
-
-    if (meta.custom && prop in meta.custom) return meta.custom[prop] as unknown;
-    return null;
+    return "prop" in def ? readProp(store, slot, String(prop)) : entityToObject(store, slot);
   }
 }
