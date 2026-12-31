@@ -10,7 +10,7 @@ const schema = {
     stream: {
       type: "array",
       output: { $ref: "#/$defs/_stream" },
-      markdownDescription: "Makes a stream of values, read as they arrive: hold it with `$as`, write to it with `streamWrite` and end it with `streamClose`. The operand is the values it starts with (`[]` for none). It holds one value until that is read, so a write waits for a slow reader. That includes a reader still to come: before the stream is handed to one (a response going out once the steps return), write from steps running on with `$then`, since a second write in the steps themselves waits for a reader that only arrives after them. Read it with `$foreach`, `$map`, `$filter`, `$find` or `$reduce`.\n\nYielded as a response's `response`, a Jexs server sends each value as it arrives and keeps the response open until the stream ends, so steps running on with `$then` can keep writing after the response has gone out. On a Jexs server a stream lives as long as the request that made it: when the request ends, one that nothing is reading is cancelled, so a `streamWrite` still waiting on it throws.",
+      markdownDescription: "Makes a stream of values, starting with those given (`[]` for none). Write to it with `$streamWrite`, end it with `$streamClose`, and read it with `$foreach`, `$map`, `$filter`, `$find` or `$reduce`. As a route's `response`, each value is sent as it arrives.\n\nA write waits until the last value is read. A route's response is read only once its steps return, so write from a `$then`: a second write in the steps themselves would wait forever. The stream ends with the request that made it.",
       examples: [
         "{ \"$stream\": [\"a\", \"b\"], \"$as\": \"out\" }",
         "[{ \"$stream\": [], \"$as\": \"out\" }, { \"$streamWrite\": [{ \"$var\": \"out\" }, \"first\"], \"$then\": { \"$streamClose\": { \"$var\": \"out\" } } }, { \"response\": { \"$var\": \"out\" }, \"responseType\": \"sse\" }]",
@@ -46,7 +46,7 @@ const schema = {
     streamSplit: {
       $ref: "#/$defs/_stream",
       output: { $ref: "#/$defs/_stream" },
-      markdownDescription: "Splits a stream of bytes into the messages they carry, read from it only as the new stream is read: a request's `request.body`, a `$fetch` with `stream` and `raw`, a file's `$blobStream`. A message cut across two chunks is kept whole, which reading each chunk on its own would break. A value that is not bytes fails the stream. Cancelling the new stream cancels the one it reads.",
+      markdownDescription: "Splits a stream of bytes into the messages they carry, keeping whole one cut across two chunks: a request's `request.body`, a `$fetch` with `stream` and `raw`, a file's `$blobStream`. It reads that stream only as the new one is read.",
       outputDescription: "A stream of the messages.",
       examples: [
         "{ \"$foreach\": { \"$streamSplit\": { \"$var\": \"request.body\" }, \"kind\": \"ndjson\" }, \"item\": \"row\", \"do\": [{ \"$queryInsert\": \"events\", \"data\": { \"$var\": \"row\" } }] }",

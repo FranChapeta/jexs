@@ -1,6 +1,6 @@
 # @jexs/physics
 
-Entity store, physics simulation, collision detection, raycasting, and GLB/GLTF mesh loading for **Jexs**. The vector ops (`vectorAdd`, `vectorDot`, ...) are in `@jexs/core`.
+Entity store, physics simulation, collision detection, raycasting, and GLB/GLTF mesh loading for **Jexs**. The vector expressions (`vectorAdd`, `vectorDot`, ...) are in `@jexs/core`.
 
 Environment-agnostic — runs in browser or Node.js. Used by [@jexs/gl](https://github.com/FranChapeta/jexs/tree/master/gl) for rendering and by [@jexs/client](https://github.com/FranChapeta/jexs/tree/master/client) for in-browser physics.
 

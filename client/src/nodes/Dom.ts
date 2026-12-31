@@ -243,13 +243,13 @@ export class DomNode extends Node {
     },
     _element: {
       type: "object",
-      description: "A live DOM element (HTML or SVG), as the ops that find or act on one return it, or the `target` of an event.",
+      description: "A live DOM element (HTML or SVG), as the expressions that find or act on one return it, or the `target` of an event.",
     },
     _elementRef: {
       anyOf: [
         {
           type: "string",
-          description: "A CSS selector, naming the first element that matches it: `#email` for an id, `.card` for a class, `form input[name=\"q\"]` for anything more specific. A bare id is not enough: `\"email\"` looks for an `<email>` tag. When nothing matches, an op that reads from the element (`getAttr`, `getProp`, ...) answers null, as the lookups do, while one that acts on it is an error; check first with `$querySelector`, which `$if` reads as false when nothing matches.",
+          description: "A CSS selector, naming the first element that matches it: `#email` for an id (`\"email\"` would be an `<email>` tag), `.card` for a class. When nothing matches, reading from the element (`$getAttr`, `$getProp`, ...) gives null, and acting on it is an error; check first with `$querySelector`.",
         },
         { $ref: "#/$defs/_element" },
       ],
@@ -342,7 +342,7 @@ export class DomNode extends Node {
       ],
       output: { $ref: "#/$defs/_element" },
       outputDescription: RETURNS_TARGET,
-      markdownDescription: "Sets an attribute on an element. Pass `[selectorOrElement, attrName, value]`. An object is written as JSON, so `[row, \"data-jexs-params\", { \"path\": ... }]` gives a moved row's handlers its new variables.\nAn attribute that takes a URL (`href`, `src`, `action`, `formaction`, `poster`, ...) refuses a `javascript:` or `vbscript:` URL: it is written as `about:blank#blocked`, with a warning, so a stored link cannot run script. `srcdoc` takes its value as element content does: HTML from `$tag` or `$html` as markup, a string as text.\nA Blob becomes a URL naming it, as it does for `$setProp`, which shares the URL with the property; an SVG `<image>`'s `href` takes one only this way.",
+      markdownDescription: "Sets an attribute on an element. Pass `[selectorOrElement, attrName, value]`. An object is written as JSON, so `[row, \"data-jexs-params\", { \"path\": ... }]` gives a moved row's handlers its new variables. Scripts in URLs are blocked and a Blob becomes a URL, as with `$setProp`.",
     },
     getAttr: {
       tuple: 2,
@@ -375,7 +375,7 @@ export class DomNode extends Node {
       ],
       output: { $ref: "#/$defs/_element" },
       outputDescription: "The element operated on (an HTMLElement), for chaining. For `outerHTML`, the element now in its place (the first one the markup made), or `null` when the markup made none.",
-      markdownDescription: "Writes a live DOM property on an element (the JS property, not the HTML attribute), e.g. `value`, `textContent`, `disabled`, `checked`, `scrollTop`. Supports dot-paths for nested props (e.g. `style.color`), traversed like `setVars`. Pass `[selectorOrElement, propName, value]`.\n`innerHTML` and `outerHTML` take a value as element content does: HTML that `$tag` or `$html` made is markup, and gets its `events` wired up as rendered markup does, while a string is text, escaped, so data cannot add elements or handlers. Wrap a string in `$html` to insert it as markup, only when you trust it: `{ \"$html\": { \"$fetch\": \"/fragment\" } }` for a fragment your own server rendered, or `{ \"$html\": { \"$getProp\": [row, \"outerHTML\"] } }` to copy a row. `outerHTML` replaces the element, so the step returns the replacement rather than the element that is gone.\nA property that takes a URL (`href`, `src`, `action`, `formAction`, ...) refuses a `javascript:` or `vbscript:` URL, written as `about:blank#blocked` with a warning, and `srcdoc` takes its value as `innerHTML` does.\nA Blob or File (a recording, an encoded clip, a picked file) becomes a URL naming it, for the user to play, view or save with no server: `src` on `<img>`, `<audio>`, `<video>`, `<source>` and `<track>`, `poster` on `<video>`, and `href` on `<a>` and `<area>`, which with `download` saves it. A link saves an HTML, SVG, XML or untyped Blob rather than open it, since a page opened from it would run as yours, and `src` on `<iframe>` or `<embed>` (`data` on `<object>`) takes only a PDF, text, image or media Blob, for the same reason. Any other element or property throws. Setting the property again lets the old file go, and so does the element once it is gone.",
+      markdownDescription: "Writes a live DOM property on an element (the JS property, not the HTML attribute), e.g. `value`, `textContent`, `disabled`, `checked`, `scrollTop`, or a dot-path such as `style.color`. Pass `[selectorOrElement, propName, value]`.\n`innerHTML` and `outerHTML` take HTML from `$tag` or `$html` as markup, wiring up its `events`, and a string as text. To insert a string as markup, only when you trust it, wrap it: `{ \"$html\": { \"$fetch\": \"/fragment\" } }`.\nA Blob or File becomes a URL naming it: in the `src` of an `<img>`, `<audio>` or `<video>` to show or play it, and in the `href` of an `<a download>` to save it. A `javascript:` URL is blocked.",
       examples: [
         "[{ \"$setProp\": [\"#export\", \"href\", { \"$var\": \"take\" }] }, { \"$setProp\": [\"#export\", \"download\", \"take.wav\"] }]",
         "{ \"$setProp\": [\"#status\", \"textContent\", \"Saved\"] }",
@@ -543,7 +543,7 @@ export class DomNode extends Node {
       variants: PLACEMENT_VARIANTS,
       output: { $ref: "#/$defs/_element" },
       outputDescription: "The first element the markup made, or `null` when it made none.",
-      markdownDescription: "Inserts HTML at a child `index` of the target or at a `position` relative to it (appends by default), and wires up its `events`. Pass `[selectorOrElement, html]`.\nIt takes a value as element content does: HTML that `$tag` or `$html` made is markup, while a string is text, escaped, so data cannot add elements or handlers. Wrap a string in `$html` to insert it as markup, only when you trust it, such as a fragment your own server rendered: `{ \"$html\": { \"$fetch\": \"/fragment\" } }`.\nWith `index`, the same number as an `$insert` on the data puts the markup where the item went.",
+      markdownDescription: "Inserts HTML at a child `index` of the target or at a `position` relative to it (appends by default), and wires up its `events`. Pass `[selectorOrElement, html]`.\nHTML from `$tag` or `$html` is markup, and a string is text. To insert a string as markup, only when you trust it, wrap it: `{ \"$html\": { \"$fetch\": \"/fragment\" } }`.",
       examples: [
         "{ \"$insertHtml\": [\"#todo\", { \"$runVar\": \"row\" }], \"index\": 2 }",
         "{ \"$insertHtml\": [{ \"$var\": \"target\" }, { \"$tag\": \"hr\" }], \"position\": \"after\" }",
@@ -599,7 +599,7 @@ export class DomNode extends Node {
       $ref: "#/$defs/_elementRef",
       output: { $ref: "#/$defs/_element" },
       outputDescription: RETURNS_TARGET,
-      markdownDescription: "Plays an `<audio>`/`<video>` media element via `HTMLMediaElement.play()`. Accepts a CSS selector or HTMLElement. (For Web Audio sound effects, see the `audio-*` ops.)",
+      markdownDescription: "Plays an `<audio>`/`<video>` media element via `HTMLMediaElement.play()`. Accepts a CSS selector or HTMLElement. (For sound effects, see `$audio`.)",
     },
     pause: {
       $ref: "#/$defs/_elementRef",

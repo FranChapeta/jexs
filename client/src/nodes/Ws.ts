@@ -110,7 +110,7 @@ export class WsNode extends Node implements Methods<Schema> {
     wsConnect: {
       type: "string",
       output: "null",
-      markdownDescription: "Opens a WebSocket connection and resolves once it is open, so a server that never answers reaches an enclosing `$catch` rather than failing silently. Pass `$then` instead if the sequence should carry on without waiting.\n\nRelative URLs are prefixed with `ws://` or `wss://` to match the page. Pass `onOpen`, `onMessage` and `onClose` step arrays. After a successful open the connection reconnects on its own with exponential backoff; `retry` controls that.\n\nName the connection to hold more than one at a time. The unnamed connection is `\"default\"`: the one `wsSend` acts on when it names none, and the name `wsClose` and `wsStatus` take for it.",
+      markdownDescription: "Opens a WebSocket connection to a server, for live updates, chat or multiplayer, and resolves once it is open. One that doesn't open is an error for `$catch`; with `$then` the steps go on without waiting. A URL may be relative to the page.\n\n`onMessage` gets each message. A connection that is lost reconnects on its own, as `retry` says. Give a `name` to have more than one: without, it is `\"default\"`, which `$wsClose` and `$wsStatus` take.",
       examples: [
         "{ \"$wsConnect\": \"/ws\", \"onMessage\": [{ \"$var\": \"message\" }] }",
         "{ \"$wsConnect\": \"/feed\", \"name\": \"feed\", \"retry\": 3, \"$catch\": [{ \"$var\": \"error.message\" }] }",
@@ -126,7 +126,7 @@ export class WsNode extends Node implements Methods<Schema> {
         },
         onMessage: {
           steps: true,
-          markdownDescription: "Steps to run on each incoming message, with `message` in scope: parsed as JSON when it parses, otherwise the raw value. The node reads nothing out of a message itself, so any protocol on top of the socket, an id handed out on connect included, is yours to read here.",
+          markdownDescription: "Steps to run on each incoming message, with `message` in scope: parsed as JSON when it parses, otherwise the raw value.",
         },
         onClose: {
           steps: true,

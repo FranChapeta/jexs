@@ -305,7 +305,31 @@ A 3D scene has only its `ambient` light until you add others. Each is an entity 
 
 `color` is a light's color, and its brightness: it can go above 1. A sun and a spot light cast shadows with `"castShadow": true`.
 
+Up to 256 lights in view are on at once, 8 of them suns. Of the suns, the brightest one with `castShadow` casts shadows, and of the spot lights with a `coneAngle` up to 75, the 16 that light the most of the view, 4 of them the sharpest. However high something is, it casts a shadow, so a sky or clouds drawn as a shape need `"castShadow": false`.
+
 Both sides of a surface are lit, each by the lights it faces. Which is the front of a mesh's triangle goes by its order: its vertices go around counterclockwise, as in glTF.
+
+## Shaders of your own
+
+`$glShader` registers one under a name, for the `shader` of entities. Declare those of these that it reads:
+
+| | In 2D | In 3D |
+|---|---|---|
+| Of a vertex | `a_position` (vec2) | `a_position` (vec3), `a_normal` (vec3), `a_color` (vec4), `a_uv` (vec2), `a_useTexture` (float) |
+| To place it | `u_projection`, `u_transform` (mat3) | `u_projection`, `u_view`, `u_model` (mat4) |
+| Of its entity | `u_color` (vec4), `u_texture` | `u_color` (vec4), `u_texture` |
+| Of the scene | `u_time` | `u_time`, and more with `"scene": true` |
+
+`"scene": true` gives both sources of a 3D shader these, which it doesn't declare:
+
+| | |
+|---|---|
+| `u_projection`, `u_view` (mat4), `u_eyePos` (vec3) | The camera |
+| `u_suns` (int), `u_sunDirs`, `u_sunColors` (vec3[8]) | How many directional lights are on, the way each shines and its color, the one that casts shadows first |
+| `u_ambientColor` (vec3) | The ambient light |
+| `u_fogColor` (vec3), `u_fogNear`, `u_fogFar` (float) | The fog, 0 for both distances without one |
+
+The colors are in linear light. The shadows, and point and spot lights, are not among it.
 
 ## Finding what is slow
 

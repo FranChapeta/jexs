@@ -12,7 +12,7 @@ const schema = {
     type: "string",
     output: "boolean",
     markdownDescription:
-      "Register a **system-wide** keyboard shortcut, which fires even when the app is not focused.\nFor shortcuts that should only work inside your own window, use a `keydown` handler in the page's `events` map instead — those do not steal the key from every other application.\nSteps run in the main process. Since a global shortcut usually fires while another app has focus, DOM ops inside them target the default window rather than the focused one.",
+      "Register a **system-wide** keyboard shortcut, which fires even when the app is not focused.\nIt takes the key from every other application, so for one that only has to work inside your window, handle `keydown` in the page's `events` instead.\nIts steps run in the main process, and those that act on a page act on the default window's.",
     outputDescription: "`true` if the OS accepted the registration. `false` means another application already owns that combination.",
     examples: [
       "{ \"$shortcut\": \"CommandOrControl+Shift+K\", \"do\": [{ \"$windowFocus\": \"main\" }] }",

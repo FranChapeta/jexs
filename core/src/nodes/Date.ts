@@ -76,7 +76,7 @@ const schema = {
     dateParse: {
       output: "number",
       pure: true,
-      markdownDescription:"Parses a date string into a Unix-ms timestamp, the inverse of `dateFormat`. Accepts anything `Date.parse` understands (ISO-8601 recommended). A number passes through unchanged, and a Date (what MySQL and Postgres drivers give for a date column) is its instant; the other date ops read a Date that way too.",
+      markdownDescription:"Parses a date string into a Unix-ms timestamp, the inverse of `dateFormat`. Accepts anything `Date.parse` understands (ISO-8601 recommended). A number passes through unchanged, and a Date (what MySQL and Postgres drivers give for a date column) is its instant.",
       outputDescription: "A **number** (Unix milliseconds). A value that cannot be parsed is an error.",
       examples: [
         "{ \"$dateParse\": \"2026-07-01T12:00:00Z\" }",

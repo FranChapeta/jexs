@@ -69,7 +69,7 @@ function readPreload(groups: unknown, file: string): Map<string, string[]> {
   const byOp = new Map<string, string[]>();
   for (const group of Array.isArray(groups) ? groups : [groups]) {
     if (!isObject(group) || !isStrings(group.ops) || !isStrings(group.chunks)) {
-      throw new Error(`${file}: "preload" is not a list of ops and their chunks`);
+      throw new Error(`${file}: "preload" is not a list of expressions and their chunks`);
     }
     for (const op of group.ops) byOp.set(op, group.chunks);
   }

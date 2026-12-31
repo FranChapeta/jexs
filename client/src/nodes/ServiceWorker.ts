@@ -9,7 +9,7 @@ export const SW_EVENT = Symbol("jexs.swEvent");
 export function swScope(): ServiceWorkerGlobalScope {
   const g: object = globalThis;
   if (!("registration" in g) || !("clients" in g) || !("skipWaiting" in g)) {
-    throw new Error("sw-* ops run only inside a service worker.");
+    throw new Error("The service worker expressions (`$swNotify`, `$swOpen`, ...) run only inside a service worker.");
   }
   return g as ServiceWorkerGlobalScope;
 }

@@ -328,7 +328,7 @@ const schema = {
       type: "string",
       output: "string",
       markdownDescription:
-        "Open a BrowserWindow showing a JSON page template over `app://` — the value is the template file from `src/` (e.g. `settings.json`, default `index.json`). A generated shell mounts it at runtime; there is no HTML file.\nThe window is registered under `name`, or under the template's basename (`settings.json` becomes `settings`, deduped `settings-2`). The first window opened becomes the default target for every other `window-*` op.",
+        "Open a window showing a page template: a file from `src/`, such as `settings.json` (default `index.json`).\nThe window is registered under `name`, or its template's basename (`settings`, then `settings-2`). The first window opened is the one the other window expressions act on by default.",
       outputDescription: "The name the window was registered under — pass it to `windowClose` and friends.",
       examples: ["{ \"$windowOpen\": \"settings.json\", \"width\": 480, \"height\": 320 }"],
       siblings: {
@@ -342,7 +342,7 @@ const schema = {
           type: "array",
           items: { type: "string" },
           description:
-            "Ops this window's page may ask the main process for. Omit for no restriction.\nList ops only — a sibling travels with its op, so `[\"querySelect\"]` already covers `{ \"$querySelect\": \"saves\", \"where\": { \"id\": 1 } }`. Nested values are checked too, so a denied op cannot hide in a sibling slot.\nYour own menu, tray and shortcut handlers are unaffected — they run in main and never cross the IPC channel this limits.",
+            "The expressions this window's page may ask the main process for, such as `[\"querySelect\"]`, whose siblings come with it. Omit for no restriction. Nested ones are checked too, and your own menu, tray and shortcut handlers are unaffected.",
         },
         titleBarStyle: {
           type: "string",
@@ -447,7 +447,7 @@ const schema = {
       steps: true,
       output: "any",
       markdownDescription:
-        "Run steps inside a window's page, where the DOM lives.\nMost of the time this is unnecessary — a DOM op written in a main-process handler is forwarded to the default window automatically. Reach for this when you need a *specific* window, since a per-op `window` sibling is impossible: DOM ops are declared by `@jexs/client`, and one package cannot add a sibling to another package's op.\nSteps are sent unresolved and run in the target renderer against the page context, so they see the same state the page's own event handlers do.",
+        "Run steps inside a window's page, where the DOM lives.\nA page step in a main-process handler, such as `$setProp`, goes to the default window by itself, so this is for a specific one. The steps read the page's variables, not the handler's: pass those in `params`.",
       outputDescription: "Whatever the last step evaluates to, brought back across the bridge.",
       examples: ["{ \"$windowRun\": [{ \"$setProp\": [\"#status\", \"textContent\", \"Saved\"] }], \"window\": \"editor\" }"],
       siblings: {

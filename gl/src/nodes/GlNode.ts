@@ -117,11 +117,11 @@ const SETTING_SIBLINGS: Record<string, P> = {
   blur: { type: "number", description: "Blur the whole picture by this many pixels, or `0` for none." },
   ssao: {
     type: ["boolean", "object"],
-    description: "Darken creases and where things meet in 3D: `true` for the defaults, or `{ radius, bias, intensity }`: how far it looks, in world units (0.5), how much nearer than a surface something has to be to darken it (0.025), and how dark it gets (1.5). It fades out where the radius is only some pixels on the screen, so a larger one is seen from further away and takes longer.",
+    description: "Darken creases and where things meet in 3D: `true` for the defaults, or `{ radius, bias, intensity }`: how far it looks, in world units (0.5), how much nearer than a surface something has to be to darken it (0.025), and how dark it gets (1.5). A larger radius is seen from further away and takes longer.",
   },
   resolution:  { type: "number", description: "The most lines to draw the scene with, such as 1080 or 720, which are then stretched over the canvas. `0`, the default, is as many as the screen has there, which is also the most it can be. Where things are and how big they look stays the same." },
   renderScale: { type: "number", description: "The share of the `resolution` to draw the scene with on each side, from 0.1 to 2 (default 1). Under 1 it is faster and less sharp, and over 1 it is smoother and slower." },
-  maxFps:      { type: "number", description: "The most frames a second to draw, or `0`, the default, for as many as the screen shows. Frames are left out evenly, so 90 is every second one on a screen of 144 Hz, and all of them on one of 60 Hz: a steady rate may look smoother than a higher one that goes up and down. The physics of the scene steps in the same frames, unless it has an `hz`." },
+  maxFps:      { type: "number", description: "The most frames a second to draw, or `0`, the default, for as many as the screen shows. Frames are left out evenly, so 90 is every second one on a screen of 144 Hz: a steady rate may look smoother than a higher one that goes up and down." },
   distanceScale: { type: "number", description: "How far away things keep their detail in 3D, from 0.1 to 10 (default 1): the `drawDistance` of every entity is multiplied by it, and so is how far away meshes with `lod` get simpler. At 0.5 that is half as far, which is faster. It doesn't change the `far` of the camera, nor the fog." },
 };
 
@@ -133,7 +133,7 @@ export class GlNode extends Node {
       glInit: {
       type: "string",
       output: "null",
-      markdownDescription: "Initializes a WebGL canvas, in a browser that supports WebGL2. Pass the CSS selector of a canvas as `glInit`, or of a container to make one in. Once more for the same selector, it starts over with a new scene.\nUse `width`/`height` to set logical size, `clear` for background color, `depth: true` for 3D depth test.\nPass `onFrame` steps to run every animation frame, with `glDelta` (seconds since the last frame) and `glTime` (milliseconds) in context.",
+      markdownDescription: "Starts a 2D or 3D scene, such as a game, on a WebGL canvas: the CSS selector of a canvas, or of a container to make one in. Once more for the same selector, it starts over with a new scene.\nIt draws the entities `$entityAdd` adds. For 3D, set `perspective` and `depth`.\nThe `onFrame` steps run every frame, with `glDelta` (seconds since the last frame) and `glTime` (milliseconds).",
       examples: [
         "{ \"$glInit\": \"#canvas\", \"width\": 800, \"height\": 600, \"clear\": [0, 0, 0, 1], \"onFrame\": [] }",
       ],
@@ -153,7 +153,7 @@ export class GlNode extends Node {
         },
         onFrame: {
           steps: true,
-          description: "Steps to run each animation frame, in a scope of their own holding `glTime` (the frame's timestamp, in milliseconds) and `glDelta` (seconds since the last frame). They read the variables of the scope `glInit` ran in as they are each frame; a write that later frames or that scope read needs `$bubble`.",
+          description: "Steps to run each animation frame, in a scope of their own holding `glTime` (the frame's timestamp, in milliseconds) and `glDelta` (seconds since the last frame). A write that later frames read needs `$bubble`.",
         },
         virtualWidth:  { type: "number", description: "Width of the coordinate space entities are placed in, scaled to the canvas by `fit` (default: the canvas width)." },
         virtualHeight: { type: "number", description: "Height of the coordinate space entities are placed in (default: the canvas height)." },
@@ -205,7 +205,7 @@ export class GlNode extends Node {
       type: "boolean",
       output: { type: "object", $ref: "#/$defs/_blob" },
       outputDescription: "A promise of the picture as a blob: for an `<img>`, a link that saves it, a `$fetch` body or a named store.",
-      markdownDescription: "Takes a picture of the scene as it is now, with all the canvas shows, and gives it as a file. It is drawn apart from the canvas, which doesn't change, and no time goes by for what moves. HTML over the canvas isn't in it.\n\nIn a shape other than the canvas's, a 3D scene shows more or less at its sides, and one with a `virtualWidth`, or in 2D, fits in as `fit` says.",
+      markdownDescription: "Takes a picture of the scene as it is now, and gives it as a file. HTML over the canvas isn't in it.\nIn a shape other than the canvas's, a 3D scene shows more or less at its sides, and one with a `virtualWidth`, or in 2D, fits in as `fit` says.",
       examples: [
         "{ \"$glSnapshot\": true, \"$as\": \"photo\" }",
         "{ \"$glSnapshot\": true, \"width\": 512, \"height\": 512, \"transparent\": true, \"$as\": \"icon\" }",
@@ -226,7 +226,7 @@ export class GlNode extends Node {
       // `shake` and `trauma` select by being present, not by the value.
       variantBy: "sibling",
       output: "null",
-      markdownDescription: "Controls the camera, and leaves what isn't given as it is. In 2D: `x`, `y`, `zoom`, `rotation`, `follow` (entity id).\nShake: `shake` (intensity), `shakeDuration`, `shakeDecay`. Trauma: `trauma` (0–1 accumulated).\nIn 3D: `z`, `fov`, `near`, `far`, `lookAt` ([x,y,z]), `up` ([x,y,z]), and `followMode` for first or third person.\n\nA name in place of `true` makes another camera, or changes it. What has that name as its `texture` shows what the camera sees, live: a security screen, a rear-view mirror, a map. In 2D its picture shows `width` by `height` of the scene, more with a `zoom` under 1. It is drawn only while something in view shows it, without the canvas's effects, such as bloom and SSAO, or what is pinned to the screen. Each one is about as much work as drawing the scene again at its size.",
+      markdownDescription: "Moves the camera, has it `follow` an entity such as the player, or shakes it. What isn't given stays as it is. In 2D it goes by `x`, `y`, `zoom` and `rotation`, and in 3D by `x`, `y`, `z` and `lookAt`, or `followMode` for first or third person.\n\nA name in place of `true` makes another camera, or changes it. What has that name as its `texture` shows what it sees, live: a security screen, a mirror, a map. Each is about as much work as drawing the scene again at its size, while something in view shows it.",
       examples: [
         "{ \"$glCamera\": true, \"follow\": \"player\", \"zoom\": 1.5 }",
         "[{ \"$glCamera\": \"gate\", \"width\": 512, \"height\": 288, \"x\": 0, \"y\": 6, \"z\": 10, \"lookAt\": [0, 1, 0] }, { \"$entityAdd\": \"screen\", \"type\": \"quad\", \"texture\": \"gate\", \"emissive\": true, \"scale\": [1.6, 0.9, 0] }]",
@@ -350,7 +350,7 @@ export class GlNode extends Node {
       type: "string",
       output: "string",
       outputDescription: "The mesh's id.",
-      markdownDescription: "Uploads an imported mesh's geometry to the GPU and stores the handle on\n`MeshEntry.gpu` (20 bytes a vertex, or 24 when some of its `uvs` are outside 0 to 1).\nIt replaces the mesh with the same id, for the entities that use it too, and frees what that one had\non the GPU. Uploading the same data again does nothing.\n\nRegisters it in the physics EntityStore as well, so the separate `meshRegister` step can be skipped. If a baseColor texture URI is\npresent on the material, a texture load is also kicked off.\n\nWith `lod`, simpler versions of it are drawn where it is small, made in the background or given.\n\nWith a `scene`, everything in a file is registered at once, and `entityAdd` with that mesh adds all of it.",
+      markdownDescription: "Registers a mesh under an id, for the `mesh` of entities: a 3D model, all of it with the `scene` that `$parseGLB` gives, or `positions` and the like. It replaces the mesh with the same id, for the entities that use it too.\n\nIt loads the textures of its materials. With `lod`, simpler versions of it are drawn where it is small on the screen.",
       examples: [
         "{ \"$glRegisterMesh\": \"boat\", \"scene\": { \"$parseGLB\": { \"$fetch\": \"/models/boat.glb\" } } }",
         "{ \"$foreach\": { \"$values\": { \"$var\": \"scene.meshes\" } }, \"item\": \"m\", \"do\": {\n    \"$glRegisterMesh\": { \"$var\": \"m.id\" },\n    \"bounds\":    { \"$var\": \"m.bounds\" },\n    \"positions\": { \"$var\": \"m.positions\" },\n    \"normals\":   { \"$var\": \"m.normals\" },\n    \"uvs\":       { \"$var\": \"m.uvs\" },\n    \"indices\":   { \"$var\": \"m.indices\" },\n    \"material\":  { \"$var\": \"m.material\" }\n} }",
@@ -590,7 +590,7 @@ export class GlNode extends Node {
     glFont: {
       type: "string",
       output: "string",
-      markdownDescription: "Registers an MSDF font from a pre-loaded atlas texture + parsed BMFont metrics, so `glText` with a matching `font` renders crisp at any scale (recolorable, one shared atlas).\nLoad the atlas PNG with `glTexture` and the metrics JSON with a file/fetch node, then pass the texture name as `atlas` and the parsed JSON as `metrics`.",
+      markdownDescription: "Registers an MSDF font, for `$glText` to draw text that is crisp at any size with its name as `msdf`. Load its picture with `$glTexture`, and pass that name as `atlas` and its BMFont JSON as `metrics`.",
       examples: [
         "{ \"$glFont\": \"hud\", \"atlas\": \"hud-atlas\", \"metrics\": { \"$file\": \"/fonts/hud.json\" } }",
       ],
@@ -609,7 +609,7 @@ export class GlNode extends Node {
     glShader: {
       type: "string",
       output: "null",
-      markdownDescription: "Compiles and registers a custom GLSL shader program. Pass `name`, `vert` (vertex source), and `frag` (fragment source).\nAssign to entities with `shader: \"name\"`. Standard uniforms (`u_transform`, `u_texture`, `u_time`, etc.) are auto-bound.\nIn 2D a vertex has `a_position` (vec2), placed by `u_projection` and `u_transform` (mat3). In 3D it has `a_position` (vec3), `a_normal` (vec3), `a_color` (vec4), `a_uv` (vec2) and `a_useTexture` (float), placed by `u_projection`, `u_view` and `u_model` (mat4); declare the ones the shader reads, in any order. Its entity's color is `u_color` (vec4). In 3D, solid entities that share a mesh or shape, a texture and a shader are drawn together.\nWith `scene: true` a 3D shader also reads the lights and the fog of the scene, as the built-in one does.",
+      markdownDescription: "Registers a GLSL shader of your own under a name, for the `shader` of entities, from its vertex (`vert`) and fragment (`frag`) source.\nIn 2D a vertex has `a_position` (vec2), placed by `u_projection` and `u_transform` (mat3), and in 3D `a_position` (vec3), placed by `u_projection`, `u_view` and `u_model` (mat4). `u_color`, `u_texture` and `u_time` are set too. The README of @jexs/gl lists all a shader can read.",
       examples: [
         "{ \"$glShader\": \"glow\", \"vert\": \"...\", \"frag\": \"...\" }",
         "{ \"$glShader\": \"leaf\", \"scene\": true, \"vert\": \"...\", \"frag\": \"...\" }",
@@ -627,7 +627,7 @@ export class GlNode extends Node {
         scene: {
           type: "boolean",
           default: false,
-          markdownDescription: "Give both sources of a 3D shader what the built-in one reads of the scene, without declaring it: `u_projection` and `u_view` (mat4), `u_eyePos` (vec3), `u_suns` (int, how many directional lights are on), `u_sunDirs` and `u_sunColors` (vec3[8], the way each shines and its color, the one that casts shadows first), `u_ambientColor` and `u_fogColor` (vec3), `u_fogNear` and `u_fogFar` (float, 0 without fog). The colors are in linear light. The shadows, and point and spot lights, are not among it.",
+          markdownDescription: "Give both sources of a 3D shader the directional lights, the ambient light and the fog of the scene, such as `u_sunDirs` and `u_fogColor`, without declaring them. The README of @jexs/gl lists them.",
         },
       },
     },
@@ -649,7 +649,7 @@ export class GlNode extends Node {
     glTween: {
       type: "string",
       output: "null",
-      markdownDescription: "Animates numeric entity properties over time. Pass entity id, target values (`tx`, `sy`, `ry`, `opacity`, `color` and others below),\n`duration` (seconds), and `easing` (e.g. `\"easeOutQuad\"`, `\"linear\"`).\nThe step finishes when the tween does, so a step list waits for it; add `$then` to carry on without waiting and run steps once it finishes. It also finishes early when a newer tween takes over all of its properties, its entity is removed, or the scene is destroyed.",
+      markdownDescription: "Animates properties of an entity from what they are to the values given, such as `tx`, `sy`, `ry`, `opacity` or `color`, over `duration` seconds.\nThe steps after it wait until it is done; with `$then` they don't, and those in it run once it is. It is done early when a newer tween takes over its properties or its entity is removed.",
       outputDescription: "`null`, once the tween finishes.",
       examples: [
         "{ \"$glTween\": \"player\", \"tx\": 400, \"ty\": 300, \"duration\": 0.5, \"easing\": \"easeInOutCubic\" }",
@@ -690,7 +690,7 @@ export class GlNode extends Node {
     },
     glParticle: {
       output: "null",
-      markdownDescription: "GPU-accelerated particle system. Pass `true` for a one-shot burst, or use operations:\n- `\"create\"` — register a named emitter (`id`, `max`, `life`, `speed`, `continuous`, `rate`)\n- `\"emit\"` — burst from a named emitter (`id`, `x`, `y`, `z`, `count`)\n- `\"destroy\"` — remove a named emitter\nAll modes support `color`, `colorEnd`, `size`, `sizeEnd`, `life`, `speed`.",
+      markdownDescription: "Shows particles, such as sparks, smoke or an explosion. `true` gives one burst; or with an emitter of its own `id`:\n- `\"create\"` makes it (`max`, `life`, `speed`, `continuous`, `rate`)\n- `\"emit\"` has it give a burst (`x`, `y`, `z`, `count`)\n- `\"destroy\"` removes it\n\nAll take `color`, `colorEnd`, `size`, `sizeEnd`, `life` and `speed`.",
       examples: [
         "{ \"$glParticle\": true, \"x\": 100, \"y\": 200, \"count\": 30, \"speed\": 5, \"life\": 1, \"color\": [1,0.5,0,1] }",
       ],

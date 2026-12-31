@@ -41,7 +41,7 @@ async function run(source: string): Promise<unknown> {
 /** What each pair gives, by its title: the mistake's value, or the error it fails with, then the right one's. */
 const EXPECTED: Array<[title: RegExp, wrong: unknown, right: unknown]> = [
   [/without its/, { concat: ["Hello, ", "Ada"] }, "Hello, Ada"],
-  [/names one op/, /dispatches on one op/, [1, 2]],
+  [/is one expression/, /An object holds one expression/, [1, 2]],
   [/name has no/, undefined, "Ada"],
   [/foreach/, 3, [2, 3]],
   [/gives the last one's value/, "<p>B</p>", "<div><h2>A</h2><p>B</p></div>"],
@@ -73,7 +73,7 @@ test("each mistake in the guide does what it says, and its fix what was meant", 
   assert.match(String(await run(events[3])), /data-jexs-events/);
 });
 
-test("every op the guides name exists", () => {
+test("every expression the guides name exists", () => {
   const schema = schemaFile("schema.json");
   const known = new Set([...Object.keys(schema.byKey), "as", "return", "catch", "then", "bubble"]);
   for (const env of ENVS) {

@@ -51,7 +51,7 @@ const schema = {
         "resume",
       ],
       output: "null",
-      markdownDescription: "Repeats steps at a fixed interval, compensating for drift, from a frame loop (`rate: 16`) to a scheduled task (`every: \"5m\"`). Each run waits for the last one's steps unless `detach` is set. Each run has a scope of its own, holding `count` (runs so far, this one included), `dt` (milliseconds since the last run), `elapsed` (milliseconds since start, pauses excluded) and `lastRun` (the run's time, in Unix milliseconds). A run reads the caller's variables as they are when it runs, so it sees what a handler changes after the timer started; a write that later runs or the caller read needs `$bubble`.",
+      markdownDescription: "A timer: repeats steps at a fixed interval, such as a scheduled task (`every: \"5m\"`). Each run waits for the last one's steps unless `detach` is set, and has a scope of its own holding `count` (runs so far), `dt` and `elapsed` (milliseconds since the last run and since the start) and `lastRun` (its time, in Unix milliseconds). It reads the caller's variables as they are by then; what later runs should read needs `$bubble`.",
       examples: [
         "{ \"$interval\": \"start\", \"id\": \"poll\", \"every\": \"30s\", \"do\": [{ \"$fetch\": \"/api/status\" }] }",
         "{ \"$interval\": \"start\", \"id\": \"game\", \"rate\": 16, \"detach\": true, \"do\": [{ \"$var\": \"dt\" }] }",

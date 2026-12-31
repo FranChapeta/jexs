@@ -12,7 +12,7 @@ The package is an ESM library. No prebuilt bundle ships: `jexs bundle`, from [@j
 npm install @jexs/client @jexs/core
 ```
 
-`@jexs/physics` and `@jexs/gl` are optional peer dependencies, loaded only when a template first uses one of their ops.
+`@jexs/physics` and `@jexs/gl` are optional peer dependencies, loaded only when a template first uses one of their expressions.
 
 ## What's inside
 
@@ -22,9 +22,9 @@ npm install @jexs/client @jexs/core
 |---|---|---|
 | `DomNode` | `getProp`, `setProp`, `addClass`, `toggleClass`, `setAttr`, `querySelector`, `insertHtml`, `moveElement`, `removeElement`, ... | Read and mutate the DOM |
 | `WebAudioNode` | `audio`, `audioOutput`, `audioDecode`, `audioEncode`, `audioFormats`, `audioRender` | Web Audio graphs: clips, effects, synthesis, mixing, rendering (see [Audio](#audio)) |
-| `StorageNode` | `storageGet`, `storageSet`, `storageDelete`, `storageHas`, `storage` | `localStorage` / `sessionStorage`, which keep data as JSON, or with `store` a named store that keeps Blobs and files as they are (recordings, imports, a project's audio); `$storage` selects by key `prefix` or a query on the values' fields (`{ "project": "song-1", "saved": { "min": t } }`), a page at a time. Named as `cacheGet` and the rest name the server's cache |
+| `StorageNode` | `storageGet`, `storageSet`, `storageDelete`, `storageHas`, `storage` | `localStorage` / `sessionStorage`, which keep data as JSON, or with `store` a named store that keeps Blobs and files as they are (recordings, imports, a project's audio); `$storage` works on a selection of them (see [Storage](#storage)). Named as `cacheGet` and the rest name the server's cache |
 
-The ops that write markup (`setProp` with `innerHTML` or `outerHTML`, and `insertHtml`) take a value as element content does: HTML from `$tag` or `$html` is markup and gets its `events` wired up, and a string is text, so a stored or fetched value cannot add elements or handlers to the page. A fragment fetched from your own server is a string too; trust it with `{ "$html": { "$fetch": "/fragment" } }`.
+What writes markup (`setProp` with `innerHTML` or `outerHTML`, and `insertHtml`) takes a value as element content does: HTML from `$tag` or `$html` is markup and gets its `events` wired up, and a string is text, so a stored or fetched value cannot add elements or handlers to the page. A fragment fetched from your own server is a string too; trust it with `{ "$html": { "$fetch": "/fragment" } }`.
 
 **Lazy-loaded nodes** (only fetched when first used):
 
@@ -100,9 +100,9 @@ Every handler sees `version`, the worker's version (the hash the server generate
 | `periodicsync` | `tag` |
 | `pushsubscriptionchange` | `oldSubscription`, `newSubscription`: each `{ endpoint, keys }` or `null` |
 
-**Ops**
+**Expressions**
 
-| Op | Does |
+| Expression | Does |
 |---|---|
 | `$swNotify` | Show a notification (`body`, `icon`, `badge`, `image`, `tag`, `actions`, `requireInteraction`, `silent`, `data`). |
 | `$swOpen` | Focus the window at a URL or open one; `navigate: true` reuses an open app window. |
@@ -170,6 +170,28 @@ A link's click saves what its `href` names already, since its handlers run after
 ```
 
 A Blob is your page's own, so one opened as a page would run as yours. A link saves an HTML, SVG, XML or untyped Blob rather than open it. An `<iframe>` or `<embed>` shows only a PDF, text, image or media Blob: show HTML through a sandboxed `srcdoc` instead. A `$tag` attribute takes no Blob, since markup has no element yet to hold its URL; set it with `$setProp` once the element is on the page.
+
+## Storage
+
+`$storageSet` keeps data in the browser and `$storageGet` reads it back, as the type it was. They use `localStorage`, or `sessionStorage` with `"session": true`, which hold little and only data. A `store` with a name of your own holds Blobs and files too, as much as the disk allows, and gives promises.
+
+`$storage` works on a selection: all of it, the keys starting with `prefix`, or the values a query in `where` finds.
+
+```json
+[
+  { "$storageSet": "song-1/kick", "value": { "project": "song-1", "tags": ["drums"], "saved": 1700000000000, "sound": { "$var": "file" } }, "store": "sounds" },
+  { "$storage": "entries", "store": "sounds", "where": { "project": "song-1", "saved": { "min": 1690000000000 } }, "reverse": true, "limit": 20, "$as": "latest" },
+  { "$storage": "count", "store": "sounds", "where": { "tags": { "has": "drums" } } },
+  { "$storage": "delete", "store": "sounds", "prefix": "song-1/" }
+]
+```
+
+- A query looks up numbers, text and dates in the fields of values that are objects. One without the field, or with `true` or `false` in it, isn't found.
+- One field at most may have a range: `min` and `max` include the bound, `above` and `below` don't. What is found comes in the order of that field, then of the keys.
+- `has` finds a list that holds an item, and is alone in its query.
+- `limit` gives a page of `keys` or `entries`. For the next page of `entries`, give the last one of the page before as `after`.
+- In a named store, the first query of a shape reads every value once, and the next are quick. `localStorage` is read whole for each.
+- `{ "$storage": "usage" }` tells how much the page keeps, and `{ "$storage": "persist" }` asks the browser not to clear it when space runs low. Chrome and Edge decide by how the site is used (installed, bookmarked, allowed notifications), Firefox asks the user, and Safari keeps an installed app's.
 
 ## Audio
 
@@ -244,7 +266,7 @@ A clip's `channels` are its samples, from -1 to 1, a list per channel, so a clip
 }
 ```
 
-Each op passes over its block once, so the cost is per block more than per sample: a 4-minute stereo song takes about a quarter of a second at 50 blocks a second, so compute a clip's peaks once and keep them.
+Each step passes over its block once, so the cost is per block more than per sample: a 4-minute stereo song takes about a quarter of a second at 50 blocks a second, so compute a clip's peaks once and keep them.
 
 A clip's `loudness` is how loud it is as streaming services and broadcasters measure it (ITU-R BS.1770-4 and EBU R128), the figures every loudness meter shows: `integrated`, the whole clip in LUFS, gated so silence and quiet passages don't pull it down; `momentaryMax` and `shortTermMax`, its loudest 400 ms and 3 s; `range`, how much it varies, in LU; and `truePeak`, the highest it reaches between samples as well as on them, in dBTP. An export shows `{ "$var": "mix.loudness.integrated" }` against a target (streaming services play songs at about -14 LUFS, broadcast at -23) and warns of a true peak above about -1 dBTP, which a lossy encoding may clip. It is measured on the first read, about half a second for a 3-minute stereo song, and kept, so samples written into the clip afterwards leave it as it was. A clip with nothing loud enough to count, silence or one under 400 ms, reads `-Infinity`.
 
@@ -487,7 +509,7 @@ The pad is read by path (`pad.buttons.0.pressed`). `$keys`, `$entries`, `$merge`
 
 ## Permissions
 
-The ops that need a permission ask for it the first time they run, as `$pushSubscribe` does. `$permission` never asks: it reads where a permission stands, for a notice when it is blocked or a page that reacts when it is revoked.
+What needs a permission asks for it the first time it runs, as `$pushSubscribe` does. `$permission` never asks: it reads where a permission stands, for a notice when it is blocked or a page that reacts when it is revoked.
 
 ```json
 [{ "$permission": "microphone", "$as": "mic", "$bubble": true },

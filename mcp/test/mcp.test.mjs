@@ -248,6 +248,11 @@ describe("search_expressions", () => {
     assert.ok((await found("camera follow player")).includes("glCamera"));
   });
 
+  test("finds what is meant by everyday words", async () => {
+    assert.ok((await found("save data in the browser")).includes("storageSet"));
+    assert.ok((await found("loop over a list")).includes("foreach"));
+  });
+
   test("looks for the closest word when one is misspelled, and says so", async () => {
     const { text } = await callTool("search_expressions", { query: "keyborad" });
     assert.match(text, /^Nothing has "keyborad", so this looks for "keyboard"/);

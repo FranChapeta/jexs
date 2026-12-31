@@ -6,7 +6,7 @@ import type { JexsNodeSchema, JexsPropertySchema, Methods, Run, StepCompiler } f
 
 const PARALLEL = {
   type: ["boolean", "number"],
-  description: "Run the items concurrently instead of one after another: `true` starts them all at once, a number `n` runs at most `n` at a time and starts the next as one finishes (to stay under an API's rate limit, say). The first error fails the op, and no item starts after it. Over a stream it takes a number, and reads at most that many values ahead; `true` throws there, as it would read the stream without limit.",
+  description: "Run the items at once instead of one after another: `true` for all of them, a number for at most that many at a time. The first error fails the whole. Over a stream it takes a number.",
 } as const satisfies JexsPropertySchema;
 
 /** How many items `parallel` lets run at once: undefined for one after another. */
@@ -28,7 +28,7 @@ const schema = {
       compile: true,
       pure: true,
       $ref: "#/$defs/_iterable",
-      markdownDescription: "Iterates over an array, resolving `do` for each item, for side-effects or accumulation. Each iteration exposes the current element as `item` and its position as `index` (rename via the `item`/`index` siblings). Pass `parallel: true` to resolve all iterations concurrently, or a number to cap how many run at once.\n\nOver a stream, `do` runs for each value as it arrives, and the next value is read only once its steps finish; with `parallel: n`, once one of the `n` running finishes. An error in `do` cancels the rest of the stream.",
+      markdownDescription: "Loops over an array, or a stream as its values arrive, running `do` for each item for what it does. The item is `item` and its position `index`. For a list of results, use `$map`. An error in `do` cancels the rest of a stream.",
       outputDescription: "The **last** iteration's resolved value, not an array (an empty/absent input yields `null`). For an array `do`, that is the last step of the last iteration. Reach for `map` when you need a result per item, e.g. rendering N elements from a collection.",
       examples: [
         "{ \"$foreach\": { \"$var\": \"users\" }, \"item\": \"user\", \"do\": { \"$setVars\": { \"seen\": { \"$add\": [{ \"$var\": \"seen\" }, 1] } } } }",
@@ -57,7 +57,7 @@ const schema = {
       pure: true,
       $ref: "#/$defs/_iterable",
       output: "array",
-      markdownDescription: "Transforms each item by running `do` for it.\nEach iteration exposes the current element as `item` and its position as `index` (rename via the `item`/`index` siblings).\n`do` runs as steps: an array is a step sequence whose last value (or a `$return`'s) is the item's result.\nPass `parallel` to run the items concurrently, all at once or a number at a time; the results keep the items' order whatever order they finish in.\n\nOver a stream it resolves at once to a stream of the results, in the source's order, reading the source only as that stream is read (with `parallel: n`, up to `n` values ahead); an error in `do` fails it and cancels the source.",
+      markdownDescription: "Loops over an array and gives a new one with what `do` returns for each item, in the same order. The item is `item` and its position `index`. An array in `do` is steps, and its last value is the item's result.\n\nOver a stream it gives a stream of the results, reading the source only as that one is read.",
       outputDescription: "The results: an array, or a stream of them for a stream.",
       examples: [
         "{ \"$map\": { \"$var\": \"nums\" }, \"item\": \"num\", \"do\": { \"$multiply\": [{ \"$var\": \"num\" }, 2] } }",
@@ -87,7 +87,7 @@ const schema = {
       pure: true,
       $ref: "#/$defs/_iterable",
       output: "array",
-      markdownDescription: "Returns the items of an array for which the `do` condition is truthy.\nEach iteration exposes the current element as `item` and its position as `index` (rename via the `item`/`index` siblings).\nPass `parallel` to test the items concurrently, all at once or a number at a time (a condition that calls an API, say); the kept items keep their order.\n\nOver a stream it resolves at once to a stream of the values kept, in the source's order, reading the source only as that stream is read (with `parallel: n`, up to `n` values ahead); an error in `do` fails it and cancels the source.",
+      markdownDescription: "Keeps the items of an array for which the condition in `do` is truthy, in the same order. The item is `item` and its position `index`.\n\nOver a stream it gives a stream of the values kept, reading the source only as that one is read.",
       outputDescription: "The kept items: an array, or a stream of them for a stream.",
       examples: [
         "{ \"$filter\": { \"$var\": \"nums\" }, \"do\": { \"$gt\": [{ \"$var\": \"item\" }, 2] } }",
@@ -116,7 +116,7 @@ const schema = {
       compile: true,
       pure: true,
       $ref: "#/$defs/_iterable",
-      markdownDescription: "Returns the first item of an array for which the `do` condition is truthy.\nEach iteration exposes the current element as `item` and its position as `index` (rename via the `item`/`index` siblings).\n\nOver a stream it reads until the first match and cancels the rest.",
+      markdownDescription: "Returns the first item of an array for which the condition in `do` is truthy. The item is `item` and its position `index`. Over a stream it reads until the first match and cancels the rest.",
       outputDescription: "The first matching item (any type), or `undefined` if none match.",
       examples: [
         "{ \"$find\": { \"$var\": \"users\" }, \"do\": { \"$eq\": [{ \"$var\": \"item.role\" }, \"admin\"] } }",
@@ -144,7 +144,7 @@ const schema = {
       compile: true,
       pure: true,
       $ref: "#/$defs/_iterable",
-      markdownDescription: "Reduces an array to a single value: the `do` reducer runs for each item, and what it returns is the next `accumulator`, starting from `initial`.\nEach iteration exposes the current element as `item`, its position as `index` and the running `accumulator` (rename via the `item`/`index`/`accumulator` siblings).\n\nOver a stream it reads every value as it arrives and resolves once the stream ends. With `initial: []` and `$push` it collects a stream into an array.",
+      markdownDescription: "Reduces an array to a single value: `do` runs for each item, and what it returns is the next `accumulator`, starting from `initial`. The item is `item` and its position `index`.\n\nOver a stream it gives the value once the stream ends. With `initial: []` and `$push` it collects a stream into an array.",
       outputDescription: "The final accumulator value, typed by the reducer or initial value (the initial value is returned as-is for an empty array).",
       examples: [
         "{ \"$reduce\": { \"$var\": \"nums\" }, \"do\": { \"$add\": [{ \"$var\": \"accumulator\" }, { \"$var\": \"item\" }] }, \"initial\": 0 }",
@@ -184,7 +184,7 @@ const schemaDefs = {
       { type: "array", items: { $ref: "#/$defs/anyVal" } },
       { $ref: "#/$defs/_stream" },
     ],
-    description: "What the iteration ops go through: an array, or a stream read as its values arrive.",
+    description: "What a loop goes through: an array, or a stream read as its values arrive.",
   },
 };
 

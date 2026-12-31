@@ -39,11 +39,11 @@ function scanStep(obj: Record<string, unknown>, keys: readonly string[]): { op: 
   for (const key of keys) {
     if (!isOwnedKey(key)) continue;
     if (GLOBAL_STEP_KEYS.has(key)) { globals++; if (key !== "$return") global = key; continue; }
-    if (op !== null) throw new Error(`A step dispatches on one op, but this one names both "${op}" and "${key}".`);
+    if (op !== null) throw new Error(`An object holds one expression, but this one names both "${op}" and "${key}".`);
     op = key;
   }
   if (op !== null) return { op, globals };
-  if (global !== null) throw new Error(`A step needs an op: "${global}" does nothing on its own, in ${JSON.stringify(obj)}.`);
+  if (global !== null) throw new Error(`A step needs an expression: "${global}" does nothing on its own, in ${JSON.stringify(obj)}.`);
   return null;
 }
 
@@ -257,7 +257,7 @@ class Unloaded implements Run {
   private compiled(): Run {
     if (this.loaded !== null) return this.loaded;
     const entry = this.self.keyMap.get(this.key);
-    if (entry === undefined) throw new Error(`Unknown op "${this.key}".`);
+    if (entry === undefined) throw new Error(`Unknown expression "${this.key}".`);
     return (this.loaded = compileEntry({ self: this.self, keeps: true, top: false }, entry, this.step, this.keys, this.globals));
   }
 }

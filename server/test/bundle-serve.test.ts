@@ -105,8 +105,8 @@ test("a page preloads the chunks of the ops its path's rule names, each once", a
   assert.deepEqual(await links("/play"), ["/jexs/chunks/GL2222.js", "/jexs/chunks/PHYSICS1.js"], "a rebuild's chunks");
 
   const preloading = (preload: unknown) => [{ path: "/play", preload }];
-  await assert.rejects(async () => listen({ client: true, pathRules: preloading(["glInitt"]) }), /preload "glInitt" is not an op the browser bundle loads on first use\. Those are: entityInit, glInit, glText/);
-  await assert.rejects(async () => listen({ client: true, pathRules: preloading("glInit") }), /pathRules\[0\]: preload "glInit" is not a list of op names/);
+  await assert.rejects(async () => listen({ client: true, pathRules: preloading(["glInitt"]) }), /preload "glInitt" is not an expression the browser bundle loads on first use\. Those are: entityInit, glInit, glText/);
+  await assert.rejects(async () => listen({ client: true, pathRules: preloading("glInit") }), /pathRules\[0\]: preload "glInit" is not a list of expression names/);
   await assert.rejects(async () => listen({ pathRules: preloading(["glInit"]) }), /preload needs "client"/);
 });
 

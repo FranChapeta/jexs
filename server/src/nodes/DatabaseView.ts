@@ -78,7 +78,7 @@ const schema = {
       lazy: true,
       output: "string",
       outputDescription: "The view's name.",
-      markdownDescription: "Creates a view from a view document: JSON Schema for the rows it gives, whose `properties` are its columns, beside the select that gives them, the table it reads `from` and `$querySelect`'s clauses (`columns`, `where`, joins, `groupBy`, ...). The document is registered with `$schema` as `view/<name>` first, and once registered, `$querySelect` reads its boolean columns as booleans, the `rows` steps of a `$database` validator see it as `schema`, and writes to the view are refused. The value is the document, kept as written (load a file with `$file` and `data: true`), or the name of a registered one. A view that already exists is an error; `$viewSync` rebuilds it instead.",
+      markdownDescription: "Creates a view, a read-only table made by a select, from a view document or the name of a registered one. The document has the view's name, the table it reads `from`, `$querySelect`'s clauses (`columns`, `where`, joins, `groupBy`, ...) and, as `properties`, a JSON Schema for its columns. Load it with `data: true`. A view that exists is an error: `$viewSync` rebuilds one.",
       examples: [
         "{ \"$viewCreate\": { \"view\": \"active_users\", \"from\": \"users\", \"columns\": [\"id\", \"name\"], \"where\": { \"active\": true } } }",
         "{ \"$viewCreate\": { \"view\": \"cart_totals\", \"from\": \"lines\", \"columns\": { \"cart\": \"cart\", \"revenue\": { \"sum\": [{ \"multiply\": [\"price\", \"qty\"] }] } }, \"groupBy\": \"cart\" } }",
@@ -91,7 +91,7 @@ const schema = {
       lazy: true,
       output: names,
       outputDescription: "The names of the views it built.",
-      markdownDescription: "Makes the database's views match view documents. A view holds no rows of its own, so each is rebuilt: the ones that exist are dropped and all are created again, each after the views among them it reads. It runs in a transaction, so on PostgreSQL and SQLite a failure leaves the views as they were. PostgreSQL refuses to drop a view another reads, so rebuild them together (`\"*\"`). The value is a view document, registered first as `$viewCreate` does; a registered view's name; or `\"*\"` for every registered view.",
+      markdownDescription: "Makes the database's views match view documents, dropping and creating each again, in a transaction. The value is a view document, a registered view's name, or `\"*\"` for every one. PostgreSQL refuses to drop a view another reads, so rebuild them together with `\"*\"`.",
       examples: [
         "{ \"$viewSync\": \"*\" }",
         "{ \"$viewSync\": { \"$file\": \"db/active_users.json\", \"data\": true } }",

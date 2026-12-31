@@ -51,6 +51,6 @@ test("underscored defs are shared shapes, not root kinds", () => {
 
 test("a root kind must be recognizable by its required keys", () => {
   assert.throws(() => withDefs({ loose: { type: "object" } }), /"loose" needs a `required` list/);
-  assert.throws(() => withDefs({ stepLike: { required: ["$concat"] } }), /requires "\$concat", an op key/);
+  assert.throws(() => withDefs({ stepLike: { required: ["$concat"] } }), /requires "\$concat", an expression's key/);
   assert.throws(() => withDefs({ one: { required: ["a", "b"] }, two: { required: ["b", "a"] } }), /"one" and "two" require the same keys/);
 });

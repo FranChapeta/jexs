@@ -112,7 +112,7 @@ const schema = {
     fetch: {
       type: "string",
       output: "any",
-      markdownDescription: "Makes an HTTP request to the URL in `fetch`. Defaults to GET; pass `method` and `body` for writes, and `headers` for auth or content negotiation.\n\nThe response body is decoded by the first of these that applies:\n1. URL extension: `.json`/`.gltf` → JSON, text-like extensions → string,\n   known binary extensions (`.glb`, `.bin`, `.png`, etc.) → ArrayBuffer.\n2. Response Content-Type: `application/json` (or a `+json` suffix) → JSON, `text/*` → string,\n   everything else → ArrayBuffer.\n\nWith `raw` it is not decoded: the body is given as a blob, as the server sent it. Read it with `$parseJSON`, `$fromBytes` or `$blobBytes`, which is how to read a body the server labelled wrongly, or pass it on as it is, to a `$file` `write` or another `$fetch`'s `body`.\n\nAn HTML response is a string like any other text, so content and the browser's markup ops (`$setProp` `innerHTML`, `$insertHtml`) show it as text. To insert a fragment your own server rendered as markup, trust it with `$html`: `{ \"$html\": { \"$fetch\": \"/fragment\" } }`.\n\nA non-2xx status throws an HTTP error carrying that status. An enclosing `$catch` gets the usual `error` (`{ status, message }`) plus `response`, the failing response in the same shape `full` returns, so `{ \"$var\": \"response.body.message\" }` reads the server's error body; a request that never completed (a timeout, a refused connection) reaches `$catch` without one. Pass `full` to get the headers and status alongside the body.\n\nTo stream the response instead, pass `onMessage`, whose steps run per message as the body arrives (each Server-Sent Event of a streaming LLM API, say), or `stream: true` alone, which resolves to the messages as a `ReadableStream`: a Jexs server sends one on as it reads it, so `{ \"response\": { \"$fetch\": ..., \"stream\": true }, \"responseType\": \"sse\" }` relays an upstream stream to the page.\n\nIn a page served by a Jexs server, a POST, PUT, PATCH or DELETE to the page's own origin carries the session's CSRF token (`x-csrf-token`, from the `csrf` cookie) on its own.",
+      markdownDescription: "Makes an HTTP request: a GET, or a write with `method` and `body`.\n\nThe response is decoded by the URL's extension when it has a known one, else by its Content-Type: JSON is parsed, text is a string, anything else is bytes. `raw` gives it undecoded, and `full` with its status and headers.\n\nA status outside 2xx throws. In `$catch`, `error.status` is that status and `response.body` what the server answered; a request that never completed has no `response`.\n\nHTML comes as a string, which content shows as text. To insert a fragment your own server rendered, trust it with `{ \"$html\": { \"$fetch\": \"/fragment\" } }`.\n\n`onMessage` and `stream` read a response as it arrives, such as an LLM's. A page of a Jexs server sends the session's CSRF token on its own.",
       outputDescription: "The decoded response body: a parsed value for JSON, a string for text, an ArrayBuffer for binary. With `raw`, a blob. With `stream` and no `onMessage`, a `ReadableStream` of the messages. A `204`/`205` response, any HEAD request and a body streamed to `onMessage` resolve to `null`.",
       examples: [
         "{ \"$fetch\": \"/api/users\", \"method\": \"POST\", \"body\": { \"name\": { \"$var\": \"name\" } } }\n{ \"$fetch\": \"/api/me\", \"headers\": { \"Authorization\": { \"$concat\": [\"Bearer \", { \"$var\": \"token\" }] } } }\n{ \"$fetch\": \"/api/flaky\", \"timeout\": 5000, \"$catch\": [{ \"$concat\": [\"failed: \", { \"$var\": \"error.status\" }] }] }\n{ \"$fetch\": \"/models/Duck.glb\", \"$as\": \"buf\" }\n{ \"$fetch\": \"https://api.anthropic.com/v1/messages\", \"method\": \"POST\", \"headers\": { \"x-api-key\": { \"$var\": \"env.ANTHROPIC_API_KEY\" }, \"anthropic-version\": \"2023-06-01\" }, \"body\": { \"model\": \"claude-opus-5-5\", \"max_tokens\": 1024, \"stream\": true, \"messages\": [{ \"role\": \"user\", \"content\": { \"$var\": \"prompt\" } }] }, \"onMessage\": [{ \"$if\": { \"$eq\": [{ \"$var\": \"message.type\" }, \"content_block_delta\"] }, \"then\": { \"$socketSend\": { \"$var\": \"message.delta.text\" } } }] }",
@@ -123,7 +123,7 @@ const schema = {
       siblings: {
         full: {
           type: "boolean",
-          markdownDescription: "Resolves to the whole response instead of the bare body: for a response header such as an `ETag`, to tell a `201` from a `200`, or to read a `redirect: \"manual\"` 3xx. Shape only: a non-2xx still throws, and `$catch` gets the response in the same shape as `response`. A Server-Sent Events stream also hands over whole events, `{ event, data, id }`, instead of their `data`.",
+          markdownDescription: "Gives the whole response instead of its body: `status`, `ok`, `headers`, `body` and `url`. A status outside 2xx still throws. A Server-Sent Events stream gives whole events, `{ event, data, id }`, instead of their `data`.",
           examples: [
             "{ \"$fetch\": \"/api/thing\", \"full\": true, \"$as\": \"res\" }",
           ],
@@ -151,7 +151,7 @@ const schema = {
           variants: {
             true: { output: { type: "object", $ref: "#/$defs/_stream" }, outputDescription: "The body's messages as a stream, as soon as the status is in, or with `raw` its bytes as they arrive (with `onMessage` as well, `onMessage` takes them and the step gives `null`)." },
           },
-          markdownDescription: "Streams the response instead of reading it whole: the step resolves to a `ReadableStream` of the body's messages as soon as the status is in, the body downloads only as fast as the stream is read, and cancelling the stream aborts the request.\n\nThe body splits into messages as the server's Content-Type says: `text/event-stream` as Server-Sent Events (each event's `data`, parsed as JSON when it parses, or with `full` the whole `{ event, data, id }`), `application/x-ndjson` (also `application/ndjson`, `application/jsonl`) as one JSON value per line, other text and JSON as UTF-8 text in chunks as they arrive, and anything else as byte chunks. With `raw`, it is byte chunks whatever the server says: give that to `$streamSplit` for a server that labels its stream wrongly, or to split it into `lines`, which no Content-Type names.\n\nTo relay the stream, send it as a response's `response`: a Jexs server writes each message as it arrives, and with `raw` passes the upstream bytes through untouched. A stream that is never sent, read or cancelled keeps its request open: on a Jexs server until the request that made it ends, which cancels it, and elsewhere until `timeout` or until it is garbage-collected.",
+          markdownDescription: "Gives the body as a stream of messages, read as they arrive. The Content-Type says how it splits: `text/event-stream` gives each event's `data` (parsed when it is JSON; the whole event with `full`), NDJSON one value per line, other text its chunks, and anything else chunks of bytes. With `raw` it is always bytes, for `$streamSplit`.\n\nSent as a route's `response`, it is relayed to the client as it arrives. Read it, send it or cancel it: one left alone keeps its request open.",
           examples: [
             "{ \"response\": { \"$fetch\": \"https://api.example.com/events\", \"stream\": true }, \"responseType\": \"sse\" }",
             "{ \"$streamSplit\": { \"$fetch\": \"https://example.com/export.log\", \"stream\": true, \"raw\": true }, \"kind\": \"lines\" }",
@@ -178,7 +178,7 @@ const schema = {
         timeout: {
           type: "number",
           default: 0,
-          markdownDescription: "Abort the request after this many milliseconds and throw a `408` HTTP error. `0` (the default) waits indefinitely. It bounds the whole exchange, so on a streamed body it is a limit on the entire stream, not on the wait for the first message or the gap between messages: leave it at `0` for a reply that may run long.",
+          markdownDescription: "Abort the request after this many milliseconds and throw a `408`. `0` (the default) waits indefinitely. It covers the whole exchange, so leave it at `0` for a stream that may run long.",
         },
         credentials: {
           type: "string",
@@ -194,7 +194,7 @@ const schema = {
           type: "string",
           enum: REDIRECTS,
           default: "follow",
-          markdownDescription: "How to treat a 3xx: follow it (default), throw, or with `\"manual\"` hand it back to you as the result rather than an error (pair with `full` to read its `location`). Outside Node the browser opaque-filters a manual redirect: `status` comes back `0` with no headers, and only the fact that it redirected survives.",
+          markdownDescription: "How to treat a 3xx: follow it (default), throw, or with `\"manual\"` give it as the result (with `full`, to read its `location`). A browser hides a manual redirect's status and headers: `status` is `0`.",
         },
         cache: {
           type: "string",
@@ -207,7 +207,7 @@ const schema = {
           steps: true,
           output: "null",
           outputDescription: "`null`, once the body ends; with `full`, the response with a `null` body.",
-          markdownDescription: "Stream the response: run these steps once per message as it arrives, with `message` in scope, instead of waiting for the whole body. Each run finishes before the next message is read, so they run in order. The body splits into messages as `stream` splits it: by the response's Content-Type, or with `raw` into byte chunks.\n\nThe step resolves to `null` once the body ends (with `full`, the response with a `null` body); gather what the messages carry with `$setVars` as they come. A non-2xx status throws before any message runs, as without `onMessage`. An error in the steps stops the reading, cancels the rest of the body and reaches this step's `$catch`.",
+          markdownDescription: "Steps run for each message as it arrives, in order, with `message` in scope. The body splits into messages as with `stream`. The step gives `null` once the body ends, so gather what the messages carry with a `$bubble` write as they come. An error in the steps cancels the rest and reaches this step's `$catch`.",
           examples: [
             "{ \"$fetch\": \"/api/events\", \"onMessage\": [{ \"$push\": [{ \"$var\": \"events\" }, { \"$var\": \"message\" }] }] }",
           ],

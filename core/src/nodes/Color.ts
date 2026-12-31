@@ -10,7 +10,7 @@ const FORMAT = {
       "hsl",
     ],
     default: "rgb",
-    description: "Color space of array inputs, and the space color-returning ops emit in (default `\"rgb\"`). Hex strings parse regardless.",
+    description: "Color space of the arrays it takes and gives (default `\"rgb\"`). Hex strings parse regardless.",
   },
 } as const satisfies Record<string, JexsPropertySchema>;
 
@@ -20,7 +20,7 @@ const schemaDefs = {
     items: { $ref: "#/$defs/numOrExpr" },
     minItems: 3,
     maxItems: 4,
-    description: "A color as numbers: rgb `[r, g, b, a]` with each 0..1, or hsl `[h, s, l, a]` with h 0-360, s and l 0-100, and alpha 0..1 (1 when left out). Ops that return a color always include alpha.",
+    description: "A color as numbers: rgb `[r, g, b, a]` with each 0..1, or hsl `[h, s, l, a]` with h 0-360, s and l 0-100, and alpha 0..1 (1 when left out). A returned color always includes alpha.",
   },
   _colorValue: {
     anyOf: [

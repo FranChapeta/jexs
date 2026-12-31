@@ -7,7 +7,7 @@ import type { JexsNodeSchema, Methods, Options } from "../schema.js";
 const schema = {
     blob: {
       output: { $ref: "#/$defs/_blob" },
-      markdownDescription: "Makes a blob, a run of bytes with a media type, from bytes or text (as UTF-8). Given a stream of bytes or text, such as a request's `request.body` or a `$toBytes` over a stream, it reads the stream to its end and holds all of it, so `$blobCheck`, `$blobBytes` or a `$file` `write` can take what the stream carried. With `name` it is a file: a blob that has a name. A blob or file is what a file upload is in `request.body`, and what `$fetch` gives with `raw: true`; its `name`, `type` and `size` are read with `$var`. It is never written as data, only held in a variable and given to what takes one: a `$file` `write`, a `$fetch` `body`, a response.",
+      markdownDescription: "Makes a blob, bytes with a media type, from text, bytes or a stream of either, read to its end. With `name` it is a file. An upload in `request.body` and a `$fetch` with `raw: true` are blobs too: read their `name`, `type` and `size` with `$var`, and give them to what takes one, such as a `$file` `write`, a `$fetch` `body` or a response.",
       outputDescription: "The blob; a file when `name` is given.",
       examples: [
         "{ \"$blob\": \"id,name\\n1,Ada\\n\", \"type\": \"text/csv\", \"name\": \"people.csv\" }",
@@ -39,7 +39,7 @@ const schema = {
     blobCheck: {
       $ref: "#/$defs/_blob",
       output: { $ref: "#/$defs/_blob" },
-      markdownDescription: "Checks a blob or file against the rules a file upload's field takes, wherever it came from: a fetched one, or one from disk. Its type is read from its first bytes where they show a known format (a PNG, a PDF, a ZIP), whatever type it says it is, and one that says it is such a format without the bytes of one is refused. One that isn't among `types` fails with status 415, and one larger than `maxSize` with 413.",
+      markdownDescription: "Checks a blob's or file's type and size, wherever it came from. A known format (a PNG, a PDF, a ZIP) is told by its first bytes, whatever type it says it is. One that isn't among `types` fails with status 415, and one larger than `maxSize` with 413.",
       outputDescription: "The blob or file, its `type` the one its bytes show.",
       examples: [
         "{ \"$blobCheck\": { \"$fetch\": { \"$var\": \"url\" }, \"raw\": true }, \"types\": [\"image/*\"], \"maxSize\": 1048576 }",

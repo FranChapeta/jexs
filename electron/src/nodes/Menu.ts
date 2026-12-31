@@ -148,7 +148,7 @@ const schema = {
       items: { $ref: "#/$defs/_menuItem" },
       output: "null",
       markdownDescription:
-        "Set the native menu from a JSON item tree. Calling it again replaces the current menu, which is how you grey out an item or toggle a checkbox — there is no separate update op.\nWithout `window` this is the application menu. With it, the menu attaches to that window alone (on macOS, where the menu bar belongs to the app, the focused window's menu becomes the application menu).\n`do` steps run in the **main** process with `menuLabel`, `menuId` and `menuChecked` bound; DOM ops inside them are forwarded to the window automatically.\nThe tree may be an expression instead of a literal — `{ \"$var\": \"menu\" }`, or a file. Load a file with `\"data\": true`, otherwise it is resolved as an expression and the `do` handlers are destroyed before they arrive.",
+        "Set the native menu from a JSON item tree: the application's, or with `window` that window's. Set it again to change it, such as to grey out an item.\nAn item's `do` steps run in the main process, with `menuLabel`, `menuId` and `menuChecked`, and reach the page as any page step does.\nThe tree may come from `$var`, or from a file read with `\"data\": true`, which keeps its `do` steps from running as it is read.",
       examples: [
         "{ \"$menu\": [{ \"label\": \"File\", \"submenu\": [{ \"label\": \"Quit\", \"role\": \"quit\" }] }] }",
         "{ \"$menu\": { \"$file\": \"menu.json\", \"data\": true } }",

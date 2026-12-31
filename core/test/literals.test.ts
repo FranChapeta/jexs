@@ -170,9 +170,9 @@ test("a long synchronous sequence does not grow the stack", () => {
 test("an object with only global keys is refused", () => {
   assert.throws(
     () => resolver({ $catch: [{ $setVars: { ran: true } }] }, {}),
-    /A step needs an op: "\$catch"/,
+    /A step needs an expression: "\$catch"/,
   );
-  assert.throws(() => resolver({ a: 1, $as: "x" }, {}), /needs an op/);
+  assert.throws(() => resolver({ a: 1, $as: "x" }, {}), /needs an expression/);
 });
 
 test("$return alone is still a value, not an error", () => {
@@ -239,5 +239,5 @@ test("switch literal cases stay lazy and ignore inherited names", () => {
 });
 
 test("a literal map key starting with $ dispatches", () => {
-  assert.throws(() => resolver({ $setVars: { $nope: 1 } }, {}), /Unknown op "\$nope"/);
+  assert.throws(() => resolver({ $setVars: { $nope: 1 } }, {}), /Unknown expression "\$nope"/);
 });

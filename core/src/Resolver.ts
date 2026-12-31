@@ -538,7 +538,7 @@ export function withCatch(fn: () => unknown, step: unknown, context: Context): u
 /** What `key` runs once the lazy module declaring it has loaded. */
 export function load(self: ResolverImpl, key: string): Promise<MethodEntry> {
   const loader = self.lazyMap.get(key);
-  if (!loader) throw new Error(`Unknown op "${key}".`);
+  if (!loader) throw new Error(`Unknown expression "${key}".`);
   let pending = self.pendingLoads.get(loader);
   if (!pending) {
     pending = Promise.resolve(loader(self)).catch((err: unknown) => {
@@ -550,7 +550,7 @@ export function load(self: ResolverImpl, key: string): Promise<MethodEntry> {
   return pending.then(() => {
     for (const [lazyKey, fn] of self.lazyMap) { if (fn === loader) self.lazyMap.delete(lazyKey); }
     const loaded = self.keyMap.get(key);
-    if (!loaded) throw new Error(`Unknown op "${key}": its module loaded without registering it.`);
+    if (!loaded) throw new Error(`Unknown expression "${key}": its module loaded without registering it.`);
     return loaded;
   });
 }

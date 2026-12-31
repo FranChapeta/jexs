@@ -217,7 +217,7 @@ export class DatabaseTableNode extends Node implements Methods<Schema, typeof Da
       lazy: true,
       output: "string",
       outputDescription: "The table's name.",
-      markdownDescription: "Creates a table from a table document: JSON Schema for its rows, whose `properties` are the columns, beside the settings that build the table. The document is registered with `$schema` as `table/<name>` first, and once registered, every `$queryInsert`, `$queryUpsert` and `$queryUpdate` on the table is checked against it. The value is the document, kept as written so its `validator` stays steps (load a file with `$file` and `data: true`), or the name of a registered one. A table that already exists is an error; `$tableSync` brings an existing one up to date instead.",
+      markdownDescription: "Creates a table from a table document, a JSON Schema for its rows whose `properties` are the columns, or from the name of a registered one. Load the document with `data: true`. It is registered as `table/<name>`, and rows written to the table are checked against it from then on. A table that exists is an error: `$tableSync` brings one up to date.",
       examples: [
         "{ \"$tableCreate\": { \"$file\": \"db/users.json\", \"data\": true } }",
       ],
@@ -228,7 +228,7 @@ export class DatabaseTableNode extends Node implements Methods<Schema, typeof Da
       lazy: true,
       output: tableNames,
       outputDescription: "The names of the tables it created.",
-      markdownDescription: "Makes the database match table documents, adding only: it creates the tables that are missing, and adds the columns and named indexes an existing table lacks. A required column added to a table with rows is nullable until `$tableAlter` makes it NOT NULL. It never changes, renames or drops what is there, since that could lose data; it warns about columns the document lacks, for `$tableAlter` to deal with. The value is a table document, registered first as `$tableCreate` does; a registered table's name; or `\"*\"` for every registered table.",
+      markdownDescription: "Makes the database match table documents: creates the tables that are missing, and adds the columns and named indexes a table lacks. It never changes or drops what is there, and warns about columns the document lacks: use `$tableAlter` for those. The value is a table document, a registered table's name, or `\"*\"` for every one. A required column added to a table with rows is nullable until `$tableAlter` changes it.",
       examples: [
         "{ \"$tableSync\": \"*\" }",
         "{ \"$tableSync\": { \"$file\": \"db/users.json\", \"data\": true } }",
@@ -237,7 +237,7 @@ export class DatabaseTableNode extends Node implements Methods<Schema, typeof Da
     tableAlter: {
       type: "string",
       output: "null",
-      markdownDescription: "Changes the structure of the table the value names, applying in this order: `dropIndexes`, `add`, `rename`, `change`, `drop`, `addIndexes`. Each is done as given, so adding a column that exists or dropping one that does not is an error. To make a column NOT NULL once its rows have a value, `change` it with its name in `required`. A failure partway leaves the earlier changes made; on PostgreSQL and SQLite, wrap the step in `$database: \"transaction\"` to apply all or none. The table's registered document stays as it is, for `$schema: \"register\"` to replace.",
+      markdownDescription: "Changes a table's structure, in this order: `dropIndexes`, `add`, `rename`, `change`, `drop`, `addIndexes`. To make a column NOT NULL once its rows have a value, `change` it with its name in `required`. A failure leaves the earlier changes made, unless the step is in a `$database: \"transaction\"` (not on MySQL). The table's registered document stays as it is.",
       examples: [
         "{ \"$tableAlter\": \"users\", \"add\": { \"email\": { \"type\": \"string\" } } }",
         "{ \"$tableAlter\": \"users\", \"change\": { \"email\": { \"type\": \"string\" } }, \"required\": [\"email\"] }",
@@ -267,7 +267,7 @@ export class DatabaseTableNode extends Node implements Methods<Schema, typeof Da
       type: "string",
       output: { $ref: "#/$defs/_tableColumnsInfo" },
       outputDescription: "The columns by name, in the table's order: each one's `type`, `maxLength`, `nullable`, `default` and `primaryKey`, as the database reports them.",
-      markdownDescription: "Lists the columns of the table or view the value names, from the database, whether or not a document is registered for it, in one query. A table that does not exist is an error, and so is a PostgreSQL materialized view, which `information_schema` leaves out. Under a `$database` validator it is checked as a `$querySelect` of the table: the database's own catalog is refused, and the `rows` steps and the table's own `validator` run with `operation: \"select\"`.",
+      markdownDescription: "Lists the columns of a table or view as the database has them, whether or not a document is registered for it. A table that does not exist is an error, and so is a PostgreSQL materialized view. Under a `$database` validator it is checked as a `$querySelect` of the table.",
       examples: ["{ \"$tableColumns\": \"users\" }"],
     },
     tableDrop: {

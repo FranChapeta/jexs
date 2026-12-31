@@ -1,4 +1,4 @@
-**An op runs where its package does.** `describe_expression` names the package: `@jexs/server` ops (`$querySelect`, `$file`, `$session`) run on the server and `@jexs/client` ops (`$setProp`, `$addClass`) in the browser; `@jexs/core` ops run in both. A browser handler that needs the database calls a route with `$fetch`.
+**An expression runs where its package does.** `describe_expression` names the package: those of `@jexs/server` (`$querySelect`, `$file`, `$session`) run on the server and those of `@jexs/client` (`$setProp`, `$addClass`) in the browser; `@jexs/core` runs in both. A browser handler that needs the database calls a route with `$fetch`.
 
 ## Layout
 

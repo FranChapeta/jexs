@@ -26,7 +26,7 @@ const schema = {
       type: "string",
       output: "null",
       markdownDescription:
-        "Put an icon in the system tray. The value is the icon path, relative to the project root.\nCalling it again updates the existing tray in place rather than adding a second one, so this doubles as the update path for the tooltip or the menu.\n**A tray app outlives its windows**: closing the last window no longer quits on Windows or Linux, because minimize-to-tray is the whole point. Give the tray menu a Quit item, or the app becomes unkillable from the UI.",
+        "Put an icon in the system tray. The value is the icon path, relative to the project root. Once more updates it, such as its tooltip or menu.\n**An app with a tray goes on when its last window closes**, so give its menu a Quit item.",
       examples: [
         "{ \"$tray\": \"assets/icon.png\", \"tooltip\": \"My App\", \"menu\": [{ \"label\": \"Quit\", \"role\": \"quit\" }] }",
       ],

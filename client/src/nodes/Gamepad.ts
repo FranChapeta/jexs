@@ -133,7 +133,7 @@ export class GamepadNode extends Node implements Methods<Schema> {
     gamepad: {
       type: "number",
       output: { $ref: "#/$defs/_gamepad" },
-      markdownDescription: "Reads the controller at an index (the first one connected is `0`) as the browser gives it: a `Gamepad`, with `buttons` (each `{ pressed, touched, value }`) and `axes` by index. On a pad whose `mapping` is `\"standard\"`, buttons 0 to 3 are the bottom, right, left and top face buttons, 4 and 5 the bumpers, 6 and 7 the triggers, 8 and 9 select and start, 10 and 11 the stick presses, 12 to 15 the d-pad up, down, left and right, and 16 home; axes 0 and 1 are the left stick, 2 and 3 the right.\n\nRead it every frame, in `glInit`'s `onFrame`, for movement and held buttons; for a press, handle `gamepadbuttondown` on an element instead, as you would `keydown`. To send input to a server, pass `changes`.\n\nBrowsers show a page no controller until a button is pressed on it while the page is open.",
+      markdownDescription: "Reads the controller at an index (the first one connected is `0`) as the browser gives it: a `Gamepad`, with `buttons` (each `{ pressed, touched, value }`) and `axes` by index. On a standard pad, buttons 0 to 3 are the bottom, right, left and top face buttons, 12 to 15 the d-pad up, down, left and right, and axes 0 and 1 the left stick; the README of @jexs/client lists the rest.\n\nRead it every frame, in `glInit`'s `onFrame`, for movement and held buttons; for a press, handle `gamepadbuttondown` on an element, as you would `keydown`. Browsers show a page no controller until a button is pressed on it.",
       outputDescription: "The pad, or `undefined` when no pad has that index.",
       examples: [
         "{ \"$gamepad\": 0, \"$as\": \"pad\" }",
@@ -156,7 +156,7 @@ export class GamepadNode extends Node implements Methods<Schema> {
               siblings: {
                 throttle: {
                   type: "number",
-                  markdownDescription: "Report at most once per this many milliseconds: a read sooner than that after the last one that reported gives `{}`, and the next one after it gives everything that changed since, merged. For sending input to a server at a steady rate, whatever the frame rate. A button pressed and released between two reports has not changed, so send presses that must arrive from `gamepadbuttondown`.",
+                  markdownDescription: "Report at most once per this many milliseconds, with all that changed since merged, to send input to a server at a steady rate. A button pressed and released between two reports has not changed, so send presses that must arrive from `gamepadbuttondown`.",
                 },
               },
             },

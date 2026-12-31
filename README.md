@@ -57,7 +57,7 @@ Top-level arrays are step lists run sequentially. Each step can store its result
 
 Routes are a tree: `methods` handles the current path, `children` nests segments, and `*` captures a single param under `paramName` (here available to the page as `request.params.id`), optionally constrained by `paramRegex`, which must match the whole segment.
 
-Setting `"client": true` makes the server serve the `@jexs/client` browser bundle and auto-inject the script tag into rendered `<head>` elements. The browser downloads the code behind some ops, such as the WebGL and physics ones, the first time a page runs one; `"pathRules": [{ "path": "/play/**", "preload": ["glInit"] }]` beside `client` has the pages under `/play/` download it along with the script instead.
+Setting `"client": true` makes the server serve the `@jexs/client` browser bundle and auto-inject the script tag into rendered `<head>` elements. The browser downloads the code behind some expressions, such as the WebGL and physics ones, the first time a page runs one; `"pathRules": [{ "path": "/play/**", "preload": ["glInit"] }]` beside `client` has the pages under `/play/` download it along with the script instead.
 
 **An HTML page** — declarative element tree with reactive children:
 
@@ -88,9 +88,9 @@ Setting `"client": true` makes the server serve the `@jexs/client` browser bundl
 
 A few rules govern how every expression is resolved. Worth internalizing — they explain most "why didn't that work" moments.
 
-**Dispatch: the `$` key is the op.** A step names its operation with exactly one `$`-prefixed key (`$if`, `$map`, `$concat`, …); its other keys are that node's options ("siblings"), and never dispatch whatever they are called. A `$` key that is not a known op is an error, and so are two ops in one object.
+**The `$` key is the expression.** An expression is an object with exactly one `$`-prefixed key, which says what it does (`$if`, `$map`, `$concat`, …); its other keys are options ("siblings"), and never run anything whatever they are called. A `$` key that names no known expression is an error, and so are two of them in one object.
 
-**No `$` key, no dispatch.** An object without one is **data**: the resolver resolves each value and returns the object, so a row with a `count` or `file` column is never mistaken for an op. Files are the exception, since a whole file is resolved as a template: load data files with `"data": true` — `{ "$file": "data/posts.json", "data": true }` returns the parsed JSON untouched.
+**No `$` key, no expression.** An object without one is **data**: the resolver resolves each value and returns the object, so a row with a `count` or `file` column is never mistaken for an expression. Files are the exception, since a whole file is resolved as a template: load data files with `"data": true`. `{ "$file": "data/posts.json", "data": true }` returns the parsed JSON untouched.
 
 **Values are data; they never run.** A slot may take an expression, which resolves once into what the slot needs. What it returns is data: a value read with `$var`, a request's body or a database row is not resolved again, even if it holds `$` keys. To run steps kept in a variable, ask for it with `{ "$runVar": "card" }`.
 

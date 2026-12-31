@@ -45,7 +45,7 @@ AGENTS.md                rules, commands and common mistakes, for coding agents
 CLAUDE.md                imports AGENTS.md, for Claude Code
 .mcp.json                registers the @jexs/mcp server
 .claude/settings.json    approves that server and its tools in Claude Code
-.vscode/, .jexs-schema.json   autocomplete and validation for every installed op
+.vscode/, .jexs-schema.json   autocomplete and validation for every installed expression
 .prettierrc.json, .gitignore, .gitattributes
 ```
 

@@ -18,7 +18,7 @@ const schema = {
       map: true,
       lazy: true,
       output: "null",
-      markdownDescription: "Resolves each value in the map, in order, and writes the result back into the context (supports dot-paths, e.g. `\"request.body.id\"`). A step in place of the map resolves to an object whose keys are all written.\nPass `\"data\": true` to write the values as data, without resolving them.\nPass `\"$bubble\": true` to write them in an enclosing scope instead (the nearest that has each as its own, else the outermost the write can reach), so they survive after the current file/loop/handler returns.\nPass `\"readonly\": true` to make the values read-only, so no step can change the objects and arrays they hold.",
+      markdownDescription: "Sets variables: resolves each value in the map, in order, and writes it under its name or dot-path (`\"cart.total\"`). An expression in place of the map gives an object whose keys are all written.\nWith `\"$bubble\": true` they are written in an enclosing scope, so they outlive the current file, loop or handler.",
       outputDescription: "Always `null`. `setVars` is used for its side-effect of writing into the context, which later steps read via `{ \"$var\": \"…\" }`.",
       examples: [
         "{ \"$setVars\": { \"count\": 0, \"name\": { \"$var\": \"user.name\" } } }",
@@ -30,7 +30,7 @@ const schema = {
         },
         readonly: {
           type: "boolean",
-          description: "Make each value read-only as it is written: no step can change its objects and arrays afterwards, at any depth, whether through a dot-path `$setVars`, another variable holding the same object, or `$push`, `$sort` and the other ops that change an array (with `clone: true` they work on a copy instead). For data that many flows read and none should change, such as a server's startup data, which every request shares. The variable itself can still be set to a new value.",
+          description: "Make each value read-only: no step can change its objects and arrays afterwards, at any depth (`$push`, `$sort` and the like need `clone: true`). The variable itself can still be set to a new value. For data every request shares, such as a server's startup data.",
         },
       },
     },
@@ -52,7 +52,7 @@ const schema = {
         allow: {
           type: "array",
           items: { type: "string" },
-          description: "The only ops the steps may run, by name without the `$` (`[\"tag\", \"if\", \"var\"]`); any other throws, in a step they hold, in a `$file` they load, or in a `$runVar` they run, which can narrow the list but never widen it. The steps run in a scope of their own, so a `$bubble` stops before the caller's variables. For steps an app holds but did not write, such as a page an editor saved.",
+          description: "The only expressions the steps may run, by name without the `$` (`[\"tag\", \"if\", \"var\"]`). Any other throws, also in what they load or run, which can only narrow the list. A `$bubble` stops before the caller's variables. For steps an app holds but did not write, such as a page an editor saved.",
         },
       },
     },
@@ -80,7 +80,7 @@ export class VariablesNode extends Node implements Methods<typeof schema> {
     const ops: string[] = [];
     for (let i = 0; i < allow.length; i++) {
       const op = allow[i];
-      if (typeof op !== "string") throw new Error("$runVar: `allow` takes a list of op names");
+      if (typeof op !== "string") throw new Error("$runVar: `allow` takes a list of expression names");
       ops.push(op.replace(/^\$/, ""));
     }
     // A list inside another keeps only what both allow.

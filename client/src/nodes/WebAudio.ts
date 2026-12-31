@@ -22,7 +22,7 @@ const LATENCY_HINTS = ["interactive", "balanced", "playback"] as const;
 const AUDIO_SIBLINGS: Record<string, JexsPropertySchema> = {
   sources: {
     lazy: true,
-    markdownDescription: "What feeds the node, mixed: audio nodes, a split's channels (`split.outputs.0`), outputs (their whole mix), mic or camera tracks, streams, `<audio>`/`<video>` elements, and nodes of another graph, one or a list. A nested `$audio` here is made first and joins this node's graph. For a `merge`, entry N feeds channel N.\n\nThe handle's `sources` is this list, live: `$push`, `$remove` and `$setVars` on it connect and disconnect, and a source that ends (a clip played out, a track stopped or unplugged) leaves it. Nothing is heard unless it reaches the `sources` of an output, from `$audioOutput`.",
+    markdownDescription: "What feeds the node, mixed: audio nodes, a split's channels (`split.outputs.0`), outputs (their whole mix), mic or camera tracks, streams, `<audio>`/`<video>` elements, and nodes of another graph, one or a list. For a `merge`, entry N feeds channel N. The handle's `sources` is this list, live: `$push`, `$remove` and `$setVars` on it connect and disconnect. Nothing is heard unless it reaches the `sources` of an `$audioOutput`.",
   },
   params: {
     type: "object",
@@ -31,19 +31,19 @@ const AUDIO_SIBLINGS: Record<string, JexsPropertySchema> = {
   },
   graph: {
     $ref: "#/$defs/_audioOutput",
-    markdownDescription: "The output whose graph to make the node in, from `$audioOutput`. Nested `$audio` steps in `sources` and `params` inherit it, so it is given once, on the outermost. Without it a node joins the graph of the nodes it is fed from, or the default output's. A node of another graph in its `sources` crosses in as what it outputs.",
+    markdownDescription: "The output whose graph to make the node in, from `$audioOutput`. Nested `$audio` steps inherit it. Without it a node joins the graph of the nodes it is fed from, or the default output's.",
   },
   volume: paramSchema("The node's output level, from 0, 1 as it is (default `1`), or points to reach on the graph's clock, as any param takes: a fade. Not `gain`, which is a kind's own param."),
   muted: { type: "boolean", description: "Silence the node's output, keeping its `volume` (default `false`)." },
   bins: { type: "number", description: "How many bands the handle's `bands` reads, 1 to 128 (default `16`)." },
   once: {
     type: "boolean",
-    markdownDescription: "For a node with an input, made for one use: release it once the sources it was fed have all ended (default `false`), rather than going on for the next. So a note's own filter, fed its oscillators, goes when they do, leaving the `sources` it is in. Taking sources out with `$remove` or `$setVars` doesn't end it: only sources ending do.",
+    markdownDescription: "For a node with an input, made for one use: release it once the sources it was fed have all ended (default `false`), as a note's own filter goes with its oscillators. Taking sources out with `$remove` or `$setVars` doesn't end it.",
   },
   at: { type: "number", description: "For a clip, an oscillator, a noise or a constant: when it starts, in seconds from now; in a render, from its start (default `0`). Not with `time`." },
   time: {
     type: "number",
-    markdownDescription: "For a clip, an oscillator, a noise or a constant: when it starts, on its graph's clock, as the output's `time` reads it. Nodes given the same `time` start together to the sample, however long the steps making them take, which `at` can't promise: a timeline reads `time` once and starts every clip from it. A time already past starts it at once. Not with `at`.",
+    markdownDescription: "For a clip, an oscillator, a noise or a constant: when it starts, on its graph's clock, as the output's `time` reads it. Nodes given the same `time` start together to the sample, which `at` can't promise. A time already past starts it at once. Not with `at`.",
   },
   duration: { type: "number", description: "For a clip, an oscillator, a noise or a constant: how long it plays, in seconds (default: a clip to its end, the others until stopped)." },
   offset: { type: "number", description: "For a clip: where in it to start, in seconds (default `0`)." },
@@ -234,7 +234,7 @@ const schema = {
       type: ["string", "object"],
       enum: KIND_NAMES,
       output: { $ref: "#/$defs/_audioHandle" },
-      markdownDescription: "Makes an audio node fed by its `sources`, as an expression of its inputs: a kind (`\"gain\"`, `\"filter\"`, `\"oscillator\"`, ...) with its settings as siblings, or a clip (from `$audioDecode`) given as the value itself, which plays it. Live media (a mic or camera track, a stream, an `<audio>`/`<video>` element) goes straight into a node's `sources`. What is heard is what reaches an output's `sources`, from `$audioOutput`.\n\nA clip plays at once (or at `at`) and is released when it ends, leaving the `sources` it is in, so each step is a new play and an effect fired twice overlaps; `loop` with `loopStart` and `loopEnd` repeats a section of it. Other nodes never end by themselves: a node goes on when what fed it ends, for the next source, unless made with `once`, for one use, which releases it with the last of them, as a note's own filter goes with its oscillators.\n\nAn element in `sources` is heard only through the graph from then on, as browsers route it once and for good; pause and play the element itself to keep it connected.\n\nStore the handle with `$as` to read and set it by path: its settings, `volume`, `muted`, `sources`, `params`, and the taps `level`, `peak`, `levels`, `peaks`, `bands` and `stream`. In an event handler, add `$bubble` so other handlers see it. `$mediaStop` stops it; replacing a handle that is still looping leaves the old one playing.",
+      markdownDescription: "Makes an audio node fed by its `sources`, as an expression of its inputs: a kind (`\"gain\"`, `\"filter\"`, `\"oscillator\"`, ...) with its settings as siblings, or a clip (from `$audioDecode`) given as the value itself, which plays it: a sound effect, or music with `loop`. What is heard is what reaches the `sources` of an `$audioOutput`.\n\nEach step with a clip is a new play, so an effect fired twice overlaps, and the clip is released when it ends.\n\nStore the handle with `$as` to read and set it by path, such as `music.volume`, and to stop it with `$mediaStop`. In an event handler, add `$bubble` so other handlers see it.",
       examples: [
         "{ \"$audio\": { \"$var\": \"song\" }, \"loop\": true, \"volume\": 0.6, \"$as\": \"music\" }",
         "{ \"$audio\": \"gain\", \"sources\": [{ \"$var\": \"mic\" }], \"$as\": \"voice\" }",
@@ -248,7 +248,7 @@ const schema = {
     audioOutput: {
       type: "boolean",
       output: { $ref: "#/$defs/_audioOutput" },
-      markdownDescription: "The speakers, as a node taking `sources`: what it lists is heard. `true` is the default output, the same one each time, built on first use; inside `$audioRender`, the render's. Its `sources` here add to what it plays already, as the default output is shared; the output's own `sources` is that list, live, as a node's is. Its `volume`, `muted`, `level`, `peak`, `bands` and `stream` are the whole mix's.\n\nWith options it is a new output: one more Web Audio graph, with its own clock, rate and device. Graphs are islands, each on its own clock: a node of another graph in a `sources` crosses in as what it outputs, so a cue mix goes to headphones as it is.\n\nA realtime output starts once the page has had a gesture, such as the click that plays the first sound.",
+      markdownDescription: "The speakers, as a node taking `sources`: what it lists is heard. `true` is the default output, the same one each time (inside `$audioRender`, the render's), and `sources` add to what it plays. Its `volume`, `muted`, `level` and the like are the whole mix's.\n\nWith other options it is a new output, with its own clock, rate and device, such as headphones for a cue mix.\n\nBrowsers play no sound before a gesture, such as a click.",
       examples: [
         "{ \"$audioOutput\": true, \"sources\": [{ \"$audio\": { \"$var\": \"kick\" } }] }",
         "{ \"$audioOutput\": true, \"$as\": \"studio\" }",
@@ -268,7 +268,7 @@ const schema = {
     },
     audioDecode: {
       output: { $ref: "#/$defs/_audioClip" },
-      markdownDescription: "Decodes a file's bytes into a clip: an ArrayBuffer, a typed array or a Blob, in any format the browser decodes. Every browser takes WAV, MP3, AAC (M4A) and FLAC; Opus and Vorbis decode in Chrome and Firefox, and in Safari only in recent versions.\n\nA clip is held whole as float32 samples, about 90 MB for a 4-minute stereo song, so it suits effects, loops, takes and anything edited. A long track plays through an `<audio>` element, which streams, in a node's `sources`.",
+      markdownDescription: "Decodes a file's bytes into a clip: what `$fetch` or a picked file gives. Every browser takes WAV, MP3, AAC (M4A) and FLAC, and Safari only recently Opus and Vorbis.\n\nA clip is held whole, about 90 MB for a 4-minute stereo song. For a long track, put an `<audio>` element, which streams, in a node's `sources`.",
       outputDescription: "The clip. Bytes that can't be decoded throw, saying why.",
       examples: [
         "{ \"$audioDecode\": { \"$fetch\": \"/sounds/kick.wav\" }, \"$as\": \"kick\" }",
@@ -279,7 +279,7 @@ const schema = {
     },
     audioEncode: {
       output: { type: "object", $ref: "#/$defs/_blob" },
-      markdownDescription: "Encodes a clip as a file at the clip's own rate and channels, for a download, an upload, storage, or `$audioDecode` again.\n\nBy default a WAV: 16-bit, about 10 MB per stereo minute, which every player takes; 24-bit, as studios deliver; or 32-bit float, the clip exactly as it is, which keeps a take or a mix to be worked on again without losing anything.\n\n`format` compresses it with the browser's own encoder, faster than realtime: `\"opus\"`, an Ogg Opus file, the best sound for its size, which current browsers play; or `\"aac\"`, an M4A, which every player and phone plays. A minute of stereo is about 1 MB as Opus at 128 kb/s, and 1.4 MB as AAC at 192 kb/s. Each is cut to the clip's length; Opus is made at 48 kHz, so a clip at another rate starts under a millisecond late in Chrome. Which formats this browser encodes is up to it, and its system for AAC: `$audioFormats` lists them, and one it can't encode throws, naming those it can. Compressed formats take mono or stereo.",
+      markdownDescription: "Encodes a clip as a file at the clip's own rate and channels, for a download, an upload or storage. A WAV by default, about 10 MB per stereo minute.\n\n`format` compresses a mono or stereo clip to about a tenth of that: `\"opus\"` sounds best for its size, and `\"aac\"` plays everywhere. Not every browser encodes both: `$audioFormats` lists those it can.",
       outputDescription: "A blob typed `audio/wav`, `audio/ogg; codecs=opus` or `audio/mp4`, which a `$fetch` body sends with that Content-Type; for Opus and AAC, a promise of it.",
       examples: [
         "{ \"$audioEncode\": { \"$var\": \"take\" }, \"$as\": \"wav\" }",
@@ -289,7 +289,7 @@ const schema = {
       siblings: {
         format: { type: "string", enum: [...ENCODE_FORMATS], default: "wav", description: "The file: `\"wav\"`, uncompressed; `\"opus\"`, Ogg Opus; or `\"aac\"`, M4A." },
         bits: { type: "number", enum: [...WAV_BITS], default: 16, description: "For a WAV, bits a sample: `16`, `24`, or `32` for floats, the clip exactly as it is." },
-        bitrate: { type: "number", description: "For Opus and AAC, bits a second: by default 64000 a channel for Opus and 96000 for AAC, 128 and 192 kb/s in stereo, about the best either gets for music. Lower is smaller: Opus keeps speech clear at 32000. Opus takes any from 6000 to 510000; an AAC encoder often takes only a few, such as Chrome's on Windows 96000, 128000, 160000 or 192000 in stereo, and one it won't take throws." },
+        bitrate: { type: "number", description: "For Opus and AAC, bits a second: by default 64000 a channel for Opus and 96000 for AAC. Opus takes any from 6000 to 510000, and keeps speech clear at 32000; an AAC encoder often takes only a few, such as 128000 or 192000 in stereo, and throws for others." },
       },
     },
     audioFormats: {
@@ -302,7 +302,7 @@ const schema = {
     audioRender: {
       type: "number",
       output: { $ref: "#/$defs/_audioClip" },
-      markdownDescription: "Renders `do` into a clip of this many seconds, faster than realtime: the steps run against a graph of the render's own, which their `$audio` steps go into without naming it, and what reaches `{ \"$audioOutput\": true }` there is what the clip holds. So the same stored steps that play live export with `{ \"$audioRender\": 30, \"do\": { \"$runVar\": \"song\" } }`.\n\nInside it `at` counts from the render's start and params are set exactly. A render has no live input, so a track, stream or element in `sources` throws there. Its graph is finished once it renders, so a handle made inside reads `ended` after.\n\nEvery node made is processed from the moment it is made, so a render of many notes made all at once, before it starts, is slow. With `onTick`, the render stops every `every` seconds to run those steps, which make just what plays soon, as live playback makes notes a little ahead: a song of hundreds of notes renders several times faster.",
+      markdownDescription: "Renders `do` into a clip of this many seconds, faster than realtime: what reaches `{ \"$audioOutput\": true }` in its steps is what the clip holds, so the same stored steps that play a song live also export it. In them `at` counts from the render's start, and `sources` takes no live input, such as a track, a stream or an element.\n\nMany notes made at once in `do` render slowly: make them as the render goes, in `onTick`.",
       outputDescription: "The rendered clip.",
       examples: [
         "{ \"$audioRender\": 2, \"do\": { \"$audioOutput\": true, \"sources\": [{ \"$audio\": { \"$var\": \"kick\" }, \"at\": 0 }, { \"$audio\": { \"$var\": \"kick\" }, \"at\": 1 }] }, \"$as\": \"loop\" }",
@@ -311,7 +311,7 @@ const schema = {
       ],
       siblings: {
         do: { steps: true, required: true, description: "The steps building what is rendered." },
-        onTick: { steps: true, description: "Steps run as the render goes: once after `do`, then every `every` seconds of it, the render waiting for them each time, `time` holding the render's clock. Make in them what plays from a little after `time`, up to the next run or beyond, rather than the whole render's worth in `do`. A run that throws doesn't stop the render, which throws that error once done." },
+        onTick: { steps: true, description: "Steps run as the render goes: once after `do`, then every `every` seconds of it, with the render's clock in `time`. Make in them what plays from a little after `time`, up to the next run or beyond. If a run throws, the render throws that error once done." },
         every: { type: "number", description: "Seconds of the render between runs of `onTick` (default `1`, at least `0.01`). Needs `onTick`." },
         sampleRate: { type: "number", description: "Samples per second (default `48000`, as graphs and decoded clips have, so the clip plays without resampling; `44100` for a CD-rate export)." },
         channels: { type: "number", description: "How many channels (default `2`)." },

@@ -94,7 +94,7 @@ export const MESH_INPUTS: Pick<JexsMethodSchema, "siblings" | "variants" | "excl
         },
         looks: {
           type: "object",
-          description: "How this mesh looks as a part of a whole file, whatever the entity with that file looks like: any of the entity's `color`, `opacity`, `texture`, `normalMap`, `normalScale`, `alphaCutoff`, `doubleSided`, `shader`, `blend`, `emissive`, `castShadow`, `depthTest`, `depthBias`, `drawDistance` and `outline`. `{ \"color\": [1, 1, 1, 1] }` keeps the tires of a car black when the car is painted. In a `scene`, it is a field of the mesh. Updating the part itself, such as `car1/tires`, still changes it.",
+          description: "How this mesh looks as a part of a whole file, whatever the entity with that file looks like, by the same fields: `{ \"color\": [1, 1, 1, 1] }` keeps the tires of a car black when the car is painted. In a `scene`, it is a field of the mesh.",
         },
         lod: {
           type: ["boolean", "array"],
@@ -105,21 +105,21 @@ export const MESH_INPUTS: Pick<JexsMethodSchema, "siblings" | "variants" | "excl
               below: { type: "number", required: true, description: "How tall this mesh is on the screen when the simpler one takes over, as a part of the view's height: `0.25` for a quarter of it. It goes by the ball around the mesh." },
             },
           },
-          description: "Draw simpler versions of the mesh where it is small on the screen (default `false`). `true` has them made in the background, each used only where it is less than a pixel off: for meshes with many triangles that are seen from afar. A list has other meshes used, for what can't be simplified by itself, such as grass, leaves, or a tree that becomes a flat picture. Collisions and rays always go by the mesh itself.",
+          description: "Draw simpler versions of the mesh where it is small on the screen (default `false`). `true` has them made in the background, for meshes with many triangles that are seen from afar. A list has other meshes used, for what can't be simplified by itself, such as grass and leaves.",
         },
       },
     },
     scene: {
       $ref: "#/$defs/_scene",
-      description: "A whole file as `$parseGLB` or `$parseGLTF` gives it. An entity with this mesh gets everything in the file: its meshes with their materials, how they are placed, and their bones. Each is an entity named after both, such as `boat1/motor`. The file's meshes are registered too, each under this id and its own, such as `boat/hull/0`, or with `node` under this id and the name of the part that has it, such as `boat/hull`.",
+      description: "A whole file as `$parseGLB` or `$parseGLTF` gives it. An entity with this mesh gets everything in the file: its meshes with their materials, how they are placed, and their bones, each an entity named after both, such as `boat1/motor`. The file's meshes are registered too, such as `boat/hull/0`.",
       siblings: {
-        node: { type: "string", description: "Take only the thing of this name in the file, with all that is below it, as a mesh of its own: one of a file that is a set of things. It is where the entity is, wherever it is in the file, and its parts are named as there, with a number added to a name it has twice. One that is a single mesh has no parts." },
+        node: { type: "string", description: "Take only the thing of this name in the file, with all that is below it, as a mesh of its own: one of a file that is a set of things. It is where the entity is, wherever it is in the file." },
         lod: { type: "boolean", description: "Draw simpler versions of each of its meshes where it is small on the screen (default `false`), made in the background: for those with many triangles that are seen from afar. A mesh in the scene with a `lod` of its own goes by that." },
       },
     },
   },
   siblings: {
-    animations: { map: true, description: "What an entity with the mesh can play, by name, each as `$parseGLB` gives it (optional). A `scene` brings its own, to which these are added, as those from other files made for the same skeleton. They go by the names of the bones. Given alone for a mesh that is registered already, they take the place of the ones it has." },
+    animations: { map: true, description: "What an entity with the mesh can play, by name, each as `$parseGLB` gives it (optional). A `scene` brings its own, to which these are added, as those from other files made for the same skeleton. Given alone for a mesh that is registered already, they replace the ones it has." },
     store: STORE_SIBLING,
   },
 };

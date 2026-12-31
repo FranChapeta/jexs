@@ -29,7 +29,7 @@ test("each resolver dispatches only its own keys", () => {
 
   assert.equal(a({ $op: 1 }, {}), "A");
   // b has no `op` handler, so `$op` names an op it does not know.
-  assert.throws(() => b({ $op: 1 }, {}), /Unknown op "\$op"/);
+  assert.throws(() => b({ $op: 1 }, {}), /Unknown expression "\$op"/);
   assert.equal(a.keys.has("op"), true);
   assert.equal(b.keys.has("op"), false);
 });

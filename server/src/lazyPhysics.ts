@@ -14,7 +14,7 @@ export const PHYSICS_OPS = [
 
 async function loadPhysics(resolver: Resolver): Promise<void> {
   const { EntityNode, PhysicsNode, CollisionNode, JointNode, MeshNode } = await import("@jexs/physics").catch((err: unknown) => {
-    throw new Error(`entity, physics, collision, joint and mesh ops require "@jexs/physics", which is not installed. Run: npm i @jexs/physics`, { cause: err });
+    throw new Error(`entity, physics, collision, joint and mesh expressions require "@jexs/physics", which is not installed. Run: npm i @jexs/physics`, { cause: err });
   });
   for (const node of [new EntityNode(), new PhysicsNode(makePhysicsWorker), new CollisionNode(), new JointNode(), new MeshNode()]) resolver.registerNode(node);
 }

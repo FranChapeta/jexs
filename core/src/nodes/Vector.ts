@@ -102,7 +102,7 @@ const schemaDefs = {
     type: "array",
     items: { $ref: "#/$defs/numOrExpr" },
     minItems: 1,
-    description: "A vector: an array of numbers, `[x, y]` or `[x, y, z]` in space, or one of any length, such as an embedding. Two vectors in one op have the same length, except that a 2D one meets a 3D one at `z = 0`.",
+    description: "A vector: an array of numbers, `[x, y]` or `[x, y, z]` in space, or one of any length, such as an embedding. Two vectors in one expression have the same length, except that a 2D one meets a 3D one at `z = 0`.",
   },
 };
 

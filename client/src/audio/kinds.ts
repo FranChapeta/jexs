@@ -274,7 +274,7 @@ const KINDS: Readonly<Record<string, Kind>> = {
     },
   },
   pitchShift: {
-    markdownDescription: "Moves what it is fed up or down in pitch as it plays, at its own speed: a harmony beside a voice, a bass an octave below, a wobble from an LFO in its `params.detune`. Read in overlapping grains, as a clip's `preservesPitch` is, which blurs a sharp attack slightly, most at large shifts. It must hear a little ahead of what it plays to move it up, so it plays what it is fed `latency` seconds late, about 37 ms whatever `detune` is. Runs on Jexs's audio worklet, so it needs the worklet's URL, as a clip with `preservesPitch` does.",
+    markdownDescription: "Moves what it is fed up or down in pitch as it plays, at its own speed: a harmony beside a voice, a bass an octave below, a wobble from an LFO in its `params.detune`. It plays what it is fed `latency` seconds late, about 37 ms, and blurs a sharp attack slightly.",
     make: ctx => makePitchShifter(ctx),
     settings: {
       detune: param("How far it moves the pitch, in cents, 100 to a semitone (default `0`): up to `1200`, an octave up, and down to `-2400`, two octaves down."),
@@ -370,7 +370,7 @@ export const CLIP_SETTINGS: Readonly<Record<string, Setting>> = {
   playbackRate: param("For a clip: its speed, 1 as recorded (default `1`), shifting the pitch with it unless `preservesPitch`."),
   detune: param("For a clip: its pitch, in cents, 100 to a semitone (default `0`), shifting the speed with it unless `preservesPitch`."),
   preservesPitch: {
-    description: "For a clip: keep its speed and pitch apart (default `false`), as an `<audio>` element's `preservesPitch` does: `playbackRate` changes only how fast it plays and `detune` only its pitch, so a loop fits a tempo and a phrase moves to another key. Read in overlapping grains on the audio thread, which costs more than a plain clip and blurs it slightly, most at large changes.",
+    description: "For a clip: keep its speed and pitch apart (default `false`), as an `<audio>` element's `preservesPitch` does: `playbackRate` changes only how fast it plays and `detune` only its pitch, so a loop fits a tempo and a phrase moves to another key. It costs more than a plain clip, and blurs it slightly, most at large changes.",
     fixed: true,
     schema: { type: "boolean" },
     get: node => isStretchSource(node),

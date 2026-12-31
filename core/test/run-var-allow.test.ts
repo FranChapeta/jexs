@@ -32,7 +32,7 @@ test("allow takes op names, with or without the $", async () => {
   const ctx: Record<string, unknown> = { page: { $upper: "a" } };
   assert.equal(await resolve({ $runVar: "page", allow: ["$upper"] }, ctx), "A");
   await assert.rejects(async () => resolve({ $runVar: "page", allow: "upper" }, ctx), /\$runVar: "allow" expects an array, got "upper"/);
-  await assert.rejects(async () => resolve({ $runVar: "page", allow: [1] }, ctx), /`allow` takes a list of op names/);
+  await assert.rejects(async () => resolve({ $runVar: "page", allow: [1] }, ctx), /`allow` takes a list of expression names/);
 });
 
 test("a host may limit a context's ops before handing it to a resolver", async () => {

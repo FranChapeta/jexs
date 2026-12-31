@@ -1274,17 +1274,17 @@ export const GLOBAL_KEY_DOCS: Record<string, { markdownDescription: string; exam
   },
   catch: {
     markdownDescription:
-      "Step array to run if this expression throws. Catches ANY error, not just HTTP ones, on a step at any depth. The sequence then carries on with the catch's value as this step's result (so a sibling `$as` binds it). To end the enclosing sequence instead, return from the catch: a single expression lets `{ \"$return\": X }` through, while an array is a sequence of its own that consumes one level, so it needs `{ \"$return\": { \"$return\": X } }`. The `error` context variable carries `{ message }`, plus `status` when the thrower was an HTTP error (and whatever further variables it offered, e.g. `fetch`'s `response`).",
+      "Steps to run if this expression throws, with the error in `error`: its `message`, and an HTTP error's `status`. Their value becomes this step's result, and the steps after it go on. To end those instead, give a single step that resolves to `{ \"$return\": X }`, not an array, which would keep the return to itself.",
     examples: ["{ \"$fetch\": \"/api/users\", \"$catch\": [{ \"$var\": \"error.message\" }] }"],
   },
   then: {
     markdownDescription:
-      "Run these steps as a FIRE-AND-FORGET continuation (like a Promise `.then`): the step returns immediately (later steps do NOT block on it), and once this expression settles, the steps run with the result bound as `result`. A rejection runs `$catch`. The step itself yields `null`, as the result is delivered to `result`, not returned, so `$as` is refused beside it: read the value via `result` inside `$then`. Works on ANY node, at any depth; use it to kick off async I/O (`query`, `file`, a host `dialog`, `thread`) without stalling the sequence. (Under `$if`, `then` is the branch, not a continuation.)",
+      "Steps to run once this expression is done, without the steps after it waiting: for a request or other slow work. They read what it gave as `result`; the step itself gives `null`, so `$as` is refused beside it. A failure runs `$catch`. (The `then` of `$if`, without the `$`, is its branch.)",
     examples: ["{ \"$fetch\": \"/api/saves\", \"$then\": [{ \"$setProp\": [\"#list\", \"innerHTML\", { \"$var\": \"result\" }] }] }"],
   },
   bubble: {
     markdownDescription:
-      "Modifier for a write, only valid alongside `$as`, `$setVars` or `$translate` (which then sets the language there). Writes the variable in an enclosing scope instead of the current one, so it survives after the current file / loop / handler returns: the nearest enclosing scope that has the variable as its own (one that bound it, such as a loop's item or a file's params, or wrote it without `$bubble`), or with none, the outermost scope the write can reach (the page, or the edge of a request or validator). Every scope inside reads it from there. Without it, a write is the current scope's own and is gone when that scope returns.",
+      "Beside `$as`, `$setVars` or `$translate`: writes the variable outside the current scope, so it is still there after this event handler, loop or file ends. It goes to the nearest enclosing scope that has the variable, or with none, to the outermost one: the page, or a request. Without it, a write is gone when its scope ends.",
     examples: ["{ \"$var\": \"total\", \"$as\": \"total\", \"$bubble\": true }"],
   },
 };
@@ -1340,7 +1340,7 @@ function rootSchema(extraDefs: Record<string, unknown>): RootSchema {
         throw new Error(`Root $defs "${name}" needs a \`required\` list: its required keys are how a file is recognized as one.`);
       }
       const op = required.find(k => k.startsWith(KEY_PREFIX));
-      if (op !== undefined) throw new Error(`Root $defs "${name}" requires "${op}", an op key, so it would capture steps.`);
+      if (op !== undefined) throw new Error(`Root $defs "${name}" requires "${op}", an expression's key, so it would capture steps.`);
       return { name, required: [...required].sort() };
     });
   for (let i = 0; i < kinds.length; i++) {

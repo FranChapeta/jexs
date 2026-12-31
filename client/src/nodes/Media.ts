@@ -160,7 +160,7 @@ export class MediaNode extends Node {
         state: { type: "string", enum: ["recording", "paused", "inactive"] },
         mimeType: { type: "string" },
         raw: { type: "boolean" },
-        time: { type: "number", description: "For a raw recording, when its first sample was taken, on the clock of the graph it records (`time` of an output), so a take lines up with what played: exact, where the clock read as `$mediaRecord` resolves is a moment late. Undefined until the audio thread has taken one, so read it once the recording has run, such as when it stops; undefined for an encoded one, whose start the browser doesn't tell. A track or stream is recorded through a context of its own, on its own clock." },
+        time: { type: "number", description: "For a raw recording, when its first sample was taken, on the clock of the graph it records (`time` of an output), so a take lines up with what played. Read it once the recording has run, such as when it stops. A track or stream is recorded on a clock of its own." },
         paused: { type: "boolean", description: "Settable: true pauses it, false resumes it." },
       },
     },
@@ -171,7 +171,7 @@ export class MediaNode extends Node {
       type: "string",
       enum: [...KINDS],
       output: { $ref: "#/$defs/_mediaTrack" },
-      markdownDescription: "Opens a microphone (`\"audio\"`) or a camera (`\"video\"`) and gives its track. The first capture asks the user, so run it from a click; a refusal throws, saying where to allow it. `device` picks one from `$devices`, the default one when left out.\n\nThe track goes into an audio node's `sources` to be heard, metered or processed, into `$mediaRecord`, into rtc, or into an element's `srcObject` to show a camera. `enabled` set to false mutes it, and `$mediaStop` ends it, turning the device's light off and taking it out of every `sources` it is in. Stopping such a node leaves the track running, as rtc or a recording may still use it.",
+      markdownDescription: "Opens a microphone (`\"audio\"`) or a camera (`\"video\"`) and gives its track. The first capture asks the user, so run it from a click. `device` picks one from `$devices`.\n\nThe track goes into an audio node's `sources`, into `$mediaRecord`, into rtc, or into an element's `srcObject` to show a camera. `enabled` set to false mutes it, and `$mediaStop` ends it.",
       outputDescription: "The track. A page without media devices (one not on https or localhost), a refusal or a device that can't be opened throws, saying which.",
       examples: [
         "{ \"$mediaCapture\": \"audio\", \"$as\": \"mic\", \"$bubble\": true }",
@@ -182,7 +182,7 @@ export class MediaNode extends Node {
     },
     mediaRecord: {
       output: { $ref: "#/$defs/_mediaRecording" },
-      markdownDescription: "Records what it's given: a track, a stream, an audio node (what it outputs), an output (its whole mix), or a list of them, recorded together, such as a camera with an audio mix. `$mediaStop` ends it and gives what it recorded.\n\nBy default it records an encoded file, in the browser's own format unless `mimeType` asks for another: WebM with Opus (and VP8 or VP9 for video) in Chrome and Firefox, MP4 with AAC (and H.264) in Safari. `$audioDecode` makes a clip of an audio one.\n\nWith `raw: true` it records the samples themselves, for a lossless take or PCM to stream: `$mediaStop` gives a clip, at `sampleRate` with `channels`. Raw takes one audio source, no video.\n\nWith `onChunk`, what it records goes to those steps as it comes, every `interval` ms, and nothing is kept, for an upload or a stream; without it, all of it is kept until stopped.",
+      markdownDescription: "Records what it's given: a track, a stream, an audio node (what it outputs), an output (its whole mix), or a list of them, recorded together, such as a camera with an audio mix. `$mediaStop` ends it and gives what it recorded: a file in the browser's own format, or with `raw: true` a clip of the samples themselves, from one audio source.\n\nWith `onChunk`, what it records goes to those steps as it comes, for an upload or a stream, and nothing is kept.",
       outputDescription: "The recording, which `$mediaStop` ends. What it can't record, or a `mimeType` the browser can't record, throws.",
       examples: [
         "{ \"$mediaRecord\": [{ \"$var\": \"cam\" }, { \"$var\": \"mix\" }], \"$as\": \"rec\" }",
@@ -192,7 +192,7 @@ export class MediaNode extends Node {
       siblings: RECORD_SIBLINGS,
     },
     mediaStop: {
-      markdownDescription: "Ends what it's given, whatever plays or records media. A recording gives what it recorded: its file, a clip for a raw one, or `null` when `onChunk` took it. A track or stream stops capturing, turning the device's light off, and leaves every `sources` it is in. An audio node is disconnected and released (a clip, oscillator, noise or constant stops playing), leaving the `sources` it is in, while the nodes it fed go on, for the next source; an output closes its graph, and every node in it with it. A list ends each of them, such as the clips a timeline started, and gives their results, and a missing value, in a list too, does nothing.",
+      markdownDescription: "Ends what it's given, whatever plays or records media. A recording gives what it recorded, a track or stream stops capturing, an audio node stops, and an output closes with every node in it. What ends leaves the `sources` it is in, and the nodes it fed go on. A list ends each of them, and a missing value does nothing.",
       outputDescription: "What a recording recorded, `null` for anything else, or a list of these for a list.",
       examples: [
         "{ \"$mediaStop\": { \"$var\": \"rec\" }, \"$as\": \"file\" }",
@@ -204,7 +204,7 @@ export class MediaNode extends Node {
         recursive: { type: "boolean", description: "For an audio node: also stop the nodes made nested in its `sources` and `params` by the same step; nodes it reached through `$var` stay (default `false`)." },
         time: {
           type: "number",
-          markdownDescription: "For a clip, an oscillator, a noise or a constant: when it stops, on its graph's clock, as `time` on `$audio` starts one. A clip stopped at a `time` that another starts at hands over to it without a gap, as a timeline edited while it plays does. A time already past stops it at once. Not with `recursive`.",
+          markdownDescription: "For a clip, an oscillator, a noise or a constant: when it stops, on its graph's clock, as `time` on `$audio` starts one: one stopped when another starts hands over without a gap. A time already past stops it at once. Not with `recursive`.",
         },
       },
     },

@@ -130,7 +130,7 @@ const schema = {
             tls: {
               type: ["boolean", "string", "object"],
               enum: TLS_STRINGS,
-              markdownDescription: "TLS for the connection (MySQL / PostgreSQL). `true` encrypts AND verifies against the system trust store — the strictest setting, which fails on the private CAs most managed databases use. `false` forces plaintext, and is the only way to say that: every object turns TLS on. An object takes `ca`, `cert`, `key`, `passphrase`, `servername`, `rejectUnauthorized`, `minVersion` and `ciphers`. The string forms (`\"true\"`, `\"1\"`, `\"require\"`, `\"false\"`, `\"0\"`, `\"disable\"`) are for a value arriving from `env` as text.\n\nCertificates are PEM **content**, not paths: load the file first with `{ \"$fromBytes\": { \"$file\": \"/certs/ca.pem\" }, \"$as\": \"ca\" }` and pass `{ \"$var\": \"ca\" }`, so one node owns file reading and one set of path rules applies. (A url's `sslrootcert=` stays a path — that is what the standard defines it as.)\n\nSays HOW to connect rather than where, so it applies to `url` and `host` alike, merging key-wise over whatever the url's `sslmode` implied.",
+              markdownDescription: "TLS for the connection (MySQL and PostgreSQL). `true` encrypts and verifies the server's certificate against the system's, which fails on the private CA most managed databases use: give that one as `{ \"ca\": ... }`, the PEM text itself rather than its path (`{ \"$fromBytes\": { \"$file\": \"/certs/ca.pem\" } }`). `false` forces plaintext. An object also takes `cert`, `key`, `passphrase`, `servername`, `rejectUnauthorized`, `minVersion` and `ciphers`, and goes over what the `url` says.",
               examples: [
                 "{ \"ca\": { \"$var\": \"ca\" } }",
                 "{ \"rejectUnauthorized\": false }",
@@ -143,7 +143,7 @@ const schema = {
           variants: {
             url: {
               type: "string",
-              markdownDescription: "Connection string, e.g. `postgres://user:pass@host:5432/app?sslmode=verify-full`, `mysql://user:pass@host/app?ssl-mode=VERIFY_CA`, or `sqlite:./data.db`. The scheme selects the driver. TLS query parameters are accepted in both standard spellings — libpq's `sslmode`, `sslrootcert`, `sslcert`, `sslkey`, `sslpassword` and MySQL's `ssl-mode`, `ssl-ca`, `ssl-cert`, `ssl-key`, `ssl-cipher` — and apply to either driver. Following node-postgres rather than the libpq spec, every mode except `disable`/`DISABLED` verifies the server certificate; use `no-verify` to encrypt without verifying. Carries the whole endpoint, so it replaces `host` and `filename`.",
+              markdownDescription: "Connection string, e.g. `postgres://user:pass@host:5432/app?sslmode=verify-full`, `mysql://user:pass@host/app?ssl-mode=VERIFY_CA`, or `sqlite:./data.db`. The scheme selects the driver. TLS parameters work in PostgreSQL's spelling (`sslmode`, `sslrootcert`, ...) and MySQL's (`ssl-mode`, `ssl-ca`, ...). Every mode but `disable` verifies the server's certificate; `no-verify` encrypts without verifying.",
             },
             host: {
               type: "string",
@@ -175,7 +175,7 @@ const schema = {
                 extensions: {
                   type: "array",
                   items: { type: "string" },
-                  markdownDescription: "SQLite extensions to load into the connection, such as `sqlite-vec` for vector search. Each is an npm package that exports `load(db)`, as `sqlite-vec` does, installed in the app (`npm install sqlite-vec`), or the path of a loadable library (`./vec0.so`). As in an import, one that starts with `.` or is absolute is a path, and any other names a package. They load when the connection opens, so a missing or broken one fails `connect` rather than the first query.\n\nMySQL and PostgreSQL install extensions in the database itself (`CREATE EXTENSION vector` through `raw`). An extension runs native code in the server, so load only ones you trust.",
+                  markdownDescription: "SQLite extensions to load into the connection, such as `sqlite-vec` for vector search. Each is an npm package installed in the app (`npm install sqlite-vec`), or the path of a loadable library (`./vec0.so`). It runs native code in the server, so load only ones you trust. PostgreSQL and MySQL install theirs in the database, through `raw`.",
                   examples: [
                     "[\"sqlite-vec\"]",
                     "[\"./extensions/vec0\"]",
@@ -215,7 +215,7 @@ const schema = {
         },
         transaction: {
           outputDescription: "The last step's value.",
-          markdownDescription: "Runs `do` in a transaction on the connection: every query, table and `raw` step inside it that uses the connection joins it. It commits when the steps finish, and rolls back and rethrows when one throws. Inside another transaction on the same connection it is a savepoint. The steps run in a scope of their own, so their writes need `$bubble` to reach outside it. MySQL commits on any change to a table's structure, so there `$tableCreate`, `$tableAlter` and the like cannot be rolled back.",
+          markdownDescription: "Runs `do` in a transaction: it commits when the steps finish, and when one throws it rolls back all of them and rethrows. The steps run in a scope of their own, so what they set needs `$bubble` to reach outside. Inside another transaction it is a savepoint. MySQL can't roll back a change to a table's structure.",
           examples: [
             "{ \"$database\": \"transaction\", \"do\": [{ \"$queryUpdate\": \"accounts\", \"where\": { \"id\": 1 }, \"decrement\": { \"balance\": 10 } }, { \"$queryUpdate\": \"accounts\", \"where\": { \"id\": 2 }, \"increment\": { \"balance\": 10 } }] }",
           ],
@@ -225,12 +225,12 @@ const schema = {
         },
         validator: {
           outputDescription: "The last step's value.",
-          markdownDescription: "Runs `do` with validators on the connection: steps that authorize what `do` sends it, at any depth, refusing with `{ \"$error\": 403 }`. Steps outside every validator, such as building tables and seeding at startup, are not checked. `rows` run before every query op on every table (`$querySelect`, `$queryInsert`, ...); they see `operation`, the table's document as `schema` (read-only), and `query` (`table`, `where`, `data`, ...), which they may narrow. A table document's own `validator` runs after them, never instead, and only under a validator. `structure` runs before every `$tableCreate`, `$tableSync` (once per table), `$tableAlter`, `$tableRename` and `$tableDrop`; it sees `operation`, `table`, the table's document as `schema`, read-only (the one being applied for `create` and `sync`, else the registered one, if any) and, for `alter` and `rename`, what they change as `changes`.\n\nValidators run in the scope this step runs in, not in the scope of the step they check, and `do` runs in a scope of its own whose `$bubble` stops there, so what `do` sets never reaches them. A validator inside another adds its checks after the outer one's and never lifts them, and the queries its own steps make are checked by the outer one. Under a validator, the database's own catalog (`information_schema`, `pg_catalog`, `sqlite_master`, ...) is refused.",
+          markdownDescription: "Runs `do` with checks on who may query what: the steps in `rows` run before each of its queries, and those in `structure` before each change to a table, and either refuses with `{ \"$error\": 403 }`. Wrap a server's `$routes` in one.\n\n`rows` read `operation`, the table's document as `schema`, and `query` (`table`, `where`, `data`, ...), which they may narrow. A table document's own `validator` runs after them, and only inside a `$database: \"validator\"`. `structure` reads `operation`, `table`, `schema` and `changes`.\n\nThe checks read the variables around this step, not what `do` sets. A validator inside another only adds to it.",
           examples: [
             "{ \"$database\": \"validator\", \"rows\": [{ \"$if\": { \"$not\": { \"$var\": \"session.user\" } }, \"then\": { \"$error\": 401 } }], \"do\": [{ \"$routes\": { \"$var\": \"routes\" } }] }",
           ],
           siblings: {
-            rows: { steps: true, description: "Steps run before each query op on the connection." },
+            rows: { steps: true, description: "Steps run before each query on the connection." },
             structure: { steps: true, description: "Steps run before each change to a table's structure on the connection." },
             do: { steps: true, required: true, description: "Steps whose queries and table changes on the connection the validators check." },
           },

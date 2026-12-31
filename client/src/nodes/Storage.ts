@@ -90,7 +90,7 @@ export class StorageNode extends Node implements Methods<typeof StorageNode.sche
     storageSet: {
       type: ["string", "number"],
       required: true,
-      markdownDescription: "Writes the `value` sibling under the given key. localStorage keeps data, text, numbers, true and false, null, and lists and objects of them, and reads each back as the type it was written as; anything else throws. A named `store` keeps any value as it is, a Blob or file included.",
+      markdownDescription: "Saves data in the browser: the `value` sibling, under the given key, for `$storageGet` to read on a later visit. localStorage keeps text, numbers, true and false, null, and lists and objects of them; anything else throws. A named `store` also keeps Blobs and files.",
       outputDescription: "The stored value; from a named `store`, a promise of it, once kept.",
       examples: [
         "{ \"$storageSet\": \"username\", \"value\": \"Alice\" }",
@@ -124,7 +124,7 @@ export class StorageNode extends Node implements Methods<typeof StorageNode.sche
     storage: {
       type: "string",
       enum: [...BULK_OPS],
-      markdownDescription: "Works on a selection of a store (the value is what to do): all of it, the keys starting with `prefix`, or the values a query in `where` finds.\n\nA query finds values by their fields: `{ \"project\": \"song-1\", \"kind\": \"take\" }`, each field equal to its value, and one of them at most within a range, `{ \"saved\": { \"min\": 1700000000000 } }` (`min` and `max` include the bound, `above` and `below` don't). A field that is a list is looked in with `has`, alone in its query: `{ \"tags\": { \"has\": \"drums\" } }`. What it finds comes in the order of the ranged field, then of the keys. Values are objects holding the fields; one without a field, or with true or false in it, isn't found by a query on it, and a query looks up numbers, text and dates. In a named `store`, the first query of a shape makes it ready to answer it, reading every value once, and the next are quick; localStorage, which is small, is read whole for each.\n\n`keys` and `entries` give a page at a time with `limit`, `reverse` and `after`.",
+      markdownDescription: "Works on a selection of a store (the value is what to do): all of it, the keys starting with `prefix`, or the values a query in `where` finds. `keys` and `entries` give a page at a time with `limit`, `reverse` and `after`.\n\nA query names fields and their values, `{ \"project\": \"song-1\", \"kind\": \"take\" }`, numbers, text or dates. One field may have a range, `{ \"min\": 10, \"below\": 20 }`, which also orders what it finds.",
       examples: [
         "{ \"$storage\": \"keys\" }",
         "{ \"$storage\": \"delete\", \"session\": true }",
@@ -138,7 +138,7 @@ export class StorageNode extends Node implements Methods<typeof StorageNode.sche
       ],
       siblings: {
         prefix: { type: "string", description: "Selects the keys that start with it, such as `\"song-1/\"` for one song's sounds kept as `song-1/<sound>`. A named store reads just those, in key order." },
-        where: { type: "object", description: "Selects the values a query finds, `{ field: value }`, in its order." },
+        where: { type: "object", description: "Selects the values a query finds, `{ field: value }`, in its order. In place of a value, `{ min, max, above, below }` is a range (`min` and `max` include the bound), on one field at most, and `{ has: item }` finds a list that holds the item, alone in its query." },
         limit: { type: "number", description: "With `keys` or `entries`, at most this many." },
         reverse: { type: "boolean", description: "With `keys` or `entries`, in the other order." },
         after: { type: "object", description: "With `entries`, the last entry of the page before, as it gave it: the page goes on from there, whatever was added or deleted since." },
@@ -149,7 +149,7 @@ export class StorageNode extends Node implements Methods<typeof StorageNode.sche
         count: { output: "number", markdownDescription: "Gives how many entries the selection holds, without reading them." },
         delete: { output: "null", markdownDescription: "Deletes the selection: every entry, or those `prefix` or a query selects." },
         usage: { output: { type: "object", properties: { usage: { type: "number" }, quota: { type: "number" }, persisted: { type: "boolean" } } }, markdownDescription: "Gives a promise of how much the page keeps, `usage` bytes of the `quota` it may, every store and cache counted, and whether the browser keeps it for good (`persisted`) rather than clearing it when space runs low. The browser rounds the figures. It takes no selection." },
-        persist: { output: "boolean", markdownDescription: "Asks the browser to keep the page's storage for good, every store included, rather than clear it when space runs low, as it may clear a site's then; gives a promise of whether it will. Chrome and Edge decide by how the site is used (installed, bookmarked, allowed notifications), Firefox asks the user, and Safari keeps an installed app's. So ask from a click that says what is kept, such as \"Keep my projects on this device\". It takes no selection." },
+        persist: { output: "boolean", markdownDescription: "Asks the browser to keep the page's storage for good, every store included, rather than clear it when space runs low; gives a promise of whether it will. Firefox asks the user, so run it from a click that says what is kept, and other browsers decide by how the site is used. It takes no selection." },
       },
     },
   } as const satisfies JexsNodeSchema;
@@ -161,7 +161,7 @@ export class StorageNode extends Node implements Methods<typeof StorageNode.sche
     },
     store: {
       type: "string",
-      description: "A named store to use instead of `localStorage`, made on first use: one for each kind of thing kept, such as `\"sounds\"` and `\"projects\"`. It keeps values as they are, Blobs and files included, as much as the disk allows, and every op on it gives a promise. Not with `session`.",
+      description: "A named store to use instead of `localStorage`, made on first use: one for each kind of thing kept, such as `\"sounds\"` and `\"projects\"`. It keeps values as they are, Blobs and files included, as much as the disk allows, and all that is done with it gives a promise. Not with `session`.",
     },
   } as const satisfies Record<string, JexsPropertySchema>;
 

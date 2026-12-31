@@ -42,7 +42,7 @@ const schema = {
     webpush: {
       type: "object",
       output: "null",
-      markdownDescription: "Sends a Web Push message to the browser subscription the value is: the JSON `$pushSubscribe` returns in the browser (`{ endpoint, keys: { p256dh, auth } }`), which the app posts to the server and stores. The service worker's `push` handler reads `title`, `body`, `icon`, `badge` and `data` under `push` (`push.data.url`), and shows the notification itself with `$swNotify`.\nThe message is signed with VAPID keys derived from the app secret (`APP_SECRET`, or `secret.key` outside production), whose public half `$webpushKey` gives the page to subscribe with. Changing the secret changes the keys, which invalidates every stored subscription.",
+      markdownDescription: "Sends a push notification to a browser: the value is the subscription `$pushSubscribe` gave in the page, which the app sent to the server and stored. The service worker's `push` handler reads the message under `push` (`push.title`, `push.data.url`) and shows it with `$swNotify`.\n\nIt is signed with keys made from the app secret, so changing the secret invalidates every subscription.",
       outputDescription: "`null` once the push service accepted it. A failure throws with the push service's status: 404 or 410 means the subscription is gone, so a `$catch` checking `error.status` can prune it.",
       examples: [
         "{ \"$webpush\": { \"$var\": \"row.subscription\" }, \"subject\": \"mailto:admin@app.com\", \"title\": \"New message\", \"data\": { \"url\": \"/inbox\" } }",

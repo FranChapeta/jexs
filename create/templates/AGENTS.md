@@ -6,8 +6,8 @@ This app is written in [Jexs](https://jexs.dev): JSON that a resolver runs. Page
 
 1. **Write JSON, not JavaScript.** Add no `.js`, `.mjs` or `.ts` files: no server file, no bootstrap, no page script, no `import` of `@jexs/core`. The `jexs` CLI runs the JSON directly.
 2. **Test with the CLI, not with a script.** To see what a piece of JSON gives, use `jexs eval` (below).
-3. **Look ops up, don't guess them.** The names are not JavaScript's, and the reference is installed with the project.
-4. **Search before deciding an op is missing.** Try several words for what it does. If there is none, say so and ask before adding code: a custom op is a node package, not a script beside the app.
+3. **Look expressions up, don't guess them.** The names are not JavaScript's, and the reference is installed with the project: search it, rather than reading the packages in `node_modules`.
+4. **Search before deciding one is missing.** Say what it should do, in a few words. If there is none, tell the user and ask before adding code: a custom expression is a node package, not a script beside the app.
 5. **Validate each file you write**, before running the app.
 
 ## Commands
@@ -19,15 +19,15 @@ The `jexs` MCP server has the tools in the middle column. If they are not in you
 | Find an expression, an option or an event by what it does | `search_expressions` | `npx jexs-mcp search_expressions key pressed` |
 | Read an expression's options, return type and examples | `describe_expression` | `npx jexs-mcp describe_expression map` |
 | Check a file against the schema | `validate_file` | `npx jexs-mcp validate_file src/index.json` |
-| Find typos and ops missing their `$` | `inspect_file` | `npx jexs-mcp inspect_file src/index.json` |
+| Find typos and expressions missing their `$` | `inspect_file` | `npx jexs-mcp inspect_file src/index.json` |
 | See what JSON resolves to | `resolve_expression` | `npx jexs eval src/page.json src` |
 
 `jexs eval` takes a file, the JSON itself (`npx jexs eval '{ "$add": [1, 2] }'`) or `-` for stdin, and prints the result. Windows PowerShell strips the quotes from inline JSON, so use a file there. `jexs run` prints nothing by itself: no output does not mean it failed.
 
 ## Syntax
 
-- A step is an object with one key starting with `$`, which names the op. Its other keys are the op's options.
-- An object with no `$` key is data. Steps inside it still run.
+- An expression is an object with one key starting with `$`, which says what it does. Its other keys are options. A step is an expression in a list of them.
+- An object with no `$` key is data. Expressions inside it still run.
 - An array where steps are expected (a file, `do`, `then`) runs in order, and the last step's value is the result.
 - `"$as": "name"` on a step stores its result, `{ "$setVars": { … } }` stores several, and `{ "$var": "name.path.0" }` reads.
 - `"$catch": [ … ]` on a step runs when it fails, with the error in `error`.
@@ -46,12 +46,12 @@ The `jexs` MCP server has the tools in the middle column. If they are not in you
 
 ## Mistakes to avoid
 
-**An op without its `$` is plain data.** Nothing fails: the object comes back as it was written. `inspect_file` finds these.
+**An expression without its `$` is plain data.** Nothing fails: the object comes back as it was written. `inspect_file` finds these.
 
 - Wrong: `{ "concat": ["Hello, ", "Ada"] }`
 - Right: `{ "$concat": ["Hello, ", "Ada"] }`
 
-**A step names one op, and its options take no `$`.** Only `$as`, `$return`, `$catch`, `$then` and `$bubble` go beside any op. To use two ops, nest one in the other or write two steps.
+**An object is one expression, and its options take no `$`.** Only `$as`, `$return`, `$catch`, `$then` and `$bubble` go beside any of them. To use two, nest one in the other or write two steps.
 
 - Wrong: `{ "$map": [1, 2], "$do": { "$var": "item" } }`
 - Right: `{ "$map": [1, 2], "do": { "$var": "item" } }`
@@ -128,12 +128,12 @@ To run other steps first, nest it: `"then": [{ … }, { "$return": { "$return": 
 - Wrong: `{ "$tag": "button", "onclick": "save()", "content": "Save" }`
 - Right: `{ "$tag": "button", "events": { "click": { "do": [{ "$setProp": ["#status", "textContent", "Saved"] }] } }, "content": "Save" }`
 
-## When an op is really missing
+## When an expression is really missing
 
 This is rare: files, images, audio, video, sockets, dates, cryptography and more are built in, so search first, then ask (rule 4). What does call for one is a file format or a library, such as zip files. It is a small package in `packages/`, the one place for JavaScript:
 
 - `packages/zip/package.json`: `{ "name": "@my-app/zip", "version": "1.0.0", "type": "module", "main": "index.js", "jexs": { "nodes": "index.js", "env": "both" }, "peerDependencies": { "@jexs/core": "*" } }`. `env` is `browser`, `node` or `both`. The name must not start with `@jexs/`.
-- `packages/zip/index.js`: a class for the ops, whose `schema` describes them, so that the tools above know them too.
+- `packages/zip/index.js`: a class for the expressions, whose `schema` describes them, so that the tools above know them too.
 
 ```js
 import { Node } from "@jexs/core";

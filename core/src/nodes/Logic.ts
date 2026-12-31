@@ -49,7 +49,7 @@ const schema = {
       compile: true,
       lazy: true,
       pure: true,
-      markdownDescription:"Runs `do` for as long as the condition is truthy, running the condition anew before each round. The condition is steps, as `$filter`'s `do` is: an array runs in order and its last step's value is tested. `do` runs in the caller's scope, as `$if`'s branches do, so a variable it sets with `$as` is what the condition reads next round, and what the steps after the loop read. A `$return` in `do` ends that round, not the loop: the loop stops when the condition turns falsy, or throws once it has run `max` rounds.",
+      markdownDescription:"Loops: runs `do` for as long as the condition is truthy, checking it before each round. `do` runs in the caller's scope, so what it sets with `$as` is read by the next round and by the steps after the loop. A `$return` in `do` ends that round, not the loop, and a loop of more than `max` rounds throws.",
       outputDescription: "The last round's `do` result, or `undefined` when the condition is falsy from the start. For an array `do`, that is the last step of the last round.",
       examples: [
         "{ \"$while\": { \"$lt\": [{ \"$var\": \"count\" }, 3] }, \"do\": { \"$add\": [{ \"$var\": \"count\" }, 1], \"$as\": \"count\" } }",

@@ -67,7 +67,7 @@ export class CacheNode extends Node implements Methods<Schema, typeof CacheNode.
       type: "string",
       enum: ["redis", "memory", "memcached"],
       output: "string",
-      markdownDescription: "Opens a named cache, replacing any already open under that name. The first one opened is the default, which the other `cache-*` ops, sessions and translations use unless told otherwise. The value selects the driver; connection details vary by driver. Redis also accepts a `url` connection string in place of the discrete host/port properties — memcached does not, because its connection format is the server list itself.",
+      markdownDescription: "Opens a cache with the given driver, replacing any already open under the same `connection` name. The first one opened is the default, which the other `$cache…` expressions and sessions use unless told otherwise.",
       outputDescription: "The connected driver name (`\"memory\"`, `\"redis\"`, or `\"memcached\"`).",
       examples: [
         "{ \"$cacheConnect\": \"memory\" }",
@@ -86,7 +86,7 @@ export class CacheNode extends Node implements Methods<Schema, typeof CacheNode.
             tls: {
               type: ["boolean", "string", "object"],
               enum: TLS_STRINGS,
-              markdownDescription: "TLS for the connection. `true` encrypts AND verifies against the system trust store — the strictest setting, which fails on a private CA. An object takes `ca`, `cert`, `key`, `passphrase`, `servername`, `rejectUnauthorized`, `minVersion` and `ciphers`. The string forms (`\"true\"`, `\"1\"`, `\"require\"`, `\"false\"`, `\"0\"`, `\"disable\"`) are for a value arriving from `env` as text. Implied by a `rediss://` url.\n\nCertificates are PEM **content**, not paths: load the file first with `{ \"$fromBytes\": { \"$file\": \"/certs/redis-ca.pem\" }, \"$as\": \"ca\" }` and pass `{ \"$var\": \"ca\" }`.",
+              markdownDescription: "TLS for the connection, implied by a `rediss://` url. `true` encrypts and verifies the server's certificate against the system's. For a private CA give `{ \"ca\": ... }`, the PEM text itself rather than its path (`{ \"$fromBytes\": { \"$file\": \"/certs/redis-ca.pem\" } }`). An object also takes `cert`, `key`, `passphrase`, `servername`, `rejectUnauthorized`, `minVersion` and `ciphers`.",
               examples: [
                 "true",
                 "{ \"ca\": { \"$var\": \"ca\" }, \"servername\": \"cache.internal\" }",
@@ -214,7 +214,7 @@ export class CacheNode extends Node implements Methods<Schema, typeof CacheNode.
     cache: {
       type: "string",
       enum: ["close", "clear", "stats"],
-      markdownDescription: "Cache lifecycle / bulk operation (the value is the op).",
+      markdownDescription: "Closes or empties a cache, or reads its statistics.",
       examples: [
         "{ \"$cache\": \"stats\" }",
         "{ \"$cache\": \"clear\" }",

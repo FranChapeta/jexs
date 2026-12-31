@@ -161,7 +161,7 @@ const schema = {
     toBytes: {
       output: { $ref: "#/$defs/_bytes" },
       pure: true,
-      markdownDescription:"Makes bytes: text as UTF-8, or an array of numbers each written as the number `type` says (`\"uint8\"` when omitted), such as an embedding as `\"float32\"` for a sqlite-vec blob or a compact index. A blob or file gives the bytes it holds, and bytes given (a `Buffer`, an `ArrayBuffer` such as a binary `$fetch` gives) come back as they are. An integer type takes whole numbers in its range only, and throws on any other rather than wrap it.\n\nGiven a stream of any of these, it reads the stream to its end and gives the bytes of all its values, joined. To keep a stream a stream, make each value's bytes as it arrives with a `$map` over it, which reads it only as it is read itself.\n\nBytes are what a `$file` `write`, a `$fetch` `body`, a socket send or a database binding takes; `$toBase64` makes text of them for JSON.",
+      markdownDescription:"Makes bytes from text (as UTF-8), from an array of numbers, each written as `type` says, or from a blob or file. An integer type refuses a number outside its range. A stream of these is read to its end and joined; to write one as it arrives, put `$toBytes` in a `$map` over it.\n\nBytes go to a `$file` `write`, a `$fetch` `body`, a socket or a database; `$toBase64` makes text of them for JSON.",
       outputDescription: "The bytes.",
       examples: [
         "{ \"$toBytes\": { \"$var\": \"embedding\" }, \"type\": \"float32\" }",
@@ -182,7 +182,7 @@ const schema = {
     fromBytes: {
       output: "string",
       pure: true,
-      markdownDescription:"Reads bytes back: a `Uint8Array` or `Buffer`, such as a binary file `$file` loaded or what `$fetch` gives with `type: \"binary\"`, or a blob or file. Without `type`, as the text they are, UTF-8 unless `encoding` names another; with `type`, as the array of numbers they hold, each of that number type, the reverse of `$toBytes`.\n\nGiven a stream of bytes, such as a request's `request.body`, a `$fetch` with `stream` and `raw` or a `$blobStream`, it reads the stream to its end and reads all of it at once. To read a stream piece by piece as it arrives, split it with `$streamSplit`: `kind: \"text\"` for its text, `\"numbers\"` for its numbers.",
+      markdownDescription:"Reads bytes, or a blob or file: as text (UTF-8 unless `encoding` names another), or with `type` as the array of numbers they hold, the reverse of `$toBytes`. A stream of bytes is read to its end; to read one as it arrives, use `$streamSplit`.",
       outputDescription: "The text, or with `type` an array of numbers.",
       examples: [
         "{ \"$fromBytes\": { \"$file\": \"/data/notes.bin\" } }",

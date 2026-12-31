@@ -322,7 +322,7 @@ export class EmailNode extends Node implements Methods<Schema> {
           previewUrl: { type: "string", description: "Ethereal development transport only: where to view the message." },
         },
       },
-      markdownDescription: "Sends an email via SMTP to one address or a list of them, over the transport `emailConnect` opened. Requires `subject`; use `body` for plain text, `html` for an HTML body, or both.\n\nA delivery failure throws a `502` HTTP error, so an enclosing `$catch` gets `error.status` and `error.message`, plus `smtp` (`{ code, responseCode, command }`) telling apart an auth rejection from a refused connection. A send where every recipient was rejected throws the same way, so nothing is reported as sent that was not.",
+      markdownDescription: "Sends an email to one address or a list of them, over the SMTP connection `$emailConnect` opened. Give `body` for plain text, `html` for HTML, or both. A failure to deliver, or every recipient being refused, throws a `502`, whose `$catch` also has `smtp` (`{ code, responseCode, command }`).",
       outputDescription: "What the server did with it. `accepted` and `rejected` are address lists, so a send that reached some recipients but not all is visible rather than silent.",
       examples: [
         "{ \"$email\": { \"$var\": \"user.email\" }, \"subject\": \"Welcome!\", \"html\": { \"$tag\": \"p\", \"content\": [\"Hi \", { \"$var\": \"user.name\" }] } }",
@@ -407,7 +407,7 @@ export class EmailNode extends Node implements Methods<Schema> {
         },
         headers: {
           map: true,
-          markdownDescription: "Extra message headers: a map, each value resolved as an expression, or a step resolving to one. For the ones mail infrastructure reads rather than people:\n\n- **Deliverability.** `List-Unsubscribe` with `List-Unsubscribe-Post: List-Unsubscribe=One-Click`, which Gmail and Yahoo have required from bulk senders since February 2024. `Auto-Submitted: auto-generated` keeps out-of-office bots from replying to a password reset.\n- **Provider instructions.** `X-SMTPAPI` (SendGrid), `X-Mailgun-Variables`, `X-PM-Metadata-*` (Postmark), `X-SES-MESSAGE-TAGS`, which carry tags and metadata that come back on the provider's delivery webhooks.\n- **Your own.** A correlation id tying the send back to the request that caused it.\n\nNot for anything with its own sibling or nodemailer option (`replyTo`, message id, date, priority, the `List-*` set), which this would only fight.",
+          markdownDescription: "Extra message headers, for those without an option of their own: `List-Unsubscribe-Post: List-Unsubscribe=One-Click`, which Gmail and Yahoo require of bulk mail beside `List-Unsubscribe`; `Auto-Submitted: auto-generated`, which keeps out-of-office replies away; or a provider's, such as `X-SMTPAPI`.",
           examples: [
             "{ \"List-Unsubscribe\": \"<https://example.com/u/abc>\", \"List-Unsubscribe-Post\": \"List-Unsubscribe=One-Click\" }",
           ],
@@ -417,7 +417,7 @@ export class EmailNode extends Node implements Methods<Schema> {
     emailConnect: {
       type: "string",
       output: "string",
-      markdownDescription: "Opens the SMTP transport every `email` step then sends over. The value is a connection string (`smtps://user:pass@smtp.example.com`), a bare hostname with the details in siblings, or `\"ethereal\"` for a development transport that captures mail and returns a preview URL instead of delivering it.\n\nCall it once at startup, reading credentials the way any other value arrives, `{ \"$var\": \"env.SMTP_URL\" }`. A later call replaces the transport. There is no implicit configuration: without this, an `email` step says so rather than guessing.",
+      markdownDescription: "Opens the SMTP connection `$email` sends over, once at startup. The value is a connection string (`smtps://user:pass@smtp.example.com`), a hostname with the rest beside it, or for development `\"ethereal\"`, which delivers nothing and gives a preview URL instead.",
       outputDescription: "The configured host.",
       examples: [
         "{ \"$emailConnect\": { \"$var\": \"env.SMTP_URL\" }, \"from\": \"noreply@example.com\" }",
@@ -448,7 +448,7 @@ export class EmailNode extends Node implements Methods<Schema> {
         tls: {
           type: ["boolean", "string", "object"],
           enum: TLS_STRINGS,
-          markdownDescription: "TLS for the connection, the same knob it is on `cacheConnect` and `database`. `true` encrypts and verifies against the system trust store, and **fails** rather than sending in the clear. Worth setting on any connection that is not already `secure`, because SMTP's own default is to upgrade only if the server offers to, which is exactly what an attacker strips. An object does the same with its own material: `ca`, `cert`, `key`, `passphrase`, `servername`, `rejectUnauthorized`, `minVersion`, `ciphers`. `false` refuses TLS altogether, for a local relay that has none.\n\nCertificates are PEM **content**, not paths: load the file first with `{ \"$fromBytes\": { \"$file\": \"/certs/smtp-ca.pem\" }, \"$as\": \"ca\" }` and pass `{ \"$var\": \"ca\" }`.",
+          markdownDescription: "TLS for the connection. `true` encrypts, verifies the server's certificate and fails rather than send in the clear: set it unless the connection is `secure`, as SMTP otherwise encrypts only if the server offers to. `false` is for a local relay without TLS. An object takes `ca`, `cert`, `key`, `passphrase`, `servername`, `rejectUnauthorized`, `minVersion` and `ciphers`, certificates as PEM text rather than paths.",
           examples: [
             "true",
             "{ \"ca\": { \"$var\": \"ca\" }, \"servername\": \"mail.internal\" }",

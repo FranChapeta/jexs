@@ -658,7 +658,7 @@ export class PhysicsNode extends Node {
         },
         everyFrame: {
           type: "boolean",
-          description: "Take one step in every frame, as long as the frame (default `false`: steps of 1/60 second, and what is drawn is on its way between the last two). What moves is then drawn where it is, not up to a step behind, as whoever steers it in a game feels at once. A frame over 1/60 second is gone through in several steps of the same length. How a thing moves then differs a little from run to run, so leave it out where it has to come out the same each time. A store that a worker steps does without it.",
+          description: "Take one step in every frame, as long as the frame (default `false`: steps of 1/60 second, and what is drawn is on its way between the last two). What a player steers then answers at once. How things move differs a little from run to run, so leave it out where it has to come out the same each time. It does nothing for a `shared` store.",
         },
       },
     },
@@ -718,7 +718,7 @@ export class PhysicsNode extends Node {
     physicsRaycast: {
       type: "boolean",
       output: { type: "array", items: { $ref: "#/$defs/_rayHit" } },
-      markdownDescription: "Casts a ray through the world and returns every entity it hits, nearest first. It passes through a `light` or a `pivot`, unless it is a body with `physics`. Works on both client and server.\n\nWithout `bodies` it hits what is drawn, a mesh as it is bent. With it, it hits what collides: the shapes bodies have, hidden ones too, which are found much faster among many. It then isn't hit by a body it begins in.",
+      markdownDescription: "Casts a ray through the world and returns every entity it hits, nearest first. Without `bodies` it hits what is drawn, and with it what collides, hidden or not, which is much faster among many.",
       outputDescription: "An array of hits ordered by distance, empty when nothing is hit.",
       examples: [
         "{ \"$physicsRaycast\": true, \"from\": [0, 0], \"dir\": [1, 0], \"mask\": [\"enemy\"] }",
@@ -748,7 +748,7 @@ export class PhysicsNode extends Node {
     physicsOverlap: {
       type: ["boolean", "string"],
       output: { type: "array", items: { $ref: "#/$defs/_overlap" } },
-      markdownDescription: "Gives every entity whose body is at a place, the deepest in it first: in a box of a `size`, in a ball of a `radius`, or at a point. With the id of an entity instead of `true` it gives what that one's body is in, wherever that is, but for itself and what it is attached to.\n\nThe inside of triangles is no place in a body: only their surface is.",
+      markdownDescription: "Gives every entity whose body is at a place, the deepest in it first: in a box of a `size`, in a ball of a `radius`, or at a point. With the id of an entity instead of `true` it gives what that one's body is in. Of a mesh only the surface counts, not the inside.",
       outputDescription: "An array of what is there, empty when nothing is.",
       examples: [
         "{ \"$physicsOverlap\": true, \"at\": [4, 1, 2], \"radius\": 3, \"mask\": [\"walker\"] }",
@@ -901,7 +901,7 @@ export class CollisionNode extends Node {
     collisionOn: {
       type: "boolean",
       output: "string",
-      markdownDescription: "Registers a collision handler that runs `do` steps when entities from two groups collide.\nEach time runs in a scope of its own, within the one the handler was set up in, so a write that is to stay takes `\"$bubble\": true`. It holds `collisionA` and `collisionB`, the ids of the two, and of what parted them:\n- `collisionNx`, `collisionNy`, `collisionNz`: the way from A to B.\n- `collisionPoint`: where they touch, `[x, y, z]`, or `null` for a trigger.\n- `collisionSpeed`: how fast they met there. `collisionImpulse`: how hard they were pushed apart, their mass times the speed it changed.\n- `collisionPartA`, `collisionPartB`: which part of a model it was, by its name in it, or `null`. A part counts as in the group of its entity, unless it is in one that is named itself.\n\nAt the `end` only the two ids are known.",
+      markdownDescription: "Registers a collision handler: `do` steps that run when bodies of two groups touch. A write that is to stay takes `\"$bubble\": true`. They read:\n- `collisionA` and `collisionB`: the ids of the two, all there is at the `end`.\n- `collisionNx`, `collisionNy`, `collisionNz`: the way from A to B.\n- `collisionPoint`: where they touch, or `null` for a trigger.\n- `collisionSpeed`: how fast they met. `collisionImpulse`: how hard they were pushed apart.\n- `collisionPartA`, `collisionPartB`: which part of a model it was, or `null`.",
       examples: [
         "{ \"$collisionOn\": true, \"groups\": [\"player\", \"enemy\"], \"do\": [{ \"$var\": \"collisionA\" }] }",
       ],

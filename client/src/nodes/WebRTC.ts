@@ -126,7 +126,7 @@ export class WebRTCNode extends Node {
     rtc: {
       type: "string",
       enum: RTC_OPS,
-      markdownDescription: "The two WebRTC operations that name no peer. Everything peer-scoped has its own key: `rtcConnect`, `rtcSignal`, `rtcSend`, `rtcBroadcast`, `rtcClose`, `rtcStatus`.\nThe node never touches a socket: it hands each signalling payload to your `onSignal` steps to deliver however you like (a WebSocket, `fetch`, `windowRun`, even a copy-paste box), and you hand replies back with `rtcSignal`.\nEvery op works in one `mesh`, `\"default\"` unless it names another, so a page can keep separate meshes, each with its own handlers and ICE servers.",
+      markdownDescription: "Connects browsers to each other with WebRTC, for data, and calls with voice and video: `\"listen\"` sets a mesh of peers up, and `\"closeAll\"` closes it. `$rtcConnect` dials a peer.\nPeers find each other through signals you carry: `onSignal` hands you each one to send, such as over a WebSocket, and `$rtcSignal` takes the ones that arrive.",
       examples: [
         "{ \"$rtc\": \"listen\", \"onSignal\": { \"$wsSend\": { \"$var\": \"signal\" } } }",
         "{ \"$rtc\": \"closeAll\" }",
@@ -144,11 +144,11 @@ export class WebRTCNode extends Node {
           siblings: {
             media: {
               type: "object",
-              markdownDescription: "The media slots every connection in the mesh carries, each named and `\"audio\"` or `\"video\"`: `{ \"voice\": \"audio\", \"camera\": \"video\" }`. Both sides give the same, in the same order, which pairs them: names don't travel, positions do. A slot is there from the start whether or not anything is sent in it, so a camera turned on mid-call needs no renegotiation; one sending nothing sends no packets. They are fixed per connection: a slot not declared can't be added mid-call. Without `media` a mesh carries data only, and refuses what it is offered.",
+              markdownDescription: "The media slots every connection in the mesh carries, each named and `\"audio\"` or `\"video\"`: `{ \"voice\": \"audio\", \"camera\": \"video\" }`. Both sides give the same, in the same order, which pairs them. Declare every slot the call may use: one can't be added mid-call, and an empty one costs nothing. Without `media` a mesh carries data only.",
             },
             send: {
               type: "object",
-              markdownDescription: "What each slot sends to begin with, by name: a microphone or camera track, an audio node (what it outputs), an output (its whole mix), or a stream with one track of the slot's kind. A slot left out, or `null`, sends nothing. A slot changes later through what `listen` gives, kept with `$as`, for every peer at once: `{ \"$setVars\": { \"call.camera\": { \"$var\": \"cam\" } } }`, and `null` stops sending.",
+              markdownDescription: "What each slot sends to begin with, by name: a microphone or camera track, an audio node (what it outputs), an output (its whole mix), or a stream with one track of the slot's kind. A slot left out, or `null`, sends nothing. To change one later, set it by path on what `listen` gives.",
             },
             iceServers: {
               type: "array",
@@ -175,7 +175,7 @@ export class WebRTCNode extends Node {
             },
             coalesce: {
               type: ["boolean", "string"],
-              markdownDescription: "Hand `onMessage` only the newest of the `fast`-channel messages that arrive together (within a frame, about 16ms), so a burst of state updates runs the steps once. `true` keeps the newest per peer; a field name keeps the newest per peer and per value of that field, so `\"type\"` collapses each kind of update on its own. A message without the field, and everything on the `data` channel, always gets through. Off by default.",
+              markdownDescription: "Hand `onMessage` only the newest of the `fast`-channel messages that arrive together (within a frame, about 16ms), so a burst of state updates runs the steps once. `true` keeps the newest per peer, and a field name, such as `\"type\"`, the newest per peer and value of that field. Off by default.",
             },
             onSignal: {
               steps: true,
@@ -188,7 +188,7 @@ export class WebRTCNode extends Node {
             },
             onOpen: {
               steps: true,
-              markdownDescription: "Steps run when a peer's channels are open and `send` is safe, with `peer` and `inbound` (whether the peer dialed us) in scope. Fires for peers arriving from either direction, which makes it the answering side's only way to learn this.\nWith `media`, what the peer sends is in scope too: `tracks`, a track per slot by name (`tracks.voice`), each a node's source, or an element's `srcObject`, and `stream`, all of them in one, for a `<video>` that plays a peer's camera and voice. A slot's track is there while the peer sends nothing in it, silent or black, and carries what it sends when it does. Store either with `$as` and `$bubble` to use it later. When the peer goes, its tracks end, and leave every `sources` they are in.",
+              markdownDescription: "Steps run when a peer's channels are open and `send` is safe, with `peer` and `inbound` (whether the peer dialed us) in scope. Fires for peers arriving from either direction.\nWith `media`, what the peer sends is in scope too: `tracks`, a track per slot by name (`tracks.voice`), for a node's `sources` or an element's `srcObject`, and `stream`, all of them in one, for a `<video>`.",
             },
             onMessage: {
               steps: true,
@@ -210,7 +210,7 @@ export class WebRTCNode extends Node {
     rtcConnect: {
       type: "string",
       output: "string",
-      outputDescription: "The peer id, once **both** channels are open, so a `send` on either is safe immediately. Most templates put their \"peer is usable\" logic in `onOpen` instead, since that covers peers arriving from either direction; what `rtcConnect` adds is carrying a failed dial to `$catch`.",
+      outputDescription: "The peer id, once **both** channels are open, so a `send` on either is safe immediately. `onOpen` covers peers arriving from either direction; `$rtcConnect` adds that a failed dial reaches `$catch`.",
       markdownDescription: "Dials the given peer: creates the connection and both data channels, emits an offer through the mesh's `onSignal`, and waits for the channels to open. Rejects on `timeout`, on a failed connection, and if the peer closes while waiting.\nUse `$then` for the non-blocking version.",
       examples: [
         "{ \"$rtcConnect\": { \"$var\": \"peerId\" } }",
@@ -227,7 +227,7 @@ export class WebRTCNode extends Node {
       type: "string",
       required: true,
       output: "null",
-      markdownDescription: "Feeds one received signalling payload back in. **The value is the peer it came FROM**, not one to send to: this is the counterpart to `onSignal`, and the only way anything reaches the node from another peer.\nThat peer is read only from here and never from inside `data`, so a relay that stamps it from the connection stays the authority on identity. `data` is the payload verbatim: a session description (`{ type, sdp }`) or an ICE candidate (`{ candidate, sdpMid, sdpMLineIndex }`).",
+      markdownDescription: "Takes a signal that arrived from another peer, as its `onSignal` sent it. **The value is the peer it came from**, not one to send to. Have the relay say who that is, from the connection it came over, rather than the message.",
       examples: [
         "{ \"$rtcSignal\": { \"$var\": \"message.from\" }, \"data\": { \"$var\": \"message.sig\" } }",
       ],
