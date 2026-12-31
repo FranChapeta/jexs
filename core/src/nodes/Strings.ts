@@ -95,7 +95,7 @@ const schema = {
     length: {
       output: "number",
       pure: true,
-      markdownDescription:"Returns the character count of a string.",
+      markdownDescription:"Returns the character count of a string. For the number of items in an array, use `count`.",
       examples: [
         "{ \"$length\": { \"$var\": \"name\" } }",
       ],
@@ -471,7 +471,10 @@ export class StringNode extends Node implements Methods<typeof schema> {
   trim(v: unknown): string { return text(v).trim(); }
   trimStart(v: unknown): string { return text(v).trimStart(); }
   trimEnd(v: unknown): string { return text(v).trimEnd(); }
-  length(v: unknown): number { return text(v).length; }
+  length(v: unknown): number {
+    if (Array.isArray(v)) throw new Error("length takes a string: use `count` for an array");
+    return text(v).length;
+  }
 
   randomString(length: number, { chars }: Options<typeof schema.randomString>): string {
     if (!Number.isInteger(length) || length < 0) {

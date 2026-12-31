@@ -47,6 +47,11 @@ test("join: an array from a variable is joined whole", () => {
   assert.equal(resolve({ $join: ["a", "b", "c"], separator: " - " }, {}), "a - b - c");
 });
 
+test("length refuses an array, which count is for", () => {
+  assert.throws(() => resolve({ $length: { $var: "list" } }, { list: ["a", "b"] }), /length takes a string: use `count` for an array/);
+  assert.equal(resolve({ $length: 1234 }, {}), 4);
+});
+
 // ── segment — Intl.Segmenter, Unicode-correct unlike split/length ──
 
 test("segment: grapheme keeps emoji whole where length over-counts", () => {
