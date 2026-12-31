@@ -110,7 +110,7 @@ export function childScope(
 /** Bind `key` in a scope of its own. An assignment, not `Reflect.set`, which
  *  costs ten times as much: in a module it throws where `Reflect.set` would
  *  return false, on a name held read-only above. */
-function bind(scope: Context, key: string | symbol, value: unknown): void {
+export function bind(scope: Context, key: string | symbol, value: unknown): void {
   if (typeof key === "string" && isPrototypeKey(key)) throw new Error(`Cannot bind "${key}" in a scope: it names the prototype, not a variable`);
   try {
     scope[key] = value;

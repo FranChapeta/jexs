@@ -1,4 +1,4 @@
-import { andThen, inOrder, isStep } from "../Resolver.js";
+import { andThen, isStep } from "../Resolver.js";
 import { Html, hasAnyKey, isObject, toArrayValue, toBooleanValue, toStringValue } from "../helpers.js";
 import { Node, type Context } from "./Node.js";
 import type { Args, JexsNodeSchema, Methods, Run, StepCompiler } from "../schema.js";
@@ -354,16 +354,26 @@ class Junction implements Run {
   constructor(private readonly values: readonly Run[], private readonly kind: "and" | "or" | "coalesce") {}
   run(context: Context): unknown {
     const { values, kind } = this;
-    let result: unknown = kind === "and" ? true : kind === "or" ? false : undefined;
-    return andThen(inOrder(values.length, at => values[at].run(context), v => {
-      if (kind === "coalesce") {
-        result = v;
-        return !isEmptyValue(v);
-      }
-      if (toBooleanValue(v) === (kind === "and")) return false;
-      result = kind === "or";
-      return true;
-    }), () => result);
+    let last: unknown;
+    for (let i = 0; i < values.length; i++) {
+      last = values[i].run(context);
+      if (last instanceof Promise) return this.wait(context, i, last);
+      if (this.decides(last)) return kind === "coalesce" ? last : kind === "or";
+    }
+    return kind === "coalesce" ? last : kind === "and";
+  }
+  private decides(value: unknown): boolean {
+    return this.kind === "coalesce" ? !isEmptyValue(value) : toBooleanValue(value) === (this.kind === "or");
+  }
+  /** Go on from the value at `at`, the first that waits. */
+  private async wait(context: Context, at: number, first: Promise<unknown>): Promise<unknown> {
+    const { values, kind } = this;
+    let last = await first;
+    for (let i = at; ;) {
+      if (this.decides(last)) return kind === "coalesce" ? last : kind === "or";
+      if (++i >= values.length) return kind === "coalesce" ? last : kind === "and";
+      last = await values[i].run(context);
+    }
   }
 }
 

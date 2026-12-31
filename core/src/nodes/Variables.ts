@@ -1,7 +1,7 @@
-import { Node, Context, VarWriter, childContext, boundaryContext, ALLOWED_OPS } from "./Node.js";
-import { andThen, inOrder, isStep, restrictOps, runSteps } from "../Resolver.js";
+import { Node, Context, VarWriter, bind, childContext, boundaryContext, ALLOWED_OPS } from "./Node.js";
+import { andThen, held, inOrder, isStep, restrictOps, runSteps } from "../Resolver.js";
 import { freezeData, getNestedValue, isObject, isPrototypeKey, toBooleanValue } from "../helpers.js";
-import type { JexsNodeSchema, Methods, Options, Run, StepCompiler } from "../schema.js";
+import type { JexsNodeSchema, Methods, Run, StepCompiler } from "../schema.js";
 
 const schema = {
     var: {
@@ -35,6 +35,7 @@ const schema = {
       },
     },
     runVar: {
+      compile: true,
       type: "string",
       output: "any",
       markdownDescription: "Runs the steps held in a variable, read by dot-path as `$var` reads it: one step, or a sequence whose `$as` bindings later steps see. Steps in a variable are data until run this way, so a value from a request or a file never runs by accident; this is how a template kept in a variable renders inside `content`.\nPass `params` to run them against a copy of the context with those variables added; the caller's context is left untouched.",
@@ -60,7 +61,17 @@ const schema = {
 export class VariablesNode extends Node implements Methods<typeof schema> {
   static schema = schema;
 
-  runVar(path: string, { params, allow }: Options<typeof schema.runVar>, context: Context): unknown {
+  runVar(c: StepCompiler): Run {
+    const { params, allow } = c.step, fixed = c.fixed("$runVar")?.value;
+    if (typeof fixed === "string" && fixed !== "" && allow === undefined && (params === undefined || (isObject(params) && !isStep(params)))) {
+      return new RunFixed(fixed, Object.keys(params ?? {}), c.values(Object.values(params ?? {})), params !== undefined);
+    }
+    const slots = c.slots(["$runVar", "params", "allow"]);
+    return { run: context => andThen(slots.run(context), ([path, vars, ops]) => VariablesNode.runNamed(path as string, vars, ops as unknown[] | undefined, context)) };
+  }
+
+  /** Run the steps at a path that isn't written out, or only with some ops. */
+  private static runNamed(path: string, params: unknown, allow: unknown[] | undefined, context: Context): unknown {
     if (path === "") throw new Error("$runVar takes the dot-path of a variable holding steps");
     const steps = resolveVariable(path, context);
     if (steps === undefined) throw new Error(`$runVar: no variable at "${path}"`);
@@ -187,6 +198,35 @@ class VarAt implements Run {
   constructor(private readonly path: Run) {}
   run(context: Context): unknown {
     return andThen(this.path.run(context), p => (typeof p === "string" ? resolveVariable(p, context) : undefined));
+  }
+}
+
+/** `$runVar` with its path and its params written out: each param goes right into the scope the steps run in. */
+class RunFixed implements Run {
+  private readonly steps: Run;
+  constructor(private readonly path: string, private readonly names: readonly string[], private readonly params: readonly Run[], private readonly isApart: boolean) {
+    this.steps = reader(path);
+  }
+  run(context: Context): unknown {
+    if (!this.isApart) return this.start(context, context);
+    const { names, params } = this, scope = Object.create(context) as Context;
+    for (let i = 0; i < params.length; i++) {
+      const value = params[i].run(context);
+      if (value instanceof Promise) return this.wait(context, scope, i, value);
+      bind(scope, names[i], value);
+    }
+    return this.start(context, scope);
+  }
+  /** Bind the params from `at` on, once all of them have arrived. */
+  private async wait(context: Context, scope: Context, at: number, first: Promise<unknown>): Promise<unknown> {
+    const values = await Promise.all([first, ...this.params.slice(at + 1).map(param => held(param.run(context)))]);
+    values.forEach((value, i) => bind(scope, this.names[at + i], value));
+    return this.start(context, scope);
+  }
+  private start(context: Context, scope: Context): unknown {
+    const steps = this.steps.run(context);
+    if (steps === undefined) throw new Error(`$runVar: no variable at "${this.path}"`);
+    return runSteps(steps, scope);
   }
 }
 
