@@ -2,7 +2,7 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { cpSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import AjvModule from "ajv/dist/2020.js";
@@ -119,6 +119,24 @@ test("a client project and a both project bundle with jexs bundle", () => {
     const client: unknown = JSON.parse(readFileSync(path.join(out, "manifest.json"), "utf8")).client;
     assert.ok(typeof client === "string" && existsSync(path.join(out, client)), env);
     assert.equal(existsSync(path.join(out, `${client}.br`)), env === "both", env);
+  }
+});
+
+// A client project has the CLI as a dev dependency only.
+test("jexs eval and the tools' commands work in a project of every env", () => {
+  const mcp = fileURLToPath(new URL("../../mcp/bin/jexs-mcp.mjs", import.meta.url));
+  for (const env of ["server", "client", "both", "electron"]) {
+    const { project } = scaffold(`tools-${env}`, "--env", env, "--css", "none");
+    cpSync(path.join(repo, ".jexs"), path.join(project, ".jexs"), { recursive: true });
+    const run = (...args: string[]) => spawnSync(process.execPath, args, { cwd: project, encoding: "utf8", timeout: 60_000 });
+
+    const read = run(jexs, "eval", '{ "$file": "package.json", "data": true }');
+    assert.equal(read.status, 0, `${env}: ${read.stderr}`);
+    assert.equal(JSON.parse(read.stdout).name, `tools-${env}`);
+    const found = run(mcp, "search_expressions", "sort");
+    assert.match(found.stdout, /^\$sort /m, `${env}: ${found.stderr}`);
+    const valid = run(mcp, "validate_file", "src/index.json");
+    assert.match(valid.stdout, /validates against/, `${env}: ${valid.stderr}`);
   }
 });
 

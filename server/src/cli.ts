@@ -24,7 +24,7 @@ import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
 import { createResolver, coreNodes, Html, Context, type Logger } from "@jexs/core";
 import { serverNodes } from "./index.js";
 import { parseManifest } from "./manifest.js";
-import { loadNodePackages } from "./discover.js";
+import { loadNodePackages, walkJexsPackages } from "./discover.js";
 import { buildProjectSchema, buildPackageSchemaFile } from "./schema-build.js";
 import { bundleClient } from "./bundle.js";
 import { registerLazyPhysics } from "./lazyPhysics.js";
@@ -149,12 +149,16 @@ function parseTarget(command: string, positionals: string[], log: string): { tar
  * `args` are seeded so it can branch on them.
  */
 async function resolveTemplate(template: unknown, dir: string, root: string, log: string, appArgs: string[]): Promise<unknown> {
-  // Discover every installed node package (core, server, third-party) for the
-  // node runtime. Fall back to this package's own core+server set when discovery
-  // finds nothing — e.g. running from the monorepo itself, not an installed
-  // project; a scaffolded project always discovers @jexs/core + @jexs/server.
-  let nodes = await loadNodePackages(process.cwd(), { root, env: "node" });
-  if (nodes.length === 0) nodes = [...coreNodes(), ...serverNodes({ root })];
+  // Every node package the project depends on, for the node runtime, with this
+  // package's own core and server nodes where it depends on neither: a client
+  // project has the CLI as a dev dependency only, and a bare folder has nothing.
+  const project = process.cwd();
+  const installed = new Set(walkJexsPackages(project).map(pkg => pkg.name));
+  const nodes = [
+    ...(installed.has("@jexs/core") ? [] : coreNodes()),
+    ...(installed.has("@jexs/server") ? [] : serverNodes({ root })),
+    ...await loadNodePackages(project, { root, env: "node" }),
+  ];
   const resolve = createResolver(nodes, { logger: cliLogger(log) });
   registerLazyPhysics(resolve);
   const context: Context = { ...entryContext(dir), env: process.env as Record<string, string>, args: parseAppArgs(appArgs) };
