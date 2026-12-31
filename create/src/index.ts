@@ -2,6 +2,7 @@
 import { createInterface, type Interface } from "node:readline/promises";
 import { mkdirSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
+import { buildGuide } from "./guide.js";
 
 // ── JSON output ───────────────────────────────────────────────────────────────
 
@@ -217,107 +218,6 @@ async function chooseFromOptions(
     }
     console.log(`  Please enter a number between 1 and ${options.length}.`);
   }
-}
-
-// ── CLAUDE.md content ─────────────────────────────────────────────────────────
-//
-// Concise, AI-focused project guide. The audience is a coding agent about to
-// touch JSON in this project — surface the high-cost mistakes once so the agent
-// doesn't have to learn them by trial. Kept terse; long-form docs live on the
-// website. Sections gated on scaffold options stay out when they don't apply.
-
-function buildClaudeMd(useServer: boolean, useTailwind: boolean, useElectron: boolean): string {
-  const lines: string[] = [];
-
-  lines.push(`# Jexs project`);
-  lines.push(``);
-  lines.push(`Almost everything in this project is JSON. The resolver in \`@jexs/core\` walks each object key and dispatches it to a typed Node class (e.g. \`if\`, \`foreach\`, \`tag\`, \`var\`, \`file\`, \`routes\`). Sibling keys are options for that Node.`);
-  lines.push(``);
-  lines.push(`## Pitfalls (read before authoring or editing JSON)`);
-  lines.push(``);
-  lines.push(`- **\`foreach\` returns only the LAST iteration's value.** Use \`map\` when you need an array of every result (rendering lists, building option arrays, etc.).`);
-  lines.push(`- **\`if\` / \`switch\` branches that are arrays return only the LAST value** (they go through \`runSteps\`). When a branch needs to render multiple elements, wrap them in a single container, e.g. \`then: { $tag: "div", content: [<h2>, <table>] }\`, not \`then: [<h2>, <table>]\`.`);
-  if (useServer) {
-    lines.push(`- **\`{ "$file": "x.json" }\` resolves the file's contents as a Jexs expression by default.** Pass \`"data": true\` for raw parsed JSON, required for data files, route trees, schema dumps, anything you do NOT want the resolver to evaluate. Without \`data\`, an array file is run as a step sequence and an object file is resolved as a single expression.`);
-  }
-  lines.push(`- **Strings in element content render as written.** \`"Hello $name"\` shows the \`$\`; read a variable into the text with a step:`);
-  lines.push(`  \`\`\`json`);
-  lines.push(`  { "$tag": "p", "content": ["Hello, ", { "$var": "name" }] }`);
-  lines.push(`  \`\`\``);
-  lines.push(`- **Content escapes every string, so a string is never markup.** An element returned through \`$map\`, \`$if\`, \`$runVar\` or a variable renders as markup, but \`$concat\`/\`$join\` around a \`$tag\` give a plain string, which shows its tags as text: put the elements in a content array instead. \`$html\` trusts a string as markup; give it only markup the app wrote, never request data. A page or fragment is sent as \`text/html\` only when it is an element (or \`$html\`); a string is sent as \`text/plain\`. In the browser, \`$setProp\` \`innerHTML\`/\`outerHTML\` and \`$insertHtml\` take values the same way, and a fetched fragment arrives as a string: insert it with \`{ "$html": { "$fetch": "/fragment" } }\`.`);
-  lines.push(`- **DOM event bindings use the \`events\` object**, not inline \`onclick\`/\`oninput\` attributes. The steps inside \`do\` run through the client resolver when the event fires:`);
-  lines.push(`  \`\`\`json`);
-  lines.push(`  { "$tag": "button", "events": { "click": { "do": [...] } }, "content": "Run" }`);
-  lines.push(`  \`\`\``);
-  lines.push(`  Each firing runs in a scope of its own holding \`event\`, \`target\` and \`value\`, so a write meant as page state, for later handlers to read, takes \`"$bubble": true\`.`);
-  lines.push(``);
-
-  lines.push(`## Layout`);
-  lines.push(``);
-  // Electron satisfies useServer (it runs a main-process resolver), so it has to
-  // be tested first or it inherits the HTTP server's layout, which describes
-  // neither its directories nor its commands.
-  if (useElectron) {
-    lines.push(`- \`src/\`: renderer templates. The main process resolves one to HTML and serves it over \`app://\`; \`src/index.json\` is the page the first window opens.`);
-    lines.push(`- \`src/main.json\`: OPTIONAL main-process startup, run before any window exists (menus, tray, extra windows). Without it the runner just opens a window on \`src/index.json\`.`);
-    lines.push(`- \`dist/browser/\`: \`jexs bundle\` output, and the only directory \`app://\` serves. Rebuilt from scratch on every bundle.`);
-    lines.push(`- Main-process ops (\`file\`, \`querySelect\`, \`dialogOpen\`, …) are forwarded from the renderer, so renderer JSON calls them directly. A relative \`{ "$file": "x.json" }\` resolves against the calling page's own directory.`);
-    lines.push(`- A \`/\`-prefixed path anchors at \`src/\`, from anywhere, including \`src/main.json\`, so main-process startup reaches a page with \`/index.json\`. Without the slash a path is relative to the file doing the loading.`);
-    if (useTailwind) {
-      lines.push(`- \`input.css\`: Tailwind v4 entry and config. \`@source\` scans \`./src/**/*.json\` for class names; theme, variants and custom styles go here too (\`@theme\`, \`@layer base { ... }\`, \`@apply\`). The stylesheet builds to \`dist/browser/styles.css\` AFTER \`jexs bundle\`, which clears that directory, and the window shell links it.`);
-    }
-  } else if (useServer) {
-    lines.push(`- \`src/\`: JSON templates the resolver loads. FileNode's default base directory.`);
-    lines.push(`- \`public/\`: static assets (CSS, images, favicons, fonts). Auto-served by the HTTP server for any GET on a static-extension URL.`);
-    lines.push(`- No JS bootstrap: \`npm run dev\` / \`npm start\` run \`jexs run src/index.json src\` (the \`jexs\` CLI from @jexs/server), which resolves \`src/index.json\`; its \`listen\` step(s) bind the port(s).`);
-    if (useTailwind) {
-      lines.push(`- \`input.css\`: Tailwind v4 entry and config. \`@source\` scans \`./src/**/*.json\` for class names; theme, variants and custom styles go here too (\`@theme\`, \`@layer base { ... }\`, \`@apply\`).`);
-    }
-  } else {
-    lines.push(`- \`src/index.json\`: your entry expression. Browser-side Jexs apps load this via \`@jexs/client\`.`);
-  }
-  lines.push(``);
-
-  if (useElectron) {
-    lines.push(`## Scripts`);
-    lines.push(``);
-    lines.push(`- \`npm run dev\`: bundles the renderer${useTailwind ? `, compiles Tailwind` : ``}, then runs \`jexs-electron --dev\`, which opens devtools on every window and reloads them when a template under \`src/\` changes. Editing \`src/main.json\` does NOT reload, since main-process startup cannot be re-run in place.`);
-    lines.push(`- \`npm start\`: the same without devtools or watching.`);
-    lines.push(`- \`npm run build\`: bundles${useTailwind ? ` and compiles Tailwind` : ``}, then packages a distributable with electron-builder.`);
-    lines.push(`- \`npm run format\`: Prettier sweep over the JSON templates.`);
-    lines.push(``);
-    lines.push(`## Permissions`);
-    lines.push(``);
-    lines.push(`- A page gets only the permissions a browser would ask the user about that \`package.json\` declares, by the names \`$permission\` takes: \`"jexs": { "permissions": ["microphone", "camera", "notifications"] }\`. Anything else is denied, with a console line naming it. The microphone and camera also need the OS's consent, asked on macOS the first time they're used.`);
-    lines.push(`- Electron has no "prompt": \`$permission\` reads a declared permission as granted until the OS refuses it, and an undeclared one as denied.`);
-    lines.push(`- macOS needs a reason for the microphone and camera in the app (\`mac.extendInfo\` in \`electron-builder.yml\`, kept to what the app does) and their entitlements (\`build/entitlements.mac.plist\`).`);
-    lines.push(``);
-  } else if (useServer) {
-    lines.push(`## Scripts`);
-    lines.push(``);
-    lines.push(`- \`npm run dev\`: \`jexs run src/index.json src --watch\` (restarts when a template under \`src/\` changes)${useTailwind ? ` + \`tailwindcss --watch\` in parallel via \`concurrently\`` : ``}.`);
-    lines.push(`- \`npm run build\`: ${useTailwind ? `compiles Tailwind (minified), then ` : ``}\`jexs bundle --compress\`, which builds the browser bundle with a brotli and a gzip copy of each script; the listener sends a copy to a browser that takes it. There is no server build, the app is JSON run by \`jexs run\`.`);
-    lines.push(`- \`npm start\`: \`jexs run src/index.json src --prod\`. Run from the project root so FileNode and the static server find \`src/\` and \`public/\`. The \`--prod\` flag sets \`NODE_ENV=production\` and \`process.env.prod = "1"\`, so JSON templates can branch on \`{ "$var": "env.prod" }\`. The listener binds the port in the \`PORT\` environment variable, as hosting platforms set it, else 80 in prod and 3000 in dev.`);
-    lines.push(`- \`npm run format\`: Prettier sweep over JSON templates.`);
-    lines.push(``);
-  }
-
-  lines.push(`## Dev tools`);
-  lines.push(``);
-  lines.push(`\`.mcp.json\` registers \`@jexs/mcp\`: an MCP server that gives AI assistants live introspection into the Jexs runtime. It runs the copy installed in \`node_modules\`, and reads the \`.jexs/\` schemas that \`npm run schema\` generates. When editing JSON, prefer these tools over guessing:`);
-  lines.push(``);
-  lines.push(`- \`search_ops\`: find an operation by name or description. Start here.`);
-  lines.push(`- \`describe_op\`: one operation's siblings, required keys, return type and examples. Also covers the global step keys (\`as\`, \`return\`, \`catch\`, \`then\`, \`bubble\`).`);
-  lines.push(`- \`list_nodes\`: every registered handler key, grouped by Node class. Large; use \`search_ops\` unless you want the whole surface.`);
-  lines.push(`- \`describe_def\`: a shared \`#/$defs/\` shape, e.g. \`_routeNode\`.`);
-  lines.push(`- \`validate_file\`: check a template against the project schema (what the editor uses).`);
-  lines.push(`- \`inspect_file\`: which handler keys a file uses, plus likely typos and dispatch foot-guns.`);
-  lines.push(`- \`resolve_expression\`: evaluate a JSON expression against the live resolver.`);
-  lines.push(``);
-  lines.push(`MCP-compatible clients (Claude Code, Claude Desktop) pick the config up automatically.`);
-  lines.push(``);
-
-  return lines.join("\n");
 }
 
 // ── Renderer page template ──────────────────────────────────────────────────
@@ -655,14 +555,11 @@ async function main(): Promise<void> {
     }) + "\n",
   );
 
-  // CLAUDE.md — the conventions + gotchas an AI assistant should know before
-  // editing JSON in this project. Read automatically by Claude Code and many
-  // other AI coding tools. Kept terse on purpose; the long-form docs live on
-  // the website.
-  writeFileSync(
-    join(dir, "CLAUDE.md"),
-    buildClaudeMd(useServer, useTailwind, useElectron),
-  );
+  // AGENTS.md — the conventions + gotchas a coding agent should know before
+  // editing JSON here, under the name most of them read. Claude Code reads
+  // CLAUDE.md, which imports it.
+  writeFileSync(join(dir, "AGENTS.md"), buildGuide(env, usePhysics));
+  writeFileSync(join(dir, "CLAUDE.md"), "@AGENTS.md\n");
 
   if (useElectron) {
     // Electron: jexs-electron opens the window and runs the main-process resolver;
@@ -795,6 +692,7 @@ async function main(): Promise<void> {
   console.log(`  .claude/settings.json`);
   console.log(`  .gitignore`);
   console.log(`  .gitattributes`);
+  console.log(`  AGENTS.md`);
   console.log(`  CLAUDE.md`);
   if (useElectron) {
     console.log(`  src/index.json`);

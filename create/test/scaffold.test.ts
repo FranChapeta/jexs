@@ -137,7 +137,7 @@ test("an electron project declares its permissions, none to begin with, and carr
   for (const key of ["cs.allow-jit", "cs.allow-unsigned-executable-memory", "device.audio-input", "device.camera"]) {
     assert.match(plist, new RegExp(`<key>com\\.apple\\.security\\.${key.replace(/\./g, "\\.")}</key>\\n  <true/>`), key);
   }
-  assert.match(readFileSync(path.join(project, "CLAUDE.md"), "utf8"), /## Permissions/);
+  assert.match(readFileSync(path.join(project, "AGENTS.md"), "utf8"), /## Permissions/);
 });
 
 test("a project that isn't electron declares no permissions", () => {

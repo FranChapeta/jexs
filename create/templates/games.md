@@ -1,0 +1,55 @@
+## Games and 3D
+
+The scene is a store of entities. `@jexs/physics` moves them and `@jexs/gl` draws whatever is in the store, so a game only says what the entities are and what happens to them. The READMEs in `node_modules/@jexs/gl` and `node_modules/@jexs/physics` cover each part with examples: read the section you need before building it.
+
+**Let the engine move things. Working out positions, collisions or gravity in `onFrame` is a mistake**, however simple the game: it is slower, and each thing added needs a check of its own.
+
+| For | Use, not math of your own |
+|---|---|
+| Moving, falling, bouncing, sliding | A body: `"physics": true` with `mass`, `friction`, `restitution`, `damping`, after one `$physicsInit` |
+| Walls and ground | Bodies with `"fixed": true`, or `"type": "mesh"` for the shape of a model |
+| A character | A body with `stepHeight`, steered with `moveX` and `moveZ`. It climbs steps and slopes, and `standsOn` says if it is on the ground |
+| Jumps, knocks, shots | `$physicsApply` with an `impulse` |
+| Boats and what floats | A fixed `trigger` with a `density` as the water |
+| Wheels, doors, ropes | `$jointAdd`, driven with `$jointUpdate` |
+| Pickups, zones, damage | A `trigger`, or any body, and `$collisionOn` |
+| What is under the pointer, ahead or near | `$glHit`, `$physicsRaycast`, `$physicsOverlap`, `$entityNearest` |
+| A camera that follows | `$glCamera` with `follow` and `followMode` |
+| Moving something from A to B, playing a model's animation | `$glTween`, and `animation` on the entity |
+
+A character that walks on land and collects a coin:
+
+```json
+[
+  { "$glInit": "#game", "perspective": true, "depth": true, "resize": true, "onFrame": { "$runVar": "lib.frame", "params": {} } },
+  { "$physicsInit": true, "gravity": [0, -9.8, 0] },
+  { "$setVars": { "mode": "play", "coins": 0 }, "$bubble": true },
+  { "$entityAdd": "sun", "type": "light", "directional": true, "dirX": -0.5, "dirY": -1, "dirZ": -0.7, "castShadow": true },
+  { "$entityAdd": "ground", "type": "quad", "group": "land", "translation": [-50, -1, -50], "scale": [100, 1, 100], "physics": true, "fixed": true },
+  { "$entityAdd": "player", "type": "capsule", "group": "player", "mask": ["land", "coin"], "translation": [0, 1, 0], "scale": [0.6, 0.6, 1.8], "rx": -90, "physics": true, "mass": 70, "stepHeight": 0.35, "moveX": 0, "moveZ": 0 },
+  { "$entityAdd": "coin1", "type": "sphere", "group": "coin", "translation": [2, 0.9, 0], "scale": [1, 1, 1], "physics": true, "fixed": true, "trigger": true },
+  { "$collisionOn": true, "groups": ["player", "coin"], "on": "start", "do": [{ "$entityRemove": { "$var": "collisionB" } }, { "$setVars": { "coins": { "$add": [{ "$var": "coins" }, 1] } }, "$bubble": true }] },
+  { "$glCamera": true, "follow": "player", "followMode": "tps" }
+]
+```
+
+What fails without an error:
+
+- **A body with a `group` needs the others' groups in its `mask`.** A `mask` is `["default"]` unless given, so a player in a group of its own falls through the ground. One of the two naming the other is enough.
+- **A `quad` is placed by its corner**, and is also the box: give its `scale` a depth. A circle, sphere, capsule or cylinder is placed by its center, and the last two lie along z, so `"rx": -90` stands them up.
+- **In 2D, `scale` is `[w, h]`.** A third number gives the shape a depth, and it collides in 3D.
+- **Only one of `angle`, `rx` and `ry` counts.** To turn something about two axes, attach it to a `"type": "pivot"` entity with `parent`, and turn one about each.
+- A position is `translation`: entities have no `x` or `y`.
+
+How a game is laid out:
+
+- **State is plain variables** (`mode`, `coins`), set once at the start. Frames, handlers and collisions each run in a scope of their own, so what they write takes `"$bubble": true`. Where a thing is belongs to its entity, not to a variable.
+- **One file for each mode** (title, play, paused, over), run by name: `{ "$runVar": { "$concat": ["lib.", { "$var": "mode" }] }, "params": {} }`.
+- **`onFrame` reads input and steers**, with `glDelta` as the seconds since the last frame. Spawning, scoring and looking for what is near happen on a collision, an event or a timer.
+- **Input handlers only note what is held** (`{ "$setVars": { "keys.KeyW": true } }`, with `keys` set to `{}` at the start), and the frame acts on it.
+- **Add an entity once and update it.** Register a mesh once with `$glRegisterMesh` and share it between entities. `"metrics": true` on `$glInit` shows what a frame costs.
+- **Menus and scores are HTML over the canvas**, written when they change and not in each frame.
+- **Tuning is data**: speeds, levels, enemies and prices go in data files, not in the steps.
+- **In multiplayer, the server checks each message** (its types, ranges and ids) and passes on only the fields it knows.
+
+`jexs run` and `jexs eval` can try a game's rules, but have no entity, physics or gl ops: check those with `validate_file` and in the browser.
