@@ -1,7 +1,8 @@
-/** The rows of the entity store on the card, just as the store has them, and what shaders need along with them to place entities. */
+/** The rows of the entity store on the card, just as the store has them for what is drawn, and what shaders need along with them to place entities. */
 
 import { STRIDE, type EntityStore } from "@jexs/physics";
 import type { GlInstance } from "./types.js";
+import { DRAWN } from "./looks.js";
 import { BLOCK_POINTS, PICTURE_UNITS } from "./lighting.js";
 import { _viewM } from "./math.js";
 import { ROWS_ACROSS, ROW_TEXELS } from "./shaders.js";
@@ -28,8 +29,8 @@ export class RowTable {
     this.gl.deleteBuffer(this.block);
   }
 
-  /** Have the rows on the card be as they are in the store. The texture stays bound to its unit. */
-  upload(store: EntityStore): void {
+  /** Have the rows on the card be as they are in the store, only those of what is drawn if its `kinds` tell. The texture stays bound to its unit. */
+  upload(store: EntityStore, kinds?: Uint32Array): void {
     const { gl } = this, { rows, touched, count, clock } = store;
     if (this.sent === clock || count === 0) return;
     gl.activeTexture(gl.TEXTURE0 + PICTURE_UNITS.copy_rows);
@@ -53,7 +54,8 @@ export class RowTable {
     const firsts = this.firsts.fill(count), lasts = this.lasts.fill(-1);
     if (told) {
       for (const slot of told) {
-        if (slot >= count) continue;
+        // One that comes to be drawn is told of again, and there are far more bones than what they bend
+        if (slot >= count || (kinds && !(kinds[slot] & DRAWN))) continue;
         const line = Math.floor(slot / ROWS_ACROSS);
         if (slot < firsts[line]) firsts[line] = slot;
         if (slot > lasts[line]) lasts[line] = slot;

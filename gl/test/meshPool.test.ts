@@ -1,6 +1,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { MeshPool } from "../src/gl/meshPool.js";
+import { MATERIALS_ACROSS, MATERIAL_TEXELS } from "../src/gl/shaders.js";
 import type { GpuShape } from "../src/gl/types.js";
 import { createScene } from "./scene.js";
 
@@ -86,8 +87,15 @@ async function createMany(t: TestContext, progress: { made: boolean }) {
   };
   const scene = await createScene(t, { perspective: true }, progress, {
     getExtension: (name: string) => name === "WEBGL_multi_draw" ? multi : name === "KHR_parallel_shader_compile" ? { COMPLETION_STATUS_KHR: "COMPLETION" } : null,
-    texSubImage2D: (...args: unknown[]) => { if (args[8] instanceof Uint32Array && args[6] === "RED_INTEGER") list = args[8].slice(); },
-    texImage2D: (...args: unknown[]) => { if (args[2] === "RGBA32F" && args[8] instanceof Float32Array) materials = args[8]; },
+    texSubImage2D: (...args: unknown[]) => {
+      if (args[8] instanceof Uint32Array && args[6] === "RED_INTEGER") list = args[8].slice();
+      // The material of one look
+      if (args[8] instanceof Float32Array && args[4] === MATERIAL_TEXELS) {
+        const [x, y, from] = [args[2], args[3], args[9]].map(Number);
+        materials.set(args[8].subarray(from, from + MATERIAL_TEXELS * 4), (y * MATERIALS_ACROSS * MATERIAL_TEXELS + x) * 4);
+      }
+    },
+    texImage2D: (...args: unknown[]) => { if (args[2] === "RGBA32F" && args[8] instanceof Float32Array) materials = args[8].slice(); },
     uniform1i: (at: { name: string }, value: number) => { if (at.name === "copy_draws") start = value; },
   });
   return {
@@ -128,6 +136,13 @@ test("different meshes are drawn with one call once it can be made, each as its 
   const before = roughnessOf(call.looks[2]);
   await run({ $glSettings: true, shininess: 4 });
   assert.notEqual(roughnessOf(next().calls[0].looks[2]), before);
+
+  // Of one that comes later only its own is written
+  await run(mesh("d", { material: { baseColorFactor: [0, 1, 0, 1], roughnessFactor: 0.5 } }));
+  await run({ $entityAdd: "late", type: "mesh", mesh: "d", translation: [0, 0, 1], scale: [1, 1, 1] });
+  const { looks: [red, , , green] } = next().calls[0];
+  assert.deepEqual([tintOf(red), tintOf(green), roughnessOf(green)], [[1, 0, 0, 1], [0, 1, 0, 1], 0.5]);
+  await run({ $entityRemove: "late" });
 
   // What is drawn in another way has its own, and so has what comes after it
   await run({ $entityUpdate: "e1", doubleSided: true });

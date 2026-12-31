@@ -38,8 +38,9 @@ export class MultiDraw {
   private readonly materials: WebGLTexture | null;
   /** What the materials on the card were written by. */
   private written = "";
-  /** The materials as they were last written, with room for more. */
+  /** The materials as they are on the card, which has room for `room` of them. */
   private table = new Float32Array(0);
+  private room = 0;
 
   private constructor(private readonly gl: WebGL2RenderingContext, private readonly multi: WEBGL_multi_draw) {
     this.list = gl.createTexture();
@@ -115,24 +116,35 @@ export class MultiDraw {
 
   /** Have the materials on the card be those that looks have. */
   uploadMaterials(inst: GlInstance): void {
-    const { gl } = this, { looks: { looks: { list }, version }, shininess } = inst, by = `${version} ${shininess}`;
-    if (by === this.written) return;
+    const { gl } = this, { looks: { looks: { list }, version, made }, shininess } = inst, by = `${version} ${shininess}`;
+    const isWhole = by !== this.written || list.length > this.room;
+    if (!isWhole && made.length === 0) return;
     this.written = by;
-    const rows = Math.ceil(list.length / MATERIALS_ACROSS), across = MATERIALS_ACROSS * MATERIAL_TEXELS, size = rows * across * 4;
-    if (this.table.length < size) this.table = new Float32Array(size * 2);
-    const data = this.table;
-    for (let id = 0; id < list.length; id++) {
-      const look = list[id];
-      if (!look) continue;
-      const { tint, surface, glow } = findMaterial(inst, look), at = id * MATERIAL_TEXELS * 4;
-      data.set(tint, at);
-      data.set(surface, at + 4);
-      data.set(glow, at + 8);
+    if (list.length > this.room) {
+      this.room = Math.ceil(list.length * 2 / MATERIALS_ACROSS) * MATERIALS_ACROSS;
+      this.table = new Float32Array(this.room * MATERIAL_TEXELS * 4);
     }
+    const { table } = this;
+    const write = (id: number): boolean => {
+      const look = list[id];
+      if (!look) return false;
+      const { tint, surface, glow } = findMaterial(inst, look), at = id * MATERIAL_TEXELS * 4;
+      table.set(tint, at);
+      table.set(surface, at + 4);
+      table.set(glow, at + 8);
+      return true;
+    };
     gl.activeTexture(gl.TEXTURE0 + PICTURE_UNITS.copy_materials);
     gl.bindTexture(gl.TEXTURE_2D, this.materials);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, across, rows, 0, gl.RGBA, gl.FLOAT, data);
-    this.readWhole();
+    if (isWhole) {
+      for (let id = 0; id < list.length; id++) write(id);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, MATERIALS_ACROSS * MATERIAL_TEXELS, this.room / MATERIALS_ACROSS, 0, gl.RGBA, gl.FLOAT, table);
+      this.readWhole();
+    } else for (const id of made) {
+      if (!write(id)) continue;
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, id % MATERIALS_ACROSS * MATERIAL_TEXELS, Math.floor(id / MATERIALS_ACROSS), MATERIAL_TEXELS, 1, gl.RGBA, gl.FLOAT, table, id * MATERIAL_TEXELS * 4);
+    }
+    made.length = 0;
     gl.activeTexture(gl.TEXTURE0);
   }
 

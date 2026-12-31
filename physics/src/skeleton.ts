@@ -29,6 +29,8 @@ interface KnownPose extends Pose {
   slots: number[];
   /** What each has of a transform, where the `locals` of a store have it. */
   locals: Float32Array;
+  /** The clock of the store when it was last looked at, or -1. */
+  seen: number;
 }
 
 /** The poses of entities, by the one that has the bones. */
@@ -53,7 +55,7 @@ function makePose(owner: string, bones: Bone[]): KnownPose {
     parents: bones.map(({ parent }) => parent === null ? -1 : places.get(parent) ?? -1),
     ids: bones.map(({ name }) => partId(owner, name)),
     metas: bones.map(() => null), slots: bones.map(() => -1),
-    locals: new Float32Array(bones.length * LOCAL).fill(NaN),
+    locals: new Float32Array(bones.length * LOCAL).fill(NaN), seen: -1,
   };
 }
 
@@ -70,15 +72,20 @@ export function findPose(store: EntityStore, slot: number, bones: Bone[]): Pose 
   let pose = poses.find(known => known.bones === bones);
   if (!pose) poses.push(pose = makePose(owner.id, bones));
 
-  const { ids, metas, slots, locals } = pose;
+  const { ids, metas, slots, locals, seen } = pose, { placed, clock } = store;
+  // All that a character wears asks for the same one
+  if (seen === clock) return pose;
+  pose.seen = clock;
   let changed = false;
   for (let i = 0; i < bones.length; i++) {
+    const was = metas[i];
     // Its slot is another's when something else is removed
     if (metas[i] === null || store.meta[slots[i]] !== metas[i]) {
       slots[i] = store.slot(ids[i]);
       metas[i] = store.meta[slots[i]] ?? null;
     }
     const isThere = metas[i] !== null, at = i * LOCAL;
+    if (seen !== -1 && metas[i] === was && (!isThere || placed[slots[i]] <= seen)) continue;
     const own = isThere ? store.ownNumbers(slots[i]) : findRest(bones), b = isThere ? store.ownBase(slots[i]) : at;
     for (let n = 0; n < OWN.length; n++) {
       const k = OWN[n];

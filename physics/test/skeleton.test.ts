@@ -71,6 +71,37 @@ test("an entity has the bones of its mesh, and each vertex goes with those it fo
   assert.ok(min[0] <= -1 + 1e-5 && min[1] <= 1e-5 && max[0] >= 1 - 1e-5 && max[1] >= 2 - 1e-5, `from ${min} to ${max}`);
 });
 
+test("a pose is what it would be if it was worked out anew, whatever moves, comes and goes", async t => {
+  const { run, store } = createWorld(t);
+  await run({ $entityInit: true }, ...["a", "b", "c", "d"].map(id => ({ $entityAdd: id, type: "pivot", translation: [0, 0, 0] })), strip(), person("anna"), person("ben"));
+  const s = store(), skin = s.meshes.get("strip")?.skin;
+  assert.ok(skin);
+  const versions = new Set<number>();
+  const check = (step: string) => {
+    for (const id of ["anna", "ben"]) {
+      if (s.slot(id) < 0) continue;
+      // Other bones that are the same have a pose of their own
+      const pose = findPose(s, s.slot(id), skin.bones), anew = findPose(s, s.slot(id), skin.bones.slice());
+      assert.ok(pose && anew);
+      assert.deepEqual(pose.matrices, anew.matrices, `${id} after ${step}`);
+      versions.add(pose.version);
+    }
+  };
+  check("nothing");
+  for (const step of [
+    { $entityUpdate: "anna/chest", ...QUARTER },
+    // The last ones take the slots of those that go
+    { $entityRemove: "a" }, { $entityUpdate: "ben/hip", translation: [1, 2, 3] }, { $entityRemove: "b" },
+    { $entityUpdate: "ben", translation: [4, 0, 0] }, { $entityRemove: "anna/chest" }, { $entityUpdate: "ben/chest", ...QUARTER },
+    { $entityAdd: "anna/chest", type: "pivot", parent: "anna/hip", translation: [0, 3, 0] }, { $entityRemove: "c" },
+    { $entityUpdate: "anna/chest", scale: [2, 2, 2] }, { $entityRemove: "anna" }, { $entityUpdate: "ben/chest", translation: [0, 1, 1] },
+  ]) {
+    await run(step);
+    check(JSON.stringify(step));
+  }
+  assert.ok(versions.size > 7);
+});
+
 test("a ray meets a mesh as it is bent", async t => {
   const { run } = createWorld(t);
   await run({ $entityInit: true }, strip(), person("anna"));

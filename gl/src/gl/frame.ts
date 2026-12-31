@@ -84,7 +84,7 @@ function preparePasses(inst: GlInstance, kept: ReadonlySet<number>, delta: numbe
   if (looks.all & ANIMATED) {
     for (const slot of looks.inView) if (looks.kinds[slot] & ANIMATED) playFrames(inst, slot, delta);
   }
-  rowTable.upload(store);
+  rowTable.upload(store, looks.kinds);
 
   // The picture of a camera has too few pixels to be worth it, and a snapshot is of this very moment
   if (inst.culling && !inst.camera.size && !target.fbo) {

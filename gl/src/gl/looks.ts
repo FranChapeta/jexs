@@ -173,6 +173,9 @@ const FADE = 0.1;
 /** How far a camera goes before the lists of what may be drawn are made again, as a part of the farthest that anything is drawn at. */
 const MARGIN = 0.05;
 
+/** How far a camera goes before what depends on the distance of things is settled again, as a part of that, and in how many frames it is in any case, for what moves by itself. */
+const NUDGE = 0.007, SETTLE_FRAMES = 4;
+
 /** Slots in a list that is filled again in the same memory, as garbage has a frame wait now and then. */
 class SlotList {
   slots = new Uint32Array(0);
@@ -226,10 +229,10 @@ export class Looks {
   private ends = new Uint8Array(0);
   /** How many entities have their own vertices on the card, by those. */
   private readonly ownUsers = new Map<GpuShape, number>();
-  /** How often there was another look, or what one is drawn with may have changed. */
+  /** How often what looks are drawn with may have changed, and the ids of those that were made since their materials were last written. */
   version = 0;
+  readonly made: number[] = [];
   private readonly keepOwn = ({ shape, own }: Kept, by: 1 | -1): void => {
-    this.version++;
     if (!own) return;
     const users = (this.ownUsers.get(shape) ?? 0) + by, { gl, shapes } = this.inst;
     if (users > 0) {
@@ -241,7 +244,10 @@ export class Looks {
     gl.deleteBuffer(shape.layout.vbo);
     gl.deleteVertexArray(shape.layout.vao);
   };
-  readonly looks = new Shared<Look>(isSameLook, this.keepOwn);
+  readonly looks = new Shared<Look>(isSameLook, (look, by) => {
+    if (by === 1 && this.inst.multiDraw) this.made.push(look.id);
+    this.keepOwn(look, by);
+  });
   readonly solids = new Shared<Solid>(isSameSolid, this.keepOwn);
 
   /**
@@ -260,6 +266,10 @@ export class Looks {
   private listedFor: Eye[] = [];
   private listedScale = 1;
   private margin = 0;
+  /** The cameras that what depends on how far away things are was last settled for, how many frames ago, and whether it has to be anew. */
+  private settledFor: Eye[] = [];
+  private frames = 0;
+  private unsettled = true;
   /** The versions of the mesh of each slot that is `LEVELS`. */
   private readonly versions: (MeshVersions | undefined)[] = [];
   private readonly picked: MeshVersions[] = [];
@@ -370,10 +380,12 @@ export class Looks {
 
   /** Take in what has changed of these slots, but for those that were in this update. */
   private takeAll(slots: ArrayLike<number>, turned: boolean): void {
-    const { turns, turnNumber } = this, { count } = this.inst.store;
+    const { turns, turnNumber, kinds, seen } = this, { count, lookTouched } = this.inst.store;
     for (let i = 0; i < slots.length; i++) {
       const slot = slots[i];
       if (slot >= count || turns[slot] === turnNumber) continue;
+      // Where something is that isn't drawn, as a bone, matters to nothing here
+      if (!(kinds[slot] & DRAWN) && lookTouched[slot] <= seen) continue;
       turns[slot] = turnNumber;
       this.take(slot, false, turned);
     }
@@ -386,7 +398,10 @@ export class Looks {
     const looked = again || lookTouched[slot] > seen || (isPlaced && (was & DRAWN) !== 0 && ((was & FORM) !== findForm(store.rows, slot * STRIDE)
       || (this.ends[slot] !== 0 && this.ends[slot] !== findEnd(store.rows, slot * STRIDE))));
     let kind = looked ? this.findKind(slot, store.meta[slot]) : was;
-    if (looked) this.outlines = null;
+    if (looked) {
+      this.outlines = null;
+      this.unsettled = true;
+    }
     if (isPlaced) kind = store.isBetween(slot) ? kind | MOVING : kind & ~MOVING;
     if (!(kind & DRAWN)) kind &= LIGHT | OUTLINED;
     if ((was ^ kind) & LIGHT) inst.lightsDirty = true;
@@ -544,6 +559,15 @@ export class Looks {
     });
   }
 
+  /** Whether how much of things is gone and which versions of meshes do can stay for this frame: they were settled a few ago, and no camera moved by more than is seen. */
+  private isSettled(): boolean {
+    const { inst: { eyes }, settledFor, margin } = this;
+    return !this.unsettled && ++this.frames < SETTLE_FRAMES && eyes.length === 1 && settledFor.length === 1 && eyes.every(({ x, y, z, ortho, zoom, pixels }, i) => {
+      const was = settledFor[i];
+      return ortho === was.ortho && zoom === was.zoom && pixels === was.pixels && Math.hypot(x - was.x, y - was.y, z - was.z) <= margin * NUDGE;
+    });
+  }
+
   /** Make the lists of slots again that a frame goes through, each in the order of the store. */
   private list(): void {
     const { inst, kinds, away } = this, { store: { count }, spheres, gone, distances } = inst;
@@ -582,15 +606,25 @@ export class Looks {
     for (const list of Object.values(lists)) list.close();
     distances.fill(Infinity, 0, count);
     this.isOld = false;
+    this.unsettled = true;
   }
 
   /** Settle what depends on all of the cameras of a frame, once `eyes` has them: what is too far from every one, which version of a mesh does, and the bones of what bends. */
   settle(): void {
     // The pictures of cameras may be new
     this.update();
-    const { inst, kinds } = this, { store, eyes, spheres, gone, bones } = inst;
+    const { inst, kinds } = this, { eyes, spheres, gone } = inst;
     this.findFresh();
     if (!this.isListed()) this.list();
+    if (this.isSettled()) {
+      // What moved meanwhile is seen to in one of the next frames, also if nothing else changes
+      inst.playing = true;
+      this.settleBones();
+      return;
+    }
+    this.settledFor = eyes.slice();
+    this.frames = 0;
+    this.unsettled = false;
     const only = eyes.length === 1 ? eyes[0] : null;
     const { slots: far } = this.lists.far;
     for (let i = 0; i < far.length; i++) {
@@ -603,6 +637,12 @@ export class Looks {
     if (this.lists.levels.slots.length > 0) this.settleLevels();
     // Another version may be another kind of thing
     if (this.isOld) this.list();
+    this.settleBones();
+  }
+
+  /** Have the bones of what bends on the card. */
+  private settleBones(): void {
+    const { inst, kinds } = this, { store, bones } = inst;
     this.all = this.all & ~MOVING | (this.moving.size > 0 ? MOVING : 0);
     if (this.lists.bends.slots.length === 0) return;
     const { bent, skins } = this, { slots } = this.lists.bends;

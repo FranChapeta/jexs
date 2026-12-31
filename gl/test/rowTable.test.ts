@@ -137,7 +137,13 @@ test("after any change the card has the rows of the store, and entities are draw
   });
   await changeAtRandom(scene, false, where => {
     const { count } = store;
-    assert.deepEqual(card.read(count), store.rows.subarray(0, count * STRIDE), where);
+    // What isn't drawn, as a bone, isn't read
+    const sent = card.read(count);
+    for (let slot = 0; slot < count; slot++) {
+      if (!(inst.looks.kinds[slot] & DRAWN)) continue;
+      const row = store.rows.subarray(slot * STRIDE, (slot + 1) * STRIDE), other = sent.subarray(slot * STRIDE, (slot + 1) * STRIDE);
+      if (!row.every((x, i) => Object.is(x, other[i]))) assert.deepEqual(other, row, `${store.meta[slot]?.id} in ${where}`);
+    }
 
     const fresh: GlInstance = {
       ...inst, spheres: new Float32Array(0), distances: new Float32Array(0), gone: new Float32Array(0), levels: new Uint8Array(0), shapes: new Map(inst.shapes),
