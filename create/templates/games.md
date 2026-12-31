@@ -52,4 +52,4 @@ How a game is laid out:
 - **Tuning is data**: speeds, levels, enemies and prices go in data files, not in the steps.
 - **In multiplayer, the server checks each message** (its types, ranges and ids) and passes on only the fields it knows.
 
-`jexs run` and `jexs eval` can try a game's rules, but have no entity, physics or gl ops: check those with `validate_file` and in the browser.
+`jexs eval` has the entity and physics ops, but not the gl ones. Give `$physicsInit` `"start": false` there and move the world with `$physicsStep`: one that goes on by itself never lets the command end.

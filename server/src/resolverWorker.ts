@@ -1,7 +1,7 @@
 /**
  * Server resolver worker entry (Node `worker_threads`) for the `thread` node.
  * When loaded as a worker (`!isMainThread`), it builds a resolver from
- * `coreNodes` + `serverNodes` and runs each request's `do` steps against its
+ * `coreNodes` + `serverNodes`, with physics loaded on first use, and runs each request's `do` steps against its
  * `params` as context, posting the result back (transferring any `ArrayBuffer`).
  *
  * Importing this file on the main thread is a no-op (the guard skips the entry),
@@ -11,6 +11,7 @@
 import { isMainThread, parentPort, workerData } from "node:worker_threads";
 import { createResolver, coreNodes, collectTransferables } from "@jexs/core";
 import { serverNodes } from "./index.js";
+import { registerLazyPhysics } from "./lazyPhysics.js";
 
 interface ThreadRequest { rid: number; steps: unknown; params: Record<string, unknown> }
 
@@ -22,6 +23,7 @@ if (!isMainThread && parentPort) {
     ? String((workerData as { root: unknown }).root)
     : "src";
   const resolver = createResolver([...coreNodes(), ...serverNodes({ root })]);
+  registerLazyPhysics(resolver);
   port.on("message", (req: ThreadRequest) => {
     const { rid, steps, params } = req;
     // Through the resolver, not the free `runSteps`: that is what attaches this

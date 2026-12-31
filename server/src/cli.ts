@@ -27,6 +27,7 @@ import { parseManifest } from "./manifest.js";
 import { loadNodePackages } from "./discover.js";
 import { buildProjectSchema, buildPackageSchemaFile } from "./schema-build.js";
 import { bundleClient } from "./bundle.js";
+import { registerLazyPhysics } from "./lazyPhysics.js";
 import { watchTemplates } from "./watchTemplates.js";
 import { entryContext } from "./nodes/File.js";
 
@@ -143,9 +144,9 @@ function parseTarget(command: string, positionals: string[], log: string): { tar
 }
 
 /**
- * Resolve a template as steps with a core+server resolver. A relative `{ $file }` in it is
- * read from `dir`, a `/`-prefixed one from `root`, and `env` and `args` are seeded so it can
- * branch on them.
+ * Resolve a template as steps with a core+server resolver, which loads physics on first use.
+ * A relative `{ $file }` in it is read from `dir`, a `/`-prefixed one from `root`, and `env` and
+ * `args` are seeded so it can branch on them.
  */
 async function resolveTemplate(template: unknown, dir: string, root: string, log: string, appArgs: string[]): Promise<unknown> {
   // Discover every installed node package (core, server, third-party) for the
@@ -155,6 +156,7 @@ async function resolveTemplate(template: unknown, dir: string, root: string, log
   let nodes = await loadNodePackages(process.cwd(), { root, env: "node" });
   if (nodes.length === 0) nodes = [...coreNodes(), ...serverNodes({ root })];
   const resolve = createResolver(nodes, { logger: cliLogger(log) });
+  registerLazyPhysics(resolve);
   const context: Context = { ...entryContext(dir), env: process.env as Record<string, string>, args: parseAppArgs(appArgs) };
   return resolve(template, context);
 }

@@ -1,16 +1,20 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
+import { promisify } from "node:util";
 import fs from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { EntityNode, PhysicsNode, CollisionNode, JointNode, MeshNode } from "@jexs/physics";
+import { PHYSICS_OPS } from "../src/lazyPhysics.js";
 import { parseManifest } from "../src/manifest.js";
 import { watchTemplates } from "../src/watchTemplates.js";
 
 const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
 const tsx = import.meta.resolve("tsx");
+const execFileAsync = promisify(execFile);
 const dir = await fs.mkdtemp(path.join(os.tmpdir(), "jexs-cli-"));
 
 after(async () => {
@@ -68,6 +72,41 @@ test("eval prints what a file, inline JSON or stdin resolves to, and run prints 
 
   const piped = spawnSync(process.execPath, ["--import", tsx, cli, "eval", "-"], { cwd: dir, encoding: "utf8", input: "\uFEFF{\"$add\":[1,2]}\r\n", timeout: 60_000 });
   assert.equal(piped.stdout, "3\n", piped.stderr);
+});
+
+/** A ball that falls to a floor, and where it is after `steps`. */
+const fall = ({ shared = false, start = true }, ...steps: object[]) => [
+  { $entityInit: "world", shared },
+  { $physicsInit: true, gravity: [0, 980], start },
+  { $entityAdd: "ball", type: "circle", translation: [400, 500], scale: [32, 32], physics: true },
+  { $entityAdd: "floor", translation: [0, 560], scale: [800, 40], physics: true, fixed: true },
+  ...steps,
+  { $entityGet: "ball", prop: "translation", $as: "at" },
+  { $physicsDestroy: true },
+  { $map: { $var: "at" }, do: { $round: { $var: "item" } } },
+];
+
+test("the physics ops load on first use, in the CLI and in a thread, and a world can go on by itself", async () => {
+  const stepped = fall({ start: false }, { $foreach: { $range: [1, 120] }, do: { $physicsStep: true, dt: 1 / 60 } });
+  const spy = path.join(dir, "spy.cjs");
+  await fs.writeFile(spy, `if (require("node:worker_threads").isMainThread) process.on("worker", () => console.error("a worker started"));`);
+  await Promise.all(([
+    ["stepped", stepped, false],
+    ["thread", [{ $thread: "world", idle: 0, do: stepped }], true],
+    ["live", fall({}, { $sleep: 1500 }), false],
+    ["shared", fall({ shared: true }, { $sleep: 1500 }), true],
+  ] as const).map(async ([name, template, isOnWorker]) => {
+    await fs.writeFile(path.join(dir, `${name}.json`), JSON.stringify(template));
+    // Rejects when the command fails, or doesn't end
+    const { stdout, stderr } = await execFileAsync(process.execPath, ["--require", spy, "--import", tsx, cli, "eval", `${name}.json`], { cwd: dir, timeout: 60_000 });
+    assert.deepEqual(JSON.parse(stdout), [400, 528, 0], name);
+    assert.equal(stderr.includes("a worker started"), isOnWorker, `${name}: ${stderr}`);
+  }));
+});
+
+test("the CLI knows every op of the physics nodes", () => {
+  const ops = [EntityNode, PhysicsNode, CollisionNode, JointNode, MeshNode].flatMap(cls => Object.keys(cls.schema));
+  assert.deepEqual([...PHYSICS_OPS].sort(), ops.sort());
 });
 
 test("eval says when there is no value, and fails on what it cannot read or run", () => {
