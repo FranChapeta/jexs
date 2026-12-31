@@ -209,6 +209,19 @@ const schema = {
       pure: true,
       markdownDescription:"Returns the cross product of two vectors as a 3D vector (a 2D one has `z = 0`). Pass `[a, b]`. Only 2D and 3D vectors have one, so a longer vector throws.",
     },
+    vectorRotate: {
+      tuple: 2,
+      prefixItems: [vec("The vector to rotate, 2D or 3D."), vec("The rotation as a quaternion `[x, y, z, w]`, such as the `rotation` of an entity.")],
+      siblings: {
+        back: { type: "boolean", description: "Rotate the other way round, from the world to what is turned so (default `false`)." },
+      },
+      output: { $ref: "#/$defs/_vec" },
+      pure: true,
+      markdownDescription:"Returns a vector rotated by a quaternion, as a 3D vector (a 2D one has `z = 0`). Pass `[vector, rotation]`.\n\nWith the `rotation` of an entity it says where something of that entity points in the world: `[0, 0, -1]` for what is ahead of it. With `back` it says where something in the world is as the entity sees it.",
+      examples: [
+        "{ \"$vectorRotate\": [[0, 0, -1], { \"$entityGet\": \"car\", \"prop\": \"rotation\" }] }",
+      ],
+    },
     vectorDot: {
       tuple: 2,
       prefixItems: [vec("First vector `a`."), vec("Second vector `b`.")],
@@ -275,6 +288,13 @@ export class VectorNode extends Node implements Methods<typeof schema, typeof DI
     const [ax, ay, az] = [at(a, 0), at(a, 1), at(a, 2)];
     const [bx, by, bz] = [at(b, 0), at(b, 1), at(b, 2)];
     return [ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx];
+  }
+
+  vectorRotate(raw: unknown, by: unknown, { back }: { readonly back?: unknown }): number[] {
+    const v = toVec(raw, SPACE_DIMS), q = toVec(by, 4), way = back === true ? -1 : 1;
+    const [x, y, z] = [at(v, 0), at(v, 1), at(v, 2)], [qx, qy, qz, qw] = [q[0] * way, q[1] * way, q[2] * way, q[3]];
+    const tx = 2 * (qy * z - qz * y), ty = 2 * (qz * x - qx * z), tz = 2 * (qx * y - qy * x);
+    return [x + qw * tx + qy * tz - qz * ty, y + qw * ty + qz * tx - qx * tz, z + qw * tz + qx * ty - qy * tx];
   }
 
   vectorDot(first: unknown, second: unknown, { dims }: Dimmed): number {

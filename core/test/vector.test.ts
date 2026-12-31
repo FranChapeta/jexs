@@ -43,6 +43,14 @@ test("vectorToward stops at the target, and vectorDirection between one point is
   assert.deepEqual(resolve({ $vectorDirection: [[1, 1], [1, 1]] }, {}), [0, 0]);
 });
 
+test("vectorRotate turns a vector by a quaternion, and back", () => {
+  const h = Math.SQRT1_2, near = (got: unknown, want: number[]) => (got as number[]).forEach((n, i) => assert.ok(Math.abs(n - want[i]) < 1e-12, `${got}`));
+  near(resolve({ $vectorRotate: [[0, 0, -1], [0, h, 0, h]] }, {}), [-1, 0, 0]);
+  near(resolve({ $vectorRotate: [[-1, 0, 0], [0, h, 0, h]], back: true }, {}), [0, 0, -1]);
+  near(resolve({ $vectorRotate: [[1, 0], [0, 0, h, h]] }, {}), [0, 1, 0]);
+  assert.throws(() => resolve({ $vectorRotate: [[1, 0, 0], [0, 0, 0]] }, {}), /Expected a vector of 4 numbers/);
+});
+
 test("vectorScale checks its vector and its operands", () => {
   assert.throws(() => resolve({ $vectorScale: [[1, 2, 3, 4], 2], dims: [2, 3] }, {}), /Expected a vector of 2 or 3 numbers, got one of 4/);
   assert.throws(() => resolve({ $vectorScale: [[1, 2]] }, {}), /\$vectorScale takes 2 operands, got 1/);
