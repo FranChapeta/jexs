@@ -136,8 +136,8 @@ describe("protocol", () => {
     const r = await rpc("tools/list");
     const names = (r.result?.tools ?? []).map(t => t.name).sort();
     assert.deepEqual(names, [
-      "describe_def", "describe_op", "inspect_file", "list_nodes",
-      "resolve_expression", "search_ops", "validate_file",
+      "describe_def", "describe_expression", "inspect_file", "list_nodes",
+      "resolve_expression", "search_expressions", "validate_file",
     ]);
   });
 
@@ -163,40 +163,47 @@ describe("protocol", () => {
   });
 });
 
-describe("describe_op", () => {
-  test("names the owning class and package", async () => {
-    const { text } = await callTool("describe_op", { op: "map" });
+describe("describe_expression", () => {
+  test("names the owning class and package, with or without the `$`", async () => {
+    const { text } = await callTool("describe_expression", { name: "map" });
     assert.match(text, /IteratorNode\.map/);
     assert.match(text, /@jexs\/core/);
+    assert.equal((await callTool("describe_expression", { name: "$map" })).text, text);
   });
 
-  test("includes a sibling the op shares with others (`clone`)", async () => {
-    const { text } = await callTool("describe_op", { op: "sort" });
+  test("includes a sibling it shares with others (`clone`)", async () => {
+    const { text } = await callTool("describe_expression", { name: "sort" });
     assert.match(text, /clone/);
   });
 
   test("marks required siblings", async () => {
-    const { text } = await callTool("describe_op", { op: "map" });
+    const { text } = await callTool("describe_expression", { name: "map" });
     assert.match(text, /do \(required\)/);
+  });
+
+  test("says which expression an option or an event belongs to", async () => {
+    const { text, isError } = await callTool("describe_expression", { name: "keydown" });
+    assert.ok(isError);
+    assert.match(text, /^Unknown expression: keydown\nIt is an option:\n {2}- \$tag > events\.keydown: .*event\.code/);
   });
 
   test("includes per-variant siblings with their own descriptions", async () => {
     // These live in `allOf` branches; the flat `properties` has only empty stubs.
-    const { text } = await callTool("describe_op", { op: "schema" });
+    const { text } = await callTool("describe_expression", { name: "schema" });
     assert.match(text, /path \[only with \$schema: "register"\]/);
     assert.match(text, /Directory of schema documents to register/);
   });
 
   test("resolves a global step key", async () => {
     for (const key of ["as", "return", "catch", "then", "bubble"]) {
-      const { text, isError } = await callTool("describe_op", { op: key });
+      const { text, isError } = await callTool("describe_expression", { name: key });
       assert.equal(isError, false, `global key "${key}" should resolve`);
       assert.match(text, /global step key/);
     }
   });
 
   test("names the shape an operation returns, when it declares one", async () => {
-    const { text } = await callTool("describe_op", { op: "database" });
+    const { text } = await callTool("describe_expression", { name: "database" });
     assert.match(text, /`connect` -> #\/\$defs\/_dbConnection/);
     const def = await callTool("describe_def", { name: "_dbConnection" });
     assert.equal(def.isError, false);
@@ -204,28 +211,53 @@ describe("describe_op", () => {
   });
 
   test("suggests a near match for a typo", async () => {
-    const { text, isError } = await callTool("describe_op", { op: "mpa" });
+    const { text, isError } = await callTool("describe_expression", { name: "mpa" });
     assert.ok(isError);
     assert.match(text, /Did you mean.*\bmap\b/);
   });
 });
 
-describe("search_ops", () => {
-  test("finds ops by name fragment, with package attribution", async () => {
-    const { text } = await callTool("search_ops", { query: "sort" });
-    for (const op of ["sort", "sortBy"]) assert.match(text, new RegExp(`\\b${op}\\b`));
-    assert.match(text, /@jexs\/core/);
+describe("search_expressions", () => {
+  /**
+   * The expressions a search gives, in order.
+   * @param {string} query
+   */
+  const found = async query => [...(await callTool("search_expressions", { query })).text.matchAll(/^\$(\w+) {2}\(/gm)].map(m => m[1]);
+
+  test("finds them by name, with package attribution", async () => {
+    const { text } = await callTool("search_expressions", { query: "sort" });
+    for (const name of ["sort", "sortBy"]) assert.match(text, new RegExp(`^\\$${name} {2}\\(@jexs/core / `, "m"));
   });
 
   test("restricts to a package", async () => {
-    const { text } = await callTool("search_ops", { query: "entity", package: "@jexs/physics" });
+    const { text } = await callTool("search_expressions", { query: "entity", package: "@jexs/physics" });
     assert.match(text, /entityAdd/);
     assert.doesNotMatch(text, /@jexs\/core/);
   });
 
+  test("finds a page event under the option that takes it, by name or by what happens", async () => {
+    for (const query of ["keydown", "key pressed", "keyboard"]) {
+      const { text } = await callTool("search_expressions", { query });
+      assert.match(text, /^\$tag [\s\S]*?\n {4}> events\.keydown: .*event\.code/m, query);
+    }
+  });
+
+  test("looks for each word on its own, in any order", async () => {
+    assert.equal((await found("duplicates remove"))[0], "unique");
+    assert.equal((await found("numbers add up"))[0], "add");
+    assert.ok((await found("camera follow player")).includes("glCamera"));
+  });
+
+  test("looks for the closest word when one is misspelled, and says so", async () => {
+    const { text } = await callTool("search_expressions", { query: "keyborad" });
+    assert.match(text, /^Nothing has "keyborad", so this looks for "keyboard"/);
+    assert.match(text, /events\.keydown/);
+    assert.equal((await found("physics colision")).some(name => name.startsWith("collision")), true);
+  });
+
   test("says so when nothing matches", async () => {
-    const { text } = await callTool("search_ops", { query: "zzzznotanop" });
-    assert.match(text, /No operation matches/);
+    const { text } = await callTool("search_expressions", { query: "zzzzqqqq" });
+    assert.match(text, /No expression matches "zzzzqqqq"/);
   });
 });
 
@@ -244,10 +276,10 @@ describe("describe_def", () => {
 });
 
 describe("inspect_file", () => {
-  test("reports the op keys a file uses", async () => {
+  test("reports the expressions a file uses", async () => {
     const { text, isError } = await callTool("inspect_file", { filePath: "mcp/test/fixtures/valid.json" });
     assert.equal(isError, false, "inspect_file must answer, not throw");
-    assert.match(text, /Node keys used/);
+    assert.match(text, /Expressions used/);
     assert.match(text, /concat/);
   });
 
@@ -257,9 +289,9 @@ describe("inspect_file", () => {
     assert.match(text, /did you mean: do\b/);
   });
 
-  test("flags a mistyped op and suggests the real one, in one line", async () => {
+  test("flags a mistyped expression and suggests the real one, in one line", async () => {
     const { text } = await callTool("inspect_file", { filePath: "mcp/test/fixtures/unknown-op.json" });
-    assert.match(text, /\[0\]\.\$concatt is not an op, did you mean: [^\n]*\$concat\b[^\n]*\?/);
+    assert.match(text, /\[0\]\.\$concatt is not an expression, did you mean: [^\n]*\$concat\b[^\n]*\?/);
   });
 
   test("paths carry the array position, not a bare []", async () => {
@@ -276,11 +308,11 @@ describe("inspect_file", () => {
 
   test("lints real dispatch foot-guns without flagging legitimate siblings", async () => {
     const { text } = await callTool("inspect_file", { filePath: "mcp/test/fixtures/lint.json" });
-    // Two ops in one step, which the resolver refuses.
-    assert.match(text, /\[1\]: names more than one op \(\$concat, \$upper\)/);
+    // Two expressions in one object, which the resolver refuses.
+    assert.match(text, /\[1\]: names more than one expression \(\$concat, \$upper\)/);
     // A step that lost its `$` is silently data.
     assert.match(text, /\[2\]: "map" is plain data here/);
-    // `cache` is `fetch`'s sibling as well as an op name; beside `$fetch` it is
+    // `cache` is `fetch`'s sibling as well as an expression; beside `$fetch` it is
     // just the sibling, so an ordinary step is not flagged.
     assert.doesNotMatch(text, /\[0\]:/);
   });
@@ -363,19 +395,19 @@ describe("a schema generated while the server runs", () => {
     try {
       await binSession(dir, async send => {
         const call = async (name, args) => String((await send({ method: "tools/call", params: { name, arguments: args } })).result?.content?.[0]?.text);
-        const describeNew = () => call("describe_op", { op: "brandNew" });
+        const describeNew = () => call("describe_expression", { name: "brandNew" });
         const validate = () => call("validate_file", { filePath: "page.json" });
 
         assert.match(await describeNew(), /run `npx jexs schema`/);
         mkdirSync(path.join(dir, ".jexs"));
         write("schema.json", schema);
         write("combined.schema.json", combined);
-        assert.match(await describeNew(), /^Unknown op: brandNew/);
+        assert.match(await describeNew(), /^Unknown expression: brandNew/);
         assert.match(await validate(), /^page\.json validates/);
 
         schema.byKey.brandNew = schema.byKey.concat;
         write("schema.json", schema);
-        assert.doesNotMatch(await describeNew(), /Unknown op/);
+        assert.doesNotMatch(await describeNew(), /Unknown expression/);
         write("combined.schema.json", { ...combined, not: {} });
         assert.match(await validate(), /does not validate/);
       });
@@ -423,7 +455,7 @@ describe("jexs-mcp bin", () => {
   test("starts the same server as `jexs run @jexs/mcp`", async () => {
     const [i, list] = await binSession(repoRoot, send => Promise.all([send(init), send({ method: "tools/list" })]));
     assert.equal(i.result?.serverInfo?.name, "jexs");
-    assert.ok((list.result?.tools ?? []).some(t => t.name === "search_ops"));
+    assert.ok((list.result?.tools ?? []).some(t => t.name === "search_expressions"));
   });
 
   /** @param {string[]} args */
@@ -433,10 +465,10 @@ describe("jexs-mcp bin", () => {
     const fixture = "mcp/test/fixtures/invalid.json";
     /** @type {Array<[string[], string, Record<string, unknown>]>} */
     const calls = [
-      [["search_ops", "sort", "--package", "@jexs/core"], "search_ops", { query: "sort", package: "@jexs/core" }],
+      [["search_expressions", "sort", "--package", "@jexs/core"], "search_expressions", { query: "sort", package: "@jexs/core" }],
       // A longer input needs no quotes.
-      [["search_ops", "query", "string"], "search_ops", { query: "query string" }],
-      [["describe_op", "map"], "describe_op", { op: "map" }],
+      [["search_expressions", "query", "string"], "search_expressions", { query: "query string" }],
+      [["describe_expression", "map"], "describe_expression", { name: "map" }],
       [["list_nodes", "--package", "@jexs/client"], "list_nodes", { package: "@jexs/client" }],
       [["validate_file", fixture], "validate_file", { filePath: fixture }],
     ];
@@ -452,11 +484,11 @@ describe("jexs-mcp bin", () => {
   test("a tool that is unknown, or missing its input, fails with the usage", () => {
     const unknown = shell("find_ops", "sort");
     assert.equal(unknown.status, 1);
-    assert.match(unknown.stderr, /"find_ops" is not a tool[\s\S]*search_ops <query>/);
+    assert.match(unknown.stderr, /"find_ops" is not a tool[\s\S]*search_expressions <query>/);
 
-    const missing = shell("describe_op");
+    const missing = shell("describe_expression");
     assert.equal(missing.status, 1);
-    assert.match(missing.stderr, /describe_op needs <op>/);
+    assert.match(missing.stderr, /describe_expression needs <name>/);
 
     // An expression in a shell argument is `jexs eval`'s job.
     assert.match(shell("resolve_expression", "{}").stderr, /npx jexs eval/);
@@ -466,7 +498,7 @@ describe("jexs-mcp bin", () => {
   test("outside a Jexs project, tools point the reader at `npm create @jexs`", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "jexs-mcp-"));
     try {
-      const call = await binSession(dir, send => send({ method: "tools/call", params: { name: "search_ops", arguments: { query: "concat" } } }));
+      const call = await binSession(dir, send => send({ method: "tools/call", params: { name: "search_expressions", arguments: { query: "concat" } } }));
       assert.match(String(call.result?.content?.[0]?.text), /npm create @jexs/);
     } finally {
       rmSync(dir, { recursive: true, force: true });

@@ -27,7 +27,7 @@ const tag = (siblings: Record<string, A>) => ({
 const GLOBAL: Record<string, A> = {
   content: { lazy: true, description: "Children of the element: text, a step, or an array mixing them. Text is escaped, so it shows as written; a step's value renders as markup only when it is HTML (`$tag`, `$html`), and any other string it returns as text." },
   translate: en(["yes", "no"], "`\"no\"` keeps `$translate` from translating this element's text and everything inside it, `$translateText` included: code samples, names, brands. `\"yes\"` translates again inside a `\"no\"`, as HTML has it. Under a `$translate`, an element that switches it renders its content in a scope of its own, as a loop's body does. Rendered as the HTML attribute, which translation tools read too."),
-  events:  { $ref: "#/$defs/_eventMap", lazy: true, description: "DOM event handlers, keyed by event name: `{ \"$tag\": \"button\", \"events\": { \"click\": { \"do\": [...] } } }`, or a step that resolves to such a map, read as data. Three names are not DOM events: `mount` runs once when the element is hydrated, `sw-message` runs for each message the service worker posts (`$swPost`), with the message as `value`, and `connectionchange` runs when the browser loses or regains its network connection, with `value` true when online, and at once on a page that loads offline." },
+  events:  { $ref: "#/$defs/_eventMap", lazy: true, description: "DOM event handlers, keyed by event name: `{ \"$tag\": \"button\", \"events\": { \"click\": { \"do\": [...] } } }`, or a step that resolves to such a map, read as data. Any DOM event works, and some that are not, such as `mount`." },
   params:  { map: true, hint: true, description: "Variables for the handlers of this element and of the elements inside it, read when an event fires: a row's `{ \"path\": ... }` is `{ \"$var\": \"path\" }` in them, the nearest element's `params` winning. Rendered as the `data-jexs-params` attribute, which `$setAttr` rewrites (with an object) when the row moves." },
   class:   { type: ["string", "array", "object"], items: { type: "string" }, hint: true, description: "Class list: a string, array, or `{ className: bool }` map." },
   id:      str("Element id."),
@@ -49,6 +49,64 @@ const SELF_CLOSING = new Set([
   "link", "meta", "source", "track", "wbr",
 ]);
 
+/** The events worth naming, for completion and search. Any other name is a DOM
+ *  event too, so the map stays open. */
+const EVENTS: Record<string, string> = {
+  click: "A click or tap, or Enter or Space on a focused button or link.",
+  dblclick: "A double click.",
+  contextmenu: "A right click or a long press, which opens the browser's menu unless `preventDefault` is set.",
+  input: "The text or value of a field changed, on every keystroke. `value` is the new value.",
+  change: "A field's value was committed: a select, checkbox, radio or file picked, or a text field left after an edit. `value` is the new value, and `event.target.checked` a checkbox's state.",
+  submit: "A form was submitted. Set `preventDefault` to handle it in the page.",
+  keydown: "A keyboard key was pressed, in the focused element or one inside it; on `body`, any key of the page. `event.code` is the physical key (`\"KeyW\"`, `\"ArrowUp\"`, `\"Space\"`), `event.key` what it types (`\"w\"`), and `event.repeat` is true while a held key repeats. For movement in a game, keep the held keys in a variable with `keyup`, and read it each frame.",
+  keyup: "A keyboard key was released, with `event.code` and `event.key` as `keydown` has them.",
+  focus: "The element got the focus. It does not reach the elements around it, as `focusin` does.",
+  blur: "The element lost the focus. It does not reach the elements around it, as `focusout` does.",
+  focusin: "This element or one inside it got the focus.",
+  focusout: "This element or one inside it lost the focus.",
+  pointerdown: "A mouse button, finger or pen was pressed. `event.clientX` and `event.clientY` are where, and `event.button` which button (0 is the left).",
+  pointermove: "The mouse, finger or pen moved. `event.movementX` and `event.movementY` are how far, as for looking around with `$pointerLock`. Set `throttle` to `\"frame\"` for a drag.",
+  pointerup: "A mouse button, finger or pen was released.",
+  pointercancel: "The browser took the touch over, to scroll for example, so no `pointerup` follows.",
+  mouseenter: "The mouse came over the element (hover).",
+  mouseleave: "The mouse left the element (end of a hover).",
+  wheel: "The mouse wheel or a trackpad scrolled: `event.deltaY` is how far.",
+  touchstart: "A finger touched the element. `pointerdown` covers mouse, touch and pen alike.",
+  touchmove: "A finger moved on the element.",
+  touchend: "A finger was lifted.",
+  scroll: "The element scrolled, not the page around it. Set `throttle` to `\"frame\"`.",
+  dragstart: "Dragging the element began. It needs `draggable: \"true\"`.",
+  dragover: "Something is dragged over the element. Set `preventDefault` to let it be dropped here.",
+  dragleave: "What is dragged left the element.",
+  drop: "Something was dropped on the element: dropped files are `event.dataTransfer.files`. Set `preventDefault`, on `dragover` too.",
+  dragend: "Dragging the element ended, wherever it was dropped.",
+  paste: "Something was pasted: `event.clipboardData`.",
+  copy: "Something was copied.",
+  load: "An image, script or frame finished loading.",
+  error: "An image, script or media file failed to load.",
+  play: "An `audio` or `video` started playing.",
+  pause: "An `audio` or `video` was paused.",
+  ended: "An `audio` or `video` played to its end.",
+  timeupdate: "The position of an `audio` or `video` moved: `event.target.currentTime`, in seconds.",
+  transitionend: "A CSS transition on the element ended.",
+  animationend: "A CSS animation on the element ended.",
+  toggle: "A `details` or a popover opened or closed.",
+  close: "A `dialog` was closed.",
+  mount: "Not a DOM event: runs once, when the element is hydrated. For what starts with the page.",
+  "sw-message": "Not a DOM event: the service worker posted a message (`$swPost`), which is `value`.",
+  connectionchange: "Not a DOM event: the browser went online or offline. `value` is true when online. Runs at once on a page that loads offline.",
+  devicechange: "A microphone, camera, speaker, MIDI input or gamepad was plugged in or out: `value` is the device as `$devices` lists it, with `connected`.",
+  permissionchange: "A permission `$permission` read has changed: `value` is `{ name, state }`.",
+  gamepadconnected: "A game controller was connected: `value` is `{ gamepad, id, mapping }`.",
+  gamepaddisconnected: "A game controller was disconnected, with `value` as `gamepadconnected` has it.",
+  gamepadbuttondown: "A game controller's button was pressed: `value` is `{ gamepad, button, value }`, the pad's index, the button's and how far it is pressed. Read held buttons and sticks with `$gamepad`.",
+  gamepadbuttonup: "A game controller's button was released, with `value` as `gamepadbuttondown` has it.",
+  midinoteon: "A MIDI note was played: `value` is `{ note, velocity, channel, device, time }`. It needs MIDI access, which `$devices` with `\"midiinput\"` asks for.",
+  midinoteoff: "A MIDI note was released, with `value` as `midinoteon` has it.",
+  midicontrol: "A MIDI knob, slider or pedal moved: `value` is `{ controller, value, channel, device, time }`, its `value` from 0 to 1.",
+  midipitchbend: "A MIDI pitch wheel moved: `value` is `{ value, channel, device, time }`, its `value` from -1 to 1.",
+};
+
 // An `events` value is a MAP of event-name → handler, so each handler's shape
 // (`do` steps, `preventDefault`, `stopPropagation`) is documented via
 // additionalProperties rather than mis-routed through exprFlat (event names
@@ -57,7 +115,11 @@ const SELF_CLOSING = new Set([
 const schemaDefs: Record<string, Record<string, unknown>> = {
     _eventMap: {
       if: { type: "object", propertyNames: { not: { pattern: "^\\$" } } },
-      then: { type: "object", additionalProperties: { $ref: "#/$defs/_eventHandler" } },
+      then: {
+        type: "object",
+        properties: Object.fromEntries(Object.entries(EVENTS).map(([name, description]) => [name, { $ref: "#/$defs/_eventHandler", description }])),
+        additionalProperties: { $ref: "#/$defs/_eventHandler" },
+      },
       else: { $ref: "#/$defs/exprFlat_object" },
     },
     _eventHandler: {

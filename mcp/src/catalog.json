@@ -7,6 +7,39 @@
   { "$as": "opNames", "$keys": { "$var": "byKey" } },
   { "$as": "globalDocs", "$fromEntries": [["keys", { "$fromEntries": { "$map": { "$filter": { "$entries": { "$coalesce": [{ "$var": "combined.$defs.exprFlat.properties" }, {}] } }, "do": { "$not": { "$includes": [{ "$var": "opNames" }, { "$substring": [{ "$var": "item.key" }, 1] }] } } }, "item": "e", "do": { "$flatten": [[{ "$substring": [{ "$var": "e.key" }, 1] }], [{ "$var": "e.value" }]], "depth": 1 } } }]] },
   { "$as": "globalNames", "$keys": { "$var": "globalDocs.keys" } },
+  { "comment": "What a search looks through: every expression, and by `path` its variants, its siblings and the keys inside them. `words` splits a camelCase name, and `text` is what is written of it, both spaced so that a word is found by its start." },
+  { "$as": "keyDocs", "$coalesce": [{ "$var": "schema.keyDocs" }, {}] },
+  {
+    "$as": "searchDocs",
+    "$map": {
+      "$flatten": {
+        "$map": { "$var": "opNames" },
+        "item": "o",
+        "do": [
+          { "$as": "primary", "$var": { "$concat": ["byKey.", { "$var": "o" }, ".properties.$", { "$var": "o" }] } },
+          {
+            "$flatten": [
+              [{ "op": { "$var": "o" }, "path": "", "key": { "$var": "o" }, "about": { "$coalesce": [{ "$var": "primary.markdownDescription" }, { "$var": "primary.description" }, "(no description)"] } }],
+              { "$map": { "$coalesce": [{ "$var": { "$concat": ["byKey.", { "$var": "o" }, ".variantDocs"] } }, []] }, "item": "v", "do": { "op": { "$var": "o" }, "path": { "$concat": ["$", { "$var": "o" }, ": ", { "$stringify": { "$var": "v.value" } }] }, "key": { "$concat": [{ "$var": "v.value" }] }, "about": { "$coalesce": [{ "$var": "v.description" }, ""] } } },
+              { "$map": { "$coalesce": [{ "$var": { "$concat": ["siblingDocs.", { "$var": "o" }] } }, []] }, "item": "s", "do": { "op": { "$var": "o" }, "path": { "$var": "s.name" }, "key": { "$var": "s.name" }, "about": { "$coalesce": [{ "$var": "s.description" }, { "$var": "s.outputDescription" }, ""] } } },
+              { "$map": { "$coalesce": [{ "$var": { "$concat": ["keyDocs.", { "$var": "o" }] } }, []] }, "item": "k", "do": { "op": { "$var": "o" }, "path": { "$var": "k.path" }, "key": { "$last": { "$split": [{ "$var": "k.path" }, "."] } }, "about": { "$var": "k.description" } } }
+            ],
+            "depth": 1
+          }
+        ]
+      },
+      "depth": 1
+    },
+    "item": "d",
+    "do": {
+      "op": { "$var": "d.op" },
+      "path": { "$var": "d.path" },
+      "about": { "$first": { "$split": [{ "$var": "d.about" }, "\n"] } },
+      "name": { "$lower": { "$var": "d.key" } },
+      "words": { "$concat": [" ", { "$lower": { "$replace": [{ "$replace": [{ "$var": "d.key" }, "([a-z0-9])([A-Z])", "$1 $2"], "regex": true }, "[^A-Za-z0-9]+", " "], "regex": true } }, " "] },
+      "text": { "$concat": [" ", { "$lower": { "$replace": [{ "$concat": [{ "$var": "d.path" }, " ", { "$var": "d.about" }] }, "[^A-Za-z0-9]+", " "], "regex": true } }] }
+    }
+  },
   {
     "stamp": { "$var": "stamp" },
     "combined": { "$omit": [{ "$var": "combined" }, ["$id"]] },
@@ -17,6 +50,7 @@
     "nodePackage": { "$coalesce": [{ "$var": "schema.nodePackage" }, {}] },
     "keyNode": { "$var": "keyNode" },
     "siblingDocs": { "$var": "siblingDocs" },
+    "searchDocs": { "$var": "searchDocs" },
     "pkgNames": { "$coalesce": [{ "$var": "schema.packages" }, []] },
     "opNames": { "$var": "opNames" },
     "opKeys": { "$map": { "$var": "opNames" }, "item": "o", "do": { "$concat": ["$", { "$var": "o" }] } },

@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import path from "node:path";
 import type { Node } from "@jexs/core";
-import { buildPackageSchema, mergePackageSchemas, type PackageSchema, type SiblingDoc } from "@jexs/core/schema";
+import { buildPackageSchema, mergePackageSchemas, type KeyDoc, type PackageSchema, type SiblingDoc } from "@jexs/core/schema";
 import { walkJexsPackages, enumerateNodeClasses, type DiscoveredPackage } from "./discover.js";
 
 /** Collect Node classes exported by a module (and by any exported instance arrays). */
@@ -77,7 +77,7 @@ export async function collectPackageSchemas(projectDir: string): Promise<Package
  * can regroup the flat maps by package (the docs site builds its per-package
  * sections from them) without re-deriving every package schema itself.
  *
- * `keyNode` and `siblingDocs` are carried straight through from each package
+ * `keyNode`, `siblingDocs` and `keyDocs` are carried straight through from each package
  * schema, where `buildPackageSchema` derives them from the authored node schemas.
  */
 function mergeForMcp(schemas: PackageSchema[]): {
@@ -89,6 +89,7 @@ function mergeForMcp(schemas: PackageSchema[]): {
   nodePackage: Record<string, string>;
   keyNode: Record<string, string>;
   siblingDocs: Record<string, SiblingDoc[]>;
+  keyDocs: Record<string, KeyDoc[]>;
 } {
   const byKey: Record<string, unknown> = {};
   const byNode: Record<string, unknown> = {};
@@ -98,6 +99,7 @@ function mergeForMcp(schemas: PackageSchema[]): {
   const nodePackage: Record<string, string> = {};
   const keyNode: Record<string, string> = {};
   const siblingDocs: Record<string, SiblingDoc[]> = {};
+  const keyDocs: Record<string, KeyDoc[]> = {};
   // First-wins on collision, matching mergePackageSchemas and the runtime's
   // first-handler-dispatches rule. `Object.assign` would be last-wins, which
   // would hand a colliding key a different owner here than in the combined
@@ -120,6 +122,9 @@ function mergeForMcp(schemas: PackageSchema[]): {
     for (const [k, v] of Object.entries(s.siblingDocs ?? {})) {
       if (!(k in siblingDocs)) siblingDocs[k] = v;
     }
+    for (const [k, v] of Object.entries(s.keyDocs ?? {})) {
+      if (!(k in keyDocs)) keyDocs[k] = v;
+    }
     for (const [d, v] of Object.entries(s.extraDefs ?? {})) {
       if (d in extraDefs) continue;
       extraDefs[d] = v;
@@ -127,7 +132,7 @@ function mergeForMcp(schemas: PackageSchema[]): {
     if (s.packageName) packages.push(s.packageName);
   }
 
-  return { byKey, byNode, extraDefs, packages, keyPackage, nodePackage, keyNode, siblingDocs };
+  return { byKey, byNode, extraDefs, packages, keyPackage, nodePackage, keyNode, siblingDocs, keyDocs };
 }
 
 /**

@@ -1,4 +1,4 @@
-**An op runs where its package does.** `describe_op` names the package: `@jexs/server` ops (`$querySelect`, `$file`, `$session`) run on the server and `@jexs/client` ops (`$setProp`, `$addClass`) in the browser; `@jexs/core` ops run in both. A browser handler that needs the database calls a route with `$fetch`.
+**An op runs where its package does.** `describe_expression` names the package: `@jexs/server` ops (`$querySelect`, `$file`, `$session`) run on the server and `@jexs/client` ops (`$setProp`, `$addClass`) in the browser; `@jexs/core` ops run in both. A browser handler that needs the database calls a route with `$fetch`.
 
 **A route sends a page only when it returns an element.** A `$tag` or `$html` value goes out as `text/html`, a string as `text/plain` and an object as JSON.
 

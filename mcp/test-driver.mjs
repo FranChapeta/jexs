@@ -19,14 +19,14 @@ const requests = [
   { jsonrpc: "2.0", id: 2, method: "tools/list" },
   { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "resolve_expression", arguments: { expression: { $concat: ["Hello, ", { $if: { $var: "x" }, then: "A", else: "world" }, "!"] } } } },
   { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "list_nodes", arguments: {} } },
-  { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "describe_op", arguments: { op: "directory" } } },
-  { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "describe_op", arguments: { op: "as" } } },
+  { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "describe_expression", arguments: { name: "directory" } } },
+  { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "describe_expression", arguments: { name: "as" } } },
   { jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "describe_def", arguments: { name: "routeNode" } } },
   { jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "inspect_file", arguments: { filePath: "mcp/src/index.json" } } },
   { jsonrpc: "2.0", id: 9, method: "ping" },
-  { jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "search_ops", arguments: { query: "sort" } } },
+  { jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "search_expressions", arguments: { query: "sort" } } },
   { jsonrpc: "2.0", id: 11, method: "tools/call", params: { name: "validate_file", arguments: { filePath: "mcp/test/fixtures/invalid.json" } } },
-  { jsonrpc: "2.0", id: 12, method: "tools/call", params: { name: "describe_op", arguments: { op: "mpa" } } },
+  { jsonrpc: "2.0", id: 12, method: "tools/call", params: { name: "describe_expression", arguments: { name: "mpa" } } },
   { jsonrpc: "2.0", id: 99, method: "does/not/exist" },
 ];
 
@@ -64,14 +64,14 @@ console.log("initialize      :", snip(responses.get(1)));
 console.log("tools/list      :", (responses.get(2)?.result?.tools || []).map((t) => t.name).join(", "));
 console.log("resolve_expr    :", snip(responses.get(3)));
 console.log("list_nodes      :", snip(responses.get(4)));
-console.log("describe_op dir :", snip(responses.get(5)));
-console.log("describe_op as  :", snip(responses.get(6)));
+console.log("describe dir    :", snip(responses.get(5)));
+console.log("describe as     :", snip(responses.get(6)));
 console.log("describe_def    :", snip(responses.get(7)));
 console.log("inspect_file    :", snip(responses.get(8)));
 console.log("ping            :", JSON.stringify(responses.get(9)?.result));
-console.log("search_ops      :", snip(responses.get(10)));
+console.log("search          :", snip(responses.get(10)));
 console.log("validate_file   :", snip(responses.get(11)));
-console.log("describe_op typo:", snip(responses.get(12)));
+console.log("describe typo   :", snip(responses.get(12)));
 console.log("unknown method  :", snip(responses.get(99)));
 const expected = requests.filter(r => r.id !== undefined).length;
 console.log("total responses :", responses.size, "/", expected);

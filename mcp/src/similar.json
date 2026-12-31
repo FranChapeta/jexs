@@ -1,0 +1,22 @@
+[
+  { "comment": "The words of `haystack` spelled most like `needle`, closest first: by the letter pairs they share, or with the same letters in another order." },
+  { "$as": "n", "$lower": { "$var": "needle" } },
+  { "$as": "nPairs", "$match": [{ "$concat": ["^", { "$var": "n" }, "$"] }, "(?=(..))"], "all": true, "capture": 1 },
+  { "$as": "nSorted", "$join": { "$sort": { "$split": [{ "$var": "n" }, ""] } }, "separator": "" },
+  {
+    "$as": "scored",
+    "$map": { "$filter": { "$var": "haystack" }, "do": { "$lte": [{ "$abs": { "$subtract": [{ "$length": { "$var": "item" } }, { "$length": { "$var": "n" } }] } }, 3] } },
+    "item": "h",
+    "do": [
+      { "$as": "hLower", "$lower": { "$var": "h" } },
+      { "$as": "hPairs", "$match": [{ "$concat": ["^", { "$var": "hLower" }, "$"] }, "(?=(..))"], "all": true, "capture": 1 },
+      { "$as": "shared", "$count": { "$filter": { "$var": "nPairs" }, "do": { "$includes": [{ "$var": "hPairs" }, { "$var": "item" }] } } },
+      { "$as": "alike", "$divide": [{ "$multiply": [2, { "$var": "shared" }] }, { "$add": [{ "$count": { "$var": "nPairs" } }, { "$count": { "$var": "hPairs" } }] }] },
+      {
+        "word": { "$var": "h" },
+        "alike": { "$if": { "$eq": [{ "$join": { "$sort": { "$split": [{ "$var": "hLower" }, ""] } }, "separator": "" }, { "$var": "nSorted" }] }, "then": { "$max": [{ "$var": "alike" }, 0.75] }, "else": { "$var": "alike" } }
+      }
+    ]
+  },
+  { "$pluck": [{ "$slice": [{ "$sortBy": [{ "$filter": { "$var": "scored" }, "do": { "$gte": [{ "$var": "item.alike" }, 0.5] } }, "alike"], "order": "desc" }, 0, 6] }, "word"] }
+]

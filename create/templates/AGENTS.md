@@ -16,8 +16,8 @@ The `jexs` MCP server has the tools in the middle column. If they are not in you
 
 | To | MCP tool | Shell |
 |---|---|---|
-| Find an op | `search_ops` | `npx jexs-mcp search_ops sort` |
-| Read its options, return type and examples | `describe_op` | `npx jexs-mcp describe_op map` |
+| Find an expression, an option or an event by what it does | `search_expressions` | `npx jexs-mcp search_expressions key pressed` |
+| Read an expression's options, return type and examples | `describe_expression` | `npx jexs-mcp describe_expression map` |
 | Check a file against the schema | `validate_file` | `npx jexs-mcp validate_file src/index.json` |
 | Find typos and ops missing their `$` | `inspect_file` | `npx jexs-mcp inspect_file src/index.json` |
 | See what JSON resolves to | `resolve_expression` | `npx jexs eval src/page.json src` |

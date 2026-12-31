@@ -6,15 +6,17 @@
   { "$as": "walkLint", "$file": "walk-lint.json", "data": true },
   { "$as": "walkUnknown", "$file": "walk-unknown.json", "data": true },
   { "$as": "suggest", "$file": "suggest.json", "data": true },
+  { "$as": "similar", "$file": "similar.json", "data": true },
+  { "$as": "search", "$file": "search.json", "data": true },
   { "$as": "callTool", "$file": "call-tool.json", "data": true },
   { "$as": "protocolVersions", "$flatten": [["2024-11-05", "2025-03-26", "2025-06-18"]], "depth": 1 },
   {
     "$as": "instructions",
     "$join": [
-      "Jexs is a JSON expression language: a step is an object whose one `$`-prefixed key names the op it runs (`{ \"$concat\": [...] }`), and its other keys are that op's options. An object without a `$` key is plain data. A JSON array is a step sequence; the last step's value is the result.",
+      "Jexs is a JSON expression language: an expression is an object with one `$`-prefixed key, which says what it does (`{ \"$concat\": [...] }`), and its other keys are options. An object without a `$` key is plain data. A JSON array is a step sequence; the last step's value is the result.",
       "Reads come from context via `{ \"$var\": \"name\" }`; writes go through `$as` or `$setVars`. There is no get/set node.",
-      "Use these tools instead of guessing at key names: `search_ops` to find an operation, `describe_op` for its siblings and return type, `describe_def` for a `#/$defs/` shape a node contributes, `inspect_file` and `validate_file` to check a template you wrote, and `resolve_expression` to actually run one.",
-      "The app is JSON, and the `jexs` CLI runs it: don't write JavaScript or TypeScript to start it, to import `@jexs/core`, or to test something. `npx jexs run <file.json>` runs an app and prints nothing of its own; `npx jexs eval <file.json>` prints what a file resolves to. When an op seems to be missing, search for it by what it does before deciding it is."
+      "Use these tools instead of guessing at key names: `search_expressions` to find an expression, an option or a page event by what it does, `describe_expression` for its siblings and return type, `describe_def` for a `#/$defs/` shape a node contributes, `inspect_file` and `validate_file` to check a template you wrote, and `resolve_expression` to actually run one.",
+      "The app is JSON, and the `jexs` CLI runs it: don't write JavaScript or TypeScript to start it, to import `@jexs/core`, or to test something. `npx jexs run <file.json>` runs an app and prints nothing of its own; `npx jexs eval <file.json>` prints what a file resolves to. When an expression seems to be missing, search for it by what it does before deciding it is."
     ],
     "separator": "\n\n"
   },

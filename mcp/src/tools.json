@@ -1,30 +1,30 @@
 [
   {
-    "name": "search_ops",
-    "description": "Find Jexs operations by name or description. Start here: there are hundreds of ops, and this returns only the matching ones with their package, owning Node class and return type. Follow up with describe_op for the full signature.",
+    "name": "search_expressions",
+    "description": "Find Jexs expressions (`$map`, `$fetch`, ...) by what they do. Start here: there are hundreds. It looks for each word in their names, descriptions, options and the keys those take, page events such as `keydown` included, and forgives typos. Follow up with describe_expression for the full signature.",
     "inputSchema": {
       "type": "object",
       "properties": {
-        "query": { "type": "string", "description": "Text to look for in operation names and descriptions, e.g. \"sort\", \"http\", \"base64\"." },
+        "query": { "type": "string", "description": "What to look for, in a few words, e.g. \"sort\", \"key pressed\", \"move an entity\"." },
         "package": { "type": "string", "description": "Optional. Restrict to one package, e.g. \"@jexs/server\"." }
       },
       "required": ["query"]
     }
   },
   {
-    "name": "describe_op",
-    "description": "Show the full signature of a Jexs operation: owning Node class and package, description, return type, sibling keys (with which are required and which belong to a specific operation), variant operations, and examples. Also accepts a global step key (as, return, catch, then, bubble).",
+    "name": "describe_expression",
+    "description": "Show the full signature of a Jexs expression: owning Node class and package, description, return type, sibling keys (with which are required and which belong to a specific variant), variants, and examples. Also accepts a global step key (as, return, catch, then, bubble).",
     "inputSchema": {
       "type": "object",
       "properties": {
-        "op": { "type": "string", "description": "Operation key, e.g. \"if\", \"foreach\", \"directory\", or a global step key like \"then\"." }
+        "name": { "type": "string", "description": "The expression's key, e.g. \"if\", \"foreach\", \"directory\", or a global step key like \"then\"." }
       },
-      "required": ["op"]
+      "required": ["name"]
     }
   },
   {
     "name": "list_nodes",
-    "description": "List every registered Jexs Node class and its operation keys (variant ops shown inline), plus the global step keys. Large: prefer search_ops unless you want the whole surface.",
+    "description": "List every registered Jexs Node class and its expressions (variants shown inline), plus the global step keys. Large: prefer search_expressions unless you want the whole surface.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -56,7 +56,7 @@
   },
   {
     "name": "inspect_file",
-    "description": "Read a Jexs JSON file and report which node operation keys it uses, any keys that look like typos, and advisory lint about dispatch foot-guns.",
+    "description": "Read a Jexs JSON file and report which expressions it uses, any keys that look like typos, and advisory lint about dispatch foot-guns.",
     "inputSchema": {
       "type": "object",
       "properties": {

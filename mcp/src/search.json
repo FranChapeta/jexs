@@ -1,0 +1,99 @@
+[
+  { "comment": "Finds expressions for `query`, word by word. Each word counts by where it is found (a name before a description) and by how few expressions have it, so the common words of a sentence hardly count." },
+  { "$as": "joined", "$lower": { "$replace": [{ "$var": "query" }, "[^A-Za-z0-9]+", ""], "regex": true } },
+  { "$as": "docs", "$if": { "$empty": { "$var": "wanted" } }, "then": { "$var": "searchDocs" }, "else": { "$filter": { "$var": "searchDocs" }, "do": { "$eq": [{ "$var": { "$concat": ["keyPackage.", { "$var": "item.op" }] } }, { "$var": "wanted" }] } } },
+  { "$as": "opCount", "$count": { "$filter": { "$var": "docs" }, "do": { "$empty": { "$var": "item.path" } } } },
+  { "$as": "all", "$unique": { "$match": [{ "$lower": { "$replace": [{ "$var": "query" }, "([a-z0-9])([A-Z])", "$1 $2"], "regex": true } }, "[a-z0-9]+"], "all": true, "capture": 0 } },
+  { "$as": "telling", "$filter": { "$var": "all" }, "do": { "$not": { "$match": [{ "$var": "item" }, "^(a|an|the|in|on|of|to|for|and|or|with|by|is|it|its|how|do|my|from|when|as|at|i)$"] } } },
+  {
+    "$as": "words",
+    "$map": { "$if": { "$empty": { "$var": "telling" } }, "then": { "$var": "all" }, "else": { "$var": "telling" } },
+    "item": "typed",
+    "do": [
+      { "$as": "stem", "$replace": [{ "$var": "typed" }, "(?<=[aeiouy][a-z]+)(ing|(?<!e)ed|es|(?<!s)s)$", ""], "regex": true },
+      { "$as": "known", "$find": { "$var": "docs" }, "do": { "$or": [{ "$contains": [{ "$var": "item.name" }, { "$var": "stem" }] }, { "$contains": [{ "$var": "item.text" }, { "$concat": [" ", { "$var": "stem" }] }] }] } },
+      { "$if": { "$var": "known" }, "then": { "$return": { "typed": { "$var": "typed" }, "word": { "$var": "typed" }, "stem": { "$var": "stem" } } } },
+      { "$as": "near", "$runVar": "similar", "params": { "needle": { "$var": "typed" }, "haystack": { "$unique": { "$split": [{ "$join": { "$flatten": [{ "$pluck": [{ "$var": "docs" }, "name"] }, { "$pluck": [{ "$var": "docs" }, "words"] }, { "$pluck": [{ "$var": "docs" }, "text"] }] }, "separator": " " }, " +"], "regex": true } } } },
+      { "typed": { "$var": "typed" }, "word": { "$coalesce": [{ "$var": "near.0" }, ""] }, "stem": { "$coalesce": [{ "$var": "near.0" }, ""] } }
+    ]
+  },
+  {
+    "$as": "found",
+    "$flatten": {
+      "$map": { "$filter": { "$var": "words" }, "do": { "$not": { "$empty": { "$var": "item.word" } } } },
+      "item": "w",
+      "do": [
+        { "$as": "whole", "$concat": [" ", { "$var": "w.word" }, " "] },
+        { "$as": "start", "$concat": [" ", { "$var": "w.stem" }] },
+        { "$as": "long", "$gt": [{ "$length": { "$var": "w.stem" } }, 2] },
+        {
+          "$as": "hits",
+          "$filter": {
+            "$map": { "$var": "docs" },
+            "item": "doc",
+            "do": {
+              "op": { "$var": "doc.op" },
+              "path": { "$var": "doc.path" },
+              "about": { "$var": "doc.about" },
+              "typed": { "$var": "w.typed" },
+              "points": {
+                "$if": { "$contains": [{ "$var": "doc.words" }, { "$var": "whole" }] },
+                "then": { "$if": { "$empty": { "$var": "doc.path" } }, "then": 10, "else": 7 },
+                "else": {
+                  "$if": { "$and": [{ "$var": "long" }, { "$contains": [{ "$var": "doc.name" }, { "$var": "w.stem" }] }] },
+                  "then": { "$if": { "$empty": { "$var": "doc.path" } }, "then": 7, "else": 5 },
+                  "else": { "$if": { "$contains": [{ "$var": "doc.text" }, { "$var": "start" }] }, "then": 3, "else": 0 }
+                }
+              }
+            }
+          },
+          "do": { "$gt": [{ "$var": "item.points" }, 0] }
+        },
+        { "$as": "rarity", "$log": { "$add": [1, { "$divide": [{ "$var": "opCount" }, { "$count": { "$unique": { "$pluck": [{ "$var": "hits" }, "op"] } } }] }] } },
+        { "$map": { "$var": "hits" }, "do": { "$merge": [{ "$var": "item" }, { "points": { "$multiply": [{ "$var": "item.points" }, { "$var": "rarity" }] } }] } }
+      ]
+    },
+    "depth": 1
+  },
+  {
+    "$as": "ranked",
+    "$sortBy": [
+      {
+        "$map": { "$entries": { "$groupBy": [{ "$var": "found" }, "op"] } },
+        "item": "group",
+        "do": [
+          { "$as": "ownHits", "$filter": { "$var": "group.value" }, "do": { "$empty": { "$var": "item.path" } } },
+          { "$as": "own", "$multiply": [{ "$add": { "$pluck": [{ "$var": "ownHits" }, "points"] } }, { "$divide": [{ "$count": { "$var": "ownHits" } }, { "$count": { "$var": "words" } }] }] },
+          {
+            "$as": "keys",
+            "$sortBy": [
+              {
+                "$map": { "$values": { "$groupBy": [{ "$filter": { "$var": "group.value" }, "do": { "$not": { "$empty": { "$var": "item.path" } } } }, "path"] } },
+                "item": "same",
+                "do": { "path": { "$var": "same.0.path" }, "about": { "$var": "same.0.about" }, "points": { "$multiply": [{ "$add": { "$pluck": [{ "$var": "same" }, "points"] } }, { "$divide": [{ "$count": { "$unique": { "$pluck": [{ "$var": "same" }, "typed"] } } }, { "$count": { "$var": "words" } }] }] } }
+              },
+              "points"
+            ],
+            "order": "desc"
+          },
+          { "comment": "Words found together, in one description, tell more than the same words spread over an expression's options, and all of them more than some." },
+          { "$as": "together", "$max": [{ "$var": "own" }, { "$coalesce": [{ "$var": "keys.0.points" }, 0] }] },
+          { "$as": "spread", "$add": { "$map": { "$values": { "$groupBy": [{ "$var": "group.value" }, "typed"] } }, "item": "one", "do": { "$max": { "$pluck": [{ "$var": "one" }, "points"] } } } },
+          { "$as": "lower", "$lower": { "$var": "group.key" } },
+          {
+            "op": { "$var": "group.key" },
+            "keys": { "$slice": [{ "$filter": { "$var": "keys" }, "do": { "$gt": [{ "$var": "item.points" }, { "$var": "own" }] } }, 0, 3] },
+            "points": { "$add": [{ "$var": "together" }, { "$multiply": [0.25, { "$var": "spread" }] }, { "$if": { "$eq": [{ "$var": "lower" }, { "$var": "joined" }] }, "then": 1000, "else": { "$if": { "$startsWith": [{ "$var": "lower" }, { "$var": "joined" }] }, "then": 5, "else": 0 } }] }
+          }
+        ]
+      },
+      "points"
+    ],
+    "order": "desc"
+  },
+  {
+    "hits": { "$var": "ranked" },
+    "respelled": { "$filter": { "$var": "words" }, "do": { "$and": [{ "$not": { "$empty": { "$var": "item.word" } } }, { "$neq": [{ "$var": "item.word" }, { "$var": "item.typed" }] }] } },
+    "missing": { "$pluck": [{ "$filter": { "$var": "words" }, "do": { "$empty": { "$var": "item.word" } } }, "typed"] }
+  }
+]

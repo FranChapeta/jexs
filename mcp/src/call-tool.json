@@ -33,7 +33,7 @@
                       { "$var": "op" },
                       {
                         "$if": { "$not": { "$empty": { "$var": { "$concat": ["byKey.", { "$var": "op" }, ".variantDocs"] } } } },
-                        "then": { "$concat": [" (ops: ", { "$join": { "$map": { "$var": { "$concat": ["byKey.", { "$var": "op" }, ".variantDocs"] } }, "item": "v", "do": { "$var": "v.value" } }, "separator": ", " }, ")"] },
+                        "then": { "$concat": [" (values: ", { "$join": { "$map": { "$var": { "$concat": ["byKey.", { "$var": "op" }, ".variantDocs"] } }, "item": "v", "do": { "$var": "v.value" } }, "separator": ", " }, ")"] },
                         "else": ""
                       }
                     ]
@@ -65,38 +65,19 @@
           ]
         }
       ],
-      "search_ops": [
-        { "$as": "q", "$lower": { "$coalesce": [{ "$var": "args.query" }, ""] } },
-        { "$as": "qSorted", "$join": { "$sort": { "$split": [{ "$var": "q" }, ""] } }, "separator": "" },
-        { "$as": "wanted", "$var": "args.package" },
+      "search_expressions": [
+        { "$as": "result", "$runVar": "search", "params": { "query": { "$coalesce": [{ "$var": "args.query" }, ""] }, "wanted": { "$var": "args.package" } } },
+        { "$as": "hits", "$var": "result.hits" },
+        { "$as": "close", "$filter": { "$var": "hits" }, "do": { "$gte": [{ "$var": "item.points" }, { "$multiply": [0.4, { "$min": [{ "$var": "hits.0.points" }, 100] }] }] } },
         {
-          "$as": "hits",
-          "$map": {
-            "$filter": { "$var": "opNames" },
-            "do": {
-              "$and": [
-                { "$or": [{ "$empty": { "$var": "wanted" } }, { "$eq": [{ "$var": { "$concat": ["keyPackage.", { "$var": "item" }] } }, { "$var": "wanted" }] }] },
-                {
-                  "$or": [
-                    { "$contains": [{ "$lower": { "$var": "item" } }, { "$var": "q" }] },
-                    {
-                      "$contains": [
-                        { "$lower": { "$coalesce": [{ "$var": { "$concat": ["byKey.", { "$var": "item" }, ".properties.$", { "$var": "item" }, ".markdownDescription"] } }, { "$var": { "$concat": ["byKey.", { "$var": "item" }, ".properties.$", { "$var": "item" }, ".description"] } }, ""] } },
-                        { "$var": "q" }
-                      ]
-                    },
-                    { "$eq": [{ "$join": { "$sort": { "$split": [{ "$lower": { "$var": "item" } }, ""] } }, "separator": "" }, { "$var": "qSorted" }] }
-                  ]
-                }
-              ]
-            }
-          },
-          "item": "op",
-          "do": {
-            "name": { "$var": "op" },
-            "rank": { "$if": { "$eq": [{ "$lower": { "$var": "op" } }, { "$var": "q" }] }, "then": 0, "else": { "$if": { "$startsWith": [{ "$lower": { "$var": "op" } }, { "$var": "q" }] }, "then": 1, "else": { "$if": { "$contains": [{ "$lower": { "$var": "op" } }, { "$var": "q" }] }, "then": 2, "else": 3 } } },
-            "line": {
+          "$as": "lines",
+          "$map": { "$slice": [{ "$var": "close" }, 0, 10] },
+          "item": "hit",
+          "do": [
+            { "$as": "op", "$var": "hit.op" },
+            {
               "$concat": [
+                "$",
                 { "$var": "op" },
                 "  (",
                 { "$coalesce": [{ "$var": { "$concat": ["keyPackage.", { "$var": "op" }] } }, "?"] },
@@ -104,13 +85,19 @@
                 ")",
                 { "$if": { "$not": { "$empty": { "$var": { "$concat": ["byKey.", { "$var": "op" }, ".output"] } } } }, "then": { "$concat": [" -> ", { "$var": { "$concat": ["byKey.", { "$var": "op" }, ".output"] } }] }, "else": "" },
                 "\n    ",
-                { "$first": { "$split": [{ "$coalesce": [{ "$var": { "$concat": ["byKey.", { "$var": "op" }, ".properties.$", { "$var": "op" }, ".markdownDescription"] } }, { "$var": { "$concat": ["byKey.", { "$var": "op" }, ".properties.$", { "$var": "op" }, ".description"] } }, "(no description)"] }, "\n"] } }
+                { "$first": { "$split": [{ "$coalesce": [{ "$var": { "$concat": ["byKey.", { "$var": "op" }, ".properties.$", { "$var": "op" }, ".markdownDescription"] } }, { "$var": { "$concat": ["byKey.", { "$var": "op" }, ".properties.$", { "$var": "op" }, ".description"] } }, "(no description)"] }, "\n"] } },
+                { "$join": { "$map": { "$var": "hit.keys" }, "item": "k", "do": { "$concat": ["\n    > ", { "$var": "k.path" }, { "$if": { "$empty": { "$var": "k.about" } }, "then": "", "else": { "$concat": [": ", { "$var": "k.about" }] } }] } }, "separator": "" }
               ]
             }
-          }
+          ]
         },
-        { "$as": "ranked", "$sortBy": [{ "$var": "hits" }, "rank"] },
-        { "$as": "shown", "$slice": [{ "$var": "ranked" }, 0, 25] },
+        {
+          "$as": "notes",
+          "$concat": [
+            { "$join": { "$map": { "$var": "result.respelled" }, "do": { "$concat": ["Nothing has \"", { "$var": "item.typed" }, "\", so this looks for \"", { "$var": "item.word" }, "\".\n"] } }, "separator": "" },
+            { "$if": { "$empty": { "$var": "result.missing" } }, "then": "", "else": { "$concat": ["Nothing has: ", { "$join": { "$var": "result.missing" }, "separator": ", " }, ".\n"] } }
+          ]
+        },
         {
           "content": [
             {
@@ -120,17 +107,15 @@
                   { "$var": "banner" },
                   {
                     "$if": { "$empty": { "$var": "hits" } },
-                    "then": { "$concat": ["No operation matches \"", { "$var": "args.query" }, "\". Try a shorter fragment, or run list_nodes."] },
+                    "then": { "$concat": ["No expression matches \"", { "$var": "args.query" }, "\". Try other words for what it does, or run list_nodes."] },
                     "else": {
                       "$concat": [
-                        { "$count": { "$var": "hits" } },
-                        " match(es) for \"",
+                        { "$var": "notes" },
+                        "Best matches for \"",
                         { "$var": "args.query" },
-                        "\"",
-                        { "$if": { "$gt": [{ "$count": { "$var": "hits" } }, 25] }, "then": ", showing the first 25", "else": "" },
-                        ":\n\n",
-                        { "$join": { "$pluck": [{ "$var": "shown" }, "line"] }, "separator": "\n" },
-                        "\n\nRun describe_op on any of these for its siblings, return type and examples."
+                        "\", with the options (>) that match:\n\n",
+                        { "$join": { "$var": "lines" }, "separator": "\n" },
+                        "\n\nRun describe_expression on any of these for its siblings, return type and examples."
                       ]
                     }
                   }
@@ -140,8 +125,8 @@
           ]
         }
       ],
-      "describe_op": [
-        { "$as": "op", "$if": { "$startsWith": [{ "$var": "args.op" }, "$"] }, "then": { "$substring": [{ "$var": "args.op" }, 1] }, "else": { "$var": "args.op" } },
+      "describe_expression": [
+        { "$as": "op", "$if": { "$startsWith": [{ "$var": "args.name" }, "$"] }, "then": { "$substring": [{ "$var": "args.name" }, 1] }, "else": { "$var": "args.name" } },
         { "$as": "entry", "$var": { "$concat": ["byKey.", { "$var": "op" }] } },
         {
           "$if": { "$not": { "$empty": { "$var": "entry" } } },
@@ -290,7 +275,9 @@
                 ]
               },
               "else": [
-                { "$as": "near", "$runVar": "suggest", "params": { "needle": { "$var": "op" }, "haystack": { "$var": "opNames" } } },
+                { "$as": "near", "$runVar": "similar", "params": { "needle": { "$var": "op" }, "haystack": { "$var": "opNames" } } },
+                { "$as": "lower", "$lower": { "$var": "op" } },
+                { "$as": "keyOf", "$slice": [{ "$filter": { "$var": "searchDocs" }, "do": { "$and": [{ "$eq": [{ "$var": "item.name" }, { "$var": "lower" }] }, { "$not": { "$empty": { "$var": "item.path" } } }] } }, 0, 8] },
                 {
                   "content": [
                     {
@@ -298,10 +285,11 @@
                       "text": {
                         "$concat": [
                           { "$var": "banner" },
-                          "Unknown op: ",
+                          "Unknown expression: ",
                           { "$var": "op" },
                           "\n",
-                          { "$if": { "$not": { "$empty": { "$var": "near" } } }, "then": { "$concat": ["Did you mean: ", { "$join": { "$var": "near" }, "separator": ", " }, "?"] }, "else": "Run search_ops to find an operation, or list_nodes to see them all." }
+                          { "$if": { "$not": { "$empty": { "$var": "keyOf" } } }, "then": { "$concat": ["It is an option:\n", { "$join": { "$map": { "$var": "keyOf" }, "item": "k", "do": { "$concat": ["  - $", { "$var": "k.op" }, " > ", { "$var": "k.path" }, ": ", { "$var": "k.about" }, "\n"] } }, "separator": "" }] }, "else": "" },
+                          { "$if": { "$not": { "$empty": { "$var": "near" } } }, "then": { "$concat": ["Did you mean: ", { "$join": { "$var": "near" }, "separator": ", " }, "?"] }, "else": "Run search_expressions to find one by what it does." }
                         ]
                       }
                     }
@@ -321,7 +309,7 @@
           "then": { "content": [{ "type": "text", "text": { "$concat": [{ "$var": "banner" }, { "$var": "name" }, "\n\n", { "$stringify": { "$var": "def" }, "indent": 2 }] } }] },
           "else": [
             { "$as": "defNames", "$keys": { "$var": "extraDefs" } },
-            { "$as": "near", "$runVar": "suggest", "params": { "needle": { "$var": "name" }, "haystack": { "$var": "defNames" } } },
+            { "$as": "near", "$runVar": "similar", "params": { "needle": { "$var": "name" }, "haystack": { "$var": "defNames" } } },
             {
               "content": [
                 {
@@ -367,10 +355,10 @@
                       "Packages: ",
                       { "$join": { "$var": "pkgNames" }, "separator": ", " },
                       "\n\n",
-                      "Node keys used:\n  ",
+                      "Expressions used:\n  ",
                       { "$join": { "$var": "usedKeys" }, "separator": ", " },
                       "\n\n",
-                      "Possible typos (a key that is not an op, a global key, or a sibling of its step's op, but is one character-shuffle away from one):\n",
+                      "Possible typos (a `$` key that names no expression, or an option close to one its expression has):\n",
                       { "$var": "unknownText" },
                       "\n\n",
                       "Lint (advisory):\n",

@@ -14,7 +14,7 @@
   { "$as": "def", "$find": { "$var": "shellTools" }, "item": "t", "do": { "$eq": [{ "$var": "t.name" }, { "$var": "tool" }] } },
   { "$if": { "$not": { "$var": "def" } }, "then": { "$error": 400, "message": { "$concat": ["\"", { "$var": "tool" }, "\" is not a tool to call from the shell.\n", { "$var": "usage" }] } } },
 
-  { "comment": "The words after the tool's name are its required input, so `search_ops merge objects` needs no quotes." },
+  { "comment": "The words after the tool's name are its required input, so `search_expressions merge objects` needs no quotes." },
   { "$as": "main", "$coalesce": [{ "$var": "def.inputSchema.required.0" }, ""] },
   { "$as": "input", "$join": { "$slice": [{ "$var": "args._" }, 1] }, "separator": " " },
   { "$as": "toolArgs", "$omit": [{ "$var": "args" }, ["_"]] },

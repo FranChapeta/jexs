@@ -172,7 +172,7 @@ test("`.` scaffolds into the current folder, with the MCP server registered and 
   const run = create(project, ".", "--env", "both");
   assert.equal(run.status, 0, run.stderr);
   // What an agent has to do next is in the output it reads.
-  assert.match(run.stdout, /AGENTS\.md[\s\S]*reload the client[\s\S]*npx jexs-mcp search_ops/);
+  assert.match(run.stdout, /AGENTS\.md[\s\S]*reload the client[\s\S]*npx jexs-mcp search_expressions/);
 
   const json = (file: string) => JSON.parse(readFileSync(path.join(project, file), "utf8"));
   assert.equal(json("package.json").name, "my-app");

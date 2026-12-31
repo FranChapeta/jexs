@@ -550,7 +550,7 @@ async function main(): Promise<void> {
   // folder) and the tools that only read, as MCP tools and from the shell, which
   // is all a session has until its client is reloaded. `resolve_expression` and
   // `jexs eval` can do whatever a template can, so they ask.
-  const reads = ["search_ops", "describe_op", "list_nodes", "describe_def", "validate_file", "inspect_file"];
+  const reads = ["search_expressions", "describe_expression", "list_nodes", "describe_def", "validate_file", "inspect_file"];
   files.set(
     ".claude/settings.json",
     formatJson({
@@ -715,8 +715,8 @@ For a coding agent:
   Read AGENTS.md first. This app is JSON: write no JavaScript, and test with \`npx jexs eval <file.json>\`.
   .mcp.json registers the "jexs" MCP server.${inPlace ? "" : ` It is in ${dir}, so your client has to be opened there.`}
   If its tools are not in your session, ask the user to reload the client. Until then:
-    npx jexs-mcp search_ops <text>
-    npx jexs-mcp describe_op <op>
+    npx jexs-mcp search_expressions <what it does>
+    npx jexs-mcp describe_expression <name>
     npx jexs-mcp validate_file <file.json>`);
 }
 

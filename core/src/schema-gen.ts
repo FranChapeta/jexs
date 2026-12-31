@@ -395,6 +395,9 @@ export interface PackageSchema {
    *  (own + per-variant + the Node's `commonSiblings`). Documentation only: the
    *  validating form of the same information is `properties`/`allOf`/`$ref`. */
   siblingDocs?: Record<string, SiblingDoc[]>;
+  /** method key → the keys its value and its siblings take inside them, such as
+   *  the events in `$tag`'s `events`. Documentation only, for searching. */
+  keyDocs?: Record<string, KeyDoc[]>;
   /** The `exprFlat` variants this package's slots point at, for the merge to build. */
   stepVariants?: StepVariants;
 }
@@ -971,6 +974,58 @@ function buildSiblingDocs(
   return [...out.values()];
 }
 
+/** One described key inside a method's value or one of its siblings. */
+export interface KeyDoc {
+  /** Where it is written: `events.keydown`, `events.*.throttle` for a key under
+   *  any name, `icalEvent.attendees[].email` for one in a list. A key of the
+   *  method's own value starts with the method, `$routes.children`. */
+  path: string;
+  description: string;
+}
+
+/** The described keys inside a method's value and siblings, `$defs` followed.
+ *  A shape that holds itself, as a route node does, is listed once. */
+function buildKeyDocs(
+  methodKey: string,
+  root: Scope,
+  commonSiblings: Record<string, JexsPropertySchema> | undefined,
+  defs: Record<string, EmittedSchema>,
+): KeyDoc[] {
+  const out = new Map<string, KeyDoc>();
+
+  const walk = (schema: unknown, path: string, within: readonly string[]): void => {
+    if (!isSchemaObj(schema)) return;
+    const def = typeof schema.$ref === "string" ? nodeDefName(schema.$ref) : undefined;
+    if (def && !within.includes(def)) walk(defs[def], path, [...within, def]);
+    if (isSchemaObj(schema.properties)) {
+      // A named key of the same shape as any other, as `click` is of an event
+      // map, has its own keys listed once, under `*`.
+      const any = isSchemaObj(schema.additionalProperties) ? schema.additionalProperties.$ref : undefined;
+      for (const [name, prop] of Object.entries(schema.properties)) {
+        if (!isSchemaObj(prop)) continue;
+        const at = `${path}.${name}`;
+        const description = prop.markdownDescription ?? prop.description;
+        if (typeof description === "string" && !out.has(at)) out.set(at, { path: at, description });
+        if (any === undefined || prop.$ref !== any) walk(prop, at, within);
+      }
+    }
+    walk(schema.items, `${path}[]`, within);
+    walk(schema.additionalProperties, `${path}.*`, within);
+    walk(schema.then, path, within);
+    walk(schema.else, path, within);
+    for (const list of [schema.allOf, schema.anyOf, schema.oneOf]) {
+      if (Array.isArray(list)) for (const branch of list) walk(branch, path, within);
+    }
+  };
+
+  for (const scope of [root, ...descendants(root)]) {
+    walk(scope.schema, scope.trigger ? scope.name : KEY_PREFIX + methodKey, []);
+    for (const [name, prop] of Object.entries(scope.schema.siblings ?? {})) walk(prop, name, []);
+  }
+  for (const [name, prop] of Object.entries(commonSiblings ?? {})) walk(prop, name, []);
+  return [...out.values()];
+}
+
 /**
  * Options shared by {@link buildPackageSchema} and {@link mergePackageSchemas}
  * for handling duplicate handler keys / node classes / `$defs` names.
@@ -1023,6 +1078,7 @@ export function buildPackageSchema(
   const nodeSiblingsRef: Record<string, string> = {};
   /** method key → its siblings with prose, for documentation consumers. */
   const siblingDocs: Record<string, SiblingDoc[]> = {};
+  const keyDocs: Record<string, KeyDoc[]> = {};
   const needs: Needs = { defs: new Set(), typeSets: new Map() };
 
   for (const n of nodes) {
@@ -1068,6 +1124,8 @@ export function buildPackageSchema(
       (byNode[nodeClass] ??= []).push(methodKey);
       const docs = buildSiblingDocs(methodKey, root, nodeCommonSiblings);
       if (docs.length > 0) siblingDocs[methodKey] = docs;
+      const keys = buildKeyDocs(methodKey, root, nodeCommonSiblings, cls.schemaDefs ?? {});
+      if (keys.length > 0) keyDocs[methodKey] = keys;
     }
 
     // Per-Node $defs contributions (e.g. RouterNode's _routeNode tree shape).
@@ -1094,6 +1152,7 @@ export function buildPackageSchema(
   if (Object.keys(extraDefs).length > 0) out.extraDefs = extraDefs;
   if (Object.keys(keyNode).length > 0) out.keyNode = keyNode;
   if (Object.keys(siblingDocs).length > 0) out.siblingDocs = siblingDocs;
+  if (Object.keys(keyDocs).length > 0) out.keyDocs = keyDocs;
   if (needs.defs.size > 0 || needs.typeSets.size > 0) {
     out.stepVariants = { defs: [...needs.defs], typeSets: [...needs.typeSets.values()] };
   }
@@ -1198,7 +1257,7 @@ function buildRichMarkdown(methodKey: string, m: EmittedMethodSchema, docs: Sibl
  * may appear as a sibling on any step but never show up in `list_nodes`. The keys
  * themselves are GLOBAL_KEYS in Resolver.ts; this is the single source of truth
  * for their docs, consumed by `UNIVERSAL` (below, for the JSON schema) and
- * re-exported for the MCP introspection tools so `describe_op return` works.
+ * re-exported for the MCP introspection tools so `describe_expression return` works.
  */
 export const GLOBAL_KEY_DOCS: Record<string, { markdownDescription: string; examples?: string[] }> = {
   as: {

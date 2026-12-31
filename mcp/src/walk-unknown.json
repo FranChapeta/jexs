@@ -32,7 +32,7 @@
       {
         "$concat": [
           { "$var": "where" }, ".", { "$var": "k" },
-          " is not an op",
+          " is not an expression",
           { "$if": { "$not": { "$empty": { "$var": "near" } } }, "then": { "$concat": [", did you mean: ", { "$join": { "$var": "near" }, "separator": ", " }, "?"] }, "else": "" }
         ]
       }
