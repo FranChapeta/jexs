@@ -10,6 +10,11 @@ export class SlotLists {
     return this.lists.get(name) ?? [];
   }
 
+  /** Whether a slot is listed. */
+  has(slot: number): boolean {
+    return this.names[slot] !== undefined;
+  }
+
   /** List a slot under a name, and no longer under the one it had. */
   put(slot: number, name: string): void {
     if (this.names[slot] === name) return;

@@ -446,8 +446,7 @@ export class EntityStore {
   repackCollision(slot: number): void {
     const m = this.meta[slot];
     if (!m) return;
-    this.byGroup.put(slot, m.group);
-    this.byType.put(slot, m.type);
+    this.list(slot);
     // Only bodies collide, so the groups of others don't count toward the most there can be
     const isBody = (this.rows[slot * STRIDE + F_FLAGS] & FLAG_PHYSICS) !== 0;
     // A part is in the group of what it is a part of, unless its model says otherwise
@@ -661,6 +660,7 @@ export class EntityStore {
     if (this.slot(id) === -1) return false;
     if (this.deferringRemovals) {
       if (!this.deferredRemovals.includes(id)) this.deferredRemovals.push(id);
+      this.listFamily(this.slot(id));
       return true;
     }
     this.removeChildren(id);
@@ -780,14 +780,14 @@ export class EntityStore {
   }
 
   /**
-   * The slots of all entities, or of those of a group, a type, or both, in no order to count on. Go through them before
-   * anything is added, removed or changes group, as the list changes with it.
+   * The slots of all entities, or of those of a group, a type, or both, in no order to count on. What waits to be removed
+   * is left out. Go through them before anything is added, removed or changes group, as the list changes with it.
    */
   findSlots(group?: string, type?: string): readonly number[] {
     if (group === undefined) {
       if (type !== undefined) return this.byType.find(type);
       const all: number[] = [];
-      for (let slot = 0; slot < this.count; slot++) if (!(this.rows[slot * STRIDE + F_FLAGS] & FLAG_POOLED)) all.push(slot);
+      for (let slot = 0; slot < this.count; slot++) if (this.byGroup.has(slot)) all.push(slot);
       return all;
     }
     const grouped = this.byGroup.find(group);
@@ -796,6 +796,24 @@ export class EntityStore {
     return grouped.length < typed.length
       ? grouped.filter(slot => this.meta[slot]!.type === type)
       : typed.filter(slot => this.meta[slot]!.group === group);
+  }
+
+  /** Have `findSlots` find an entity by its group and type, unless it waits to be removed, by itself or with what it is attached to. */
+  private list(slot: number): void {
+    const { id, group, type } = this.meta[slot]!, parent = this.parents[slot];
+    if (this.deferredRemovals.includes(id) || (parent !== -1 && !this.byGroup.has(parent))) {
+      this.byGroup.drop(slot);
+      this.byType.drop(slot);
+    } else {
+      this.byGroup.put(slot, group);
+      this.byType.put(slot, type);
+    }
+  }
+
+  /** `list` an entity and all that is attached to it. */
+  private listFamily(slot: number): void {
+    this.list(slot);
+    for (const child of this.findChildren(slot)) this.listFamily(child);
   }
 
   // ── What is attached to what ──
@@ -865,6 +883,8 @@ export class EntityStore {
         else this.waiting.set(parentId, new Set([childId]));
       }
     }
+    // From something that waits to be removed, or to it
+    if (this.deferredRemovals.length > 0) this.listFamily(slot);
     // An outline goes around all that is attached
     this.touchLook(slot);
     this.place(slot);

@@ -2051,6 +2051,59 @@ test("physics steps on this thread once its worker can't run", async (t) => {
   }
 });
 
+test("an entity removed in a collision handler, and what is attached to it, is no longer listed there", async () => {
+  const r = physicsResolver();
+  try {
+    const context: Context = { seen: [] };
+    const coin = { group: "coin", type: "sphere", physics: true, fixed: true, trigger: true, scale: [10, 10] };
+    await r({ "$entityInit": "#game" }, context);
+    await r({ "$physicsInit": true, gravity: [0, 0], start: false }, context);
+    await r({ "$entityAdd": "player", group: "player", physics: true, translation: [0, 0], scale: [10, 10], vx: 600 }, context);
+    await r({ "$entityAdd": "near", ...coin, translation: [15, 0] }, context);
+    await r({ "$entityAdd": "shine", group: "coin", parent: "near" }, context);
+    await r({ "$entityAdd": "far", ...coin, translation: [900, 0] }, context);
+    await r({ "$collisionOn": true, groups: ["player", "coin"], on: "start", do: [
+      { "$entityRemove": { "$var": "collisionB" } },
+      { "$push": [{ "$var": "seen" }, { "$entityList": "coin", prop: "id" }] },
+      { "$push": [{ "$var": "seen" }, { "$entityNearest": "coin", x: 0, y: 0, prop: "id" }] },
+    ] }, context);
+    for (let i = 0; i < 5; i++) await r({ "$physicsStep": true }, context);
+    assert.deepEqual(context.seen, [["far"], "far"]);
+    assert.deepEqual(await r({ "$entityList": "coin", prop: "id" }, context), ["far"]);
+  } finally {
+    r.destroy();
+  }
+});
+
+test("what is listed while removals wait is what is there after them", () => {
+  const store = new EntityStore();
+  for (const id of ["ship", "gun", "scope", "crate", "rope", "rock"]) store.add(id, "quad", "all", ["all"], undefined, {});
+  store.setParent("gun", "ship");
+  store.setParent("scope", "gun");
+  const ids = (...by: string[]) => store.findSlots(...by).map(slot => store.meta[slot]!.id).sort();
+  const listed = () => {
+    const all = ids();
+    assert.deepEqual(ids("all"), all);
+    assert.deepEqual(ids("all", "quad"), all);
+    return all;
+  };
+
+  store.deferringRemovals = true;
+  store.remove("ship");
+  assert.deepEqual(listed(), ["crate", "rock", "rope"]);
+  store.setParent("gun", undefined);
+  assert.deepEqual(listed(), ["crate", "gun", "rock", "rope", "scope"], "taken off what is removed");
+  store.setParent("rope", "ship");
+  store.remove("crate");
+  store.repackCollision(store.slot("crate"));
+  store.remove("scope");
+  store.add("crate", "quad", "all", ["all"], undefined, {});
+  const during = listed();
+  assert.deepEqual(during, ["crate", "gun", "rock"]);
+  store.flushRemovals();
+  assert.deepEqual(listed(), during);
+});
+
 test("an entity added again before its removal is carried out stays", () => {
   const store = new EntityStore();
   const add = (id: string, x: number) => store.add(id, "quad", "all", ["all"], undefined, { translation: [x, 0, 0] });
