@@ -15,6 +15,7 @@ import * as esbuild from "esbuild";
 import { BUNDLE_MANIFEST, type PreloadGroup } from "./bundleManifest.js";
 import { walkJexsPackages } from "./discover.js";
 import { contributesNodes } from "./manifest.js";
+import { stripDescriptions } from "./stripDescriptions.js";
 
 /** A module @jexs/client exports by subpath (`sw`, the service worker's runtime), as a path. */
 function clientFile(subpath: string): string {
@@ -83,6 +84,9 @@ async function precompress(files: string[]): Promise<void> {
  * and the electron runner resolves a shell template that `{ file }`-imports the
  * page over `app://` — neither needs a build-time page file.
  *
+ * The descriptions in the `@jexs/` packages' schemas are left out, as a page
+ * reads none of them (`stripDescriptions`).
+ *
  * With `compress`, every build (each rebuild too, when watching) also writes a
  * brotli and a gzip copy beside each script, for a server to send in its place.
  */
@@ -118,6 +122,17 @@ export async function bundleClient(
     setup(build) {
       build.onResolve({ filter: /^jexs:page$/ }, () => ({ path: "page", namespace: "jexs" }));
       build.onLoad({ filter: /.*/, namespace: "jexs" }, () => ({ contents: entrySrc, resolveDir: projectDir, loader: "js" }));
+    },
+  };
+
+  // Only Jexs's own modules: a `description` in another package may be anything.
+  const ownDirs = ["@jexs/core", "@jexs/client", "@jexs/physics", "@jexs/gl"].filter(isInstalled)
+    .map((pkg) => path.dirname(fileURLToPath(import.meta.resolve(pkg))) + path.sep);
+  const leanSchemas: esbuild.Plugin = {
+    name: "jexs-lean-schemas",
+    setup(build) {
+      build.onLoad({ filter: /\.js$/ }, async ({ path: file }) =>
+        ownDirs.some((dir) => file.startsWith(dir)) ? { contents: stripDescriptions(await readFile(file, "utf8")) } : undefined);
     },
   };
 
@@ -214,7 +229,7 @@ export async function bundleClient(
     // browser: nothing loads that chunk unless a physics op runs, which fails
     // first, with the package's name, on its own `import()` of it.
     external: isInstalled("@jexs/physics") ? [] : ["@jexs/physics"],
-    plugins: [pageEntry, afterBuild],
+    plugins: [pageEntry, leanSchemas, afterBuild],
   };
 
   // Watching is for development, where nothing is cached for long: the entries

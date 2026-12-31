@@ -111,6 +111,14 @@ test("the manifest names the chunks each lazily loaded op needs beyond the first
   }
 });
 
+test("the bundle holds no expression's description, but the ones that are error messages", async () => {
+  const chunks = await fs.readdir(path.join(out, "chunks"));
+  const code = (await Promise.all(chunks.map((file) => fs.readFile(path.join(out, "chunks", file), "utf8")))).join("\n");
+  assert.doesNotMatch(code, /Loops over an array/);
+  assert.doesNotMatch(code, /A keyboard key was pressed/);
+  assert.match(code, /Regular expression flags, each at most once/);
+});
+
 test("the same sources build to the same file names", async () => {
   const first = await manifest();
   const chunks = (await fs.readdir(path.join(out, "chunks"))).sort();
