@@ -1,0 +1,1 @@
+[{ "$substring": [5, "a"] }, { "$foreach": [1], "do": [], "parallel": "yes" }]

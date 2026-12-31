@@ -27,8 +27,9 @@ import { knownValues, variantKeyValue, variantMode } from "./schema.js";
 /**
  * Shared $defs.
  *
- * Typed-or-expr variants (`strOrExpr`, `numOrExpr`, …) take their `else` branch
- * to a per-output-type filtered exprFlat (e.g. `exprFlat_string`). That way a
+ * Typed-or-expr variants (`strOrExpr`, `numOrExpr`, …) take an object to a
+ * per-output-type filtered exprFlat (e.g. `exprFlat_string`), and anything else
+ * has to be of the type, so the error for a wrong value names it. That way a
  * slot declared `type: "string"` accepts either a literal string or a nested
  * expression whose method declares `output: "string"` or `"any"`. Methods with
  * no `output:` annotation are treated as "any" and appear in every variant.
@@ -74,11 +75,11 @@ export const sharedDefs = {
     then: { $ref: "#/$defs/dataVal" },
     else: { $ref: "#/$defs/exprFlat_object" },
   },
-  strOrExpr:   { if: { type: "string"  }, then: {}, else: { $ref: "#/$defs/exprFlat_string"  } },
-  numOrExpr:   { if: { type: "number"  }, then: {}, else: { $ref: "#/$defs/exprFlat_number"  } },
-  boolOrExpr:  { if: { type: "boolean" }, then: {}, else: { $ref: "#/$defs/exprFlat_boolean" } },
-  nullOrExpr:  { if: { type: "null"    }, then: {}, else: { $ref: "#/$defs/exprFlat_null"    } },
-  arrayOrExpr: { if: { type: "array"   }, then: {}, else: { $ref: "#/$defs/exprFlat_array"   } },
+  strOrExpr:   { if: { type: "object" }, then: { $ref: "#/$defs/exprFlat_string"  }, else: { type: "string"  } },
+  numOrExpr:   { if: { type: "object" }, then: { $ref: "#/$defs/exprFlat_number"  }, else: { type: "number"  } },
+  boolOrExpr:  { if: { type: "object" }, then: { $ref: "#/$defs/exprFlat_boolean" }, else: { type: "boolean" } },
+  nullOrExpr:  { if: { type: "object" }, then: { $ref: "#/$defs/exprFlat_null"    }, else: { type: "null"    } },
+  arrayOrExpr: { if: { type: "object" }, then: { $ref: "#/$defs/exprFlat_array"   }, else: { type: "array"   } },
   // An array of expressions, or a single one. `runSteps` normalizes a lone
   // expression into a one-step sequence, so both shapes run identically and the
   // slot stays type-checked either way (an untyped slot would accept anything).
@@ -109,16 +110,6 @@ const REF = {
   steps:       { $ref: "#/$defs/steps"       },
   exprFlat:    { $ref: "#/$defs/exprFlat"    },
 } as const;
-
-/** Output-filtered variants, used by enum and typed-array else branches in
- *  expandProperty (object slots reach `exprFlat_object` through `objOrExpr`). */
-const FILTERED_REF: Record<Exclude<JexsType, "object">, EmittedSchema> = {
-  string:  { $ref: "#/$defs/exprFlat_string"  },
-  number:  { $ref: "#/$defs/exprFlat_number"  },
-  boolean: { $ref: "#/$defs/exprFlat_boolean" },
-  array:   { $ref: "#/$defs/exprFlat_array"   },
-  null:    { $ref: "#/$defs/exprFlat_null"    },
-};
 
 // ── Property expansion ─────────────────────────────────────────────────────────
 
@@ -297,7 +288,7 @@ export function expandProperty(prop: JexsPropertySchema, needs: Needs): EmittedS
       : {};
     const set = typeSetName(types);
     if (set.includes("_")) needs.typeSets.set(set, types);
-    const steps: EmittedSchema = { $ref: `#/$defs/exprFlat_${set}` };
+    const steps: EmittedSchema = { if: { type: "object" }, then: { $ref: `#/$defs/exprFlat_${set}` }, else: { type: types } };
     let out: EmittedSchema = scalars.length > 0
       ? { if: { type: scalars }, then: literalBranch, else: steps }
       : steps;
@@ -319,7 +310,7 @@ export function expandProperty(prop: JexsPropertySchema, needs: Needs): EmittedS
     const out: EmittedSchema = {
       if: { type: "string" },
       then: { enum: [...prop.enum] },
-      else: { ...FILTERED_REF.string },
+      else: { ...REF.strOrExpr },
     };
     liftMetadata(prop, out);
     return out;
@@ -328,7 +319,7 @@ export function expandProperty(prop: JexsPropertySchema, needs: Needs): EmittedS
   if (prop.pattern !== undefined && prop.type === "string") {
     const out: EmittedSchema = prop.literal
       ? { type: "string", pattern: prop.pattern }
-      : { if: { type: "string" }, then: { pattern: prop.pattern }, else: { ...FILTERED_REF.string } };
+      : { if: { type: "string" }, then: { pattern: prop.pattern }, else: { ...REF.strOrExpr } };
     liftMetadata(prop, out);
     return out;
   }
@@ -345,7 +336,7 @@ export function expandProperty(prop: JexsPropertySchema, needs: Needs): EmittedS
     const out: EmittedSchema = {
       if: { type: "array" },
       then: { items: expandNested(prop.items, "items", needs) },
-      else: { ...FILTERED_REF.array },
+      else: { ...REF.arrayOrExpr },
     };
     liftMetadata(prop, out);
     return out;

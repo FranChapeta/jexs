@@ -297,6 +297,7 @@ function formatMessage(err: ErrorObject): string {
     return `must not have a property named "${propertyName}"`;
   }
   if (err.keyword === "false schema") return "is not allowed here";
+  if (err.keyword === "type" && Array.isArray(err.params.type)) return `must be ${err.params.type.join(" or ")}`;
   // A failure inside `propertyNames` is about one name, held on the error itself.
   if (err.propertyName !== undefined) return `property name "${err.propertyName}" ${err.message ?? "is invalid"}`;
   return err.message ?? "is invalid";

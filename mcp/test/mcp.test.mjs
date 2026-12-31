@@ -336,6 +336,14 @@ describe("validate_file", () => {
     assert.match(text, /does not validate/);
     assert.match(text, /0\.\$eq/, "should point at the offending step, not just the root");
   });
+
+  test("says which type a value has to be", async () => {
+    const { text } = await callTool("validate_file", { filePath: "mcp/test/fixtures/wrong-type.json" });
+    assert.match(text, /0\.\$substring\.0: must be string\n/);
+    assert.match(text, /0\.\$substring\.1: must be number\n/);
+    assert.match(text, /1\.parallel: must be boolean or number\n/);
+    assert.doesNotMatch(text, /must be object/);
+  });
 });
 
 describe("resolve_expression", () => {
