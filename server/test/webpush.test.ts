@@ -88,7 +88,9 @@ function browser(endpoint: string) {
 function vapidPair() {
   const ecdh = createECDH("prime256v1");
   ecdh.generateKeys();
-  return { publicKey: ecdh.getPublicKey("base64url"), privateKey: ecdh.getPrivateKey("base64url") };
+  // `getPrivateKey` leaves out leading zero bytes, and web-push takes 32 bytes only.
+  const privateKey = Buffer.from(ecdh.getPrivateKey("hex").padStart(64, "0"), "hex");
+  return { publicKey: ecdh.getPublicKey("base64url"), privateKey: privateKey.toString("base64url") };
 }
 
 /** The payload as the browser decrypts it (RFC 8291, aes128gcm). */
