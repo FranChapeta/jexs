@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 import { createInterface, type Interface } from "node:readline/promises";
-import { mkdirSync, writeFileSync, existsSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { basename, resolve } from "node:path";
+import { writeProject } from "./files.js";
 import { buildGuide } from "./guide.js";
 
 // ── JSON output ───────────────────────────────────────────────────────────────
@@ -101,6 +103,7 @@ interface CliFlags {
   env?: "server" | "client" | "both" | "electron";
   physics?: boolean;
   css?: "tailwind" | "none";
+  install?: boolean;
   help?: boolean;
 }
 
@@ -119,6 +122,10 @@ function parseFlags(argv: string[]): CliFlags {
       flags.physics = true;
     } else if (arg === "--no-physics") {
       flags.physics = false;
+    } else if (arg === "--install") {
+      flags.install = true;
+    } else if (arg === "--no-install") {
+      flags.install = false;
     } else if (arg.startsWith("--css=")) {
       flags.css = arg.slice("--css=".length).toLowerCase() as CliFlags["css"];
     } else if (arg === "--css") {
@@ -134,17 +141,21 @@ function parseFlags(argv: string[]): CliFlags {
 function printHelp(): void {
   console.log(`Usage: create-jexs [project-name] [options]
 
-Scaffolds a new Jexs project.
+Scaffolds a new Jexs project in a new folder, or with "." in the current one, and installs it.
+In a folder that has files, it adds to .mcp.json, .claude/settings.json, .gitignore, .gitattributes,
+AGENTS.md and CLAUDE.md, and writes nothing if any other file it needs is there already.
 
 Options:
   --env <server|client|both|electron>   Which environment to install (default: prompt)
   --physics                    Include @jexs/physics and @jexs/gl (off by default)
   --css <tailwind|none>        Styling setup (default: tailwind, except client-only, which has no page)
+  --no-install                 Write the files without running npm install
   -h, --help                   Show this help
 
 Examples:
   create-jexs my-app                                # interactive
-  create-jexs my-app --env both --physics           # non-interactive
+  create-jexs . --env both                          # into the current folder, non-interactive
+  create-jexs my-app --env both --physics           # with 3D and physics
   create-jexs my-app --env server --css none        # plain CSS / bring your own
 `);
 }
@@ -324,31 +335,21 @@ async function main(): Promise<void> {
   const cssOut = useElectron ? "dist/browser/styles.css" : "public/styles.css";
   const cssHref = "/styles.css";
 
-  const dir = join(process.cwd(), projectName);
-  if (existsSync(dir)) {
-    console.error(`Directory "${projectName}" already exists.`);
+  // `.` scaffolds into the current directory, which is where a coding agent's
+  // client reads .mcp.json: one written to a subfolder is not seen from here.
+  const dir = resolve(projectName);
+  const inPlace = dir === process.cwd();
+  if (inPlace) {
+    // The directory's name, as far as npm takes it for a package's.
+    projectName = basename(dir).toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[._-]+|-+$/g, "") || "jexs-app";
+  } else if (existsSync(dir)) {
+    console.error(`Directory "${projectName}" already exists. To scaffold into a directory you have, run this in it with "." as the name.`);
     process.exit(1);
   }
 
-  mkdirSync(dir);
-  mkdirSync(join(dir, ".vscode"));
-  mkdirSync(join(dir, ".claude"));
-  if (useElectron) {
-    // src/ holds the renderer's page templates (index.json, …). `jexs bundle`
-    // compiles only JS; the runner serves a generated shell over app:// that mounts
-    // the template at runtime. The runner opens the index.json window; add a
-    // src/main.json only for custom main-process startup.
-    mkdirSync(join(dir, "src"));
-  } else if (useServer) {
-    // src/ holds the JSON templates the resolver loads via FileNode (its default
-    // base directory). public/ is auto-served by the HTTP server for static
-    // assets (CSS, images, favicons, fonts). The TS bootstrap and tailwind
-    // entry CSS both live at the root.
-    mkdirSync(join(dir, "src"));
-    mkdirSync(join(dir, "public"));
-  } else {
-    mkdirSync(join(dir, "src"));
-  }
+  // The project's files by path, written together at the end. src/ holds the
+  // JSON the app is made of; a served app's public/ holds its static assets.
+  const files = new Map<string, string>();
 
   const deps: Record<string, string> = { "@jexs/core": JEXS_VERSIONS["@jexs/core"] };
   if (useServer) deps["@jexs/server"] = JEXS_VERSIONS["@jexs/server"];
@@ -443,8 +444,8 @@ async function main(): Promise<void> {
   // Prettier infers the `json-stringify` parser from the filename, which prints
   // exactly what `JSON.stringify(value, null, 2)` does and never collapses, so
   // matching it here means matching prettier.
-  writeFileSync(
-    join(dir, "package.json"),
+  files.set(
+    "package.json",
     JSON.stringify({
       name: projectName,
       type: "module",
@@ -461,8 +462,8 @@ async function main(): Promise<void> {
   // .jexs-schema.json — a stable $ref to the project-local schema that `jexs schema`
   // generates into .jexs/ from the actually-installed packages (first- AND
   // third-party). Regenerated by the `postinstall` hook on every `npm install`.
-  writeFileSync(
-    join(dir, ".jexs-schema.json"),
+  files.set(
+    ".jexs-schema.json",
     formatJson({ $ref: "./.jexs/combined.schema.json" }) + "\n",
   );
 
@@ -470,8 +471,8 @@ async function main(): Promise<void> {
   // built-in JSON formatter so prettier handles it (consistent with the `format` script).
   // Every layout keeps its templates in src/.
   const jsonGlobs = ["/src/**/*.json"];
-  writeFileSync(
-    join(dir, ".vscode", "settings.json"),
+  files.set(
+    ".vscode/settings.json",
     formatJson({
       "editor.detectIndentation": false,
       "json.format.enable": false,
@@ -483,8 +484,8 @@ async function main(): Promise<void> {
 
   // .prettierrc.json — printWidth 320 for JSON lets short objects collapse to one
   // line. Wide JSON templates are easier to scan than tall ones.
-  writeFileSync(
-    join(dir, ".prettierrc.json"),
+  files.set(
+    ".prettierrc.json",
     formatJson({
       "$schema": "https://json.schemastore.org/prettierrc",
       objectWrap: "collapse",
@@ -506,8 +507,8 @@ async function main(): Promise<void> {
   // `npm install` regenerates the .jexs/ content it points to.
   // An electron project's stylesheet is built into dist/browser, which `dist/`
   // already covers, so only a served project needs the extra line.
-  writeFileSync(
-    join(dir, ".gitignore"),
+  files.set(
+    ".gitignore",
     "node_modules/\n.jexs/\ndist/\nsecret.key\n" + (useTailwind && !useElectron ? `${cssOut}\n` : ""),
   );
 
@@ -517,8 +518,8 @@ async function main(): Promise<void> {
   // them detectable and reclassify them as JSON source. Config JSON at the root
   // (package.json, etc.) is intentionally left alone.
   const templateDir = "src";
-  writeFileSync(
-    join(dir, ".gitattributes"),
+  files.set(
+    ".gitattributes",
     `${templateDir}/**/*.json linguist-detectable=true\n` +
     `${templateDir}/**/*.json linguist-language=JSON\n`,
   );
@@ -535,8 +536,8 @@ async function main(): Promise<void> {
   // latest against a pinned generator is exactly how the two drift apart. The
   // relative path is deliberate too, since MCP clients launch the server with the
   // project root as cwd, which is also what roots the resolver.
-  writeFileSync(
-    join(dir, ".mcp.json"),
+  files.set(
+    ".mcp.json",
     formatJson({
       mcpServers: {
         "jexs": { command: "node", args: ["node_modules/@jexs/server/dist/cli.js", "run", "@jexs/mcp"] },
@@ -544,13 +545,15 @@ async function main(): Promise<void> {
     }) + "\n",
   );
 
-  // .claude/settings.json — pre-approves the Jexs MCP server so Claude Code
-  // doesn't prompt for each introspection call. The @jexs/mcp tools only read
+  // .claude/settings.json — approves starting the Jexs MCP server
+  // (`enabledMcpjsonServers`, which Claude Code honours once the user trusts the
+  // folder) and calling its tools (`permissions`), so neither prompts. The @jexs/mcp tools only read
   // (search/describe/list/inspect/validate); `resolve_expression` evaluates against
   // a live resolver, so it can do whatever a template can.
-  writeFileSync(
-    join(dir, ".claude", "settings.json"),
+  files.set(
+    ".claude/settings.json",
     formatJson({
+      enabledMcpjsonServers: ["jexs"],
       permissions: { allow: ["mcp__jexs"] },
     }) + "\n",
   );
@@ -558,8 +561,8 @@ async function main(): Promise<void> {
   // AGENTS.md — the conventions + gotchas a coding agent should know before
   // editing JSON here, under the name most of them read. Claude Code reads
   // CLAUDE.md, which imports it.
-  writeFileSync(join(dir, "AGENTS.md"), buildGuide(env, usePhysics));
-  writeFileSync(join(dir, "CLAUDE.md"), "@AGENTS.md\n");
+  files.set("AGENTS.md", buildGuide(env, usePhysics));
+  files.set("CLAUDE.md", "@AGENTS.md\n");
 
   if (useElectron) {
     // Electron: jexs-electron opens the window and runs the main-process resolver;
@@ -572,8 +575,8 @@ async function main(): Promise<void> {
     // process (ElementNode → HTML, doctype + client script included) and serves it
     // over app://; the client hydrates any `events`. Main-process nodes (query,
     // file, dialog, …) are auto-forwarded, so call them directly from renderer JSON.
-    writeFileSync(
-      join(dir, "src", "index.json"),
+    files.set(
+      "src/index.json",
       formatJson(
         pageTemplate(projectName, "Edit src/index.json to change this page. Main-process nodes like query and dialog are auto-forwarded, so call them directly from here.", useTailwind),
       ) + "\n",
@@ -584,8 +587,8 @@ async function main(): Promise<void> {
     // app that touches the microphone or camera without saying why is killed, and a
     // signed one needs their entitlements, so both are there for when a page uses
     // them (declared in package.json's jexs.permissions).
-    writeFileSync(
-      join(dir, "electron-builder.yml"),
+    files.set(
+      "electron-builder.yml",
       `appId: com.example.${projectName.replace(/[^a-z0-9]/gi, "").toLowerCase() || "app"}\n` +
       `productName: ${projectName}\n` +
       `files:\n  - dist/browser/**\n  - src/**/*.json\n  - node_modules/**\n` +
@@ -604,9 +607,8 @@ async function main(): Promise<void> {
     // build/entitlements.mac.plist — what the signed app may do under the hardened
     // runtime: V8's JIT, native modules signed by others (better-sqlite3), and the
     // microphone and camera.
-    mkdirSync(join(dir, "build"), { recursive: true });
-    writeFileSync(
-      join(dir, "build", "entitlements.mac.plist"),
+    files.set(
+      "build/entitlements.mac.plist",
       `<?xml version="1.0" encoding="UTF-8"?>\n` +
       `<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n` +
       `<plist version="1.0">\n<dict>\n` +
@@ -625,8 +627,8 @@ async function main(): Promise<void> {
     // resolves src/index.json, its `listen` step(s) bind the port(s).
 
     // src/index.json: minimal listener that returns a greeting from query string.
-    writeFileSync(
-      join(dir, "src", "index.json"),
+    files.set(
+      "src/index.json",
       formatJson([
         {
           // The port the host gives in PORT, as hosting platforms do, else 80 in
@@ -655,15 +657,15 @@ async function main(): Promise<void> {
 
     // public/.gitkeep — preserves the empty directory in git so users have
     // somewhere obvious to drop CSS, images, favicons.
-    writeFileSync(join(dir, "public", ".gitkeep"), "");
+    files.set("public/.gitkeep", "");
 
   } else {
     // Client-only: the page as a JSON Element tree. `jexs bundle` compiles the
     // renderer to dist/browser (JS only); serve it behind a host that resolves the
     // template into HTML and injects the client script (electron, or a @jexs
     // server) — the client then hydrates it.
-    writeFileSync(
-      join(dir, "src", "index.json"),
+    files.set(
+      "src/index.json",
       formatJson(
         pageTemplate(projectName, "Edit src/index.json to change this page. The host resolves it to HTML and the client hydrates it. Add interactivity with the events key."),
       ) + "\n",
@@ -675,39 +677,46 @@ async function main(): Promise<void> {
     // `@source` points the class scan at the JSON templates (paths are relative
     // to this file), and the `dark` variant follows a `dark` class rather than the
     // OS setting. Custom styles go here too (@layer, @apply, @font-face, @theme).
-    writeFileSync(
-      join(dir, "input.css"),
+    files.set(
+      "input.css",
       `@import "tailwindcss";\n` +
       `@source "./src/**/*.json";\n` +
       `@custom-variant dark (&:where(.dark, .dark *));\n`,
     );
   }
 
-  console.log(`\nCreated ${projectName}/`);
-  console.log(`  package.json`);
-  console.log(`  .jexs-schema.json`);
-  console.log(`  .vscode/settings.json`);
-  console.log(`  .prettierrc.json`);
-  console.log(`  .mcp.json`);
-  console.log(`  .claude/settings.json`);
-  console.log(`  .gitignore`);
-  console.log(`  .gitattributes`);
-  console.log(`  AGENTS.md`);
-  console.log(`  CLAUDE.md`);
-  if (useElectron) {
-    console.log(`  src/index.json`);
-    console.log(`  electron-builder.yml`);
-    console.log(`  build/entitlements.mac.plist`);
-  } else if (useServer) {
-    console.log(`  src/index.json`);
-    console.log(`  public/.gitkeep`);
-  } else {
-    console.log(`  src/index.json`);
+  const problems = writeProject(dir, files);
+  if (problems.length > 0) {
+    console.error(`Nothing was written, since these are in the way:\n${problems.map(problem => `  ${problem}\n`).join("")}Move them, or scaffold into a new folder: create-jexs my-app --env ${env}`);
+    process.exit(1);
   }
-  if (useTailwind) {
-    console.log(`  input.css`);
+
+  const cd = inPlace ? "" : `cd ${flags.projectName ?? projectName} && `;
+  console.log(`\nCreated ${projectName} in ${dir}\n${[...files.keys()].map(name => `  ${name}\n`).join("")}`);
+
+  // Installing is part of the job: the MCP server runs from node_modules, and the
+  // schemas it and the editor read are generated by the install.
+  if (flags.install !== false) {
+    console.log("Running npm install...\n");
+    // Through a shell, since npm is a .cmd file on Windows.
+    if (spawnSync("npm install", { cwd: dir, stdio: "inherit", shell: true }).status !== 0) {
+      console.error(`\nThe project was created, but npm install failed. Fix what it reports, then run:\n  ${cd}npm install`);
+      process.exit(1);
+    }
   }
-  console.log(`\nDone. Run:\n  cd ${projectName} && npm install${useServer ? " && npm run dev" : ""}`);
+
+  const next = [flags.install === false ? "npm install" : "", useServer ? "npm run dev" : "npm run build"].filter(Boolean).join(" && ");
+  console.log(`
+Done. Next:
+  ${cd}${next}
+
+For a coding agent:
+  Read AGENTS.md first. This app is JSON: write no JavaScript, and test with \`npx jexs eval <file.json>\`.
+  .mcp.json registers the "jexs" MCP server.${inPlace ? "" : ` It is in ${dir}, so your client has to be opened there.`}
+  If its tools are not in your session, ask the user to reload the client. Until then:
+    npx jexs-mcp search_ops <text>
+    npx jexs-mcp describe_op <op>
+    npx jexs-mcp validate_file <file.json>`);
 }
 
 main().catch(err => {

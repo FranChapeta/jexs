@@ -2,7 +2,7 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import AjvModule from "ajv/dist/2020.js";
@@ -21,9 +21,14 @@ const tsx = import.meta.resolve("tsx");
 // The `jexs` CLI a scaffolded project's scripts run, as installed.
 const jexs = fileURLToPath(import.meta.resolve("@jexs/server/cli"));
 
-/** Scaffold `name` with the given flags, as `npm create @jexs` does, and read back what it wrote. */
+/** Run the scaffolder in `cwd` as `npm create @jexs` does, leaving out the install. */
+function create(cwd: string, ...args: string[]) {
+  return spawnSync(process.execPath, ["--import", tsx, cli, ...args, "--no-install"], { cwd, encoding: "utf8", timeout: 60_000 });
+}
+
+/** Scaffold `name` with the given flags, and read back what it wrote. */
 function scaffold(name: string, ...flags: string[]) {
-  const run = spawnSync(process.execPath, ["--import", tsx, cli, name, ...flags], { cwd: dir, encoding: "utf8", timeout: 60_000 });
+  const run = create(dir, name, ...flags);
   assert.equal(run.status, 0, run.stderr);
   const project = path.join(dir, name);
   const json = (file: string) => JSON.parse(readFileSync(path.join(project, file), "utf8"));
@@ -142,4 +147,78 @@ test("an electron project declares its permissions, none to begin with, and carr
 
 test("a project that isn't electron declares no permissions", () => {
   assert.equal(scaffold("site", "--env", "server").pkg.jexs, undefined);
+});
+
+/** A folder of its own to scaffold into, holding `files`. */
+async function folder(name: string, files: Record<string, string>): Promise<string> {
+  const project = path.join(dir, name);
+  await fs.mkdir(project);
+  for (const [file, content] of Object.entries(files)) {
+    await fs.mkdir(path.dirname(path.join(project, file)), { recursive: true });
+    await fs.writeFile(path.join(project, file), content);
+  }
+  return project;
+}
+
+test("`.` scaffolds into the current folder, with the MCP server registered and approved there", async () => {
+  const project = await folder("My App", { ".git/HEAD": "ref: refs/heads/main\n" });
+  const run = create(project, ".", "--env", "both");
+  assert.equal(run.status, 0, run.stderr);
+  // What an agent has to do next is in the output it reads.
+  assert.match(run.stdout, /AGENTS\.md[\s\S]*reload the client[\s\S]*npx jexs-mcp search_ops/);
+
+  const json = (file: string) => JSON.parse(readFileSync(path.join(project, file), "utf8"));
+  assert.equal(json("package.json").name, "my-app");
+  assert.deepEqual(json(".mcp.json").mcpServers.jexs, { command: "node", args: ["node_modules/@jexs/server/dist/cli.js", "run", "@jexs/mcp"] });
+  assert.deepEqual(json(".claude/settings.json"), { enabledMcpjsonServers: ["jexs"], permissions: { allow: ["mcp__jexs"] } });
+  assert.equal(readFileSync(path.join(project, "CLAUDE.md"), "utf8"), "@AGENTS.md\n");
+});
+
+test("config already in the folder is added to, once however often it runs", async () => {
+  const project = await folder("merged", {
+    ".mcp.json": JSON.stringify({ mcpServers: { docs: { type: "http", url: "https://example.com/mcp" } } }),
+    ".claude/settings.json": JSON.stringify({ model: "opus", permissions: { allow: ["Bash(ls:*)"], deny: ["Read(.env)"] } }),
+    ".gitignore": "*.log\r\nnode_modules/",
+    "CLAUDE.md": "# My rules\n",
+    "AGENTS.md": "# Notes\n",
+  });
+  assert.equal(create(project, ".", "--env", "server").status, 0);
+  const read = (file: string) => readFileSync(path.join(project, file), "utf8");
+  const names = [".mcp.json", ".claude/settings.json", ".gitignore", "CLAUDE.md", "AGENTS.md"];
+  const first = names.map(read);
+
+  assert.deepEqual(Object.keys(JSON.parse(read(".mcp.json")).mcpServers), ["docs", "jexs"]);
+  assert.deepEqual(JSON.parse(read(".claude/settings.json")), {
+    model: "opus",
+    permissions: { allow: ["Bash(ls:*)", "mcp__jexs"], deny: ["Read(.env)"] },
+    enabledMcpjsonServers: ["jexs"],
+  });
+  assert.deepEqual(read(".gitignore").trim().split(/\r?\n/), ["*.log", "node_modules/", ".jexs/", "dist/", "secret.key", "public/styles.css"]);
+  assert.equal(read("CLAUDE.md"), "# My rules\n\n@AGENTS.md\n");
+  assert.match(read("AGENTS.md"), /^# Notes\n\n# Jexs project\n/);
+
+  assert.equal(create(project, ".", "--env", "server").status, 0);
+  assert.deepEqual(names.map(read), first);
+});
+
+test("a `jexs` server already registered is kept as it is", async () => {
+  const mcp = JSON.stringify({ mcpServers: { jexs: { command: "mine" } } });
+  const project = await folder("registered", { ".mcp.json": mcp });
+  assert.equal(create(project, ".", "--env", "server").status, 0);
+  assert.equal(readFileSync(path.join(project, ".mcp.json"), "utf8"), mcp);
+});
+
+test("a file in the way stops it before anything is written, and every one is named", async () => {
+  const project = await folder("taken", { "package.json": "{}", "src/index.json": "[]", ".mcp.json": "{ not json" });
+  const run = create(project, ".", "--env", "server");
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /package\.json already exists/);
+  assert.match(run.stderr, /src\/index\.json already exists/);
+  assert.match(run.stderr, /\.mcp\.json could not be added to/);
+  assert.deepEqual(readdirSync(project).sort(), [".mcp.json", "package.json", "src"]);
+
+  // A named folder that exists points to scaffolding in place.
+  const named = create(dir, "taken", "--env", "server");
+  assert.equal(named.status, 1);
+  assert.match(named.stderr, /already exists.*"\."/);
 });

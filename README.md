@@ -7,12 +7,14 @@ A Jexs app is JSON. A step names the operation it runs with one `$`-prefixed key
 ## Quick start
 
 ```bash
-npm create @jexs my-app
+npx @jexs/create@latest my-app --env both
 cd my-app
-npm install
+npm run dev
 ```
 
-The generator scaffolds a project, wires up a JSON schema for IDE autocomplete (VS Code config included), and writes a starter `src/app.json`.
+The generator scaffolds and installs a project with a starter `src/index.json`, a JSON schema for autocomplete in VS Code, and the MCP server and an `AGENTS.md` for coding agents. With `.` as the name it scaffolds into the current folder.
+
+To see what a piece of JSON resolves to, `npx jexs eval page.json` prints it.
 
 ## A taste
 
