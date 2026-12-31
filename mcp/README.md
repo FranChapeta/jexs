@@ -34,7 +34,8 @@ npm i -D @jexs/mcp @jexs/server
   "command": "node", "args": ["node_modules/@jexs/server/dist/cli.js", "run", "@jexs/mcp"] } } }
 ```
 
-Projects scaffolded by `@jexs/create` get this already. The `jexs` CLI launches it by resolving
+Projects scaffolded by `@jexs/create` get this already, with the server approved in Claude Code
+(`enabledMcpjsonServers` in `.claude/settings.json`). The `jexs` CLI launches it by resolving
 its `package.json` `"jexs"` entry.
 
 Prefer the installed copy over `npx -y @jexs/mcp` in a real project. The npx form fetches the
@@ -49,6 +50,21 @@ node server/dist/cli.js run @jexs/mcp      # or: run mcp/src/index.json - speaks
 node mcp/test-driver.mjs                   # drives a full session and prints each response
 npm test                                   # mcp/test/mcp.test.mjs asserts on that session
 ```
+
+## From the shell
+
+Given a tool's name, `jexs-mcp` answers once and exits, with the text the server gives. An agent whose
+client has not loaded the server yet can work with these:
+
+```bash
+npx jexs-mcp search_ops sort --package @jexs/core
+npx jexs-mcp describe_op map
+npx jexs-mcp validate_file src/index.json
+```
+
+The words after the name are the tool's required input, and `--name value` sets any other. A tool that
+fails writes to stderr and exits with 1. `resolve_expression` is not one of them: `npx jexs eval` prints
+what a file or inline JSON resolves to. `npx jexs-mcp --help` lists the rest.
 
 ## Tools
 
@@ -94,11 +110,12 @@ If neither loads, every tool says so and tells you to run `jexs schema`.
 The rest of `src/`:
 
 - `index.json` is the whole server: startup, the `stdioListen` NDJSON loop (which redirects
-  `console.log` to stderr to keep stdout clean for protocol data), and a `switch` on
+  `console.log` to stderr to keep stdout clean for protocol data), and a `$switch` on
   `message.method` for `initialize`, `tools/list`, `tools/call`, `ping`, notifications, and a
   JSON-RPC error for anything else.
 - `catalog.json` reads the two artifacts and works out everything the tools look up in them. It leaves
   out the combined schema's `$id`, since Ajv refuses a second schema with the id of one it has.
+- `call-tool.json` runs one tool, for the server and the shell alike; `cli.json` is the shell's side of it.
 - `tools.json` is the tool list returned by `tools/list`.
 - `walk.json` collects every key in a target file; `walk-unknown.json` finds keys that are not an op,
   a global key, or a sibling of their step's op but are one character-shuffle from one;

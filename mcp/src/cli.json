@@ -1,0 +1,27 @@
+[
+  { "$as": "tool", "$coalesce": [{ "$var": "args._.0" }, ""] },
+  { "$as": "shellTools", "$filter": { "$var": "toolDefs" }, "item": "t", "do": { "$not": { "$eq": [{ "$var": "t.name" }, "resolve_expression"] } } },
+  {
+    "$as": "usage",
+    "$concat": [
+      "usage: npx jexs-mcp <tool> [input] [--name value]\n",
+      { "$join": { "$map": { "$var": "shellTools" }, "item": "t", "do": { "$concat": ["  ", { "$var": "t.name" }, { "$if": { "$var": "t.inputSchema.required.0" }, "then": { "$concat": [" <", { "$var": "t.inputSchema.required.0" }, ">"] }, "else": "" }] } }, "separator": "\n" },
+      "\nTo run an expression: npx jexs eval <file.json|json|->\nWith no arguments it starts the MCP server, which speaks JSON-RPC over stdin."
+    ]
+  },
+  { "$if": { "$var": "args.help" }, "then": { "$return": { "$stdioWrite": { "$var": "usage" } } } },
+
+  { "$as": "def", "$find": { "$var": "shellTools" }, "item": "t", "do": { "$eq": [{ "$var": "t.name" }, { "$var": "tool" }] } },
+  { "$if": { "$not": { "$var": "def" } }, "then": { "$error": 400, "message": { "$concat": ["\"", { "$var": "tool" }, "\" is not a tool to call from the shell.\n", { "$var": "usage" }] } } },
+
+  { "comment": "The words after the tool's name are its required input, so `search_ops merge objects` needs no quotes." },
+  { "$as": "main", "$coalesce": [{ "$var": "def.inputSchema.required.0" }, ""] },
+  { "$as": "input", "$join": { "$slice": [{ "$var": "args._" }, 1] }, "separator": " " },
+  { "$as": "toolArgs", "$omit": [{ "$var": "args" }, ["_"]] },
+  { "$if": { "$and": [{ "$var": "main" }, { "$var": "input" }] }, "then": { "$merge": [{ "$var": "toolArgs" }, { "$fromEntries": [[{ "$var": "main" }, { "$var": "input" }]] }] }, "else": { "$var": "toolArgs" }, "$as": "toolArgs" },
+  { "$if": { "$and": [{ "$var": "main" }, { "$empty": { "$var": { "$concat": ["toolArgs.", { "$var": "main" }] } } }] }, "then": { "$error": 400, "message": { "$concat": [{ "$var": "tool" }, " needs <", { "$var": "main" }, ">\n", { "$var": "usage" }] } } },
+
+  { "$as": "answer", "$runVar": "callTool", "params": { "tool": { "$var": "tool" }, "args": { "$var": "toolArgs" } } },
+  { "$as": "text", "$var": "answer.content.0.text" },
+  { "$if": { "$var": "answer.isError" }, "then": { "$error": 500, "message": { "$var": "text" } }, "else": { "$stdioWrite": { "$var": "text" } } }
+]

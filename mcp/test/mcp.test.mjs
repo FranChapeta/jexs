@@ -18,7 +18,7 @@
  */
 import { test, before, after, describe } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -424,6 +424,43 @@ describe("jexs-mcp bin", () => {
     const [i, list] = await binSession(repoRoot, send => Promise.all([send(init), send({ method: "tools/list" })]));
     assert.equal(i.result?.serverInfo?.name, "jexs");
     assert.ok((list.result?.tools ?? []).some(t => t.name === "search_ops"));
+  });
+
+  /** @param {string[]} args */
+  const shell = (...args) => spawnSync("node", [path.join(repoRoot, "mcp", "bin", "jexs-mcp.mjs"), ...args], { cwd: repoRoot, encoding: "utf8", timeout: 60000 });
+
+  test("given a tool's name, it answers once with the text the server gives, and exits", async () => {
+    const fixture = "mcp/test/fixtures/invalid.json";
+    /** @type {Array<[string[], string, Record<string, unknown>]>} */
+    const calls = [
+      [["search_ops", "sort", "--package", "@jexs/core"], "search_ops", { query: "sort", package: "@jexs/core" }],
+      // A longer input needs no quotes.
+      [["search_ops", "query", "string"], "search_ops", { query: "query string" }],
+      [["describe_op", "map"], "describe_op", { op: "map" }],
+      [["list_nodes", "--package", "@jexs/client"], "list_nodes", { package: "@jexs/client" }],
+      [["validate_file", fixture], "validate_file", { filePath: fixture }],
+    ];
+    for (const [argv, name, args] of calls) {
+      const run = shell(...argv);
+      const { text, isError } = await callTool(name, args);
+      assert.equal(run.status, isError ? 1 : 0, run.stderr);
+      if (isError) assert.ok(run.stderr.includes(text), run.stderr);
+      else assert.equal(run.stdout, text + "\n");
+    }
+  });
+
+  test("a tool that is unknown, or missing its input, fails with the usage", () => {
+    const unknown = shell("find_ops", "sort");
+    assert.equal(unknown.status, 1);
+    assert.match(unknown.stderr, /"find_ops" is not a tool[\s\S]*search_ops <query>/);
+
+    const missing = shell("describe_op");
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /describe_op needs <op>/);
+
+    // An expression in a shell argument is `jexs eval`'s job.
+    assert.match(shell("resolve_expression", "{}").stderr, /npx jexs eval/);
+    assert.match(shell("--help").stdout, /^usage: npx jexs-mcp/);
   });
 
   test("outside a Jexs project, tools point the reader at `npm create @jexs`", async () => {

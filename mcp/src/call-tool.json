@@ -1,0 +1,428 @@
+[
+  { "$as": "stamp", "$stringify": { "$map": ["/.jexs/schema.json", "/.jexs/combined.schema.json"], "do": { "$fileStat": { "$var": "item" }, "$catch": {} } } },
+  { "$if": { "$not": { "$eq": [{ "$var": "stamp" }, { "$var": "catalog.stamp" }] } }, "then": { "$setVars": { "catalog": { "$file": "catalog.json" } }, "$bubble": true } },
+  { "$setVars": { "$var": "catalog" } },
+  {
+    "$as": "result",
+    "$catch": [{ "content": [{ "type": "text", "text": { "$concat": ["Error: ", { "$coalesce": [{ "$var": "error.message" }, { "$stringify": { "$var": "error" } }] }] } }], "isError": true }],
+    "$switch": { "$var": "tool" },
+    "cases": {
+      "resolve_expression": [
+        { "$setVars": { "out": { "$runVar": "args.expression", "params": { "$var": "args.vars" } } }, "$catch": { "$return": { "content": [{ "type": "text", "text": { "$concat": ["Error: ", { "$coalesce": [{ "$var": "error.message" }, { "$stringify": { "$var": "error" } }] }] } }], "isError": true } } },
+        { "content": [{ "type": "text", "text": { "$stringify": { "$var": "out" }, "indent": 2 } }] }
+      ],
+      "list_nodes": [
+        { "$as": "wanted", "$var": "args.package" },
+        { "$as": "classNames", "$filter": { "$keys": { "$var": "byNode" } }, "do": { "$or": [{ "$empty": { "$var": "wanted" } }, { "$eq": [{ "$var": { "$concat": ["nodePackage.", { "$var": "item" }] } }, { "$var": "wanted" }] }] } },
+        {
+          "$as": "classLines",
+          "$map": { "$var": "classNames" },
+          "item": "cls",
+          "do": {
+            "$concat": [
+              { "$var": "cls" },
+              " (",
+              { "$coalesce": [{ "$var": { "$concat": ["nodePackage.", { "$var": "cls" }] } }, "?"] },
+              "): ",
+              {
+                "$join": {
+                  "$map": { "$var": { "$concat": ["byNode.", { "$var": "cls" }] } },
+                  "item": "op",
+                  "do": {
+                    "$concat": [
+                      { "$var": "op" },
+                      {
+                        "$if": { "$not": { "$empty": { "$var": { "$concat": ["byKey.", { "$var": "op" }, ".variantDocs"] } } } },
+                        "then": { "$concat": [" (ops: ", { "$join": { "$map": { "$var": { "$concat": ["byKey.", { "$var": "op" }, ".variantDocs"] } }, "item": "v", "do": { "$var": "v.value" } }, "separator": ", " }, ")"] },
+                        "else": ""
+                      }
+                    ]
+                  }
+                },
+                "separator": ", "
+              }
+            ]
+          }
+        },
+        {
+          "content": [
+            {
+              "type": "text",
+              "text": {
+                "$concat": [
+                  { "$var": "banner" },
+                  "Packages: ",
+                  { "$join": { "$var": "pkgNames" }, "separator": ", " },
+                  "\n",
+                  { "$if": { "$not": { "$empty": { "$var": "wanted" } } }, "then": { "$concat": ["Filtered to: ", { "$var": "wanted" }, "\n"] }, "else": "" },
+                  "\n",
+                  { "$if": { "$empty": { "$var": "classLines" } }, "then": { "$concat": ["No node classes match \"", { "$var": "wanted" }, "\"."] }, "else": { "$join": { "$var": "classLines" }, "separator": "\n" } },
+                  "\n\nGlobal step keys (handled by the resolver, usable on any step): ",
+                  { "$join": { "$var": "globalNames" }, "separator": ", " }
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "search_ops": [
+        { "$as": "q", "$lower": { "$coalesce": [{ "$var": "args.query" }, ""] } },
+        { "$as": "qSorted", "$join": { "$sort": { "$split": [{ "$var": "q" }, ""] } }, "separator": "" },
+        { "$as": "wanted", "$var": "args.package" },
+        {
+          "$as": "hits",
+          "$map": {
+            "$filter": { "$var": "opNames" },
+            "do": {
+              "$and": [
+                { "$or": [{ "$empty": { "$var": "wanted" } }, { "$eq": [{ "$var": { "$concat": ["keyPackage.", { "$var": "item" }] } }, { "$var": "wanted" }] }] },
+                {
+                  "$or": [
+                    { "$contains": [{ "$lower": { "$var": "item" } }, { "$var": "q" }] },
+                    {
+                      "$contains": [
+                        { "$lower": { "$coalesce": [{ "$var": { "$concat": ["byKey.", { "$var": "item" }, ".properties.$", { "$var": "item" }, ".markdownDescription"] } }, { "$var": { "$concat": ["byKey.", { "$var": "item" }, ".properties.$", { "$var": "item" }, ".description"] } }, ""] } },
+                        { "$var": "q" }
+                      ]
+                    },
+                    { "$eq": [{ "$join": { "$sort": { "$split": [{ "$lower": { "$var": "item" } }, ""] } }, "separator": "" }, { "$var": "qSorted" }] }
+                  ]
+                }
+              ]
+            }
+          },
+          "item": "op",
+          "do": {
+            "name": { "$var": "op" },
+            "rank": { "$if": { "$eq": [{ "$lower": { "$var": "op" } }, { "$var": "q" }] }, "then": 0, "else": { "$if": { "$startsWith": [{ "$lower": { "$var": "op" } }, { "$var": "q" }] }, "then": 1, "else": { "$if": { "$contains": [{ "$lower": { "$var": "op" } }, { "$var": "q" }] }, "then": 2, "else": 3 } } },
+            "line": {
+              "$concat": [
+                { "$var": "op" },
+                "  (",
+                { "$coalesce": [{ "$var": { "$concat": ["keyPackage.", { "$var": "op" }] } }, "?"] },
+                { "$if": { "$not": { "$empty": { "$var": { "$concat": ["keyNode.", { "$var": "op" }] } } } }, "then": { "$concat": [" / ", { "$var": { "$concat": ["keyNode.", { "$var": "op" }] } }] }, "else": "" },
+                ")",
+                { "$if": { "$not": { "$empty": { "$var": { "$concat": ["byKey.", { "$var": "op" }, ".output"] } } } }, "then": { "$concat": [" -> ", { "$var": { "$concat": ["byKey.", { "$var": "op" }, ".output"] } }] }, "else": "" },
+                "\n    ",
+                { "$first": { "$split": [{ "$coalesce": [{ "$var": { "$concat": ["byKey.", { "$var": "op" }, ".properties.$", { "$var": "op" }, ".markdownDescription"] } }, { "$var": { "$concat": ["byKey.", { "$var": "op" }, ".properties.$", { "$var": "op" }, ".description"] } }, "(no description)"] }, "\n"] } }
+              ]
+            }
+          }
+        },
+        { "$as": "ranked", "$sortBy": [{ "$var": "hits" }, "rank"] },
+        { "$as": "shown", "$slice": [{ "$var": "ranked" }, 0, 25] },
+        {
+          "content": [
+            {
+              "type": "text",
+              "text": {
+                "$concat": [
+                  { "$var": "banner" },
+                  {
+                    "$if": { "$empty": { "$var": "hits" } },
+                    "then": { "$concat": ["No operation matches \"", { "$var": "args.query" }, "\". Try a shorter fragment, or run list_nodes."] },
+                    "else": {
+                      "$concat": [
+                        { "$count": { "$var": "hits" } },
+                        " match(es) for \"",
+                        { "$var": "args.query" },
+                        "\"",
+                        { "$if": { "$gt": [{ "$count": { "$var": "hits" } }, 25] }, "then": ", showing the first 25", "else": "" },
+                        ":\n\n",
+                        { "$join": { "$pluck": [{ "$var": "shown" }, "line"] }, "separator": "\n" },
+                        "\n\nRun describe_op on any of these for its siblings, return type and examples."
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "describe_op": [
+        { "$as": "op", "$if": { "$startsWith": [{ "$var": "args.op" }, "$"] }, "then": { "$substring": [{ "$var": "args.op" }, 1] }, "else": { "$var": "args.op" } },
+        { "$as": "entry", "$var": { "$concat": ["byKey.", { "$var": "op" }] } },
+        {
+          "$if": { "$not": { "$empty": { "$var": "entry" } } },
+          "then": [
+            { "$as": "primary", "$var": { "$concat": ["byKey.", { "$var": "op" }, ".properties.$", { "$var": "op" }] } },
+            { "$as": "cls", "$coalesce": [{ "$var": { "$concat": ["keyNode.", { "$var": "op" }] } }, "?"] },
+            { "$as": "pkgName", "$coalesce": [{ "$var": { "$concat": ["keyPackage.", { "$var": "op" }] } }, "?"] },
+            { "$as": "heading", "$concat": [{ "$var": "cls" }, ".", { "$var": "op" }, "  (", { "$var": "pkgName" }, ")"] },
+            { "$as": "desc", "$coalesce": [{ "$var": "primary.markdownDescription" }, { "$var": "primary.description" }, ""] },
+            {
+              "$as": "returns",
+              "$if": { "$not": { "$empty": { "$var": "entry.outputDescription" } } },
+              "then": {
+                "$concat": [
+                  "Returns",
+                  { "$if": { "$not": { "$empty": { "$var": "entry.output" } } }, "then": { "$concat": [" (", { "$var": "entry.output" }, { "$if": { "$not": { "$empty": { "$var": "entry.outputSchema.$ref" } } }, "then": { "$concat": [", ", { "$var": "entry.outputSchema.$ref" }] }, "else": "" }, ")"] }, "else": "" },
+                  ": ",
+                  { "$var": "entry.outputDescription" }
+                ]
+              },
+              "else": {
+                "$if": { "$not": { "$empty": { "$var": "entry.output" } } },
+                "then": { "$concat": ["Returns: ", { "$var": "entry.output" }, { "$if": { "$not": { "$empty": { "$var": "entry.outputSchema.$ref" } } }, "then": { "$concat": [" (", { "$var": "entry.outputSchema.$ref" }, ")"] }, "else": "" }] },
+                "else": ""
+              }
+            },
+            { "$as": "sibs", "$coalesce": [{ "$var": { "$concat": ["siblingDocs.", { "$var": "op" }] } }, []] },
+            {
+              "$as": "sibBlock",
+              "$if": { "$not": { "$empty": { "$var": "sibs" } } },
+              "then": {
+                "$concat": [
+                  "Siblings:\n",
+                  {
+                    "$join": {
+                      "$map": { "$var": "sibs" },
+                      "item": "s",
+                      "do": {
+                        "$concat": [
+                          "  - ",
+                          { "$var": "s.name" },
+                          { "$if": { "$var": "s.required" }, "then": " (required)", "else": "" },
+                          { "$if": { "$not": { "$empty": { "$var": "s.output" } } }, "then": { "$concat": [" -> ", { "$coalesce": [{ "$var": "s.outputSchema.$ref" }, { "$var": "s.output" }] }] }, "else": "" },
+                          {
+                            "$if": { "$not": { "$empty": { "$var": "s.when" } } },
+                            "then": {
+                              "$concat": [
+                                " [only with ",
+                                { "$join": { "$map": { "$var": "s.when" }, "item": "t", "do": { "$if": { "$includes": [{ "$keys": { "$var": "t" } }, "value"] }, "then": { "$concat": [{ "$var": "t.key" }, ": ", { "$stringify": { "$var": "t.value" } }] }, "else": { "$var": "t.key" } } }, "separator": " + " },
+                                "]"
+                              ]
+                            },
+                            "else": ""
+                          },
+                          { "$if": { "$not": { "$empty": { "$var": "s.description" } } }, "then": { "$concat": [": ", { "$var": "s.description" }] }, "else": "" },
+                          { "$if": { "$not": { "$empty": { "$var": "s.outputDescription" } } }, "then": { "$concat": [" Returns: ", { "$var": "s.outputDescription" }] }, "else": "" },
+                          {
+                            "$if": { "$not": { "$empty": { "$var": "s.values" } } },
+                            "then": {
+                              "$concat": [
+                                "\n",
+                                {
+                                  "$join": {
+                                    "$map": { "$var": "s.values" },
+                                    "item": "v",
+                                    "do": {
+                                      "$concat": [
+                                        "      - `",
+                                        { "$stringify": { "$var": "v.value" } },
+                                        "`",
+                                        { "$if": { "$not": { "$empty": { "$var": "v.output" } } }, "then": { "$concat": [" -> ", { "$coalesce": [{ "$var": "v.outputSchema.$ref" }, { "$var": "v.output" }] }] }, "else": "" },
+                                        { "$if": { "$not": { "$empty": { "$var": "v.description" } } }, "then": { "$concat": [": ", { "$var": "v.description" }] }, "else": "" }
+                                      ]
+                                    }
+                                  },
+                                  "separator": "\n"
+                                }
+                              ]
+                            },
+                            "else": ""
+                          }
+                        ]
+                      }
+                    },
+                    "separator": "\n"
+                  }
+                ]
+              },
+              "else": ""
+            },
+            {
+              "$as": "opsBlock",
+              "$if": { "$not": { "$empty": { "$var": "entry.variantDocs" } } },
+              "then": {
+                "$concat": [
+                  "Operations (value of this key):\n",
+                  {
+                    "$join": {
+                      "$map": { "$var": "entry.variantDocs" },
+                      "item": "v",
+                      "do": {
+                        "$concat": [
+                          "  - `",
+                          { "$var": "v.value" },
+                          "`",
+                          { "$if": { "$not": { "$empty": { "$var": "v.output" } } }, "then": { "$concat": [" -> ", { "$coalesce": [{ "$var": "v.outputSchema.$ref" }, { "$var": "v.output" }] }] }, "else": "" },
+                          { "$if": { "$not": { "$empty": { "$var": "v.description" } } }, "then": { "$concat": [": ", { "$var": "v.description" }] }, "else": "" }
+                        ]
+                      }
+                    },
+                    "separator": "\n"
+                  }
+                ]
+              },
+              "else": ""
+            },
+            { "$as": "exBlock", "$if": { "$not": { "$empty": { "$var": "primary.examples" } } }, "then": { "$concat": ["Examples:\n", { "$join": { "$map": { "$var": "primary.examples" }, "item": "ex", "do": { "$concat": ["  ", { "$var": "ex" }] } }, "separator": "\n" }] }, "else": "" },
+            {
+              "content": [
+                {
+                  "type": "text",
+                  "text": { "$concat": [{ "$var": "banner" }, { "$join": { "$filter": [{ "$var": "heading" }, { "$var": "desc" }, { "$var": "returns" }, { "$var": "sibBlock" }, { "$var": "opsBlock" }, { "$var": "exBlock" }], "do": { "$not": { "$empty": { "$var": "item" } } } }, "separator": "\n\n" }] }
+                }
+              ]
+            }
+          ],
+          "else": [
+            { "$as": "g", "$var": { "$concat": ["globalDocs.keys.", { "$var": "op" }] } },
+            {
+              "$if": { "$and": [{ "$not": { "$empty": { "$var": "g" } } }, { "$includes": [{ "$var": "globalNames" }, { "$var": "op" }] }] },
+              "then": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": {
+                      "$concat": [
+                        { "$var": "banner" },
+                        "(global step key) ",
+                        { "$var": "op" },
+                        "\n\n",
+                        { "$coalesce": [{ "$var": "g.markdownDescription" }, { "$var": "g.description" }, ""] },
+                        { "$if": { "$not": { "$empty": { "$var": "g.examples" } } }, "then": { "$concat": ["\n\nExamples:\n", { "$join": { "$map": { "$var": "g.examples" }, "item": "ex", "do": { "$concat": ["  ", { "$var": "ex" }] } }, "separator": "\n" }] }, "else": "" }
+                      ]
+                    }
+                  }
+                ]
+              },
+              "else": [
+                { "$as": "near", "$runVar": "suggest", "params": { "needle": { "$var": "op" }, "haystack": { "$var": "opNames" } } },
+                {
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": {
+                        "$concat": [
+                          { "$var": "banner" },
+                          "Unknown op: ",
+                          { "$var": "op" },
+                          "\n",
+                          { "$if": { "$not": { "$empty": { "$var": "near" } } }, "then": { "$concat": ["Did you mean: ", { "$join": { "$var": "near" }, "separator": ", " }, "?"] }, "else": "Run search_ops to find an operation, or list_nodes to see them all." }
+                        ]
+                      }
+                    }
+                  ],
+                  "isError": true
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "describe_def": [
+        { "$as": "name", "$replace": [{ "$var": "args.name" }, "#/$defs/", ""] },
+        { "$as": "def", "$var": { "$concat": ["extraDefs.", { "$var": "name" }] } },
+        {
+          "$if": { "$not": { "$empty": { "$var": "def" } } },
+          "then": { "content": [{ "type": "text", "text": { "$concat": [{ "$var": "banner" }, { "$var": "name" }, "\n\n", { "$stringify": { "$var": "def" }, "indent": 2 }] } }] },
+          "else": [
+            { "$as": "defNames", "$keys": { "$var": "extraDefs" } },
+            { "$as": "near", "$runVar": "suggest", "params": { "needle": { "$var": "name" }, "haystack": { "$var": "defNames" } } },
+            {
+              "content": [
+                {
+                  "type": "text",
+                  "text": {
+                    "$concat": [
+                      { "$var": "banner" },
+                      "Unknown $defs: ",
+                      { "$var": "name" },
+                      "\n",
+                      { "$if": { "$not": { "$empty": { "$var": "near" } } }, "then": { "$concat": ["Did you mean: ", { "$join": { "$var": "near" }, "separator": ", " }, "?"] }, "else": { "$concat": ["Available: ", { "$join": { "$sort": { "$var": "defNames" } }, "separator": ", " }] } }
+                    ]
+                  }
+                }
+              ],
+              "isError": true
+            }
+          ]
+        }
+      ],
+      "inspect_file": [
+        { "$as": "box", "$fromEntries": [["node", { "$file": { "$concat": ["/", { "$var": "args.filePath" }] }, "data": true, "$catch": [] }]] },
+        {
+          "$if": { "$empty": { "$var": "box.node" } },
+          "then": { "content": [{ "type": "text", "text": { "$concat": [{ "$var": "banner" }, "Error: could not read or parse ", { "$var": "args.filePath" }, " (missing, empty, or not JSON)."] } }], "isError": true },
+          "else": [
+            { "$as": "allKeys", "$unique": { "$flatten": { "$runVar": "walk", "params": { "node": { "$var": "box.node" } } } } },
+            { "$as": "usedKeys", "$sort": { "$filter": { "$var": "allKeys" }, "do": { "$includes": [{ "$var": "opKeys" }, { "$var": "item" }] } } },
+            { "$as": "unknownKeys", "$runVar": "walkUnknown", "params": { "node": { "$var": "box.node" }, "path": "" } },
+            { "$as": "warnings", "$runVar": "walkLint", "params": { "node": { "$var": "box.node" }, "path": "" } },
+            { "$as": "lintText", "$if": { "$not": { "$empty": { "$var": "warnings" } } }, "then": { "$join": { "$map": { "$var": "warnings" }, "item": "w", "do": { "$concat": ["  - ", { "$var": "w" }] } }, "separator": "\n" }, "else": "  none" },
+            { "$as": "unknownText", "$if": { "$not": { "$empty": { "$var": "unknownKeys" } } }, "then": { "$join": { "$map": { "$sort": { "$unique": { "$var": "unknownKeys" } } }, "item": "k", "do": { "$concat": ["  - ", { "$var": "k" }] } }, "separator": "\n" }, "else": "  none" },
+            {
+              "content": [
+                {
+                  "type": "text",
+                  "text": {
+                    "$concat": [
+                      { "$var": "banner" },
+                      "File: ",
+                      { "$var": "args.filePath" },
+                      "\n",
+                      "Packages: ",
+                      { "$join": { "$var": "pkgNames" }, "separator": ", " },
+                      "\n\n",
+                      "Node keys used:\n  ",
+                      { "$join": { "$var": "usedKeys" }, "separator": ", " },
+                      "\n\n",
+                      "Possible typos (a key that is not an op, a global key, or a sibling of its step's op, but is one character-shuffle away from one):\n",
+                      { "$var": "unknownText" },
+                      "\n\n",
+                      "Lint (advisory):\n",
+                      { "$var": "lintText" }
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "validate_file": [
+        { "$as": "box", "$fromEntries": [["node", { "$file": { "$concat": ["/", { "$var": "args.filePath" }] }, "data": true, "$catch": [] }]] },
+        {
+          "$if": { "$empty": { "$var": "box.node" } },
+          "then": { "content": [{ "type": "text", "text": { "$concat": [{ "$var": "banner" }, "Error: could not read or parse ", { "$var": "args.filePath" }, " (missing, empty, or not JSON)."] } }], "isError": true },
+          "else": [
+            { "$as": "report", "$schema": "validate", "schema": { "$var": "combined" }, "data": { "$var": "box.node" } },
+            {
+              "$if": { "$var": "report.valid" },
+              "then": { "content": [{ "type": "text", "text": { "$concat": [{ "$var": "banner" }, { "$var": "args.filePath" }, " validates against the project schema."] } }] },
+              "else": [
+                { "$as": "real", "$filter": { "$var": "report.errors" }, "do": { "$not": { "$includes": [["anyOf", "oneOf", "if", "not"], { "$var": "item.keyword" }] } } },
+                { "$as": "deep", "$filter": { "$var": "real" }, "do": { "$not": { "$empty": { "$var": "item.path" } } } },
+                { "$as": "kept", "$if": { "$not": { "$empty": { "$var": "deep" } } }, "then": { "$var": "deep" }, "else": { "$var": "real" } },
+                { "$as": "lines", "$unique": { "$map": { "$var": "kept" }, "item": "e", "do": { "$concat": ["  ", { "$if": { "$empty": { "$var": "e.path" } }, "then": "(root)", "else": { "$var": "e.path" } }, ": ", { "$var": "e.message" }] } } },
+                {
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": {
+                        "$concat": [
+                          { "$var": "banner" },
+                          { "$var": "args.filePath" },
+                          " does not validate against the project schema.\n\n",
+                          { "$join": { "$slice": [{ "$var": "lines" }, 0, 20] }, "separator": "\n" },
+                          { "$if": { "$gt": [{ "$count": { "$var": "lines" } }, 20] }, "then": { "$concat": ["\n  ... and ", { "$count": { "$var": "lines" } }, " distinct errors in total."] }, "else": "" },
+                          "\n\nThese are the paths where a schema branch rejected the document; the union bookkeeping (anyOf/oneOf) is filtered out. A key the schema does not know is usually a typo or a package that is not installed."
+                        ]
+                      }
+                    }
+                  ],
+                  "isError": true
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "default": { "content": [{ "type": "text", "text": { "$concat": ["Unknown tool: ", { "$var": "tool" }, ". Available: ", { "$join": { "$pluck": [{ "$var": "toolDefs" }, "name"] }, "separator": ", " }] } }], "isError": true }
+  },
+  { "$var": "result" }
+]
