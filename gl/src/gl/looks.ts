@@ -5,7 +5,7 @@
  * there are here for each slot, and by the rows of the store, which are on the card as they are.
  */
 
-import { F_CA, F_FLAGS, F_OPACITY, F_SX, F_SY, F_SZ, FLAG_VISIBLE, STRIDE, type EntityMeta, type EntrySkin } from "@jexs/physics";
+import { F_CA, F_FLAGS, F_OPACITY, F_SX, F_SY, F_SZ, F_TX, FLAG_VISIBLE, STRIDE, type EntityMeta, type EntrySkin } from "@jexs/physics";
 import type { DrawnPart } from "./depthMaps.js";
 import type { CustomShader } from "./customShader.js";
 import type { GlInstance, GpuMesh, GpuShape, MeshVersions, TextureInfo } from "./types.js";
@@ -215,6 +215,12 @@ export const NO_OUTLINES: Outlines = { outlined: [], within: new Set() };
 /** The sphere an entity was in, before it is placed. */
 const _before = new Float32Array(4);
 
+/** What bends is moved in each frame when it is this part of the height of the picture or more, and else after so many seconds. One out of view may have a shadow in it. */
+const SMALL = 0.25, SMALL_GAP = 1 / 60;
+const TINY = 0.06, TINY_GAP = 1 / 40;
+const UNSEEN_GAP = 1 / 30;
+const _around = new Float32Array(4);
+
 export class Looks {
   /** What each slot has, of the kinds above, and what any of them does. */
   kinds = new Uint32Array(0);
@@ -229,6 +235,8 @@ export class Looks {
   private ends = new Uint8Array(0);
   /** How many entities have their own vertices on the card, by those. */
   private readonly ownUsers = new Map<GpuShape, number>();
+  /** The cameras of the frame: what each sees is within its planes, and how large at a distance of 1. */
+  private readonly views: { planes: Float32Array; eye: Eye }[] = [];
   /** How often what looks are drawn with may have changed, and the ids of those that were made since their materials were last written. */
   version = 0;
   readonly made: number[] = [];
@@ -611,6 +619,7 @@ export class Looks {
 
   /** Settle what depends on all of the cameras of a frame, once `eyes` has them: what is too far from every one, which version of a mesh does, and the bones of what bends. */
   settle(): void {
+    this.views.length = 0;
     // The pictures of cameras may be new
     this.update();
     const { inst, kinds } = this, { eyes, spheres, gone } = inst;
@@ -688,7 +697,9 @@ export class Looks {
   /** Find what the camera whose matrices are set sees, and how far along the view that is. */
   findInView(): void {
     const { inst, kinds, inView } = this, { store, spheres, distances, gone, camera, eyes } = inst, eye = eyes.length === 1 ? null : eyeOf(camera, inst.vpHeight);
-    const planes = viewPlanes(mat4Multiply(_projM, _viewM)), x = _viewM[2], y = _viewM[6], z = _viewM[10], back = _viewM[14];
+    const planes = viewPlanes(mat4Multiply(_projM, _viewM));
+    this.views.push({ planes, eye: eye ?? eyes[0] });
+    const x = _viewM[2], y = _viewM[6], z = _viewM[10], back = _viewM[14];
     inView.length = 0;
     const { slots } = this.lists.near;
     for (let i = 0; i < slots.length; i++) {
@@ -703,6 +714,24 @@ export class Looks {
       }
     }
   }
+
+  /** How many seconds may go by between two poses of an entity whose mesh bends, by how large it was on screen in the last frame. */
+  findPoseGap = (slot: number): number => {
+    const { views, inst: { store: { rows, meta, meshes } } } = this, bounds = meshes.get(meta[slot]?.meshId ?? "")?.bounds;
+    if (views.length === 0 || !bounds) return 0;
+    const b = slot * STRIDE, { min, max } = bounds;
+    let reach = 0;
+    for (let k = 0; k < 3; k++) reach = Math.max(reach, Math.abs(min[k] * rows[b + F_SX + k]), Math.abs(max[k] * rows[b + F_SX + k]));
+    // Room for a pose that reaches out farther than the mesh as it was made
+    _around.set([rows[b + F_TX], rows[b + F_TX + 1], rows[b + F_TX + 2], reach * 1.5]);
+    let share = 0;
+    for (const { planes, eye } of views) {
+      if (!inSight(_around, 0, planes)) continue;
+      const away = eye.ortho ? 1 : Math.max(eye.near, Math.hypot(_around[0] - eye.x, _around[1] - eye.y, _around[2] - eye.z));
+      share = Math.max(share, reach * eye.tall / away);
+    }
+    return share === 0 ? UNSEEN_GAP : share < TINY ? TINY_GAP : share < SMALL ? SMALL_GAP : 0;
+  };
 
   /** Say once that a mesh isn't there. */
   private tellMissing(meta: EntityMeta | null): void {

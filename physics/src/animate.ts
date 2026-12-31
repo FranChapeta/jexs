@@ -43,6 +43,8 @@ export interface Playing {
   /** The entity each part is, and its slot. */
   metas: (EntityMeta | null)[];
   slots: number[];
+  /** Seconds until its parts are moved again, see `playAnimations`, or -1 before the first time. */
+  wait: number;
   /** The name that was said not to be there. */
   missing?: string;
 }
@@ -162,7 +164,7 @@ export function setAnimation(store: EntityStore, meta: EntityMeta, options: Anim
   if (!playing) {
     if (name == null) return;
     playing = meta.animation = {
-      name: null, loop: false, speed: 1, time: null, ended: false, fade: 0, left: 0, from: null, parts: [], moved: new Uint8Array(0), metas: [], slots: [],
+      name: null, loop: false, speed: 1, time: null, ended: false, fade: 0, left: 0, from: null, parts: [], moved: new Uint8Array(0), metas: [], slots: [], wait: -1,
     };
   }
   if (name !== undefined) {
@@ -266,8 +268,10 @@ function findParts(store: EntityStore, id: string, playing: Playing, parts: Part
 /**
  * Move the parts of the entities that play an animation, by as many seconds as went by. Gives whether
  * anything is elsewhere than it was. One that has nothing more to do leaves the store's `playing`.
+ * With `findGap`, which gives how many seconds may go by between two poses of an entity by its slot, those that are
+ * hard to see are moved less often. Time goes by for them all the same, and the last pose of each is always there.
  */
-export function playAnimations(store: EntityStore, dt: number): boolean {
+export function playAnimations(store: EntityStore, dt: number, findGap?: (slot: number) => number): boolean {
   let any = false;
   const ends: (() => void)[] = [];
   for (const meta of store.playing) {
@@ -286,7 +290,8 @@ export function playAnimations(store: EntityStore, dt: number): boolean {
     }
 
     findParts(store, meta.id, playing, meta.parts);
-    if (playing.left > 0) {
+    const wasFading = playing.left > 0;
+    if (wasFading) {
       if (playing.from) playing.left = Math.max(0, playing.left - dt);
       else {
         const from = playing.from = new Float64Array(meta.parts.length * LOCAL);
@@ -296,6 +301,18 @@ export function playAnimations(store: EntityStore, dt: number): boolean {
       }
     }
     if (animation && advance(playing, animation, dt) && playing.onEnd) ends.push(playing.onEnd);
+
+    const isLast = !animation || playing.ended || playing.speed === 0 || (wasFading && playing.left <= 0);
+    if (findGap && !isLast) {
+      const gap = findGap(slot);
+      if (playing.wait === -1) playing.wait = gap * (slot % 8) / 8;
+      else {
+        playing.wait = Math.min(playing.wait, gap) - dt;
+        if (playing.wait > 0) continue;
+        // Each keeps its own turn, or all would have the same one after a long frame
+        if (gap > 0) playing.wait += Math.ceil(-playing.wait / gap) * gap || gap;
+      }
+    }
 
     const rig = findRig(meta.parts), binding = animation ? findBinding(rig, meta.parts, animation) : null;
     const isVisible = (store.rows[slot * STRIDE + F_FLAGS] & FLAG_VISIBLE) !== 0;

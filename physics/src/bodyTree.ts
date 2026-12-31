@@ -3,6 +3,7 @@
  *
  * It is a tree of boxes with one body at the end of each branch, taken in as it is asked for: what moved since is
  * fitted anew from its end up, and what is new is kept aside until there is enough of it to make the tree again.
+ * What moved in a group that isn't asked for waits until it is: the limbs of a crowd that walks all move in each frame.
  */
 import { EntityStore, STRIDE, F_FLAGS, FLAG_PHYSICS, FLAG_TRIGGER, SHAPE_MESH, SHAPE_NONE, type EntityMeta } from "./EntityStore.js";
 import { rayBody, type BodyHit, type RayHit } from "./Raycast.js";
@@ -19,11 +20,11 @@ const NOWHERE = -1, ASIDE = -2;
 
 const _trees = new WeakMap<EntityStore, BodyTree>();
 
-/** The tree of a store's bodies, as they are now. */
-export function openTree(store: EntityStore): BodyTree {
+/** The tree of a store's bodies, with those of these groups, or of all, as they are now. */
+function openTree(store: EntityStore, groups: ReadonlySet<string> | null): BodyTree {
   let tree = _trees.get(store);
   if (!tree) _trees.set(store, tree = new BodyTree(store));
-  tree.refresh();
+  tree.refresh(groups);
   return tree;
 }
 
@@ -40,6 +41,10 @@ class BodyTree {
   /** What the store's `touched` had for each slot when it was last read. */
   private seen = new Float64Array(0);
   private aside: number[] = [];
+  /** The slots that changed since their group was last asked for, by its name. */
+  private waiting = new Map<string, number[]>();
+  /** The name of the one each slot is in, by its slot. */
+  private waitsIn: (string | undefined)[] = [];
   /** How many slots there were, what the store's clock was, and how large all boxes are together, now and as the tree was made. */
   private count = 0;
   private clock = -1;
@@ -50,8 +55,23 @@ class BodyTree {
 
   constructor(private readonly store: EntityStore) {}
 
-  /** Take in what changed since the last time. */
-  refresh(): void {
+  /** Take in what changed of these groups, or of all, since they were last asked for. */
+  refresh(groups: ReadonlySet<string> | null): void {
+    this.note(groups);
+    for (const group of groups ?? this.waiting.keys()) {
+      const slots = this.waiting.get(group);
+      if (!slots) continue;
+      for (let i = 0; i < slots.length; i++) {
+        this.waitsIn[slots[i]] = undefined;
+        this.take(slots[i]);
+      }
+      slots.length = 0;
+    }
+    if (this.aside.length > MOST_NEW + this.size / 2 * MOST_NEW_PART || this.cost > this.made * MOST_GROWN) this.build();
+  }
+
+  /** Go through what changed since the last time: take it in, or have it wait for its group to be asked for. */
+  private note(groups: ReadonlySet<string> | null): void {
     const { store } = this, { touched, count, clock, meshes } = store, hasNewMeshes = meshes.changes !== this.meshChanges;
     if (clock === this.clock && count === this.count && !hasNewMeshes) return;
     this.meshChanges = meshes.changes;
@@ -61,31 +81,45 @@ class BodyTree {
       Object.assign(this, grown);
     }
     const told = hasNewMeshes ? null : store.findTouched(this.clock), many = told ? told.length : Math.max(count, this.count);
-    let left = false;
     for (let i = 0; i < many; i++) {
       const slot = told ? told[i] : i;
       if (slot >= this.node.length) continue;
       // A mesh may be registered after the entity that is drawn with it
       if (slot < count && this.seen[slot] === touched[slot] && !(hasNewMeshes && store.meshIndex[slot] !== -1)) continue;
       this.seen[slot] = slot < count ? touched[slot] : NaN;
-      const is = slot < count && (store.rows[slot * STRIDE + F_FLAGS] & FLAG_PHYSICS) !== 0 && store.shapeType[slot] !== SHAPE_NONE, at = this.node[slot];
-      if (is) {
-        readBounds(store, slot, this.bounds, slot * 6);
-        if (at === NOWHERE) { this.node[slot] = ASIDE; this.aside.push(slot); }
-      } else if (at === ASIDE) {
-        this.node[slot] = NOWHERE;
-        left = true;
-      } else if (at !== NOWHERE) {
-        // Its end stays for what may get its slot, around nothing
-        this.bounds.fill(Infinity, slot * 6, slot * 6 + 3);
-        this.bounds.fill(-Infinity, slot * 6 + 3, slot * 6 + 6);
+      const group = groups && this.isBody(slot) ? groupOf(store, slot) : null;
+      if (!groups || group === null || groups.has(group)) this.take(slot);
+      else if (this.waitsIn[slot] !== group) {
+        this.waitsIn[slot] = group;
+        const slots = this.waiting.get(group);
+        if (slots) slots.push(slot);
+        else this.waiting.set(group, [slot]);
       }
-      if (at >= 0) this.fit(slot, at);
     }
-    if (left) this.aside = this.aside.filter(slot => this.node[slot] === ASIDE);
     this.count = count;
     this.clock = clock;
-    if (this.aside.length > MOST_NEW + this.size / 2 * MOST_NEW_PART || this.cost > this.made * MOST_GROWN) this.build();
+  }
+
+  private isBody(slot: number): boolean {
+    const { store } = this;
+    return slot < store.count && store.shapeType[slot] !== SHAPE_NONE && (store.rows[slot * STRIDE + F_FLAGS] & FLAG_PHYSICS) !== 0;
+  }
+
+  /** Have the tree be as a slot is now. */
+  private take(slot: number): void {
+    const at = this.node[slot];
+    if (this.isBody(slot)) {
+      readBounds(this.store, slot, this.bounds, slot * 6);
+      if (at === NOWHERE) { this.node[slot] = ASIDE; this.aside.push(slot); }
+    } else if (at === ASIDE) {
+      this.node[slot] = NOWHERE;
+      this.aside.splice(this.aside.indexOf(slot), 1);
+    } else if (at !== NOWHERE) {
+      // Its end stays for what may get its slot, around nothing
+      this.bounds.fill(Infinity, slot * 6, slot * 6 + 3);
+      this.bounds.fill(-Infinity, slot * 6 + 3, slot * 6 + 6);
+    }
+    if (at >= 0) this.fit(slot, at);
   }
 
   /** Have the box of an end be that of its body, and those above it be around it. */
@@ -194,12 +228,18 @@ function nameBody(store: EntityStore, slot: number): { of: EntityMeta; at: numbe
   return of ? { of, at, part: meta.id.slice(of.id.length + 1) } : { of: meta, at: slot };
 }
 
+/** The group a body is found by, or null for a slot without an entity. */
+function groupOf(store: EntityStore, slot: number): string | null {
+  const meta = store.meta[slot];
+  if (!meta) return null;
+  return meta.collider?.group ?? (meta.owner === undefined ? meta.group : store.meta[store.slot(meta.owner)]?.group ?? meta.group);
+}
+
 /** Whether what asks for these groups, or for any, is told of a body: one that is a trigger only if its own is named. */
 function isAsked(store: EntityStore, slot: number, groups: ReadonlySet<string> | null): boolean {
-  const meta = store.meta[slot];
-  if (!meta) return false;
-  const own = meta.collider?.group ?? (meta.owner === undefined ? meta.group : store.meta[store.slot(meta.owner)]?.group ?? meta.group);
-  return groups ? groups.has(own) : (store.rows[slot * STRIDE + F_FLAGS] & FLAG_TRIGGER) === 0;
+  const group = groupOf(store, slot);
+  if (group === null) return false;
+  return groups ? groups.has(group) : (store.rows[slot * STRIDE + F_FLAGS] & FLAG_TRIGGER) === 0;
 }
 
 const _hit: BodyHit = { t: 0, nx: 0, ny: 0, nz: 0 };
@@ -215,7 +255,7 @@ export function raycastBodies(
   const hits: RayHit[] = [];
   if (!(limit > 0) || (dx === 0 && dy === 0 && dz === 0)) return hits;
   let reach = far;
-  openTree(store).visit(
+  openTree(store, groups).visit(
     (boxes, o) => {
       // One around nothing
       if (boxes[o] > boxes[o + 3]) return false;
@@ -262,7 +302,7 @@ const _other = makeSolid(), _box = new Float64Array(6);
 
 /** The entities whose bodies are in one of these solids, the deepest first, each once. Not one of `except`, by its slot. */
 export function overlapBodies(store: EntityStore, solids: Iterable<Solid>, groups: ReadonlySet<string> | null = null, except?: (slot: number) => boolean): Overlap[] {
-  const found = new Map<string, Overlap>(), tree = openTree(store);
+  const found = new Map<string, Overlap>(), tree = openTree(store, groups);
   for (const solid of solids) {
     readSolidBounds(solid, _box);
     const dims = solid.flat ? 2 : 3;

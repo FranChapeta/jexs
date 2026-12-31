@@ -100,6 +100,7 @@ A file's animations come with it too, and `animation` plays them by name:
 - Naming the one that plays already changes nothing about where it is, so a step that runs every frame can say it each time. `offset` puts it somewhere else.
 - It moves only what it has tracks for. The rest, such as a head that looks at something, is yours to move.
 - `animations` on `$glRegisterMesh` adds those of other files made for the same skeleton, such as `{ "$var": "moves.animations" }` of a parsed one.
+- What is small on screen is moved 60 or 40 times a second, and what is out of view 30 times, however many frames there are. That is hard to see, and leaves more time for the rest of a crowd. An entity that fills a quarter of the height is moved in each frame.
 - `skeleton` has a mesh follow the bones of another entity, for clothes and hair from other files. They go by the names of the bones.
 - Shadows, outlines, SSAO and rays go by the mesh as it is bent, and so do custom shaders. Collisions go by the mesh as it was made: for a person, a simpler shape does better.
 - Many entities with one mesh are drawn at once, whatever each one's bones are doing.

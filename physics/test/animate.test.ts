@@ -179,3 +179,19 @@ test("an animation set before the mesh is there starts with it, and a world step
   await run({ $entityUpdate: "b", animation: { name: "go", loop: true } }, { $entityRemove: "b" });
   assert.equal(store.playing.size, 0);
 });
+
+test("one that is hard to see is moved less often, but is as far along, and is there at its end", async t => {
+  const { store, run, near } = await createRobot(t), tick = (dt: number) => playAnimations(store, dt, () => 0.25);
+  await run({ $entityUpdate: "a", animation: { name: "go", offset: 0 } });
+  tick(0.0625);
+  let moves = 0;
+  for (let i = 0; i < 16; i++) if (tick(0.0625)) moves++;
+  assert.ok(moves >= 4 && moves <= 5, `${moves} moves in a second`);
+  assert.equal((await run({ $entityGet: "a", prop: "animation" }) as { offset: number }).offset, 1.0625);
+  // A frame longer than that always moves it
+  tick(0.5);
+  await near("a/arm", "translation", [3.125, 1, 0]);
+  for (let i = 0; i < 16; i++) tick(0.0625);
+  await near("a/arm", "translation", [4, 1, 0]);
+  assert.equal(store.playing.size, 0);
+});

@@ -454,7 +454,10 @@ const GIVEN_KEYS = new Set([
 function saveOwn(store: EntityStore, read: Record<string, unknown>, id: string): void {
   const meta = store.meta[store.slot(id)]!, { custom } = meta;
   let hasNew = false;
-  for (const [key, value] of Object.entries(read)) {
+  for (const key in read) {
+    const value = read[key];
+    // Most of it is as it was
+    if (custom[key] === value && value !== undefined) continue;
     // A search adds how far away it is
     if (GIVEN_KEYS.has(key) || isOwnedKey(key) || (key === "distance" && !Object.hasOwn(custom, key))) continue;
     if (KNOWN_KEYS.has(key)) throw new Error(`$entityUpdate: only an entity's own fields are saved from what was read of it, so give \`${key}\` beside \`$entityUpdate\``);
@@ -1059,7 +1062,18 @@ export class EntityNode extends Node {
           break;
         }
         case "vertices":    meta.vertices    = v as number[]; isRedrawn = true; break;
-        case "group":       meta.group       = String(v); store.repackCollision(slot); break;
+        case "group": {
+          meta.group = String(v);
+          store.repackCollision(slot);
+          // Its parts are in it too
+          for (const { name } of meta.parts ?? []) {
+            const part = store.slot(partId(id, name));
+            if (part === -1) continue;
+            store.repackCollision(part);
+            store.touch(part);
+          }
+          break;
+        }
         case "mask":        meta.mask        = v as string[]; store.repackCollision(slot); break;
         case "mesh":        meta.meshId      = v ? String(v) : undefined; store.repackCollision(slot); break;
         case "skeleton":    meta.skeleton    = v ? String(v) : undefined; isRedrawn = true; break;

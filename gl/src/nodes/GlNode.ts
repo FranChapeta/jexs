@@ -1960,7 +1960,7 @@ export class GlNode extends Node {
 
       // Update tweens (animations are ticked inline during render)
       GlNode.tickTweensAndSchedule(inst, delta);
-      if (playAnimations(inst.store, delta)) inst.dirty = true;
+      if (playAnimations(inst.store, delta, inst.looks.findPoseGap)) inst.dirty = true;
       if (inst.store.playing.size > 0) GlNode.scheduleRender(inst);
 
       // Before it is drawn, for a camera that it sets to be where that is now

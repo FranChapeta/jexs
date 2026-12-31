@@ -35,19 +35,22 @@ test("the tree finds what going through all bodies does, while they come, go and
   const store = new EntityStore();
   let next = 0, hits = 0, overlaps = 0;
   for (let i = 0; i < 400; i++) put(store, `e${next++}`);
-  for (let round = 0; round < 60; round++) {
+  for (let round = 0; round < 80; round++) {
     for (let i = 0; i < 25; i++) {
       const slot = Math.floor(random() * store.count), id = store.meta[slot]!.id, what = random();
       if (what < 0.2) store.remove(id);
       else if (what < 0.4) put(store, `e${next++}`, { trigger: random() < 0.3 });
       else if (what < 0.5) { store.rows[slot * STRIDE + F_FLAGS] ^= FLAG_PHYSICS; store.repackCollision(slot); }
+      else if (what < 0.6) { store.meta[slot]!.group = random() < 0.5 ? "a" : random() < 0.5 ? "b" : "c"; store.repackCollision(slot); store.touch(slot); }
       else { store.rows[slot * STRIDE] += between(-30, 30); store.place(slot); }
     }
     // A crowd of new ones makes the tree anew
     if (round % 20 === 19) for (let i = 0; i < 200; i++) put(store, `e${next++}`);
+    // In some rounds only one group is asked for, and what moves in the others waits
+    const only = [null, "a", "b", null, "c"][round % 5];
     for (let i = 0; i < 25; i++) {
       const ray = [between(-60, 60), between(-10, 10), between(-60, 60), between(-1, 1), between(-0.2, 0.2), between(-1, 1)];
-      const groups = i % 3 === 0 ? new Set(["b"]) : null, far = i % 2 ? Infinity : 30, want = rayAll(store, ray, groups, far);
+      const groups = only ? new Set([only]) : i % 3 === 0 ? new Set(["b"]) : null, far = i % 2 ? Infinity : 30, want = rayAll(store, ray, groups, far);
       const cast = (limit?: number) => raycastBodies(store, ray[0], ray[1], ray[2], ray[3], ray[4], ray[5], groups, far, limit).map(({ id, distance }) => [id, distance]);
       assert.deepEqual(cast(), want);
       assert.deepEqual(cast(1), want.slice(0, 1));
@@ -59,10 +62,10 @@ test("the tree finds what going through all bodies does, while they come, go and
       solid.half.fill(between(0.1, 6));
       const there = store.meta.slice(0, store.count).flatMap((meta, slot) => {
         const flags = store.rows[slot * STRIDE + F_FLAGS];
-        if (!meta || !(flags & FLAG_PHYSICS) || flags & FLAG_TRIGGER) return [];
+        if (!meta || !(flags & FLAG_PHYSICS) || (only ? meta.group !== only : flags & FLAG_TRIGGER)) return [];
         return (touchSolids(solid, readSolid(store, slot, other), false)?.depth ?? 0) > 0 ? [meta.id] : [];
       });
-      assert.deepEqual(overlapBodies(store, [solid]).map(({ id }) => id).sort(), there.sort());
+      assert.deepEqual(overlapBodies(store, [solid], only ? new Set([only]) : null).map(({ id }) => id).sort(), there.sort());
       overlaps += there.length;
     }
   }
