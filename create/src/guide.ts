@@ -8,7 +8,8 @@ function template(name: string): string {
   return readFileSync(new URL(`../templates/${name}.md`, import.meta.url), "utf8").replaceAll("\r\n", "\n");
 }
 
-/** The generated project's AGENTS.md: the shared guide, that for games with physics and gl, then the layout and scripts of its kind of project. */
+/** The generated project's AGENTS.md: the shared guide, that for games with physics and gl, the layout and scripts of its kind of project, then how a browser app runs with no server. */
 export function buildGuide(env: "server" | "client" | "both" | "electron", physics = false): string {
-  return ["AGENTS", ...(physics ? ["games"] : []), env === "both" ? "server" : env].map(template).join("\n");
+  const isBrowser = env === "client" || env === "both";
+  return ["AGENTS", ...(physics ? ["games"] : []), env === "both" ? "server" : env, ...(isBrowser ? ["static"] : [])].map(template).join("\n");
 }

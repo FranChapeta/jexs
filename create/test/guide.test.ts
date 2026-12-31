@@ -87,7 +87,7 @@ test("the guide's examples are valid", () => {
   const ajv = new AjvModule.default({ strict: false, allErrors: true });
   ajv.addSchema(schemaFile("combined.schema.json"), "jexs://combined");
   const valid = ajv.compile({ $ref: "jexs://combined#" });
-  for (const mark of ["$directory", "$collisionOn"]) assert.ok(valid(example(mark)), JSON.stringify(valid.errors, null, 2));
+  for (const mark of ["$directory", "$collisionOn", "manifest.json"]) assert.ok(valid(example(mark)), JSON.stringify(valid.errors, null, 2));
 });
 
 test("the server guide's first steps gather the routines", async () => {
@@ -95,6 +95,27 @@ test("the server guide's first steps gather the routines", async () => {
   await fs.writeFile(path.join(root, "client", "cart", "add.json"), JSON.stringify([{ comment: "Adds." }, { $concat: ["added ", { $var: "id" }] }]));
   const steps = example("$directory").filter(step => !("$listen" in step));
   assert.equal(await resolver([...steps, { $runVar: "lib.add", params: { id: 7 } }], {}), "added 7");
+});
+
+test("the guide's build without a server writes the page, its routines and what is in public", async () => {
+  const project = path.join(root, "static"), out = path.join(project, "dist", "browser");
+  for (const [file, content] of [
+    ["dist/browser/manifest.json", `{ "client": "client-7QX2ABCD.js" }`], ["public/icon.svg", "<svg/>"], ["public/img/big/logo.svg", "<svg/>"],
+    ["src/client/start.json", `[{ "$var": "a" }]`], ["src/client/play/jump.json", `[{ "$var": "b" }]`],
+  ]) {
+    await fs.mkdir(path.dirname(path.join(project, file)), { recursive: true });
+    await fs.writeFile(path.join(project, file), content);
+  }
+  const build = createResolver([...coreNodes(), ...serverNodes({ root: project })]);
+  try {
+    await build(example("manifest.json"), {});
+  } finally {
+    build.destroy();
+  }
+  const page = await fs.readFile(path.join(out, "index.html"), "utf8");
+  assert.match(page, /^<!DOCTYPE html><html lang="en">.*<script type="module" src="\.\/client-7QX2ABCD\.js"><\/script><\/head><body data-jexs-events=/);
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(out, "lib.json"), "utf8")), { start: [{ $var: "a" }], jump: [{ $var: "b" }] });
+  for (const file of ["icon.svg", "img/big/logo.svg"]) assert.equal(await fs.readFile(path.join(out, file), "utf8"), "<svg/>");
 });
 
 test("the game guide's character lands, walks and collects, and falls with a mask that leaves the ground out", async () => {
