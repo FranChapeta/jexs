@@ -80,7 +80,8 @@ export function findPose(store: EntityStore, slot: number, bones: Bone[]): Pose 
     }
     const isThere = metas[i] !== null, at = i * LOCAL;
     const own = isThere ? store.ownNumbers(slots[i]) : findRest(bones), b = isThere ? store.ownBase(slots[i]) : at;
-    for (const k of OWN) {
+    for (let n = 0; n < OWN.length; n++) {
+      const k = OWN[n];
       if (locals[at + k] === own[b + k]) continue;
       locals[at + k] = own[b + k];
       changed = true;
@@ -150,9 +151,10 @@ export function makeBoxes(positions: Float32Array, { bones, inverseBind: v, indi
   return boxes;
 }
 
-/** A box around a mesh in a pose. Each vertex is somewhere between where its bones have it, so within the boxes of those. */
-export function findPosedBounds({ matrices: m }: Pose, { boxes }: Pick<EntrySkin, "boxes">): Bounds {
-  const min: Bounds["min"] = [Infinity, Infinity, Infinity], max: Bounds["max"] = [-Infinity, -Infinity, -Infinity];
+/** A box around a mesh in a pose, in `out` if that is given. Each vertex is somewhere between where its bones have it, so within the boxes of those. */
+export function findPosedBounds({ matrices: m }: Pose, { boxes }: Pick<EntrySkin, "boxes">, out: Bounds = { min: [0, 0, 0], max: [0, 0, 0] }): Bounds {
+  const { min, max } = out;
+  for (let k = 0; k < 3; k++) { min[k] = Infinity; max[k] = -Infinity; }
   for (let i = 0, b = 0; b < boxes.length; i += 12, b += 6) {
     if (boxes[b] > boxes[b + 3]) continue;
     const hx = (boxes[b + 3] - boxes[b]) / 2, hy = (boxes[b + 4] - boxes[b + 1]) / 2, hz = (boxes[b + 5] - boxes[b + 2]) / 2;
@@ -164,7 +166,7 @@ export function findPosedBounds({ matrices: m }: Pose, { boxes }: Pick<EntrySkin
       max[k] = Math.max(max[k], middle + half);
     }
   }
-  return { min, max };
+  return out;
 }
 
 /** The triangles of a mesh as it is bent in a pose. */

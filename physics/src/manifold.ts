@@ -4,7 +4,7 @@
  * and one that lands on a corner tips over. Each solid gives the face, side or point it
  * meets the other with, and they touch where the two cover each other.
  */
-import { addSupport, put3, type Solid, type Touch } from "./shapes.js";
+import { addSupport, endLength, put3, type Solid, type Touch } from "./shapes.js";
 
 /** A place two solids touch: the way from A to B there, and how deep they overlap. Less than nothing is how far apart. */
 export interface ContactPoint { x: number; y: number; z: number; nx: number; ny: number; nz: number; depth: number }
@@ -13,6 +13,8 @@ export interface ContactPoint { x: number; y: number; z: number; nx: number; ny:
 const MOST = 4;
 /** How far apart, of the smaller solid's size, two sides still count as touching. */
 const NEAR = 0.04;
+/** How much a capsule may point toward what it lies on. */
+const LYING = 0.3;
 /** The corners a round face is given. */
 const ROUND = 8;
 
@@ -43,6 +45,15 @@ function readFace(s: Solid, dx: number, dy: number, dz: number, out: Float64Arra
       put3(out, 0, s.center);
       addSupport(s, dx, dy, dz, 1, out);
       return 1;
+    case "capsule": {
+      const line = hz - endLength(h);
+      put3(out, 0, s.center);
+      addSupport(s, dx, dy, dz, 1, out);
+      // It lies on all its length unless it is well off flat
+      if (line === 0 || Math.abs(lz) > LYING) return 1;
+      for (let k = 0; k < 3; k++) out[k + 3] = out[k] - m[k + 6] * line * (lz < 0 ? -2 : 2);
+      return 2;
+    }
     case "cylinder":
     case "cone": {
       const cone = s.kind === "cone", around = Math.sqrt(lx * lx + ly * ly);
@@ -112,7 +123,7 @@ function readEdge(s: Solid, dx: number, dy: number, out: Float64Array): number {
   put3(_far, 0, s.center);
   addSupport(s, dx, dy, 0, 1, _far);
   put3(out, 0, _far);
-  if (s.kind === "sphere" || s.kind === "cylinder" || s.kind === "cone") return 1;
+  if (s.kind === "sphere" || s.kind === "cylinder" || s.kind === "capsule" || s.kind === "cone") return 1;
   const h = s.half, hx = h[0], hy = h[1], hz = h[2];
   let count = 0;
   for (const z of [-hz, hz]) {

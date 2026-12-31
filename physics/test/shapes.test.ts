@@ -15,14 +15,15 @@ function pickUnit(random: Random, count: number): number[] {
   return out.map(v => v / size);
 }
 
-/** A box or a ball, some turned by nothing or a right angle, some flat, some long. */
-function pickSolid(random: Random, type: "quad" | "sphere", spread: number): Solid {
+/** A box, a ball or a capsule, some turned by nothing or a right angle, some flat, some long. */
+function pickSolid(random: Random, type: "quad" | "sphere" | "capsule", spread: number): Solid {
   const store = new EntityStore(), turned = random();
   const [qx, qy, qz, qw] = turned < 0.2 ? [0, 0, 0, 1] : turned < 0.4 ? [Math.SQRT1_2, 0, 0, Math.SQRT1_2] : pickUnit(random, 4);
   const w = random(0.5, 2), side = () => type === "sphere" ? w : random(0.5, random() < 0.1 ? 10 : 2);
+  const long = type === "capsule" ? w * random(1, 4) : 0;
   store.add("solid", type, "", [], undefined, {
     translation: [random(-spread, spread), random(-spread, spread), random(-spread, spread)],
-    scale: [side(), side(), type === "quad" && random() < 0.1 ? 0 : side()], rotation: [qx, qy, qz, qw],
+    scale: long ? [w, w, long] : [side(), side(), type === "quad" && random() < 0.1 ? 0 : side()], rotation: [qx, qy, qz, qw],
   });
   return readSolid(store, 0, makeSolid());
 }
@@ -46,6 +47,10 @@ const pairs: Record<string, (random: Random) => [Solid, Solid]> = {
   "two boxes": random => [pickSolid(random, "quad", 1), pickSolid(random, "quad", 1)],
   "a triangle and a box": random => [pickTriangle(random, 0.8), pickSolid(random, "quad", 0.8)],
   "a box and a ball": random => [pickSolid(random, "quad", 1), pickSolid(random, "sphere", 1)],
+  "a capsule and a box": random => [pickSolid(random, "capsule", 1), pickSolid(random, "quad", 1)],
+  "a triangle and a capsule": random => [pickTriangle(random, 0.8), pickSolid(random, "capsule", 0.8)],
+  "a capsule and a ball": random => [pickSolid(random, "capsule", 1), pickSolid(random, "sphere", 1)],
+  "two capsules": random => [pickSolid(random, "capsule", 1), pickSolid(random, "capsule", 1)],
   "two balls": random => [pickSolid(random, "sphere", 1), pickSolid(random, "sphere", 1)],
 };
 
@@ -79,3 +84,25 @@ for (const [name, pick] of Object.entries(pairs)) {
     assert.ok(overlapping > 200 && apart > 100, `${overlapping} overlap and ${apart} don't`);
   });
 }
+
+test("a wheel standing on wide ground is told apart from it in few rounds, whichever way it is turned", () => {
+  const random = createRandom(9), wheel = makeSolid("cylinder"), ground = makeSolid("box");
+  ground.half.set([2000, 0.5, 2000]);
+  ground.axes.set([1, 0, 0, 0, 1, 0, 0, 0, 1]);
+  wheel.half.set([0.347, 0.347, 0.044]);
+  let slowest = 0;
+  for (let n = 0; n < 4000; n++) {
+    const yaw = random(0, Math.PI * 2), spin = random(0, Math.PI * 2), lean = random(-1e-6, 1e-6), deep = random(0, 1e-3);
+    const c = Math.cos(yaw), s = Math.sin(yaw), across = [c, lean, -s], along = [s, 0, c], up = [-lean * c, 1, lean * s];
+    for (let k = 0; k < 3; k++) {
+      wheel.axes[k] = up[k] * Math.cos(spin) + along[k] * Math.sin(spin);
+      wheel.axes[3 + k] = along[k] * Math.cos(spin) - up[k] * Math.sin(spin);
+      wheel.axes[6 + k] = across[k];
+    }
+    wheel.center.set([random(-900, 900), 0.847 - deep, random(-900, 900)]);
+    const started = performance.now(), found = touchSolids(wheel, ground, false);
+    slowest = Math.max(slowest, performance.now() - started);
+    assert.ok(found && Math.abs(found.depth - deep) < 1e-5 && found.ny < -0.999, `${n}: ${JSON.stringify(found)} for ${deep}`);
+  }
+  assert.ok(slowest < 200, `one took ${slowest} ms`);
+});

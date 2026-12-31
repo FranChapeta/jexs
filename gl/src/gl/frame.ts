@@ -76,13 +76,13 @@ export function drawFrame(inst: GlInstance, delta: number): void {
 
 /** Find what is in view in 3D, all of `kept` with it, and draw the shadows and the occlusion that the scene is drawn with. */
 function preparePasses(inst: GlInstance, kept: ReadonlySet<number>, delta: number, time: (pass: Pass) => void): void {
-  const { gl, store, looks, distances, rowTable, target } = inst;
+  const { gl, store, looks, rowTable, target } = inst;
   inst.depthPrograms.finishReady();
   inst.clampedPrograms?.finishReady();
   looks.turn();
   looks.findInView();
   if (looks.all & ANIMATED) {
-    for (let slot = 0; slot < store.count; slot++) if (looks.kinds[slot] & ANIMATED && distances[slot] !== Infinity) playFrames(inst, slot, delta);
+    for (const slot of looks.inView) if (looks.kinds[slot] & ANIMATED) playFrames(inst, slot, delta);
   }
   rowTable.upload(store);
 

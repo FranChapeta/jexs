@@ -5,7 +5,7 @@
 import {
   EntityStore, STRIDE, F_QX, F_SX, F_FLAGS, FLAG_PHYSICS, MOTION, M_VX, M_INV_MASS,
 } from "./EntityStore.js";
-import { rotateVecByQuat } from "./quat.js";
+import { rotateInto } from "./quat.js";
 
 /** Whether an entity is a body that can be moved. */
 export const isMovable = (store: EntityStore, slot: number): boolean =>
@@ -35,8 +35,8 @@ export function toOwn(store: EntityStore, slot: number, v: Float64Array): Float6
   const parent = store.parents[slot];
   if (parent === -1) return v;
   const d = store.rows, s = parent * STRIDE + F_SX, q = parent * STRIDE + F_QX;
-  const [x, y, z] = rotateVecByQuat(v[0], v[1], v[2], -d[q], -d[q + 1], -d[q + 2], d[q + 3]);
-  v[0] = x / (d[s] || 1); v[1] = y / (d[s + 1] || 1); v[2] = z / (d[s + 2] || 1);
+  rotateInto(v, v[0], v[1], v[2], -d[q], -d[q + 1], -d[q + 2], d[q + 3]);
+  v[0] /= d[s] || 1; v[1] /= d[s + 1] || 1; v[2] /= d[s + 2] || 1;
   return v;
 }
 
@@ -45,7 +45,7 @@ export function toWorld(store: EntityStore, slot: number, v: Float64Array): Floa
   const parent = store.parents[slot];
   if (parent === -1) return v;
   const d = store.rows, s = parent * STRIDE + F_SX, q = parent * STRIDE + F_QX;
-  v.set(rotateVecByQuat(v[0] * d[s], v[1] * d[s + 1], v[2] * d[s + 2], d[q], d[q + 1], d[q + 2], d[q + 3]));
+  rotateInto(v, v[0] * d[s], v[1] * d[s + 1], v[2] * d[s + 2], d[q], d[q + 1], d[q + 2], d[q + 3]);
   return v;
 }
 
@@ -57,7 +57,7 @@ export function pushPlace(store: EntityStore, slot: number, x: number, y: number
   toOwn(store, slot, _step);
   const own = store.ownNumbers(slot), b = store.ownBase(slot);
   own[b] += _step[0]; own[b + 1] += _step[1]; own[b + 2] += _step[2];
-  store.place(slot, false);
+  store.carry(slot);
 }
 
 /** Add a vector of the world to an entity's velocity. */

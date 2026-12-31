@@ -86,7 +86,7 @@ export async function createScene(t: TestContext, init: object = {}, progress?: 
   const glNode = new GlNode(), resolve = createResolver([...coreNodes(), new EntityNode(), new MeshNode(), glNode]), context = {};
   await resolve({ $glInit: "#canvas", ...init }, context);
   t.after(async () => {
-    await resolve({ $glDestroy: true }, context);
+    if (!inst.destroyed) await resolve({ $glDestroy: true }, context);
     resolve.destroy();
     for (const name of Object.keys(stubs)) {
       if (before[name]) Object.defineProperty(globalThis, name, before[name]);

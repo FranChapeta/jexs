@@ -7,17 +7,18 @@
  * back where it was, however many lie on top. Then it finds what they go on with: no
  * longer into each other, bouncing off, and slowed by friction.
  */
-import { EntityStore, STRIDE, F_FLAGS, FLAG_SLEEPING, MOTION, M_AX, M_RESTITUTION, M_FRICTION, M_INV_MASS } from "./EntityStore.js";
+import { EntityStore, STRIDE, F_FLAGS, FLAG_SLEEPING, SHAPE_NONE, MOTION, M_AX, M_RESTITUTION, M_FRICTION, M_INV_MASS } from "./EntityStore.js";
 import {
   bodies, BODY, B_V, B_INV, B_GRIP, B_TURN, B_X, B_REACH,
   clearSpeeds, isAwake, leastReach, openBodies, pairKey, placeBodies, slotAt, useBody, writeSpeeds,
 } from "./bodies.js";
 import type { Contact, PhysicsConfig } from "./nodes/Physics.js";
-import { applySprings, holdJoints, keepJoints, loadJoints, pullJoints, recallJoints, closeJoints, jointGroups, type Held } from "./constraints.js";
+import { applySprings, holdJoints, keepJoints, loadJoints, pullJoints, recallGeneral, recallJoints, closeJoints, jointGroups, type Held } from "./constraints.js";
 import { groupBodies, sharedGroup, openGroups, sleepAtRest, wakeBody } from "./sleep.js";
 import { makeSolid, readBounds, readSolid } from "./shapes.js";
 import { addEdgePoints, type ContactPoint } from "./manifold.js";
-import { pushPlace } from "./family.js";
+import { findBody, pushPlace } from "./family.js";
+import { floatBodies } from "./floating.js";
 
 /** How many times all contacts and joints are gone through, for a pile or a chain to agree, and then for how they part. */
 const ITERATIONS = 12, PART_ITERATIONS = 8;
@@ -237,7 +238,11 @@ function pushTogether(sets: number[]): void {
   }
 }
 
-/** Give every point what it was given in the last step, as far as that brings all that touch closer to right. It is about what a pile at rest needs. */
+/**
+ * Give every point what it was given in the last step, as far as that brings all that touch closer to right. It is
+ * about what a pile at rest needs. It is never more than that: what two sides push against each other does next to
+ * nothing, however much it is, so it would grow in every step.
+ */
 function recall(memory: { points: Memory; dt: number } | undefined, dt: number): void {
   if (!memory) return;
   const o = _rows, same = dt / memory.dt, given: number[] = [], lacks: number[] = [];
@@ -275,7 +280,7 @@ function recall(memory: { points: Memory; dt: number } | undefined, dt: number):
     }
   }
   for (const n of given) {
-    const a = _pairs[n * 2], b = _pairs[n * 2 + 1], { fits, does } = groups.get(sharedGroup(a, b))!, by = (does > 0 ? Math.max(fits / does, 0) : 0) - 1;
+    const a = _pairs[n * 2], b = _pairs[n * 2 + 1], { fits, does } = groups.get(sharedGroup(a, b))!, by = (does > 0 ? Math.min(Math.max(fits / does, 0), 1) : 0) - 1;
     for (let k = 0; k < 3; k++) { const r = (n * 3 + k) * ROW; give(r, a, b, o[r + R_SUM] * by); }
   }
 }
@@ -425,12 +430,21 @@ function outside(k: number): number {
   return near > 0 ? near : far < 0 ? far : 0;
 }
 
+/** The body that a shape is kept in the world with, or -1 for one that isn't: it moves, or is of a model that does. */
+function findKept(store: EntityStore, slot: number): number {
+  if (store.shapeType[slot] === SHAPE_NONE) return -1;
+  if (store.motion[slot * MOTION + M_INV_MASS] > 0) return slot;
+  if (!store.isModelled(slot)) return -1;
+  const body = findBody(store, slot);
+  return body !== slot && store.isModelled(body) ? body : -1;
+}
+
 /** Take in the points where a body is against the ends of the world, as if they were walls of what it is made of. */
 function addEnds(store: EntityStore, slots: number[], ends: number, dt: number, plane: boolean, fall: number, config: PhysicsConfig): void {
   const m = store.motion;
   for (const slot of slots) {
-    const v = slot * MOTION;
-    if (m[v + M_INV_MASS] === 0 || store.rows[slot * STRIDE + F_FLAGS] & FLAG_SLEEPING) continue;
+    const v = slot * MOTION, kept = findKept(store, slot);
+    if (kept === -1 || store.rows[kept * STRIDE + F_FLAGS] & FLAG_SLEEPING) continue;
     const flat = readBounds(store, slot, _box);
     for (let k = 0; k < ends; k++) {
       const back = outside(k);
@@ -449,14 +463,31 @@ function addEnds(store: EntityStore, slots: number[], ends: number, dt: number, 
 /** Put back in the world whatever others pushed out of it. */
 function keepInside(store: EntityStore, slots: number[], ends: number): void {
   for (const slot of slots) {
-    if (store.motion[slot * MOTION + M_INV_MASS] === 0) continue;
+    const kept = findKept(store, slot);
+    if (kept === -1) continue;
     readBounds(store, slot, _box);
     for (let k = 0; k < ends; k++) {
       const by = outside(k);
       if (by === 0) continue;
-      pushPlace(store, slot, k === 0 ? by : 0, k === 1 ? by : 0, k === 2 ? by : 0);
+      pushPlace(store, kept, k === 0 ? by : 0, k === 1 ? by : 0, k === 2 ? by : 0);
     }
   }
+}
+
+/** The contacts that were solved, with where their points start and end. */
+const _solved: [Contact, number, number][] = [];
+
+/** Note where two bodies touched, how fast they met and how hard they were pushed apart. */
+function tellContact(contact: Contact, from: number, end: number): void {
+  const at = [0, 0, 0], many = end - from;
+  let speed = 0, impulse = 0;
+  for (let n = from; n < end; n++) {
+    const r = rowAt(n), a = _pairs[n * 2] * BODY + B_X;
+    for (let k = 0; k < 3; k++) at[k] += (_arms[n * 3 + k] + bodies[a + k]) / many;
+    speed = Math.max(speed, -_rows[r + R_BEFORE]);
+    impulse += _rows[r + R_SUM];
+  }
+  contact.at = at; contact.speed = speed; contact.impulse = impulse;
 }
 
 // ─── The solve ──────────────────────────────────────────────────────────────
@@ -475,6 +506,8 @@ export function solveStep(
   _count = 0;
   _plane = plane;
   _sets.length = 0;
+  _solved.length = 0;
+  const floats = floatBodies(store, contacts, config.gravity, dt);
 
   const starts: number[] = [], touching = contacts.length;
   for (let c = 0; c < touching + nearby.length; c++) {
@@ -497,12 +530,14 @@ export function solveStep(
     const from = _count;
     for (const p of points) addPoint(a, b, p, friction, bounce, pairKey(slotA, slotB), dt, fall, pullAlong(store, a, p, config) - pullAlong(store, b, p, config));
     closeSet(from);
+    if (_count > from) _solved.push([c < touching ? contacts[c] : nearby[c - touching], from, _count]);
   }
   const ends = readEnds(store, config);
   if (ends > 0) addEnds(store, slots, ends, dt, plane, LAND_STEPS * dt * gravity, config);
-  const joints = loadJoints(store, held), groups = readGroups(joints);
+  const joints = loadJoints(store, held, dt), groups = readGroups(joints);
 
   if (groups.length > 0) {
+    recallGeneral(dt);
     recall(_memories.get(store), dt);
     recallJoints(dt);
     for (const group of groups) {
@@ -527,8 +562,12 @@ export function solveStep(
       }
     }
     writeSpeeds(store);
+  } else if (floats) {
+    placeBodies(store, dt);
+    writeSpeeds(store);
   }
   remember(store, dt);
+  for (const [contact, from, end] of _solved) tellContact(contact, from, end);
   starts.push(_count);
   nearby.forEach((contact, c) => {
     let pressed = false;
@@ -539,5 +578,5 @@ export function solveStep(
   closeJoints(store, dt);
 
   if (ends > 0) keepInside(store, slots, ends);
-  sleepAtRest(store, slots);
+  sleepAtRest(store, slots, dt);
 }

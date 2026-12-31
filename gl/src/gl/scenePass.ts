@@ -192,11 +192,8 @@ export class ScenePass {
 
   /** Draw what nothing in the scene hides. Gives whether there is any. */
   drawOver(): boolean {
-    const { inst: { gl, looks, distances, store } } = this;
-    if (!(looks.all & OVER)) return false;
-    let isAny = false;
-    for (let slot = 0; slot < store.count && !isAny; slot++) isAny = distances[slot] !== Infinity && (looks.kinds[slot] & (OVER | TEXT)) === OVER;
-    if (!isAny) return false;
+    const { inst: { gl, looks, distances } } = this;
+    if (!(looks.all & OVER) || !looks.inView.some(slot => distances[slot] !== Infinity && (looks.kinds[slot] & (OVER | TEXT)) === OVER)) return false;
     // With no depth left, nothing drawn so far hides it
     gl.clear(gl.DEPTH_BUFFER_BIT);
     // The occlusion at a pixel is that of what is behind it
@@ -225,7 +222,8 @@ export class ScenePass {
       return this.drawLayer(layer, sky);
     }
     let many = 0, rest = 0, isSorted = true;
-    for (let slot = 0; slot < count; slot++) {
+    for (const slot of looks.inView) {
+      // Culling left it out
       if (distances[slot] === Infinity) continue;
       const kind = kinds[slot];
       if (kind & TEXT ? layer !== 0 : (kind & OVER) !== layer) continue;
@@ -338,6 +336,8 @@ export class ScenePass {
     this.written++;
   }
 
+  private readonly fading: number[] = [];
+
   /** Take in the first of the solids, those that look the same next to each other. */
   private writeSolids(batches: Batch[], many: number): void {
     const { inst: { looks, gone }, copies, solids } = this;
@@ -346,13 +346,14 @@ export class ScenePass {
       if (!look) continue;
       // Those that fade out come last, as only they need the slower program
       let whole = 0;
-      const fading: number[] = [];
+      const { fading } = this;
+      fading.length = 0;
       for (let i = first; i < first + count; i++) {
         const slot = copies[i];
         if (gone[slot] > 0) fading.push(slot);
         else copies[first + whole++] = packCopy(slot, !!look.picture, 0);
       }
-      fading.forEach((slot, i) => { copies[first + whole + i] = packCopy(slot, !!look.picture, gone[slot]); });
+      for (let i = 0; i < fading.length; i++) copies[first + whole + i] = packCopy(fading[i], !!look.picture, gone[fading[i]]);
       if (whole > 0) this.join(batches, look, first, whole, look.holes, true);
       if (fading.length > 0) this.join(batches, look, first + whole, fading.length, true, true);
     }
@@ -453,9 +454,9 @@ export class ScenePass {
 
   /** Give the program in use what all copies with a look share. */
   private useLook(look: Look, { at }: EntityProgram): void {
-    const { cutoff, normalMap, normalScale, eitherWay } = look, { tint: [red, green, blue, alpha], surface, glow, glowTex, surfaceTex } = findMaterial(this.inst, look);
-    this.tell(at.copy_tint, red, green, blue, alpha);
-    this.tell(at.u_surface, ...surface);
+    const { cutoff, normalMap, normalScale, eitherWay } = look, { tint, surface, glow, glowTex, surfaceTex } = findMaterial(this.inst, look);
+    this.tell(at.copy_tint, tint[0], tint[1], tint[2], tint[3]);
+    this.tell(at.u_surface, surface[0], surface[1], surface[2]);
     this.tell(at.u_glow, glow[0], glow[1], glow[2]);
     this.tellOne(at.u_eitherWay, eitherWay ? 1 : 0);
     this.tellOne(at.u_alphaCutoff, cutoff);

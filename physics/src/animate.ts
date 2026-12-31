@@ -116,14 +116,16 @@ function slerp(a: ArrayLike<number>, i: number, b: ArrayLike<number>, j: number,
 }
 
 function normalize(q: Float64Array, at: number): void {
-  const length = Math.hypot(q[at], q[at + 1], q[at + 2], q[at + 3]) || 1;
+  // Much quicker than `Math.hypot`, and rotations are never too large or small for it
+  const length = Math.sqrt(q[at] * q[at] + q[at + 1] * q[at + 1] + q[at + 2] * q[at + 2] + q[at + 3] * q[at + 3]) || 1;
   for (let k = 0; k < 4; k++) q[at + k] /= length;
 }
 
 /** Write what the tracks have at a time. */
 function sample({ tracks }: Binding, time: number, out: Float64Array): void {
   let known: Float32Array | null = null, key = 0, part = 0, gap = 0;
-  for (const { track: { times, values, interpolation }, at, length } of tracks) {
+  for (let i = 0; i < tracks.length; i++) {
+    const { track: { times, values, interpolation }, at, length } = tracks[i];
     // Many in a row have the same times
     if (times !== known) {
       known = times;
@@ -214,7 +216,8 @@ function pose(store: EntityStore, playing: Playing, rig: Rig, binding: Binding |
     _changed[i] = 0;
     if (bits === 0 || metas[i] === null) continue;
     const p = i * LOCAL, own = store.ownNumbers(slot), b = store.ownBase(slot);
-    for (const { at, length, bit } of KINDS) {
+    for (let n = 0; n < KINDS.length; n++) {
+      const { at, length, bit } = KINDS[n];
       if (!(bits & bit)) continue;
       if (from && length === 4) slerp(from, p + at, _pose, p + at, part, _pose, p + at);
       for (let k = at; k < at + length; k++) {

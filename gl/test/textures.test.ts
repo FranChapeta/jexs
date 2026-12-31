@@ -1,6 +1,6 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { isSolidPicture } from "../src/gl/pictureFile.js";
+import { decodePicture, isSolidPicture } from "../src/gl/pictureFile.js";
 import { keepCoverage, setTexture, uploadPicture } from "../src/gl/textures.js";
 import { compressTexture } from "../src/gl/compress.js";
 import { takeTurn } from "../src/gl/uploads.js";
@@ -277,4 +277,21 @@ test("a card without a format for them keeps textures as they are", async t => {
   await run({ $glTexture: "wood", src: "a.jpg" });
   await run({ $entityAdd: "crate", type: "quad", translation: [0, 0, -5], scale: [1, 1, 1], texture: "wood" });
   await expect([]);
+});
+
+test("a picture is decoded off the main thread, unless that would turn it wrong or lose colors that are needed", async t => {
+  const names = ["ImageDecoder", "createImageBitmap"], before = names.map(name => Object.getOwnPropertyDescriptor(globalThis, name));
+  t.after(() => names.forEach((name, i) => { if (before[i]) Object.defineProperty(globalThis, name, before[i]); else Reflect.deleteProperty(globalThis, name); }));
+  let fails = false, closed = 0;
+  const stubs = [class { async decode() { if (fails) throw new Error("not a picture"); return { image: "decoder" }; } close() { closed++; } }, async () => "bitmap"];
+  names.forEach((name, i) => Object.defineProperty(globalThis, name, { value: stubs[i], configurable: true, writable: true }));
+  const decode = (type: string, clearColors = false) => decodePicture(new Blob([], { type }), clearColors) as unknown as Promise<string>;
+
+  assert.equal(await decode("image/webp"), "decoder");
+  assert.equal(await decode("image/png"), "decoder");
+  assert.equal(await decode("image/png", true), "bitmap");
+  assert.equal(await decode("image/jpeg"), "bitmap", "a photo may say that it is to be turned");
+  assert.equal(closed, 2);
+  fails = true;
+  assert.equal(await decode("image/webp"), "bitmap");
 });

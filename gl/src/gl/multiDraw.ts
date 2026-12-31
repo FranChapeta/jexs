@@ -26,7 +26,7 @@ export interface ManyDraws {
 /** How many numbers of the list each draw takes: where its copies start, and the look they have. */
 const WORDS = 2;
 
-const WHITE = [1, 1, 1, 1];
+const WHITE = [1, 1, 1, 1], NO_GLOW = [0, 0, 0];
 
 export class MultiDraw {
   private counts = new Int32Array(64);
@@ -38,6 +38,8 @@ export class MultiDraw {
   private readonly materials: WebGLTexture | null;
   /** What the materials on the card were written by. */
   private written = "";
+  /** The materials as they were last written, with room for more. */
+  private table = new Float32Array(0);
 
   private constructor(private readonly gl: WebGL2RenderingContext, private readonly multi: WEBGL_multi_draw) {
     this.list = gl.createTexture();
@@ -116,12 +118,17 @@ export class MultiDraw {
     const { gl } = this, { looks: { looks: { list }, version }, shininess } = inst, by = `${version} ${shininess}`;
     if (by === this.written) return;
     this.written = by;
-    const rows = Math.ceil(list.length / MATERIALS_ACROSS), across = MATERIALS_ACROSS * MATERIAL_TEXELS, data = new Float32Array(rows * across * 4);
-    list.forEach((look, id) => {
-      if (!look) return;
-      const { tint, surface, glow } = findMaterial(inst, look);
-      data.set([...tint, ...surface, 0, ...glow], id * MATERIAL_TEXELS * 4);
-    });
+    const rows = Math.ceil(list.length / MATERIALS_ACROSS), across = MATERIALS_ACROSS * MATERIAL_TEXELS, size = rows * across * 4;
+    if (this.table.length < size) this.table = new Float32Array(size * 2);
+    const data = this.table;
+    for (let id = 0; id < list.length; id++) {
+      const look = list[id];
+      if (!look) continue;
+      const { tint, surface, glow } = findMaterial(inst, look), at = id * MATERIAL_TEXELS * 4;
+      data.set(tint, at);
+      data.set(surface, at + 4);
+      data.set(glow, at + 8);
+    }
     gl.activeTexture(gl.TEXTURE0 + PICTURE_UNITS.copy_materials);
     gl.bindTexture(gl.TEXTURE_2D, this.materials);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, across, rows, 0, gl.RGBA, gl.FLOAT, data);
@@ -145,7 +152,7 @@ export function findMaterial(inst: GlInstance, { mesh }: Look): { tint: number[]
     // Nor is one metal until the picture of where is loaded
     surface: surfaceUniform(inst, mesh?.roughness, mesh?.surfaceMap && !surfaceTex ? 0 : mesh?.metalness),
     // A mesh with a picture of its glow has none until that is loaded, or it would light up all over
-    glow: mesh?.glow && (glowTex || !mesh.glowMap) ? mesh.glow : [0, 0, 0],
+    glow: mesh?.glow && (glowTex || !mesh.glowMap) ? mesh.glow : NO_GLOW,
     glowTex, surfaceTex,
   };
 }

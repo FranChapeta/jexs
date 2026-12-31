@@ -12,6 +12,9 @@ export class RowTable {
   private room = 0;
   /** What the clock of the store was when its rows were last uploaded. */
   private sent = -1;
+  /** The first and the last slot in each row of the texture that changed since, the number of slots and -1 for none. */
+  private firsts = new Int32Array(0);
+  private lasts = new Int32Array(0);
   private readonly block: WebGLBuffer | null;
   /** What `Copies` in the shaders has. */
   readonly facing = new Float32Array(8);
@@ -45,20 +48,38 @@ export class RowTable {
       const lines = Math.max(1, (to - from) / ROWS_ACROSS), across = lines > 1 ? ROWS_ACROSS : to - from;
       gl.texSubImage2D(gl.TEXTURE_2D, 0, from % ROWS_ACROSS * ROW_TEXELS, Math.floor(from / ROWS_ACROSS), across * ROW_TEXELS, lines, gl.RGBA, gl.FLOAT, rows, from * STRIDE);
     };
+    const lines = Math.ceil(count / ROWS_ACROSS), { sent } = this, told = store.findTouched(sent);
+    if (this.firsts.length < lines) [this.firsts, this.lasts] = [0, 1].map(() => new Int32Array(lines * 2));
+    const firsts = this.firsts.fill(count), lasts = this.lasts.fill(-1);
+    if (told) {
+      for (const slot of told) {
+        if (slot >= count) continue;
+        const line = Math.floor(slot / ROWS_ACROSS);
+        if (slot < firsts[line]) firsts[line] = slot;
+        if (slot > lasts[line]) lasts[line] = slot;
+      }
+    } else {
+      for (let line = 0; line < lines; line++) {
+        const start = line * ROWS_ACROSS, end = Math.min(start + ROWS_ACROSS, count);
+        let first = start, last = end - 1;
+        while (first < end && touched[first] <= sent) first++;
+        if (first === end) continue;
+        while (touched[last] <= sent) last--;
+        firsts[line] = first;
+        lasts[line] = last;
+      }
+    }
     // Rows of the texture that are next to each other and have something in them that changed go together
     let whole = -1;
     for (let line = 0; line < count; line += ROWS_ACROSS) {
-      const end = Math.min(line + ROWS_ACROSS, count);
-      let first = line, last = end - 1;
-      while (first < end && touched[first] <= this.sent) first++;
-      if (first < end) while (touched[last] <= this.sent) last--;
+      const first = firsts[line / ROWS_ACROSS], last = lasts[line / ROWS_ACROSS];
       if (last - first === ROWS_ACROSS - 1) {
         if (whole === -1) whole = line;
         continue;
       }
       if (whole !== -1) send(whole, line);
       whole = -1;
-      if (first < end) send(first, last + 1);
+      if (last !== -1) send(first, last + 1);
     }
     if (whole !== -1) send(whole, Math.floor(count / ROWS_ACROSS) * ROWS_ACROSS);
     this.sent = clock;

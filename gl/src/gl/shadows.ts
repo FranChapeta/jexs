@@ -130,6 +130,9 @@ export function computeShadowCascades(inst: GlInstance): Float32Array[] {
   });
 }
 
+/** Where the corners of a part of the view are as the light sees them. */
+const _across = new Float64Array(8), _along = new Float64Array(8);
+
 /**
  * The planes around what may cast a shadow on a part of the view: those around what the light's
  * matrix shows, but for the one nearest the light, as what is beyond it casts one too, and those
@@ -139,18 +142,21 @@ function casterPlanes(lightVP: Float32Array, corners: number[], margin: number):
   const box = viewPlanes(lightVP), planes = [...box.subarray(0, 16), ...box.subarray(20)];
   // Two of the box's planes face right and up across the light
   const [rx, ry, rz] = box, [ux, uy, uz] = box.subarray(8);
-  const points: [number, number][] = [];
-  for (let i = 0; i < corners.length; i += 3) {
-    const x = corners[i], y = corners[i + 1], z = corners[i + 2];
-    points.push([rx * x + ry * y + rz * z, ux * x + uy * y + uz * z]);
+  const count = corners.length / 3;
+  for (let i = 0; i < count; i++) {
+    const x = corners[i * 3], y = corners[i * 3 + 1], z = corners[i * 3 + 2];
+    _across[i] = rx * x + ry * y + rz * z;
+    _along[i] = ux * x + uy * y + uz * z;
   }
-  for (const [ax, ay] of points) {
-    for (const [bx, by] of points) {
-      const length = Math.hypot(bx - ax, by - ay);
+  for (let i = 0; i < count; i++) {
+    for (let j = 0; j < count; j++) {
+      const ax = _across[i], ay = _along[i], dx = _across[j] - ax, dy = _along[j] - ay, length = Math.sqrt(dx * dx + dy * dy);
       if (length < margin * 0.001) continue;
       // A line between two corners is part of the outline when all the others are on its left
-      const nx = (ay - by) / length, ny = (bx - ax) / length;
-      if (points.some(([x, y]) => nx * (x - ax) + ny * (y - ay) < margin * -0.001)) continue;
+      const nx = -dy / length, ny = dx / length;
+      let isOutline = true;
+      for (let k = 0; k < count && isOutline; k++) isOutline = nx * (_across[k] - ax) + ny * (_along[k] - ay) >= margin * -0.001;
+      if (!isOutline) continue;
       planes.push(nx * rx + ny * ux, nx * ry + ny * uy, nx * rz + ny * uz, margin - nx * ax - ny * ay);
     }
   }

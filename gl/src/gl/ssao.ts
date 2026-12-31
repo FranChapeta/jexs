@@ -96,11 +96,11 @@ export class SsaoPass {
     const view = mat4Multiply(_projM, _viewM), { distances, spheres, camera } = inst;
     // From how far away on it can't be seen. In ortho nothing gets smaller
     const reach = camera.ortho ? Infinity : ssao.radius * _projM[5] * height / 2 / SMALLEST;
-    const { store: { count }, looks: { kinds, solidIds } } = inst;
+    const { kinds, solidIds, inView } = inst.looks;
     // What is drawn over the scene isn't in it, nor what is see-through, which would darken itself and not what is seen behind it
     const [solids] = gatherSolids(inst, 1, into => {
       let found = 0;
-      for (let slot = 0; slot < count; slot++) {
+      for (const slot of inView) {
         if (distances[slot] === Infinity || distances[slot] - spheres[slot * 4 + 3] > reach || kinds[slot] & (OVER | CLEAR_ALL | CLEAR_PARTS) || solidIds[slot] === 0) continue;
         into[found++] = slot;
       }

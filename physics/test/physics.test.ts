@@ -3,10 +3,11 @@ import assert from "node:assert/strict";
 import { createResolver, coreNodes, childContext, runJobs, type Context, type WorkerLike, type TaskWorkerLike } from "@jexs/core";
 import { detectCollision } from "../src/collision.js";
 import { wakeAround } from "../src/sleep.js";
+import { box as boxShape, car, collider, file, WHEELS } from "./models.js";
 import { EntityNode, PhysicsNode, CollisionNode, JointNode, MeshNode, EntityStore, STRIDE, F_TX, F_TY, F_TZ, F_SX, F_QX, F_CR, F_FLAGS, MOTION, M_VX, M_VY, M_VZ, M_WX, M_WY, M_WZ, LOCAL, FLAG_SLEEPING, FLAG_VISIBLE, sortSlots, physicsStep, applyImpulse, wakeBody, physicsJob, buildMeshEntry, type PhysicsConfig, type Constraint } from "../src/index.js";
 
 const physicsResolver = () =>
-  createResolver([...coreNodes(), new EntityNode(), new PhysicsNode(), new CollisionNode(), new JointNode()]);
+  createResolver([...coreNodes(), new EntityNode(), new PhysicsNode(), new CollisionNode(), new JointNode(), new MeshNode()]);
 
 test("a raycast takes a point in space, not a vector of another length", async () => {
   const r = physicsResolver();
@@ -1356,6 +1357,39 @@ test("a body that fell asleep moves again when it is told to", async () => {
   }
 });
 
+test("a body added asleep stays where it is until something touches it or takes away what it lies on", async () => {
+  const r = physicsResolver();
+  try {
+    const context: Context = {};
+    const get = (id: string, prop: string) => r({ "$entityGet": id, prop }, context);
+    const step = async (n: number) => { for (let i = 0; i < n; i++) await r({ "$physicsStep": true }, context); };
+    await r({ "$entityInit": "#game" }, context);
+    await r({ "$physicsInit": true, gravity: [0, -10, 0], damping: 0, start: false }, context);
+    await r({ "$entityAdd": "shelf", type: "quad", translation: [0, 0, 0], scale: [10, 1, 1], physics: true, fixed: true }, context);
+    // A little above it, where one that is awake would fall
+    for (const [i, id] of ["hit", "left", "told"].entries()) await r({ "$entityAdd": id, type: "quad", translation: [i * 3, 1.005, 0], scale: [1, 1, 1], physics: true, asleep: true }, context);
+    await step(60);
+    for (const id of ["hit", "left", "told"]) assert.deepEqual([await get(id, "asleep"), await get(id, "ty")], [true, 1.005], id);
+
+    await r({ "$entityUpdate": "told", asleep: false }, context);
+    await r({ "$entityAdd": "ball", type: "sphere", translation: [-3, 1.1, 0], scale: [1, 1, 1], vx: 8, physics: true }, context);
+    await step(40);
+    assert.equal(await get("left", "asleep"), true);
+    assert.equal(await get("told", "asleep"), false);
+    assert.ok(Number(await get("told", "ty")) < 1.004);
+    assert.ok(Number(await get("hit", "tx")) > 0.2);
+
+    await r({ "$entityUpdate": "left", vx: 1, asleep: true }, context);
+    await step(10);
+    assert.deepEqual([await get("left", "asleep"), await get("left", "vx")], [true, 0]);
+    await r({ "$entityRemove": "shelf" }, context);
+    await step(10);
+    assert.ok(Number(await get("left", "ty")) < 1);
+  } finally {
+    r.destroy();
+  }
+});
+
 test("an entity is pinned with the one it is attached to", async () => {
   const r = physicsResolver();
   try {
@@ -1531,7 +1565,7 @@ function makeLocalWorker(gate: { shut: boolean; held: (() => void)[]; sent?: unk
 /** A world a worker steps, whose clock goes on by hand, a step at a `tick`, and the same one without a worker, `other`. */
 async function threadedWorld(t: TestContext, init: object, entities: object[]) {
   const gate = { shut: false, held: [] as (() => void)[], sent: [] as unknown[] };
-  const threaded = { r: createResolver([...coreNodes(), new EntityNode(), new PhysicsNode(() => makeLocalWorker(gate)), new CollisionNode(), new JointNode()]), context: {} as Context };
+  const threaded = { r: createResolver([...coreNodes(), new EntityNode(), new PhysicsNode(() => makeLocalWorker(gate)), new CollisionNode(), new JointNode(), new MeshNode()]), context: {} as Context };
   const alone = { r: physicsResolver(), context: {} as Context };
   let now = 1000;
   const ticks = new Map<number, (time: number) => void>();
@@ -1546,15 +1580,17 @@ async function threadedWorld(t: TestContext, init: object, entities: object[]) {
   for (const e of entities) await both(e);
   await both({ "$physicsInit": true, ...init });
   /** Go on by a step's time. */
-  const tick = async () => {
-    now += 1000 / 60 + 1e-6;
+  const tick = () => wait(1000 / 60 + 1e-6);
+  /** Go on by a frame of so many ms. */
+  const wait = async (ms: number) => {
+    now += ms;
     const due = [...ticks.values()];
     ticks.clear();
     for (const run of due) run(now);
     await settle();
   };
   const store = EntityNode.getStore(threaded.context, undefined);
-  return { threaded, both, tick, gate, store, other: EntityNode.getStore(alone.context, undefined) };
+  return { threaded, both, tick, wait, gate, store, other: EntityNode.getStore(alone.context, undefined) };
 }
 
 /** Wait until `check` is true, for two seconds at most. */
@@ -1822,6 +1858,59 @@ test("what falls asleep on a joint that is removed meanwhile falls", async (t) =
   const from = readBody(store, "tail")[1];
   for (let i = 0; i < 10; i++) await tick();
   assert.ok(readBody(store, "tail")[1] > from + 20, "it went with what it held, whatever has that id now");
+});
+
+test("a worker is only given what is awake or was changed", async (t) => {
+  const walls = Array.from({ length: 200 }, (_, i) => ({ "$entityAdd": `wall${i}`, physics: true, fixed: true, translation: [i * 3, 0, 0], scale: [1, 1, 1] }));
+  const { both, tick, gate, store, other } = await threadedWorld(t, { gravity: [0, -10, 0], hz: 60 }, [...walls, { "$entityAdd": "ball", type: "sphere", physics: true, translation: [30, 3, 0], scale: [1, 1, 1] }]);
+  for (let i = 0; i < 10; i++) await tick();
+  const counts = () => gate.sent.map(m => (m as { data?: { at?: Int32Array } }).data?.at?.length).filter(n => n !== undefined);
+  assert.equal(counts()[0], 201, "all of them at first");
+  gate.sent.length = 0;
+  for (let i = 0; i < 10; i++) await tick();
+  assert.ok(counts().length > 0 && counts().every(n => n === 1), `then the ball alone: ${counts()}`);
+
+  // A wall that goes has another take its place there, and one that moves is met where it is now
+  await both({ "$entityRemove": "wall3" });
+  await both({ "$entityUpdate": "wall10", translation: [30, -2, 0] });
+  for (let i = 0; i < 200; i++) await tick();
+  const at = (s: typeof store) => s.rows[s.slot("ball") * STRIDE + 1];
+  assert.ok(Math.abs(at(store) + 1) < 0.05, `it lies on the wall that was moved: ${at(store)}`);
+  assert.ok(Math.abs(at(store) - at(other)) < 0.02);
+  gate.sent.length = 0;
+  for (let i = 0; i < 5; i++) await tick();
+  assert.ok(counts().every(n => n === 0), `nothing once all is at rest: ${counts()}`);
+});
+
+test("what a worker steps is drawn on its way in every frame, however long the ones before took", async (t) => {
+  const { tick, wait, store } = await threadedWorld(t, { gravity: [0, 0] }, [box("ball", { translation: [0, 0], vx: 60 })]);
+  for (let i = 0; i < 5; i++) await tick();
+  const x = () => store.readDrawn(store.slot("ball"), new Float64Array(7))[0], from = x();
+  let was = from, all = 0;
+  // In ms, as frames of a busy page come
+  for (const took of [9, 31, 8, 8, 24, 7, 7, 7, 40, 6, 6, 6, 6, 18, 5, 5, 5, 33, 9, 9, 9, 9]) {
+    await wait(took);
+    all += took;
+    // A frame may be longer than what the worker was asked for, which the ones after it make up for
+    assert.ok(x() - was > 0.25, `${x() - was} in ${took} ms, after ${all}`);
+    was = x();
+  }
+  assert.ok(Math.abs(was - from - all * 0.06) < 0.1, `${was - from} in ${all} ms`);
+});
+
+test("what isn't a body is drawn where it is put, and a body on its way there", async () => {
+  const r = physicsResolver(), context = {} as Context;
+  try {
+    await r([{ "$entityInit": "#game" }, { "$entityAdd": "sky", translation: [0, 0, 0] }, { "$entityAdd": "lamp", parent: "sky", translation: [1, 0, 0] },
+      { "$entityAdd": "lift", physics: true, fixed: true, translation: [0, 0, 0] }], context);
+    const store = EntityNode.getStore(context, undefined), x = (id: string) => store.readDrawn(store.slot(id), new Float64Array(7))[0];
+    store.snapshotPlaces();
+    store.interpolationAlpha = 0.5;
+    await r([{ "$entityMove": "sky", translation: [10, 0, 0] }, { "$entityMove": "lift", translation: [10, 0, 0] }], context);
+    assert.deepEqual([x("sky"), x("lamp"), x("lift")], [10, 11, 5]);
+    await r({ "$entityUpdate": "sky", translation: [20, 0, 0] }, context);
+    assert.deepEqual([x("sky"), x("lamp")], [20, 21]);
+  } finally { r.destroy(); }
 });
 
 test("what is changed while a worker steps stands, and the rest goes on", async (t) => {
@@ -2628,6 +2717,17 @@ test("what hasn't moved is drawn exactly where it is between two steps", () => {
   }
 });
 
+test("an entity says where it is drawn between two steps", () => {
+  const resolver = createResolver([...coreNodes(), new EntityNode(), new PhysicsNode()]), context = {};
+  resolver({ $entityInit: "world" }, context);
+  resolver({ $entityAdd: "ball", type: "sphere", translation: [0, 2, 0], scale: [1, 1, 1] }, context);
+  const store = EntityNode.getStore(context, undefined);
+  store.rows[store.slot("ball") * STRIDE + F_TX] = 10;
+  store.interpolationAlpha = 0.25;
+  assert.deepEqual(resolver({ $entityGet: "ball", prop: "drawn" }, context), [2.5, 2, 0]);
+  assert.equal(resolver({ $entityGet: "ball", prop: "worldX" }, context), 10);
+});
+
 test("a child is drawn where its parent is in each frame", () => {
   const store = new EntityStore();
   for (const [id, x] of [["other", 500], ["boat", 0], ["raft", 100], ["mast", 10], ["flag", 1]] as const) {
@@ -2709,4 +2809,122 @@ test("destroying the resolver stops its worlds' loops", async () => {
   const stopped = await y();
   await new Promise(done => setTimeout(done, 60));
   assert.equal(await y(), stopped);
+});
+
+test("a threaded world walks, tells of contacts and drives joints as one without a worker does", async (t) => {
+  const solid = { physics: true, fixed: true, group: "land", mask: ["who"] };
+  const { tick, both, store, other, threaded } = await threadedWorld(t, { gravity: [0, -10, 0] }, [
+    { "$entityAdd": "gone", ...solid, translation: [-20, 0, 0], scale: [1, 1, 1] },
+    { "$entityAdd": "floor", ...solid, translation: [-50, -1, -50], scale: [100, 1, 100] },
+    { "$entityAdd": "raft", ...solid, fixed: false, mass: 900, moveX: 1, moveY: 0, moveZ: 0, translation: [-2, 0, -2], scale: [4, 0.25, 4] },
+    { "$entityAdd": "drawn", translation: [0, 0, 0], scale: [1, 1, 1] },
+    { "$entityAdd": "who", type: "capsule", translation: [-0.3, 1, -0.9], scale: [0.6, 0.6, 1.8], rx: -90, physics: true, mass: 80, group: "who", mask: ["land"], stepHeight: 0.35, moveX: 0, moveZ: 0 },
+    { "$entityAdd": "wheel", type: "cylinder", physics: true, mass: 20, group: "who", mask: [], translation: [10, 5, 0], scale: [1, 1, 0.3] },
+    { "$jointAdd": "axle", type: "general", a: "wheel", limits: [{ linearAxes: [0, 1, 2], max: 0 }, { angularAxes: [0, 1], max: 0 }], drives: [{ type: "angular", axis: 2, velocityTarget: 90, maxForce: 50 }] },
+  ]);
+  const { r, context } = threaded, hits: unknown[] = context.hits = [];
+  await r({ "$collisionOn": true, groups: ["who", "land"], on: "start", do: [{ "$push": [{ "$var": "hits" }, [{ "$var": "collisionB" }, { "$var": "collisionPoint" }, { "$var": "collisionSpeed" }, { "$var": "collisionImpulse" }]] }] }, context);
+  for (let i = 0; i < 60; i++) await tick();
+  await both({ "$entityRemove": "gone" });
+  await both({ "$entityUpdate": "who", moveX: 1.5 });
+  for (let i = 0; i < 60; i++) await tick();
+  const on = (s: EntityStore) => s.meta[s.motion[s.slot("who") * MOTION + 21] - 1]?.id;
+  assert.equal(on(store), "raft");
+  assert.equal(on(other), "raft");
+  for (const [id, at] of [["who", 0], ["who", 1], ["raft", 0], ["wheel", 6]] as const) {
+    const [a, b] = [store, other].map(s => s.rows[s.slot(id) * STRIDE + at]);
+    // The worker is a few steps behind, or took the change up a step later
+    assert.ok(Math.abs(a - b) < 0.2, `${id} ${at}: ${a} and ${b}`);
+  }
+  const [[what, point, speed, impulse]] = hits as [string, number[], number, number][];
+  assert.equal(what, "raft");
+  assert.ok(point.length === 3 && speed > 1 && impulse > 80, `${point} at ${speed} by ${impulse}`);
+});
+
+test("a threaded world has the models, joints and water one on this thread has", async (t) => {
+  const land = file([{ name: "land", mesh: 0, scale: [10, 1, 10], physics: { collider: { geometry: { mesh: 0 } } } }]), scene = (of: object, name: string) => new MeshNode().parseGLTF(of as Parameters<MeshNode["parseGLTF"]>[0], { name });
+  const { tick, both, store, other } = await threadedWorld(t, { gravity: [0, -10, 0] }, [
+    { "$meshRegister": "land", scene: await scene(land, "land") },
+    { "$meshRegister": "car", scene: await scene(car(), "car") },
+    { "$entityAdd": "land", mesh: "land", physics: true, fixed: true },
+    { "$entityAdd": "car", mesh: "car", physics: true, translation: [0, 0.7, 0] },
+    { "$entityAdd": "lake", type: "quad", physics: true, fixed: true, trigger: true, density: 1000, translation: [20, 0, -5], scale: [10, 3, 10] },
+    { "$entityAdd": "float", type: "quad", physics: true, mass: 500, translation: [25, 3, 0], scale: [1, 1, 1] },
+  ]);
+  const at = (from: EntityStore, id: string) => [...from.rows.subarray(from.slot(id) * STRIDE, from.slot(id) * STRIDE + 3)];
+  const alike = (what: string, by: number) => {
+    for (const id of ["car", "float", ...WHEELS.map(([name]) => `car/wheel${name}`)]) at(store, id).forEach((v, k) => assert.ok(Math.abs(v - at(other, id)[k]) <= by, `${what}, ${id}: ${at(store, id)} and ${at(other, id)}`));
+  };
+  await tick();
+  for (let i = 0; i < 90; i++) { await tick(); alike(`after ${i + 2} steps`, 1e-4); }
+  assert.notEqual(store.disturbed, null, "a worker steps it");
+  // One that comes later, with shapes the worker hasn't been sent
+  await both({ "$meshRegister": "crate", scene: await scene(file([{ name: "crate", physics: collider(0) }], { shapes: [boxShape(0.8, 0.8, 0.8)] }), "crate") });
+  await both({ "$entityAdd": "crate", mesh: "crate", physics: true, translation: [-6, 1, 0] });
+  await both({ "$jointUpdate": ["car/axleBL", "car/axleBR"], drives: [{ type: "angular", axis: 0, velocityTarget: 1000, maxForce: 600 }] });
+  for (let i = 0; i < 90; i++) await tick();
+  // It takes up what it is told a step later or two
+  alike("driving", 0.4);
+  assert.ok(Math.abs(at(store, "car")[2]) > 1, "it drives");
+  for (const from of [store, other]) assert.ok(Math.abs(at(from, "crate")[1] - 0.4) < 0.01, `the crate lies at ${at(from, "crate")}`);
+});
+
+test("a capsule lies on its side and stands on its end if it is held up", async () => {
+  for (const [more, height] of [[{ rx: 90 }, 5], [{ fixedRotation: true }, 15]] as const) {
+    const { r, step, get } = await floorWorld({ type: "capsule", scale: [10, 10, 30], translation: [20, 0, 20], ...more });
+    try {
+      await step(180);
+      near(await get("bullet", "tz") + 15, height, "its middle");
+      near(await get("bullet", "tx"), 20, "it doesn't roll");
+    } finally {
+      r.destroy();
+    }
+  }
+});
+
+test("a loop with a step in every frame has a body where it is at the end of each", async t => {
+  const { wait, other } = await threadedWorld(t, { gravity: [0, 0], everyFrame: true }, [
+    { "$entityAdd": "a", physics: true, translation: [0, 0], scale: [1, 1], vx: 100 },
+    { "$entityAdd": "still", physics: true, translation: [0, 50], scale: [1, 1] },
+  ]);
+  // The first frame has no time of its own yet
+  await wait(16);
+  const x = () => other.rows[other.slot("a") * STRIDE + F_TX];
+  let at = x(), steps = other.clock;
+  for (const ms of [6, 9, 16, 5]) {
+    await wait(ms);
+    at += ms / 10;
+    assert.ok(Math.abs(x() - at) < 1e-3, `${x()} after ${ms} ms, not ${at}`);
+    assert.equal(other.interpolationAlpha, 1);
+  }
+  // One that takes long is gone through in several steps, and one that takes hardly any waits for the next
+  await wait(50);
+  assert.ok(Math.abs(x() - (at += 5)) < 1e-3);
+  steps = other.clock;
+  await wait(1);
+  assert.equal(other.clock, steps);
+  await wait(7);
+  assert.ok(Math.abs(x() - (at += 0.8)) < 1e-3);
+});
+
+test("a body at rest falls asleep after as long at any rate", () => {
+  for (const hz of [60, 82, 144, 164, 240, 480]) {
+    const { store, add, at } = bodyWorld(DOWN_3D), box = add("box", [0, 0, 0.5], [1, 1, 1]);
+    add("floor", [0, 0, -0.5], [10, 10, 1], { fixed: true });
+    let steps = 0;
+    while (!at(box).asleep && steps < hz * 5) {
+      physicsStep(store, { gravity: DOWN_3D, damping: 0, bounds: null }, 1 / hz);
+      steps++;
+    }
+    assert.ok(Math.abs(steps / hz - 1.5) < 0.05, `${steps / hz} s at ${hz} Hz`);
+  }
+});
+
+test("a body that slows down for a moment only doesn't fall asleep at a high rate", () => {
+  // Thrown up without a floor, it hangs still at the top
+  for (const hz of [60, 240]) {
+    const { store, add, at } = bodyWorld([0, 0, -0.05]), ball = add("ball", [0, 0, 0], [1, 1, 1], { type: "sphere", vz: 0.05 });
+    for (let i = 0; i < hz * 3; i++) physicsStep(store, { gravity: [0, 0, -0.05], damping: 0, bounds: null }, 1 / hz);
+    assert.ok(!at(ball).asleep && at(ball).vz < -0.05, `at ${hz} Hz`);
+  }
 });

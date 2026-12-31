@@ -55,6 +55,47 @@ test("the parts of an entity look as it does, but for what is set on one of them
   assert.deepEqual([red("a/hull"), red("a/motor"), shadow("a/hull"), shadow("a/motor")], [1, 0.5, true, true]);
 });
 
+test("an entity gives its parts by id and the box of its mesh, unless it has fields of those names", async t => {
+  const { run } = createWorld(t);
+  await run(
+    { $entityInit: "world" }, { $meshRegister: "boat", scene: boat() }, { $meshRegister: "card", ...square(2) },
+    { $entityAdd: "a", mesh: "boat", scale: [3, 3, 3] }, { $entityAdd: "b", mesh: "card" }, { $entityAdd: "c", type: "pivot", parts: 7 },
+  );
+  const read = (id: string) => run({ $entityGet: id, prop: ["parts", "bounds"] });
+  assert.deepEqual(await read("a"), { parts: ["a/hull", "a/motor"], bounds: { min: [0, 0, 0], max: [5, 2, 0] } });
+  assert.deepEqual(await read("b"), { parts: [], bounds: { min: [0, 0, 0], max: [2, 2, 0] } });
+  assert.deepEqual(await read("c"), { parts: 7, bounds: null });
+});
+
+test("a mesh that says how it looks keeps that as a part, and is named after it in a thing of its own", async t => {
+  const { run, store } = createWorld(t);
+  const plain = { color: [1, 1, 1, 1], drawDistance: 9 }, scene = (looks: object) => boat({ "file/hull/0": square(1), "file/motor/0": { ...square(1), looks, lod: true } });
+  await run({ $entityInit: true }, { $meshRegister: "boat", scene: scene(plain), node: "hull" }, { $meshRegister: "other", scene: scene({ color: [0, 0, 1, 1] }), node: "hull" });
+  await run({ $entityAdd: "a", mesh: "boat", color: [0.5, 0, 0, 1], drawDistance: { times: 100, least: 4 } });
+  const s = store(), red = (id: string) => s.rows[s.slot(id) * STRIDE + F_CR], far = (id: string) => s.meta[s.slot(id)]?.drawDistance;
+  assert.deepEqual([...s.meshes.keys()].sort(), ["boat", "boat/hull", "boat/motor", "other", "other/hull", "other/motor"]);
+  assert.deepEqual([s.meshes.get("boat/hull")?.lod, s.meshes.get("boat/motor")?.lod], [false, true]);
+  assert.deepEqual([red("a/hull"), red("a/motor"), far("a/hull"), far("a/motor")], [0.5, 1, { times: 100, least: 4 }, 9]);
+  await run({ $entityUpdate: "a", color: [0.25, 0, 0, 1], drawDistance: null });
+  assert.deepEqual([red("a/hull"), red("a/motor"), far("a/hull"), far("a/motor")], [0.25, 1, undefined, 9]);
+  await run({ $entityUpdate: "a/motor", color: [0.75, 0, 0, 1] });
+  assert.equal(red("a/motor"), 0.75);
+  // Its parts are the same ones, but look as its new mesh says
+  await run({ $entityUpdate: "a", mesh: "other" });
+  assert.deepEqual([red("a/hull"), red("a/motor")], [0.25, 0]);
+});
+
+test("a thing of a file that is one mesh is that mesh, and collides as it says", async t => {
+  const { run, store } = createWorld(t);
+  const scene = { meshes: { "file/stone/0": square(1) }, nodes: [{ id: "file", parent: null, type: "pivot", ...still, mesh: null }, { id: "file/stone", parent: "file", type: "mesh", ...still, translation: [7, 0, 0], mesh: "file/stone/0" }] };
+  await run({ $entityInit: true }, { $meshRegister: "stone", scene, node: "stone" }, { $entityAdd: "a", mesh: "stone", translation: [1, 0, 0] });
+  const s = store();
+  assert.deepEqual([[...s.meshes.keys()], s.count, s.meta[s.slot("a")]?.model], [["stone"], 1, false]);
+  const solid = { ...scene, nodes: [scene.nodes[0], { ...scene.nodes[1], collider: { shape: "sphere", size: [1, 1, 1], mesh: undefined } }] };
+  await run({ $meshRegister: "stone", scene: solid, node: "stone" });
+  assert.equal(s.meta[s.slot("a")]?.collider?.shape, "sphere");
+});
+
 test("a ray that hits a part hits the entity, once and by its group", async t => {
   const { run } = createWorld(t);
   await run({ $entityInit: true }, { $meshRegister: "boat", scene: boat() }, { $entityAdd: "a", mesh: "boat", group: "boats" }, { $entityUpdate: "a/motor", translation: [0, 0, 2] });

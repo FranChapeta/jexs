@@ -4,6 +4,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { coreNodes, createResolver, Node, type Context } from "@jexs/core";
 import { GlNode } from "../src/nodes/GlNode.js";
 import type { GlInstance } from "../src/gl/types.js";
+import { createScene } from "./scene.js";
 
 /** Notes how much time each run is told has gone by, and gives what `answer` does. */
 class ProbeNode extends Node {
@@ -83,4 +84,28 @@ test("a run that waits is dropped when its scene is destroyed", async t => {
   inst.destroyed = true;
   await wait(20);
   assert.deepEqual(probe.deltas, []);
+});
+
+test("a scene that onFrame destroys isn't drawn anymore", async t => {
+  const { run, frame, draws, inst, isAsked } = await createScene(t, { perspective: true, onFrame: [{ $if: { $var: "over" }, then: { $glDestroy: true } }] });
+  await run({ $entityAdd: "a", type: "sphere", translation: [0, 0, 0], scale: [1, 1, 1] });
+  frame();
+  assert.equal(draws.length, 1);
+  await run({ $setVars: { over: true } });
+  await run({ $entityMove: "a", translation: [1, 0, 0] });
+  frame();
+  assert.ok(inst.destroyed);
+  assert.equal(draws.length, 0);
+  assert.ok(!isAsked(), "nor is there another frame");
+});
+
+test("what onFrame moves is drawn in that frame", async t => {
+  const { run, frame, store, inst } = await createScene(t, { perspective: true, onFrame: [{ $entityMove: "a", translation: [{ $var: "glTime" }, 0, 0] }] });
+  await run({ $entityAdd: "a", type: "quad", translation: [0, 0, 0], scale: [1, 1, 1] });
+  for (let i = 0; i < 3; i++) {
+    const { clock } = store;
+    assert.ok(frame());
+    assert.ok(store.clock > clock, "it was moved");
+    assert.equal(inst.drawnClock, store.clock, "and drawn after that");
+  }
 });

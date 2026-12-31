@@ -6,7 +6,7 @@
  * turns with its entities, and turns the bodies it pulls on away from their centers.
  */
 
-import { EntityStore, STRIDE, F_QX, F_QY, F_QZ, F_QW, F_SX, F_SZ, F_FLAGS, FLAG_ORIGIN } from "./EntityStore.js";
+import { EntityStore, STRIDE, F_QX, F_QY, F_QZ, F_QW, F_SX, F_SZ, F_FLAGS, FLAG_ORIGIN, FLAG_SLEEPING, MOTION, M_INV_MASS } from "./EntityStore.js";
 import type { Vec } from "@jexs/core";
 import {
   bodies, BODY, B_X, findCenter, B_V, B_V0, B_W, B_W0, B_INV, B_TURN, B_REACH,
@@ -14,15 +14,19 @@ import {
 } from "./bodies.js";
 import { findBody } from "./family.js";
 import { rotateVecByQuat } from "./quat.js";
+import {
+  addJointRows, addRepairRows, closeRows, holdRows, makePlace, openRows, pullRows, readPlace, recallRows, rememberRows, type AxisJoint, type Frames, type Place,
+} from "./jointRows.js";
 import { groupBodies, sharedGroup, keepAwake, wakeBody } from "./sleep.js";
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
-export type ConstraintType = "distance" | "spring" | "ball" | "hinge";
+export type ConstraintType = "distance" | "spring" | "ball" | "hinge" | "general";
 
-export interface Constraint {
+export interface Constraint extends AxisJoint {
   id: string;
   type: ConstraintType;
+  /** Either is the world for a general joint if it is empty, its anchor being a place in it. */
   entityA: string;
   entityB: string;
   restLength: number;
@@ -40,11 +44,20 @@ export interface Constraint {
   maxAngle: number;
   /** Whether what it joins still collides with each other. */
   collide?: boolean;
+  /** The entity whose model it is of. */
+  owner?: string;
   /** What it was pulled and turned by in the last step, per second, which is about what it needs in the next. */
   pull?: number[];
   twist?: number[];
   /** How far its anchors were apart when it was last solved. */
   seen?: number;
+}
+
+/** A general joint as it is within one step: how B was placed from A before it, and is now. */
+interface General {
+  joint: Constraint; slotA: number; slotB: number; a: number; b: number; now: Place;
+  /** Left out while both sleep: if one is woken within the step, neither has moved in it yet. */
+  before?: Place;
 }
 
 /** A joint as it is within one step: its bodies, what its anchors are apart, and what they were before the step. */
@@ -138,16 +151,61 @@ function readArm(store: EntityStore, slot: number, anchor: Vec | undefined): num
   return readAnchor(store, slot, anchor).map((p, k) => p - center[k]);
 }
 
+/** The way an entity's x, y and z axes point in the world, one after the other. */
+function readAxes(store: EntityStore, slot: number): number[] {
+  if (slot === -1) return [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  const d = store.rows, q = slot * STRIDE + F_QX, x = d[q], y = d[q + 1], z = d[q + 2], w = d[q + 3];
+  return [
+    1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 * (x * z - y * w),
+    2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w),
+    2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y),
+  ];
+}
+
+/** Where an entity is held, or that place in the world without one. */
+const readPlaceOf = (store: EntityStore, slot: number, anchor: Vec | undefined): number[] =>
+  slot === -1 ? [0, 1, 2].map(k => anchor?.[k] ?? 0) : readAnchor(store, slot, anchor);
+
+/** Read where the frames of a general joint are. */
+function readFrames(store: EntityStore, { joint: { anchorA, anchorB }, slotA, slotB }: Pick<General, "joint" | "slotA" | "slotB">): Frames {
+  return {
+    at: readPlaceOf(store, slotA, anchorA), to: readPlaceOf(store, slotB, anchorB),
+    axesA: readAxes(store, slotA), axesB: readAxes(store, slotB),
+  };
+}
+
+const _nowhere = makePlace();
+
+/** Whether what carries an entity moves and is awake. */
+function isRestless(store: EntityStore, slot: number): boolean {
+  if (slot === -1) return false;
+  const body = findBody(store, slot);
+  return store.motion[body * MOTION + M_INV_MASS] > 0 && !(store.rows[body * STRIDE + F_FLAGS] & FLAG_SLEEPING);
+}
+
+let _opened: General[] = [], _general: General[] = [];
+
+/** Whether what a joint was given for is gone. */
+export const isUndone = (store: EntityStore, { type, entityA, entityB }: Constraint): boolean =>
+  [entityA, entityB].some(id => store.slot(id) === -1 && !(type === "general" && id === ""));
+
 /** Read what every joint holds before the step moves it. Joints whose entity is gone are dropped. */
 export function openJoints(store: EntityStore, constraints: Constraint[]): Held[] {
   const held: Held[] = [];
+  _opened = [];
   for (let i = constraints.length - 1; i >= 0; i--) {
     const joint = constraints[i], slotA = store.slot(joint.entityA), slotB = store.slot(joint.entityB);
-    if (slotA === -1 || slotB === -1) {
+    if (isUndone(store, joint)) {
       constraints.splice(i, 1);
       continue;
     }
-    if (findBody(store, slotA) === findBody(store, slotB)) continue;
+    if (slotA !== -1 && slotB !== -1 && findBody(store, slotA) === findBody(store, slotB)) continue;
+    if (joint.type === "general") {
+      const h: General = { joint, slotA, slotB, a: 0, b: 0, now: _nowhere };
+      if (isRestless(store, slotA) || isRestless(store, slotB)) h.before = readPlace(readFrames(store, h), makePlace());
+      _opened.push(h);
+      continue;
+    }
     const h: Held = {
       joint, slotA, slotB, a: 0, b: 0, flat: isFlat(store, slotA, slotB), ra: [], rb: [], gap: [],
       fromA: readArm(store, slotA, joint.anchorA), fromB: readArm(store, slotB, joint.anchorB), before: readGap(store, slotA, slotB, joint), ease: [],
@@ -161,6 +219,19 @@ export function openJoints(store: EntityStore, constraints: Constraint[]): Held[
     held.push(h);
   }
   return held;
+}
+
+/** What every joint that was read holds. */
+export function* findHeld(held: Held[]): Generator<number> {
+  for (const { slotA, slotB } of [...held, ..._opened]) {
+    if (slotA !== -1) yield slotA;
+    if (slotB !== -1) yield slotB;
+  }
+}
+
+/** The bodies of every joint that don't collide with each other. */
+export function* findJoined(store: EntityStore, held: Held[]): Generator<[number, number]> {
+  for (const { joint, slotA, slotB } of [...held, ..._opened]) if (!joint.collide && slotA !== -1 && slotB !== -1) yield [findBody(store, slotA), findBody(store, slotB)];
 }
 
 /** Wake the bodies of a joint that has gone, for what it held them from. */
@@ -216,7 +287,7 @@ function readAnchors(store: EntityStore, h: Held, here = false): void {
 }
 
 /** Take in the joints the solver is to hold. Returns how many. */
-export function loadJoints(store: EntityStore, held: Held[]): number {
+export function loadJoints(store: EntityStore, held: Held[], dt: number): number {
   _held = [];
   for (const h of held) {
     const { joint } = h;
@@ -231,11 +302,37 @@ export function loadJoints(store: EntityStore, held: Held[]): number {
     if (joint.type === "hinge") Object.assign(h, readTurn(store, h));
     _held.push(h);
   }
-  return _held.length;
+  loadGeneral(store, dt);
+  return _held.length + _general.length;
+}
+
+/** Take in the general joints. */
+function loadGeneral(store: EntityStore, dt: number): void {
+  _general = [];
+  openRows();
+  for (const h of _opened) {
+    if (!isRestless(store, h.slotA) && !isRestless(store, h.slotB)) continue;
+    h.a = h.slotA === -1 ? 0 : useBody(store, h.slotA);
+    h.b = h.slotB === -1 ? 0 : useBody(store, h.slotB);
+    if (h.a === h.b || inverseMass(h.a) + inverseMass(h.b) === 0) continue;
+    if (!isAwake(store, h.a) && !isAwake(store, h.b)) continue;
+    for (const body of [h.a, h.b]) if (inverseMass(body) > 0) wakeBody(store, slotAt(body));
+    groupBodies(h.a, h.b);
+    const frames = readFrames(store, h);
+    h.now = readPlace(frames, makePlace());
+    addJointRows(h.joint, h.a, h.b, h.before ?? h.now, h.now, frames.to, dt);
+    _general.push(h);
+  }
+  closeRows();
+}
+
+/** Give the general joints what they were given in the last step. They come before the contacts: what stands on a wheel is to press it down for the ground to hold it. */
+export function recallGeneral(dt: number): void {
+  if (_general.length > 0) recallRows(dt);
 }
 
 /** The groups of bodies that joints hold. */
-export const jointGroups = (): Set<number> => new Set(_held.map(({ a, b }) => sharedGroup(a, b)));
+export const jointGroups = (): Set<number> => new Set([..._held, ..._general].map(({ a, b }) => sharedGroup(a, b)));
 
 /** What a joint's anchors and bodies have been parted and turned by since the step moved them, along the axes it holds them. */
 function readChange({ a, b, ra, rb, flat }: Held, since: number, sinceTurn: number): { part: number[]; turn: number[] } {
@@ -346,7 +443,7 @@ function limit(h: Held, turn: number[], dt: number): void {
  * reaches the other. Returns the most it changed how fast any two anchors part.
  */
 export function pullJoints(dt: number): number {
-  let most = 0;
+  let most = pullGeneral();
   for (const h of _held.reverse()) {
     if (h.joint.type === "spring") continue;
     const { before } = h;
@@ -372,8 +469,17 @@ export function pullJoints(dt: number): number {
   return most;
 }
 
+let _back = false;
+
+function pullGeneral(): number {
+  if (_general.length === 0) return 0;
+  _back = !_back;
+  return pullRows(_back);
+}
+
 /** Note how fast the bodies of every joint part and turn, for contacts to leave as it is. */
 export function holdJoints(dt: number): void {
+  if (_general.length > 0) holdRows();
   for (const h of _held) {
     const { part, turn } = readChange(h, B_V0, B_W0), speed = readChange(h, 0, 0);
     h.gap = h.gap.map((g, k) => g + part[k] * dt);
@@ -385,7 +491,7 @@ export function holdJoints(dt: number): void {
 
 /** Go through every joint once, leaving it as fast as `holdJoints` found it. Returns the most it changed that. */
 export function keepJoints(): number {
-  let most = 0;
+  let most = pullGeneral();
   for (const h of _held.reverse()) {
     if (h.joint.type === "spring") continue;
     if (h.joint.type === "hinge") {
@@ -421,14 +527,32 @@ export function closeJoints(store: EntityStore, dt: number): void {
     h.joint.pull = h.pull.map(p => p / dt);
     h.joint.twist = h.twist.map((t, k) => (t - (h.low + h.high) * h.axis[k]) / dt);
   }
+  if (_general.length > 0) rememberRows(dt);
   const rigid = _held.filter(h => h.joint.type !== "spring");
   if (rigid.length > 0) repair(store, rigid);
+  if (_general.length > 0) repairGeneral(store);
   for (const h of _held) {
     const length = h.joint.seen = measure(readGap(store, h.slotA, h.slotB, h.joint));
     if (h.joint.type === "spring" || Math.abs(length - (isPin(h) ? 0 : h.joint.restLength)) <= SETTLED * smallerReach(h)) continue;
     keepAwake(h.a);
     keepAwake(h.b);
   }
+}
+
+/** Move the bodies of the general joints to where their stiff limits let them be. */
+function repairGeneral(store: EntityStore): void {
+  clearSpeeds();
+  openRows();
+  let most = 0;
+  for (const h of _general) {
+    const frames = readFrames(store, h);
+    readPlace(frames, h.now);
+    most = Math.max(most, addRepairRows(h.joint, h.a, h.b, h.now, frames.to));
+  }
+  if (most < RIGHT) return;
+  closeRows();
+  for (let i = 0; i < REPAIRS; i++) if (pullRows(i % 2 === 1) < RIGHT) break;
+  placeBodies(store, 1);
 }
 
 /** How far the smaller of its bodies reaches. */

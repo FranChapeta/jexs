@@ -2,7 +2,7 @@
  * GL engine type definitions.
  */
 
-import { EntityStore, type EntrySkin, type TextureWrap } from "@jexs/physics";
+import { EntityStore, type EntrySkin, type MeshEntry, type TextureWrap } from "@jexs/physics";
 import { Context } from "@jexs/core";
 import type { MsdfFont } from "./msdfText.js";
 import type { EquirectSkyProgram } from "./skybox.js";
@@ -304,6 +304,8 @@ export interface GlInstance {
   shaders: CountedMap<CustomShader>;
   /** How often a mesh was put on the card, taken off it or given simpler versions. */
   meshChanges: number;
+  /** What puts a mesh on the card that was left off it, as nothing was drawn with it when it was registered: see `showMesh`. */
+  undrawn: WeakMap<MeshEntry, () => void>;
   /** Registered MSDF fonts (atlas texture + parsed metrics), keyed by glFont name.
    *  glText with `font` matching a key renders via the MSDF path (crisp at any
    *  scale); any other font string falls back to the canvas texture (Tier 1). */

@@ -106,6 +106,7 @@ test("a mesh is only kept on the card, and comes back from there once for what g
     },
   });
   await run(mesh(1));
+  await new Promise(done => setTimeout(done));
   const rock = store.meshes.get("rock");
   assert.deepEqual([rock?.positions, rock?.indices], [undefined, undefined]);
   await run({ $entityAdd: "e", type: "mesh", mesh: "rock", translation: [0, 0, 0], scale: [1, 1, 1] });
@@ -125,4 +126,50 @@ test("a mesh is only kept on the card, and comes back from there once for what g
   assert.deepEqual(calls, []);
   await run(mesh(1, { normals: [0, 0, 1, 0, 0, 1, 0, 0, 1] }));
   assert.ok(calls.includes("bufferData"));
+});
+
+test("a mesh that bodies collide as keeps its triangles, and one that is only that isn't put on the card", async t => {
+  const reads: number[] = [], { run, store, calls, frame, draws } = await createScene(t, { perspective: true }, undefined, { getBufferSubData: () => { reads.push(1); } });
+  await run(mesh(1));
+  await run({ $entityAdd: "e", type: "mesh", mesh: "rock", physics: true, fixed: true, translation: [0, 0, 0], scale: [1, 1, 1] });
+  await new Promise(done => setTimeout(done));
+  const rock = store.meshes.get("rock");
+  assert.equal(rock?.positions?.length, 9);
+  assert.equal(rock?.normals, undefined);
+  assert.equal((await run({ $glRaycast: true, from: [0.2, 0.2, 5], dir: [0, 0, -1] }) as unknown[]).length, 1);
+  assert.deepEqual(reads, []);
+  // It is still known by all it had
+  calls.length = 0;
+  await run(mesh(1));
+  assert.deepEqual(calls, []);
+
+  const at = { translation: [0, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1, 1] }, shape = { positions: [0, 0, 0, 1, 0, 0, 0, 1, 0], indices: [0, 1, 2] };
+  const nodes = [{ id: "f", parent: null, ...at }, { id: "f/hut", name: "hut", parent: "f", ...at, mesh: "f/walls", collider: { shape: "mesh", mesh: "f/simple" } }];
+  await run({ $glRegisterMesh: "hut", scene: { meshes: { "f/walls": shape, "f/simple": { ...shape, positions: [0, 0, 0, 2, 0, 0, 0, 2, 0] } }, nodes }, node: "hut" });
+  const hut = store.meshes.get("hut"), [simple] = hut?.meshes?.values() ?? [];
+  assert.ok(hut?.gpu);
+  assert.equal(simple.gpu, undefined);
+  assert.equal(simple.positions?.length, 9);
+  frame();
+  assert.equal(simple.gpu, undefined, "it stays off the card while nothing is drawn with it");
+
+  // Until something is
+  const warned = t.mock.method(console, "warn", () => {});
+  await run({ $entityAdd: "c", type: "mesh", mesh: "hut/simple", translation: [0, 0, 0], scale: [1, 1, 1] });
+  frame();
+  assert.ok(simple.gpu);
+  assert.ok(draws.length > 0);
+  assert.equal(warned.mock.callCount(), 0);
+  // It is still collided with
+  await new Promise(done => setTimeout(done));
+  assert.equal(simple.positions?.length, 9);
+});
+
+test("a mesh that others only collide as may be what another is drawn as where it is small", async t => {
+  const { run, store } = await createScene(t, { perspective: true });
+  const at = { translation: [0, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1, 1] }, shape = { positions: [0, 0, 0, 1, 0, 0, 0, 1, 0], indices: [0, 1, 2] };
+  const nodes = [{ id: "f", parent: null, ...at }, { id: "f/hut", name: "hut", parent: "f", ...at, mesh: "f/walls", collider: { shape: "mesh", mesh: "f/simple" } }];
+  await run({ $glRegisterMesh: "hut", scene: { meshes: { "f/walls": shape, "f/simple": { ...shape, positions: [0, 0, 0, 2, 0, 0, 0, 2, 0] } }, nodes }, node: "hut" });
+  await run({ $glRegisterMesh: "far", ...shape, positions: [0, 0, 0, 3, 0, 0, 0, 3, 0], lod: [{ mesh: "hut/simple", below: 0.1 }] });
+  assert.ok(store.meshes.get("hut/simple")?.gpu);
 });

@@ -136,6 +136,8 @@ What doesn't have to be seen from afar at all, such as grass or small stones, ca
 
 It fades out over the last tenth of that, and past it is neither drawn nor casts a shadow. It still collides.
 
+`{ "times": 130, "least": 45 }` goes by how large it is instead: 130 times the radius of the ball around it, and at least 45. An entity with a whole file as its mesh passes it on to its parts, so the handles of a car go sooner than its body.
+
 Through a scope or binoculars things are seen from further away: with a `fov` under 60, the distance grows as much as things look larger. At a `fov` of 30 that is a bit over twice.
 
 For a slower device, or as a setting of a game, `distanceScale` changes all of these distances at once. It is on `$glInit`, or at any time on `$glSettings`:
@@ -160,6 +162,8 @@ An imported mesh is cut out, blended or solid as its material says.
 All that is see-through is blended, such as water with an `opacity` of 0.6. It gets no `ssao`, and light goes through it as if it weren't there. `"castShadow": true` gives it the shadow of something solid, in the shape of its texture if that has clear parts.
 
 Save pictures without clear parts in a file that has no alpha, such as a JPEG or a WebP without it: they load faster.
+
+Pictures are decoded beside the frames, so one can be loaded while something moves. Firefox does so for PNG and WebP but not for JPEG, so save what is loaded during a game as one of those.
 
 ## Both sides of a surface
 
@@ -262,6 +266,8 @@ A scene is drawn with as many pixels as the screen has where the canvas is. Two 
 | `resolution` | The most lines to draw, such as `1080` or `720`. `0`, the default, is as many as the screen has there, which is also the most it can be |
 | `renderScale` | The share of those to draw on each side, from `0.1` to `2`. At `0.5` a quarter of the pixels are drawn; over `1` it is smoother than the screen, and slower |
 
+How many frames a second there are is as the screen shows them, or fewer with `maxFps`: a scene that takes a little longer than a frame of a fast screen goes up and down between two rates, where every second frame looks steadier.
+
 The picture is stretched over the canvas, so where things are, how wide outlines and blurs look and what `$glHit` finds stay the same. HTML over the canvas stays sharp, and a `$glSnapshot` has its full size.
 
 As a select and a slider in the settings of a game:
@@ -321,6 +327,8 @@ GPU: 0.89 ms
 ```
 
 A frame has 16.7 ms at 60 frames a second. When it is slow but the card takes far less than that, the time goes to the script instead: the entities, the physics or `onFrame`.
+
+In each frame the physics steps first, then `onFrame` runs, and then the scene is drawn: what `onFrame` moves is seen in the same frame. Work that comes up every so often, such as looking for what is near, is better done there a little at a time than on timers of its own, which come between two frames and can make one late.
 
 Fewer draw calls take the script less. Entities with the same shape and picture are drawn with one call, whatever their color. So are different meshes of up to 4,096 vertices that share their pictures, in browsers with `WEBGL_multi_draw`, such as Chrome and Safari, so have small models share one picture where they can. Those that bend, have a `shader` or have `lod` set to `true` take a call for each mesh.
 

@@ -1,4 +1,4 @@
-/** What the first bytes of a picture's file tell of it, without decoding it. */
+/** Decoding a picture's file, and what its first bytes tell of it before. */
 
 /** Whether a picture has no part that can be seen through, as its format has none or it says so. False where that isn't known. */
 export async function isSolidPicture(file: Blob): Promise<boolean> {
@@ -25,3 +25,30 @@ async function hasClearColor(file: Blob): Promise<boolean> {
   }
   return true;
 }
+
+/**
+ * Decode a picture without holding up the frames, with colors as they are in the file: blending is what applies alpha to
+ * them. Firefox decodes for `createImageBitmap` on the main thread, even when a worker asks, but not for `ImageDecoder`.
+ * That one doesn't turn a photo by what its file says though, and may lose the colors of what is all clear, so a picture
+ * with such parts goes there only if its `clearColors` aren't needed.
+ */
+export async function decodePicture(file: Blob, clearColors: boolean, options?: ImageBitmapOptions): Promise<ImageBitmap | VideoFrame> {
+  if (typeof ImageDecoder === "function" && !clearColors && (file.type === "image/png" || file.type === "image/webp")) {
+    try {
+      const { colorSpaceConversion } = options ?? {};
+      const decoder = new ImageDecoder({ data: await file.arrayBuffer(), type: file.type, colorSpaceConversion });
+      try {
+        return (await decoder.decode()).image;
+      } finally {
+        decoder.close();
+      }
+    } catch {
+      // It may still be read the other way
+    }
+  }
+  return createImageBitmap(file, { premultiplyAlpha: "none", ...options });
+}
+
+/** How many pixels a decoded picture has across and down. */
+export const sizeOf = (picture: Exclude<TexImageSource, ImageData | HTMLVideoElement | OffscreenCanvas>): { width: number; height: number } =>
+  "displayWidth" in picture ? { width: picture.displayWidth, height: picture.displayHeight } : picture;

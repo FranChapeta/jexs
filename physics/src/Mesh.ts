@@ -9,6 +9,8 @@
  *  - `bvh` + `positions` + `indices` are kept when the mesh is used for collision.
  */
 
+import type { JointDrive, JointLimit } from "./jointRows.js";
+
 export interface Bounds {
   min: [number, number, number];
   max: [number, number, number];
@@ -45,6 +47,49 @@ export interface MeshMaterial {
   linear?: boolean;
 }
 
+/** What a node of a model collides as, around its own origin. */
+export interface Collider {
+  shape: "box" | "sphere" | "cylinder" | "capsule" | "cone" | "mesh";
+  /** How large it is along the node's x, y and z. A cylinder, a capsule and a cone stand along y, as those of a glTF file do. */
+  size?: [number, number, number];
+  /** For `mesh`, the id of the one whose triangles it is. */
+  mesh?: string;
+  /** Whether it only tells of what is in it. */
+  trigger?: boolean;
+  /** As those of an entity, which it has from that when they are left out. */
+  friction?: number;
+  restitution?: number;
+  group?: string;
+  mask?: string[];
+}
+
+/** How a node of a model moves by itself. */
+export interface Motion {
+  mass?: number;
+  /** The center of its mass, from its origin. Worked out from what it collides as when left out, as are the two below. */
+  center?: [number, number, number];
+  /** How hard it is to turn about each of its axes, or those turned by `inertiaTurn`. */
+  inertia?: [number, number, number];
+  inertiaTurn?: [number, number, number, number];
+  velocity?: [number, number, number];
+  /** In degrees a second. */
+  spin?: [number, number, number];
+  fixed?: boolean;
+}
+
+/** What holds the body one node of a model is of to that of another. Their places are where. */
+export interface ModelJoint {
+  /** The names of the two parts, or null for the model itself. */
+  from: string | null;
+  to: string | null;
+  limits: JointLimit[];
+  drives: JointDrive[];
+  collide: boolean;
+}
+
+/** How a model collides: as what its own origin has, its parts, and what holds those together. */
+export interface ModelBody { collider?: Collider; motion?: Motion; joints: ModelJoint[] }
+
 /** A bone at rest, relative to the one it is on. */
 export interface Bone {
   name: string;
@@ -61,6 +106,9 @@ export interface Part extends Bone {
   mesh?: string;
   /** Whether that follows the bones among the parts. */
   bends?: boolean;
+  collider?: Collider;
+  /** Set for one that is a body of its own, and isn't carried by what it is on. */
+  motion?: Motion;
 }
 
 /** The skeleton a mesh bends with. */
@@ -127,6 +175,12 @@ export interface NodeData {
   mesh: string | null;
   /** For a mesh that bends, the row that its bones are named after: the first. */
   skeleton?: string;
+  /** What the file calls it, which others in it may be called too. */
+  name?: string;
+  /** How it collides, moves and is held to another row, when the file says so. */
+  collider?: Collider;
+  motion?: Motion;
+  joint?: Omit<ModelJoint, "from">;
 }
 
 /** Top-level parser output. */
@@ -184,7 +238,7 @@ export interface MeshVersion {
 /** A registered mesh in `EntityStore.meshes`. */
 export interface MeshEntry {
   bounds: Bounds;
-  /** Three numbers per vertex. This and the three below are absent once a renderer has them and gives them back with `restore`. */
+  /** Three numbers per vertex. This and the three below are absent once a renderer has them and gives them back with `restore`, but for the triangles of one that is `solid`. */
   positions?: Float32Array;
   /** Per-vertex normals. Kept for GL upload; not needed by physics narrow-phase. */
   normals?: Float32Array;
@@ -194,6 +248,8 @@ export interface MeshEntry {
   indices?: Uint16Array | Uint32Array;
   /** Gives the triangles back from where a renderer has them, or null if it no longer does. It takes a while. */
   restore?: () => Triangles | null;
+  /** Whether a body collides as its triangles, which are kept then: a step can't wait for a renderer to give them back. */
+  solid?: boolean;
   /** What tells its vertices and indices from others once they are let go of. */
   print?: string;
   /** Built lazily for collision; shared across all entities referencing this id. */
@@ -211,10 +267,14 @@ export interface MeshEntry {
   animations?: Record<string, MeshAnimation>;
   /** For the mesh of a whole file, what an entity with it gets. It has no vertices, and `restore` puts those of its parts together. */
   parts?: Part[];
+  /** How such a mesh collides, if its file says so. */
+  body?: ModelBody;
   /** The meshes that came with that, by id. */
   meshes?: Map<string, MeshEntry>;
   /** Cached material URIs (same shape as MeshData.material). */
   material?: MeshMaterial;
+  /** How it looks as a part of a whole file, whatever the entity that has that looks like, by the names an entity is given these with. */
+  looks?: Record<string, unknown>;
   /** Whether a renderer is to draw simpler versions of it where it is small, or which, the finest first. */
   lod?: boolean | MeshVersion[];
   /**

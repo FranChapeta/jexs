@@ -16,8 +16,9 @@
  */
 
 import type { Playing } from "./animate.js";
-import type { MeshEntry, Part } from "./Mesh.js";
-import { rotateVecByQuat } from "./quat.js";
+import type { Bounds, Collider, MeshEntry, ModelBody, Motion, Part } from "./Mesh.js";
+import type { Constraint } from "./constraints.js";
+import { rotateInto } from "./quat.js";
 import { SlotLists } from "./SlotLists.js";
 
 // ─── What a row has ──────────────────────────────────────────────────────────
@@ -41,10 +42,12 @@ const BEFORE = F_PX;
 
 /** Numbers an entity has in `locals`: its own place, rotation and size, where a row has them. */
 export const LOCAL = 12;
+/** How many of the changes a store was told of last it keeps the slots of. */
+const LOG = 16384;
 
 // ─── What only physics reads ─────────────────────────────────────────────────
 
-export const MOTION = 18;
+export const MOTION = 26;
 
 export const M_VX = 0, M_VY = 1, M_VZ = 2;
 export const M_AX = 3, M_AY = 4, M_AZ = 5;
@@ -56,6 +59,13 @@ export const M_MOVE_X = 14, M_MOVE_Y = 15;
 export const M_ISLAND = 16;
 /** How much it moved of late, which sleep goes by. */
 export const M_STIR = 17;
+export const M_MOVE_Z = 18;
+/** How high it steps up, or 0 if it doesn't walk, and how steep the ground it stands on may be, in degrees. */
+export const M_STEP = 19, M_SLOPE = 20;
+/** One more than the slot it stands on, or 0, and how fast that takes it along. */
+export const M_STAND = 21, M_CARRY = 22;
+/** How much there is of a trigger in as much room as 1 along each axis, for what is in it to float on. */
+export const M_DENSITY = 25;
 
 // ─── Flags ───────────────────────────────────────────────────────────────────
 
@@ -93,13 +103,16 @@ export const MOTION_OFFSETS: Record<string, number> = {
   restitution: M_RESTITUTION, friction: M_FRICTION, damping: M_DAMPING,
 };
 
+/** What of a body a model may say and an entity too, each a bit of its `given`. */
+export const GIVEN = { mass: 1, friction: 2, restitution: 4 } as const;
+
 // ─── Metadata side table ─────────────────────────────────────────────────────
 
 /** Every entity shape the store and the renderers understand. `EntityType`
  *  derives from it and EntityNode's `entityAdd` enum spreads it. */
 export const ENTITY_TYPES = [
   "quad", "triangle", "points", "circle", "line", "line-strip",
-  "sphere", "cylinder", "cone", "light", "ramp", "pivot", "mesh",
+  "sphere", "cylinder", "capsule", "cone", "light", "ramp", "pivot", "mesh",
 ] as const;
 
 export type EntityType = (typeof ENTITY_TYPES)[number];
@@ -133,6 +146,13 @@ export interface EntityMeta {
   model?: boolean;
   /** The entity it is a part of. */
   owner?: string;
+  /** What it is of a model that says how it collides, and whether it moves by itself. */
+  collider?: Collider;
+  motion?: Motion;
+  /** Which of `GIVEN` it was given itself, which count for more than what its model says. */
+  given: number;
+  /** How the model it was last fitted to collides. */
+  fitted?: ModelBody;
   /** The animation of its mesh that moves its parts, see `setAnimation`. */
   animation?: Playing;
   textureName?: string;
@@ -154,8 +174,8 @@ export interface EntityMeta {
   depthTest?: boolean;
   /** How much farther from the camera it counts as in 3D for what hides what, or nearer when it is under 0. */
   depthBias?: number;
-  /** How far from the camera it is still drawn in 3D. When absent, at any distance. */
-  drawDistance?: number;
+  /** How far from the camera it is still drawn in 3D: so far, or this many times the radius of the ball around it, but at least so far. When absent, at any distance. */
+  drawDistance?: number | { times: number; least?: number };
   /** The line around it in 3D, `false` for none even if what it is attached to has one. When absent, it is part of that. */
   outline?: OutlineLook | false;
   /** What the renderer reads for `type: "light"`. */
@@ -204,6 +224,28 @@ export const SHAPE_RAMP = 2;
 export const SHAPE_MESH = 3;
 export const SHAPE_SPHERE = 4;
 export const SHAPE_CONE = 5;
+export const SHAPE_CAPSULE = 6;
+/** A body that is only made of others. */
+export const SHAPE_NONE = 7;
+
+/** What a node of a model is to physics, by which many entities may be the same: a shape within these bounds, and what is known of its mass. */
+export interface Shape {
+  type: number;
+  bounds: Bounds;
+  /** Whether it stands along y, where the shapes of entities stand along z. */
+  alongY: boolean;
+  /** The mesh whose triangles it is, or -1. */
+  mesh: number;
+  center?: Motion["center"];
+  /** How hard it is to turn, for each unit of its mass, as `Motion` has it. */
+  inertia?: Motion["inertia"];
+  inertiaTurn?: Motion["inertiaTurn"];
+}
+
+const COLLIDER_SHAPES: Record<Collider["shape"], number> = {
+  box: SHAPE_RECT, sphere: SHAPE_SPHERE, cylinder: SHAPE_CIRCLE, capsule: SHAPE_CAPSULE, cone: SHAPE_CONE, mesh: SHAPE_MESH,
+};
+const NOWHERE: Bounds = { min: [0, 0, 0], max: [0, 0, 0] };
 
 /** Max distinct groups that bodies are in or have in their mask: each is one bit of a 32-bit mask. */
 export const MAX_GROUPS = 32;
@@ -215,6 +257,21 @@ function regrow<T extends { set(src: T): void }>(view: T, len: number, Ctor: new
   return next;
 }
 
+/** Meshes by their id, which count how often one was added, replaced or removed. */
+export class MeshMap extends Map<string, MeshEntry> {
+  changes = 0;
+
+  override set(id: string, entry: MeshEntry): this {
+    this.changes++;
+    return super.set(id, entry);
+  }
+
+  override delete(id: string): boolean {
+    this.changes++;
+    return super.delete(id);
+  }
+}
+
 export class EntityStore {
   /** What each entity is, `STRIDE` numbers for every slot, see above. */
   rows = new Float32Array(0);
@@ -222,8 +279,8 @@ export class EntityStore {
   locals = new Float32Array(0);
   /** What only physics reads, `MOTION` numbers for every slot. */
   motion = new Float64Array(0);
-  /** Consecutive steps each entity has been at rest for. */
-  sleepFrames = new Uint16Array(0);
+  /** How long each entity has been at rest, as `sleepAtRest` counts it. */
+  restTime = new Uint16Array(0);
 
   /** The slot of what each is attached to, or -1. */
   parents = new Int32Array(0);
@@ -236,8 +293,16 @@ export class EntityStore {
   touched = new Float64Array(0);
   placed = new Float64Array(0);
   lookTouched = new Float64Array(0);
+  /** The slots it was told of last, each at what the clock was before that, modulo `LOG`, and from which time on they are all there. */
+  private readonly log = new Int32Array(LOG);
+  private logFrom = 0;
   /** Whether anything is elsewhere than a step before, so is drawn on its way. */
   between = false;
+  /** Those that were placed since the last `snapshotPlaces`, once each, or null for any that may have been. */
+  private displaced: number[] | null = null;
+  private isDisplaced = new Uint8Array(0);
+  /** Those a step goes by while it is under way, by their slot: see `carry`. */
+  private carries = new Uint8Array(0);
 
   meta: (EntityMeta | null)[] = [];
   idToSlot: Map<string, number> = new Map();
@@ -271,10 +336,19 @@ export class EntityStore {
    * Each entry holds whatever is needed by its consumers: GPU upload (`gpu`) for
    * rendering, BVH + positions/indices for collision. Populated via MeshNode `meshRegister`.
    */
-  meshes: Map<string, MeshEntry> = new Map();
+  readonly meshes = new MeshMap();
 
   /** Those whose animation has something to do, see `playAnimations`. */
   playing = new Set<EntityMeta>();
+
+  /** The bodies that have stood on something, whose `M_STAND` a removal has to see to. */
+  stood = new Set<EntityMeta>();
+
+  /** The most frames in a second that are taken, of those a screen shows, or 0 for all: see `takesFrame`. */
+  maxFps = 0;
+  private lastTaken = 0;
+  private lastAsked = -1;
+  private isTaken = true;
 
   /** Interpolation alpha [0..1] for drawing between the place a step before and the one now. */
   interpolationAlpha = 1;
@@ -297,6 +371,12 @@ export class EntityStore {
   shapeType = new Uint8Array(0);
   /** Interned mesh id per slot, -1 if none (for mesh-collision dispatch). */
   meshIndex = new Int32Array(0);
+  /** Which of `shapes` each is, or -1 for one that collides as what it is itself. */
+  shapeIndex = new Int32Array(0);
+  shapes: Shape[] = [];
+  private readonly shapeNames = new Map<string, number>();
+  /** What holds bodies to each other. */
+  joints: Constraint[] = [];
   /** The id each `meshIndex` stands for. */
   readonly meshNames: string[] = [];
   private _groupIds = new Map<string, number>();
@@ -330,6 +410,33 @@ export class EntityStore {
     return index === -1 ? undefined : this.meshes.get(this.meshNames[index]);
   }
 
+  /** The mesh a slot collides as the triangles of. */
+  findTriangles(slot: number): MeshEntry | undefined {
+    const index = this.shapeIndex[slot];
+    return index === -1 ? this.findMesh(slot) : this.meshes.get(this.meshNames[this.shapes[index].mesh]);
+  }
+
+  /** Whether a body is part of a model that says how it collides, so that what it weighs is all of it. */
+  isModelled(slot: number): boolean {
+    return this.shapeIndex[slot] !== -1;
+  }
+
+  /** Intern what a node of a model is to physics. */
+  private internShape(collider: Collider | undefined, motion: Motion | undefined): number {
+    const { mass = 1, center, inertia, inertiaTurn } = motion ?? {}, name = JSON.stringify([collider?.shape, collider?.size, collider?.mesh, mass, center, inertia, inertiaTurn]);
+    let index = this.shapeNames.get(name);
+    if (index !== undefined) return index;
+    const [x, y, z] = collider?.size ?? [0, 0, 0], type = collider ? COLLIDER_SHAPES[collider.shape] : SHAPE_NONE;
+    index = this.shapes.push({
+      type, center, inertiaTurn, alongY: type === SHAPE_CIRCLE || type === SHAPE_CAPSULE || type === SHAPE_CONE,
+      bounds: collider?.size ? { min: [-x / 2, -y / 2, -z / 2], max: [x / 2, y / 2, z / 2] } : NOWHERE,
+      mesh: collider?.mesh === undefined ? -1 : this.internMesh(collider.mesh),
+      inertia: inertia && [inertia[0] / mass, inertia[1] / mass, inertia[2] / mass],
+    }) - 1;
+    this.shapeNames.set(name, index);
+    return index;
+  }
+
   /**
    * Refresh a slot's packed collision arrays from its `meta` (group/mask/type/
    * meshId), and what `findSlots` finds it by. Call after `add()` and whenever
@@ -342,18 +449,27 @@ export class EntityStore {
     this.byType.put(slot, m.type);
     // Only bodies collide, so the groups of others don't count toward the most there can be
     const isBody = (this.rows[slot * STRIDE + F_FLAGS] & FLAG_PHYSICS) !== 0;
-    this.groupId[slot] = isBody ? this.internGroup(m.group) : 0;
+    // A part is in the group of what it is a part of, unless its model says otherwise
+    const of = m.owner === undefined ? m : this.meta[this.slot(m.owner)] ?? m, { group = of.group, mask = of.mask } = m.collider ?? (m.motion ? {} : m);
+    this.groupId[slot] = isBody ? this.internGroup(group) : 0;
     let bits = 0;
-    if (isBody) for (const g of m.mask) bits |= 1 << this.internGroup(g);
+    if (isBody) for (const g of mask) bits |= 1 << this.internGroup(g);
     this.maskBits[slot] = bits;
     // Only `type: "mesh"` collides as its triangles: another shape drawn as a mesh is as big as it, and much cheaper
     this.shapeType[slot] =
       m.type === "circle" || m.type === "cylinder" ? SHAPE_CIRCLE :
       m.type === "sphere" ? SHAPE_SPHERE :
+      m.type === "capsule" ? SHAPE_CAPSULE :
       m.type === "triangle" || m.type === "cone" ? SHAPE_CONE :
       m.type === "ramp" ? SHAPE_RAMP :
       (m.type === "mesh" && m.meshId) ? SHAPE_MESH : SHAPE_RECT;
     this.meshIndex[slot] = m.meshId ? this.internMesh(m.meshId) : -1;
+    const modelled = m.collider !== undefined || m.motion !== undefined;
+    this.shapeIndex[slot] = modelled ? this.internShape(m.collider, m.motion) : -1;
+    if (modelled) this.shapeType[slot] = this.shapes[this.shapeIndex[slot]].type;
+    const triangles = isBody && this.shapeType[slot] === SHAPE_MESH ? this.findTriangles(slot) : undefined;
+    if (triangles) triangles.solid = true;
+    this.touchBelow(slot);
     this.touchLook(slot);
   }
 
@@ -361,22 +477,53 @@ export class EntityStore {
 
   /** Tell that a row has other numbers. */
   touch(slot: number): void {
-    this.touched[slot] = ++this.clock;
+    this.touched[slot] = this.tell(slot);
+  }
+
+  /** Tell of an entity and all that is attached to it, which goes by whether that moves. */
+  private touchBelow(slot: number): void {
+    this.touch(slot);
+    for (let i = this.firstChild[slot]; i !== -1; i = this.nextSibling[i]) this.touchBelow(i);
+  }
+
+  /** Count that something of a slot changed. Returns what the clock is then. */
+  private tell(slot: number): number {
+    this.log[this.clock % LOG] = slot;
+    return ++this.clock;
+  }
+
+  /** The slots told of since the clock was `since`, any of them maybe more than once, or null if that is too long ago to know, or more than going through all takes. */
+  findTouched(since: number): Int32Array | null {
+    const { log, clock } = this, from = since % LOG, to = clock % LOG;
+    if (since < this.logFrom || clock - since >= LOG || clock - since > this.count) return null;
+    if (from <= to) return log.subarray(from, to);
+    const found = new Int32Array(clock - since);
+    found.set(log.subarray(from));
+    found.set(log.subarray(0, to), LOG - from);
+    return found;
   }
 
   private touchPlace(slot: number): void {
-    this.placed[slot] = this.touched[slot] = ++this.clock;
+    this.placed[slot] = this.touched[slot] = this.tell(slot);
+    this.noteDisplaced(slot);
+  }
+
+  private noteDisplaced(slot: number): void {
+    if (this.displaced === null || this.isDisplaced[slot]) return;
+    this.isDisplaced[slot] = 1;
+    this.displaced.push(slot);
   }
 
   /** Tell that a slot has another entity, or none. */
   private touchAll(slot: number): void {
-    this.placed[slot] = this.lookTouched[slot] = this.touched[slot] = ++this.clock;
+    this.placed[slot] = this.lookTouched[slot] = this.touched[slot] = this.tell(slot);
+    this.noteDisplaced(slot);
   }
 
   /** Tell that what is drawn for an entity may be another shape, picture or kind of it. */
   touchLook(slot: number): void {
     const meta = this.meta[slot], at = slot * STRIDE + F_FLAGS;
-    this.lookTouched[slot] = this.touched[slot] = ++this.clock;
+    this.lookTouched[slot] = this.touched[slot] = this.tell(slot);
     if (!meta) return;
     const flags = this.rows[at], origin = meta.meshId || meta.type === "pivot" ? FLAG_ORIGIN : 0;
     this.rows[at] = flags & ~(FLAG_ORIGIN | FLAG_EMISSIVE | FLAG_BILLBOARD) | origin
@@ -400,7 +547,8 @@ export class EntityStore {
       vx?: number; vy?: number; vz?: number;
       ax?: number; ay?: number; az?: number;
       mass?: number; restitution?: number; friction?: number; damping?: number;
-      moveX?: number | null; moveY?: number | null;
+      moveX?: number | null; moveY?: number | null; moveZ?: number | null;
+      stepHeight?: number; maxSlope?: number; density?: number;
       /** How fast it turns, in degrees a second. */
       spinX?: number; spinY?: number; spinZ?: number;
       visible?: boolean; physics?: boolean; fixed?: boolean; pinned?: boolean;
@@ -447,6 +595,10 @@ export class EntityStore {
 
     m[v + M_MOVE_X] = numerics.moveX ?? NaN;
     m[v + M_MOVE_Y] = numerics.moveY ?? NaN;
+    m[v + M_MOVE_Z] = numerics.moveZ ?? NaN;
+    m[v + M_STEP] = numerics.stepHeight ?? 0;
+    m[v + M_SLOPE] = numerics.maxSlope ?? 45;
+    m[v + M_DENSITY] = numerics.density ?? 0;
 
     let flags = numerics.visible === false ? FLAG_HIDDEN : FLAG_VISIBLE;
     if (numerics.physics === true) flags |= FLAG_PHYSICS;
@@ -457,15 +609,17 @@ export class EntityStore {
     if (numerics.fixedRotation === true) flags |= FLAG_FIXED_ROTATION;
     d[b + F_FLAGS] = flags;
     this.repackMass(slot);
-    this.sleepFrames[slot] = 0;
+    this.restTime[slot] = 0;
 
     // With every field from the start, all are laid out alike, which makes them faster to read
     this.meta[slot] = {
       id, type, group, mask, vertices, custom: {},
-      parent: undefined, meshId: undefined, skeleton: undefined, parts: undefined, model: undefined, owner: undefined, animation: undefined, textureName: undefined, normalMap: undefined, normalScale: undefined, alphaCutoff: undefined,
+      parent: undefined, meshId: undefined, skeleton: undefined, parts: undefined, model: undefined, owner: undefined, collider: undefined, motion: undefined, animation: undefined, textureName: undefined, normalMap: undefined, normalScale: undefined, alphaCutoff: undefined,
       lineWidth: undefined, shader: undefined, blend: undefined, borderRadius: undefined, emissive: undefined,
       castShadow: undefined, billboard: undefined, depthTest: undefined, depthBias: undefined, drawDistance: undefined, outline: undefined, anim: undefined, text: undefined,
       directional: undefined, shadow: undefined, radius: undefined, coneAngle: undefined, dirX: undefined, dirY: undefined, dirZ: undefined,
+      given: (numerics.mass === undefined ? 0 : GIVEN.mass) | (numerics.friction === undefined ? 0 : GIVEN.friction) | (numerics.restitution === undefined ? 0 : GIVEN.restitution),
+      fitted: undefined,
     };
     this.repackCollision(slot);
     this.touchAll(slot);
@@ -517,6 +671,14 @@ export class EntityStore {
     this.byGroup.drop(slot);
     this.byType.drop(slot);
 
+    // What stood on it stands on nothing, and what stood on the last goes on doing so
+    if (meta) this.stood.delete(meta);
+    for (const walker of this.stood) {
+      const its = this.slot(walker.id), at = its * MOTION + M_STAND;
+      if (this.meta[its] !== walker) this.stood.delete(walker);
+      else if (this.motion[at] === slot + 1) this.motion[at] = 0;
+      else if (this.motion[at] === last + 1) this.motion[at] = slot + 1;
+    }
     if (slot !== last) this.moveSlot(last, slot);
     this.meta[last] = null;
     this.count--;
@@ -527,8 +689,8 @@ export class EntityStore {
   /** Have the entity of a slot be at another one, which is free. */
   private moveSlot(from: number, to: number): void {
     for (const [array, size] of [
-      [this.rows, STRIDE], [this.locals, LOCAL], [this.motion, MOTION], [this.sleepFrames, 1],
-      [this.groupId, 1], [this.maskBits, 1], [this.shapeType, 1], [this.meshIndex, 1],
+      [this.rows, STRIDE], [this.locals, LOCAL], [this.motion, MOTION], [this.restTime, 1],
+      [this.groupId, 1], [this.maskBits, 1], [this.shapeType, 1], [this.meshIndex, 1], [this.shapeIndex, 1],
     ] as const) array.copyWithin(to * size, from * size, (from + 1) * size);
 
     const { parents, firstChild, nextSibling } = this, parent = parents[to] = parents[from];
@@ -556,7 +718,11 @@ export class EntityStore {
   }
 
   private removeChildren(id: string): void {
+    const meta = this.meta[this.slot(id)], parts = meta?.parts;
+    if (meta?.motion && this.joints.length > 0) this.joints = this.joints.filter(({ owner }) => owner !== id);
     for (const child of this.findChildren(this.slot(id)).map(slot => this.meta[slot]!.id)) this.remove(child);
+    // Those that move by themselves aren't attached to it
+    for (const { name, motion } of parts ?? []) if (motion) this.remove(`${id}/${name}`);
   }
 
   /** Remove by ID, children included, but keep the slot for `add` to reuse. Returns true if there was one. */
@@ -591,7 +757,8 @@ export class EntityStore {
 
   /** Clear all entities. */
   clear(): void {
-    this.clock++;
+    this.logFrom = ++this.clock;
+    this.displaced = null;
     for (const stamps of [this.touched, this.placed, this.lookTouched]) stamps.fill(this.clock);
     this.count = 0;
     this.idToSlot.clear();
@@ -600,6 +767,8 @@ export class EntityStore {
     this.waiting.clear();
     this.pool.clear();
     this.playing.clear();
+    this.stood.clear();
+    this.joints.length = 0;
     this.deferredRemovals.length = 0;
     this.deferringRemovals = false;
   }
@@ -656,9 +825,13 @@ export class EntityStore {
   }
 
   /** Have the entities of these arrays, which have room for `capacity`, in place of its own. It can step them, but not add or remove any. */
-  adopt(arrays: Pick<EntityStore, "rows" | "locals" | "motion" | "parents" | "groupId" | "maskBits" | "meshIndex" | "sleepFrames" | "shapeType" | "touched">, count: number, capacity: number): void {
+  adopt(arrays: Pick<EntityStore, "rows" | "locals" | "motion" | "parents" | "groupId" | "maskBits" | "meshIndex" | "shapeIndex" | "restTime" | "shapeType" | "touched">, count: number, capacity: number): void {
     Object.assign(this, arrays, { count });
+    this.displaced = null;
+    this.logFrom = Infinity;
     if (this.capacity !== capacity) {
+      this.isDisplaced = new Uint8Array(capacity);
+      this.carries = new Uint8Array(capacity);
       this.firstChild = new Int32Array(capacity);
       this.nextSibling = new Int32Array(capacity);
       this.placed = new Float64Array(capacity);
@@ -709,15 +882,52 @@ export class EntityStore {
 
   /**
    * Take in that what an entity has as its own of its place, rotation or size was written: work out where it and all
-   * that is attached to it are in the world. Without `tell` a renderer isn't told, for a step that does so when it is done.
+   * that is attached to it are in the world.
    */
-  place(slot: number, tell = true): void {
+  place(slot: number): void {
     if (this.parents[slot] !== -1) this.compose(slot, 0);
-    if (tell) {
+    this.touchPlace(slot);
+    this.between = true;
+    for (let i = this.firstChild[slot]; i !== -1; i = this.nextSibling[i]) this.place(i);
+  }
+
+  /** Start a step, which goes by none yet of what is attached to its bodies. */
+  openCarried(): void {
+    if (this.carries.length < this.count) this.carries = new Uint8Array(this.capacity);
+    else this.carries.fill(0, 0, this.count);
+  }
+
+  /** Have a step go by an entity, which has to be where what it is attached to takes it all through it. */
+  needCarried(slot: number): void {
+    for (let i = slot; i !== -1 && !this.carries[i]; i = this.parents[i]) this.carries[i] = 1;
+  }
+
+  /**
+   * As `place`, while a step is under way: only what that goes by is taken along, and a renderer isn't told. When it is
+   * done `endCarried` does both for all.
+   */
+  carry(slot: number): void {
+    if (this.parents[slot] !== -1) this.compose(slot, 0);
+    for (let i = this.firstChild[slot]; i !== -1; i = this.nextSibling[i]) if (this.carries[i]) this.carry(i);
+  }
+
+  /** Work out where all that is attached to these bodies is after a step moved them, and tell of what is elsewhere. */
+  endCarried(slots: readonly number[]): void {
+    for (const slot of slots) if (this.motion[slot * MOTION + M_INV_MASS] !== 0 && this.isBetween(slot)) this.bringAlong(slot);
+  }
+
+  private bringAlong(slot: number): void {
+    if (this.parents[slot] !== -1) this.compose(slot, 0);
+    if (this.isBetween(slot)) {
       this.touchPlace(slot);
       this.between = true;
     }
-    for (let i = this.firstChild[slot]; i !== -1; i = this.nextSibling[i]) this.place(i, tell);
+    for (let i = this.firstChild[slot]; i !== -1; i = this.nextSibling[i]) this.bringAlong(i);
+  }
+
+  /** Call `visit` with each that is attached to an entity itself, and that a step goes by if it `isStepping`. */
+  eachChild(slot: number, visit: (child: number) => void, isStepping = false): void {
+    for (let i = this.firstChild[slot]; i !== -1; i = this.nextSibling[i]) if (!isStepping || this.carries[i]) visit(i);
   }
 
   /**
@@ -781,11 +991,23 @@ export class EntityStore {
   /** Keep where every entity is and how it is turned as that of a step before. */
   snapshotPlaces(): void {
     this.between = false;
-    for (let slot = 0; slot < this.count; slot++) {
-      if (!this.isBetween(slot)) continue;
+    const keep = (slot: number): void => {
+      if (!this.isBetween(slot)) return;
       this.keepBefore(slot * STRIDE);
-      this.touchPlace(slot);
+      this.placed[slot] = this.touched[slot] = this.tell(slot);
+    };
+    if (this.displaced === null) {
+      if (this.isDisplaced.length < this.capacity) this.isDisplaced = new Uint8Array(this.capacity);
+      this.isDisplaced.fill(0);
+      this.displaced = [];
+      for (let slot = 0; slot < this.count; slot++) keep(slot);
+      return;
     }
+    for (const slot of this.displaced) {
+      this.isDisplaced[slot] = 0;
+      if (slot < this.count) keep(slot);
+    }
+    this.displaced.length = 0;
   }
 
   private keepBefore(b: number): void {
@@ -794,9 +1016,10 @@ export class EntityStore {
     d[b + F_PQX] = d[b + F_QX]; d[b + F_PQX + 1] = d[b + F_QY]; d[b + F_PQX + 2] = d[b + F_QZ]; d[b + F_PQX + 3] = d[b + F_QW];
   }
 
-  /** Tell of all that isn't where it was at the last `snapshotPlaces`. */
-  touchMoved(): void {
-    for (let slot = 0; slot < this.count; slot++) {
+  /** Tell of what isn't where it was at the last `snapshotPlaces`, among these or all. */
+  touchMoved(slots?: readonly number[]): void {
+    for (let i = 0; i < (slots ? slots.length : this.count); i++) {
+      const slot = slots ? slots[i] : i;
       if (!this.isBetween(slot)) continue;
       this.touchPlace(slot);
       this.between = true;
@@ -808,6 +1031,22 @@ export class EntityStore {
     const d = this.rows, b = slot * STRIDE;
     return d[b] !== d[b + F_PX] || d[b + 1] !== d[b + F_PX + 1] || d[b + 2] !== d[b + F_PX + 2]
       || d[b + F_QX] !== d[b + F_PQX] || d[b + F_QY] !== d[b + F_PQX + 1] || d[b + F_QZ] !== d[b + F_PQX + 2] || d[b + F_QW] !== d[b + F_PQX + 3];
+  }
+
+  /**
+   * Whether something is to be done in the frame a screen shows at `time`, as `requestAnimationFrame` tells it. It is
+   * the same for all who ask about a frame, so that a world moves in just those it is drawn in.
+   */
+  takesFrame(time: number): boolean {
+    if (this.maxFps <= 0) return true;
+    if (time !== this.lastAsked) {
+      const gone = time - this.lastTaken;
+      this.lastAsked = time;
+      // A screen's frames are never quite as far apart as it says
+      this.isTaken = gone < 0 || gone >= 1000 / this.maxFps - 1;
+      if (this.isTaken) this.lastTaken = time;
+    }
+    return this.isTaken;
   }
 
   /** Read into `out` where an entity is drawn in this frame, between two steps, and how it is turned: 7 numbers. */
@@ -841,27 +1080,46 @@ export class EntityStore {
       _box[k] = t[b + F_TX + k];
       _box[k + 3] = t[b + F_SX + k];
     }
-    const bounds = this.findMesh(slot)?.bounds;
+    return this.fitBox(slot, this.findMesh(slot)?.bounds);
+  }
+
+  /** As `getBox`, of what an entity collides as. */
+  getSolidBox(slot: number): Float64Array {
+    const index = this.shapeIndex[slot];
+    if (index === -1) return this.getBox(slot);
+    const { mesh, bounds } = this.shapes[index], b = slot * STRIDE;
+    for (let k = 0; k < 3; k++) {
+      _box[k] = this.rows[b + F_TX + k];
+      _box[k + 3] = this.rows[b + F_SX + k];
+    }
+    return this.fitBox(slot, mesh === -1 ? bounds : this.meshes.get(this.meshNames[mesh])?.bounds ?? bounds);
+  }
+
+  /** Have `_box`, with an entity's place and size, be the one around these bounds. */
+  private fitBox(slot: number, bounds: Bounds | undefined): Float64Array {
     if (!bounds) return _box;
+    const t = this.rows, b = slot * STRIDE;
 
     const { min, max } = bounds, sx = _box[3], sy = _box[4], sz = _box[5];
-    const [cx, cy, cz] = rotateVecByQuat(
+    rotateInto(
+      _middle,
       (min[0] + max[0]) / 2 * sx, (min[1] + max[1]) / 2 * sy, (min[2] + max[2]) / 2 * sz,
       t[b + F_QX], t[b + F_QY], t[b + F_QZ], t[b + F_QW],
     );
     _box[3] = (max[0] - min[0]) * Math.abs(sx);
     _box[4] = (max[1] - min[1]) * Math.abs(sy);
     _box[5] = (max[2] - min[2]) * Math.abs(sz);
-    _box[0] += cx - _box[3] / 2;
-    _box[1] += cy - _box[4] / 2;
-    _box[2] += cz - _box[5] / 2;
+    _box[0] += _middle[0] - _box[3] / 2;
+    _box[1] += _middle[1] - _box[4] / 2;
+    _box[2] += _middle[2] - _box[5] / 2;
     return _box;
   }
 
   /** Set how easily a body is moved from its mass and whether it is fixed. Call it after either changes. */
   repackMass(slot: number): void {
-    const m = this.motion, v = slot * MOTION, mass = m[v + M_MASS];
+    const m = this.motion, v = slot * MOTION, mass = m[v + M_MASS], was = m[v + M_INV_MASS];
     m[v + M_INV_MASS] = mass === 0 || this.rows[slot * STRIDE + F_FLAGS] & FLAG_FIXED ? 0 : 1 / mass;
+    if ((was === 0) !== (m[v + M_INV_MASS] === 0)) this.touchBelow(slot);
   }
 
   /** Whether an entity stays in place on the screen in 2D: it or one it is attached to is pinned. */
@@ -889,21 +1147,24 @@ export class EntityStore {
     this.rows = regrow(this.rows, capacity * STRIDE, Float32Array);
     this.locals = regrow(this.locals, capacity * LOCAL, Float32Array);
     this.motion = regrow(this.motion, capacity * MOTION, Float64Array);
-    this.sleepFrames = regrow(this.sleepFrames, capacity, Uint16Array);
+    this.restTime = regrow(this.restTime, capacity, Uint16Array);
     this.parents = regrow(this.parents, capacity, Int32Array);
     this.firstChild = regrow(this.firstChild, capacity, Int32Array);
     this.nextSibling = regrow(this.nextSibling, capacity, Int32Array);
     this.touched = regrow(this.touched, capacity, Float64Array);
     this.placed = regrow(this.placed, capacity, Float64Array);
     this.lookTouched = regrow(this.lookTouched, capacity, Float64Array);
+    this.isDisplaced = regrow(this.isDisplaced, capacity, Uint8Array);
+    this.carries = regrow(this.carries, capacity, Uint8Array);
     this.groupId = regrow(this.groupId, capacity, Int32Array);
     this.maskBits = regrow(this.maskBits, capacity, Int32Array);
     this.shapeType = regrow(this.shapeType, capacity, Uint8Array);
     this.meshIndex = regrow(this.meshIndex, capacity, Int32Array);
+    this.shapeIndex = regrow(this.shapeIndex, capacity, Int32Array);
     this.meta.length = capacity;
     this.meta.fill(null, this.capacity);
     this.capacity = capacity;
   }
 }
 
-const _box = new Float64Array(6);
+const _box = new Float64Array(6), _middle = new Float64Array(3);

@@ -23,7 +23,7 @@ npm install @jexs/physics @jexs/core
 | `EntityNode` | `entityInit`, `entityAdd`, `entityRemove`, `entityMove`, `entityUpdate`, `entityList`, `entityNearest`, `entityGet`, `entityClear` | Manage entities |
 | `PhysicsNode` | `physicsInit`, `physicsStep`, `physicsPause`, `physicsResume`, `physicsApply`, `physicsRaycast`, `physicsDestroy` | Fixed-timestep simulation |
 | `CollisionNode` | `collisionOn`, `collisionOff` | Register collision handlers |
-| `JointNode` | `jointAdd`, `jointRemove` | Constraints between entities |
+| `JointNode` | `jointAdd`, `jointUpdate`, `jointRemove` | Constraints between entities |
 | `MeshNode` | `parseGLB`, `parseGLTF`, `meshRegister`, `meshRemove` | Load 3D meshes, with their skeletons and animations; auto-builds a BVH |
 
 Adding something under an id in use replaces it: an entity (with its children), a mesh, a joint, or a collision handler for the same groups.
@@ -128,28 +128,133 @@ Register a parsed file as one mesh, and an entity with it gets everything in the
 - With `"type": "mesh"` the entity collides as the triangles of all of it, and with any other type as its own shape around it. Either way it is one body.
 - A ray that hits a part hits the entity. It goes by the mesh as it is bent, and a body by the mesh as it was made.
 - Its animations play with `animation`: `{ "$entityUpdate": "anna", "animation": { "name": "walk", "loop": true } }`. A scene of `@jexs/gl` plays them as it is drawn, and a world without one as it steps.
-- The file's meshes are registered too, such as `boat/hull/0`, for a file that is a set of things to add one by one.
+- The file's meshes are registered too, such as `boat/hull/0`. Of a file that is a set of things, `node` registers one of them as a mesh of its own: `{ "$meshRegister": "boat", "scene": { "$var": "harbour" }, "node": "boat" }`. Its meshes are then named as its parts, such as `boat/hull`.
+- The parts look as the entity does: its `color`, `castShadow`, `drawDistance` and so on are passed on to them. A mesh with `looks` in the scene keeps those, as tires that stay black on a painted car: `{ "$setVars": { "scene.meshes.harbour/boat:rubber/0.looks": { "color": [1, 1, 1, 1] } } }`.
+- `$entityGet` gives the ids of an entity's `parts`, for a change that is to be of all of them whatever their meshes say, and the `bounds` of its mesh as that was made.
+
+### Models that say how they collide
+
+A glTF file can say how what is in it collides, with the extensions `KHR_physics_rigid_bodies` and `KHR_implicit_shapes`, which editors such as Blender write with an add-on. An entity with such a mesh and `"physics": true` has all of it:
+
+```json
+[
+  { "$meshRegister": "car", "scene": { "$parseGLB": { "$var": "buf" } } },
+  { "$entityAdd": "car1", "mesh": "car", "physics": true, "translation": [0, 1, 0] },
+  { "$jointUpdate": ["car1/axleL", "car1/axleR"], "drives": [{ "type": "angular", "axis": 0, "velocityTarget": 900, "maxForce": 400 }] }
+]
+```
+
+- A node with a `collider` collides where it is, as a box, a sphere, a cylinder, a cone, a capsule, or the triangles of a mesh. Those that don't move by themselves are one body, which weighs and turns as all of them together.
+- A node with a `motion` below another is a body of its own, as a wheel. It goes along when the entity is moved, hidden or removed with `$entityUpdate`, `$entityMove` and `$entityRemove`. It still moves when the entity is `fixed`, as a door in its frame.
+- A `joint` has the id of its node, such as `car1/axleL`.
+- A `trigger` only tells. The systems of a collision filter are groups: what a node is in is its `group`, and what it collides with its `mask`.
+- What the entity says of its `mass`, `friction` and `restitution` counts for more than what the file does.
+- `"node": "can"` on `$meshRegister` takes one thing of a file that is a set of them, with all below it.
+- Not read are `convexHull`, planes, `gravityFactor`, cylinders of two widths and joint limits that give several axes one range other than 0. A file with one of these is refused, by the name of the node.
 
 ## On a worker
 
 With `"shared": true` on `$entityInit`, or on `$glInit`, a world steps on a worker thread, so a heavy step doesn't hold up the page or the server. It needs no headers and no setup, and collision handlers run on your thread as always. A step is worked out ahead of when it is due, so a velocity you set counts from the step after.
+
+What a player steers is a few frames late that way. Where that is felt, as in a game seen through someone's eyes, keep the world on the page's thread for as long as its steps are short, and have it step with the frames.
+
+## In step with the frames
+
+A world steps 60 times a second, and between two steps its bodies are drawn where they would be. With `"everyFrame": true` on `$physicsInit` it takes a step in each frame instead, as long as that frame, so bodies are drawn where they are:
+
+```json
+{ "$physicsInit": true, "gravity": [0, -9.8, 0], "everyFrame": true }
+```
+
+- A frame longer than 1/60 s is divided into steps, so a slow one loses nothing.
+- What happens then depends a little on the frame rate. Leave it out where it has to come out the same each time.
+- It does nothing for a world on a worker.
 
 ## Bodies
 
 A body moves and turns as a real one of its shape and `mass` would: it tips off an edge, rolls down a slope, and spins when it is hit off its center. Bodies that lie on each other fall asleep together once they rest, and cost nothing until something wakes them.
 
 - `spinX`, `spinY` and `spinZ` are how fast it turns, in degrees a second.
-- `fixedRotation` keeps it from turning, as a character that shouldn't fall over. One driven by `moveX` or `moveY` never turns by itself.
+- `fixedRotation` keeps what it touches from turning it, as a character that shouldn't fall over. It still turns by the `rotation` and the `spinX`, `spinY` and `spinZ` it is given. One driven by `moveX` or `moveY` never turns by itself.
 - `fixed` keeps it from being moved at all, as a floor.
+- `asleep` tells whether it rests. A body added with `"asleep": true` stays where it is put, at no cost, until something touches it or takes away what it lies on, as the things in a room do.
 - `friction` is how much it holds on to what it touches: `0.6` unless you set it, `0` for ice. `restitution` is how much it bounces: `0` unless you set it, `1` to lose nothing. Where two bodies meet, the bouncier one counts.
 - `damping` slows a body as air would. There is none unless you set it, on the body or for all of them on `$physicsInit`.
 - With a `gravity` of x and y the world is flat, and bodies turn only in its plane. With one of x, y and z they turn any way.
 
-`$physicsApply` pushes a body, and turns it too when the push is `at` a point off its center:
+`$physicsApply` pushes a body by as much speed as `impulse` says, whatever its mass, and turns it too when the push is `at` a point off its center:
 
 ```json
 { "$physicsApply": "crate", "impulse": [0, -200], "at": [420, 300] }
 ```
+
+Bodies go on in steps of 1/60 s, and are drawn between two of them. What isn't a body is drawn where it was put. `$entityGet` with the `prop` `drawn` gives where that is in this frame, and `drawnRotation` how it is turned, for a camera or a label that follows one.
+
+## Walking
+
+A body with a `stepHeight` walks, as a character does. Set how fast it goes and it finds its own way over the ground:
+
+```json
+[
+  { "$entityAdd": "anna", "type": "capsule", "scale": [0.6, 0.6, 1.8], "rx": -90,
+    "physics": true, "mass": 70, "stepHeight": 0.35, "moveX": 0, "moveZ": 0 },
+  { "$entityUpdate": "anna", "moveX": 1.4 },
+  { "$physicsApply": "anna", "impulse": [0, 4.5, 0] }
+]
+```
+
+- It goes over what is lower than its `stepHeight`, and down as much without leaving the ground. What is higher stops it.
+- It stands on ground no steeper than its `maxSlope`, 45 degrees unless you set it, and slides down what is.
+- It goes along with what it stands on, to which `moveX`, `moveY` and `moveZ` are relative, and weighs on it. In the air it keeps the speed that gave it.
+- `$entityGet` with the `prop` `standsOn` gives what it stands on, or `null` in the air.
+- It has to stand upright: a box, a `cylinder` or a `capsule`, each taller than its step. The last two run along z, so turn them up. Up is against gravity, in a flat world too.
+
+## Contacts
+
+`$collisionOn` runs steps when bodies of two groups touch: `on` the `start`, at the `end`, or in every step they `stay` in touch, which it does unless told:
+
+```json
+{ "$collisionOn": true, "groups": ["car", "walker"], "on": "start", "do": [
+  { "$if": { "$gt": [{ "$var": "collisionSpeed" }, 3] },
+    "then": { "$entityUpdate": { "$var": "collisionB" }, "hurt": { "$var": "collisionImpulse" } } }
+] }
+```
+
+- `collisionA` and `collisionB` are the two, in the order of `groups`, and `collisionPartA` and `collisionPartB` which part of a model it was.
+- `collisionPoint` is where, `collisionNx`, `collisionNy` and `collisionNz` the way from A to B, `collisionSpeed` how fast they met and `collisionImpulse` how hard.
+- Each time has a scope of its own, in the one the handler was set up in. A write that is to stay takes `"$bubble": true`.
+
+`$physicsStep` goes through a `dt` over 1/60 in several steps, so a server that ticks 20 times a second simulates as closely as a page does. No more than a second is simulated at once: what is longer is left out.
+
+## Rays and places
+
+`$physicsRaycast` gives what is drawn along a ray, and with `bodies` what collides there, which is found quickly among thousands:
+
+```json
+[
+  { "$physicsRaycast": true, "from": [0, 1.6, 0], "dir": [0, 0, -1], "bodies": true, "far": 40, "limit": 1, "mask": ["walker", "land"] },
+  { "$physicsOverlap": true, "at": [4, 1, 2], "radius": 3, "mask": ["walker"] },
+  { "$physicsOverlap": "crate" }
+]
+```
+
+- A hit names the `part` of a model, has the `point` and how far along it is, and for a body the `normal`, the way it faces there.
+- Hidden bodies are hit, one the ray begins in isn't, and a `trigger` only when `mask` names its group.
+- `$physicsOverlap` gives what is in a ball, a box of a `size` or at a point, or what the body of an entity is in, each with how deep.
+
+## Water
+
+A `trigger` with a `density` carries what is in it by as much of it as that takes the place of, and slows it:
+
+```json
+[
+  { "$entityAdd": "lake", "type": "quad", "translation": [-50, -10, -50], "scale": [100, 10, 100],
+    "physics": true, "fixed": true, "trigger": true, "density": 1000, "mask": ["boat"] },
+  { "$entityAdd": "canoe", "group": "boat", "mesh": "canoe", "physics": true, "mass": 40, "translation": [0, 0.2, 0] }
+]
+```
+
+What is lighter than that much of it floats, as deep in it as it is heavy, and rights itself. What is long goes farther along than across.
 
 ## Joints
 
@@ -159,11 +264,34 @@ A body moves and turns as a real one of its shape and `mass` would: it tips off 
 | `spring` | nothing, but pulls them toward `restLength` |
 | `ball` | them together, free to turn any way |
 | `hinge` | them together, free to turn only about `axis`, between `minAngle` and `maxAngle` |
+| `general` | what its `limits` and `drives` say, axis by axis |
 
 ```json
 { "$jointAdd": "door", "type": "hinge", "a": "frame", "b": "panel",
   "anchorB": [0, 0.5, 10], "axis": [0, 0, 1], "minAngle": 0, "maxAngle": 100 }
 ```
+
+A `general` joint is described as those of a glTF file are. The axes are A's own (0 for x, 1 for y, 2 for z), and B is free along and about each that nothing is said of. A limit with a `stiffness` is a spring, and a drive is a motor, a brake or a spring too. A wheel is a `cylinder` on one: held sideways, sprung up and down, and turned by a motor.
+
+```json
+{ "$jointAdd": "axle", "type": "general", "a": "car/axle", "b": "wheel/hub",
+  "limits": [
+    { "linearAxes": [0, 2], "max": 0 },
+    { "linearAxes": [1], "min": 0, "max": 0, "stiffness": 35000, "damping": 3500 },
+    { "angularAxes": [1, 2], "max": 0 }
+  ],
+  "drives": [{ "type": "angular", "axis": 0, "velocityTarget": 0, "maxForce": 0 }] }
+```
+
+`$jointUpdate` changes a joint while it holds, which is how such a car is driven. What isn't given stays, and a limit or drive given with `"remove": true` is taken away:
+
+```json
+{ "$jointUpdate": ["axleL", "axleR"], "drives": [{ "type": "angular", "axis": 0, "velocityTarget": 900, "maxForce": 400 }] }
+```
+
+- B turns from A about A's y, then about z, then about its own x. So a wheel steers about y and spins about x.
+- Without `a` or `b`, a `general` joint holds the other to the world. Without `a` its axes are the world's: a drive about 2 then keeps a bicycle upright, whichever way it goes.
+- `mass` counts: a wheel of 20 carries a car of 1200, but not a truck of 20,000.
 
 What a joint holds doesn't collide with each other unless it has `"collide": true`.
 

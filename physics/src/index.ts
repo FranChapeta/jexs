@@ -14,10 +14,10 @@ export {
   M_VX, M_VY, M_VZ,
   M_AX, M_AY, M_AZ,
   M_WX, M_WY, M_WZ,
-  M_MASS, M_INV_MASS, M_RESTITUTION, M_FRICTION, M_DAMPING, M_MOVE_X, M_MOVE_Y,
+  M_MASS, M_INV_MASS, M_RESTITUTION, M_FRICTION, M_DAMPING, M_MOVE_X, M_MOVE_Y, M_MOVE_Z,
   FLAG_VISIBLE, FLAG_PHYSICS, FLAG_FIXED, FLAG_POOLED, FLAG_SLEEPING, FLAG_TRIGGER, FLAG_CCD, FLAG_PINNED, FLAG_FIXED_ROTATION, FLAG_HIDDEN,
   FLAG_ORIGIN, FLAG_EMISSIVE, FLAG_BILLBOARD,
-  SHAPE_RECT, SHAPE_CIRCLE, SHAPE_RAMP, SHAPE_MESH, SHAPE_SPHERE, SHAPE_CONE, MAX_GROUPS,
+  SHAPE_RECT, SHAPE_CIRCLE, SHAPE_RAMP, SHAPE_MESH, SHAPE_SPHERE, SHAPE_CONE, SHAPE_CAPSULE, SHAPE_NONE, MAX_GROUPS,
 } from "./EntityStore.js";
 export { sortSlots } from "./sortSlots.js";
 
@@ -49,6 +49,7 @@ export {
 
 // ── Raycast ──
 export { rayAABB, rayEntity, raycastStore, type RayHit } from "./Raycast.js";
+export { raycastBodies, overlapBodies, type Overlap } from "./bodyTree.js";
 
 // ── Physics on a worker: what `runJobs` of @jexs/core does there ──
 export { physicsJob } from "./workerPhysics.js";

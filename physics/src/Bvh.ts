@@ -202,6 +202,9 @@ function aabbOverlap(
       && aMaxZ >= bMinZ && aMinZ <= bMaxZ;
 }
 
+/** The nodes `queryAabb` still has to go to. */
+const _stack: number[] = [];
+
 /**
  * Traverse BVH, collecting triangle indices whose AABB overlaps the query AABB.
  * `out` is appended to.
@@ -213,9 +216,11 @@ export function queryAabb(
   out: number[],
 ): void {
   if (bvh.nodeCount === 0) return;
-  const stack: number[] = [0];
-  while (stack.length > 0) {
-    const idx = stack.pop()!;
+  const stack = _stack;
+  let depth = 1;
+  stack[0] = 0;
+  while (depth > 0) {
+    const idx = stack[--depth];
     const nMinX = bvh.min[idx * 3],     nMinY = bvh.min[idx * 3 + 1], nMinZ = bvh.min[idx * 3 + 2];
     const nMaxX = bvh.max[idx * 3],     nMaxY = bvh.max[idx * 3 + 1], nMaxZ = bvh.max[idx * 3 + 2];
     if (!aabbOverlap(nMinX, nMinY, nMinZ, nMaxX, nMaxY, nMaxZ, qMinX, qMinY, qMinZ, qMaxX, qMaxY, qMaxZ)) continue;
@@ -226,8 +231,8 @@ export function queryAabb(
       const count = bvh.count[idx];
       for (let k = 0; k < count; k++) out.push(bvh.triIndices[start + k]);
     } else {
-      stack.push(bvh.left[idx]);
-      stack.push(bvh.start[idx]); // right child idx stashed in start for inner nodes
+      stack[depth++] = bvh.left[idx];
+      stack[depth++] = bvh.start[idx]; // right child idx stashed in start for inner nodes
     }
   }
 }
@@ -235,6 +240,20 @@ export function queryAabb(
 /** The nodes `raycastBvh` still has to go to, and where the ray comes into each: at most the other child of each it went down through. */
 const _ahead = new Int32Array(MAX_DEPTH + 2), _from = new Float64Array(MAX_DEPTH + 2);
 const _corners = new Float32Array(9);
+
+/** The ray that is cast: where it starts, and 1 over its direction. */
+const _ray = new Float64Array(6);
+
+/** Where along `_ray` it comes into a node, or Infinity if it doesn't. */
+function enterNode(min: Float32Array, max: Float32Array, idx: number): number {
+  const n = idx * 3;
+  const tx1 = (min[n] - _ray[0]) * _ray[3], tx2 = (max[n] - _ray[0]) * _ray[3];
+  const ty1 = (min[n + 1] - _ray[1]) * _ray[4], ty2 = (max[n + 1] - _ray[1]) * _ray[4];
+  const tz1 = (min[n + 2] - _ray[2]) * _ray[5], tz2 = (max[n + 2] - _ray[2]) * _ray[5];
+  const tMin = Math.max(Math.min(tx1, tx2), Math.min(ty1, ty2), Math.min(tz1, tz2));
+  const tMax = Math.min(Math.max(tx1, tx2), Math.max(ty1, ty2), Math.max(tz1, tz2));
+  return tMax < 0 || tMin > tMax ? Infinity : tMin;
+}
 
 /**
  * Ray-vs-BVH traversal. Returns the hit triangle index (in `bvh.triIndices` value space)
@@ -259,18 +278,9 @@ export function raycastBvh(
   let bestTri = -1;
   const tri = _corners, { min, max } = bvh;
 
-  /** Where along the ray it comes into a node, or Infinity if it doesn't. */
-  const enter = (idx: number): number => {
-    const tx1 = (min[idx * 3] - ox) * invDx,     tx2 = (max[idx * 3] - ox) * invDx;
-    const ty1 = (min[idx * 3 + 1] - oy) * invDy, ty2 = (max[idx * 3 + 1] - oy) * invDy;
-    const tz1 = (min[idx * 3 + 2] - oz) * invDz, tz2 = (max[idx * 3 + 2] - oz) * invDz;
-    const tMin = Math.max(Math.min(tx1, tx2), Math.min(ty1, ty2), Math.min(tz1, tz2));
-    const tMax = Math.min(Math.max(tx1, tx2), Math.max(ty1, ty2), Math.max(tz1, tz2));
-    return tMax < 0 || tMin > tMax ? Infinity : tMin;
-  };
-
+  _ray[0] = ox; _ray[1] = oy; _ray[2] = oz; _ray[3] = invDx; _ray[4] = invDy; _ray[5] = invDz;
   _ahead[0] = 0;
-  _from[0] = enter(0);
+  _from[0] = enterNode(min, max, 0);
   let ahead = _from[0] === Infinity ? 0 : 1;
   while (ahead > 0) {
     const idx = _ahead[--ahead];
@@ -292,7 +302,7 @@ export function raycastBvh(
       }
     } else {
       // The nearer child first, as what it has may be before all of the other
-      const left = bvh.left[idx], right = bvh.start[idx], toLeft = enter(left), toRight = enter(right), leftFirst = toLeft <= toRight;
+      const left = bvh.left[idx], right = bvh.start[idx], toLeft = enterNode(min, max, left), toRight = enterNode(min, max, right), leftFirst = toLeft <= toRight;
       const farther = leftFirst ? toRight : toLeft, nearer = leftFirst ? toLeft : toRight;
       if (farther !== Infinity) { _ahead[ahead] = leftFirst ? right : left; _from[ahead++] = farther; }
       if (nearer !== Infinity) { _ahead[ahead] = leftFirst ? left : right; _from[ahead++] = nearer; }

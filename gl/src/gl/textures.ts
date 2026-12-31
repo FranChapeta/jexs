@@ -7,13 +7,14 @@
 import type { TextureWrap } from "@jexs/physics";
 import { compressTexture, type Holds } from "./compress.js";
 import type { CreateProgram, GlInstance, TextureInfo } from "./types.js";
+import { sizeOf } from "./pictureFile.js";
 import { PixelReader } from "./pixelReader.js";
 import { createProgram, setBlendMode } from "./program.js";
 import { CUT_EDGE } from "./shaders.js";
 import { stepAside } from "./stepAside.js";
 import { runInSlice } from "./uploads.js";
 
-type Picture = ImageBitmap | HTMLImageElement | HTMLCanvasElement;
+type Picture = ImageBitmap | VideoFrame | HTMLImageElement | HTMLCanvasElement;
 
 /** The most samples taken along a surface that is seen at a slant. */
 const SLANTED = 8;
@@ -119,7 +120,6 @@ export function setWrap(gl: WebGL2RenderingContext, tex: WebGLTexture, [across, 
 
 /** Upload a picture as a texture of hard pixels, or a smooth one. The card makes the smaller copies of one that is `solid`: all colors in it are seen. */
 export function uploadPicture(gl: WebGL2RenderingContext, picture: Picture, smooth: boolean, createProgram: CreateProgram, solid = false): WebGLTexture | null {
-  const unit = gl.getParameter(gl.ACTIVE_TEXTURE);
   gl.activeTexture(gl.TEXTURE0);
   const bound = gl.getParameter(gl.TEXTURE_BINDING_2D), tex = makeTexture(gl);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, picture);
@@ -128,9 +128,8 @@ export function uploadPicture(gl: WebGL2RenderingContext, picture: Picture, smoo
     smoothBound(gl);
   }
   gl.bindTexture(gl.TEXTURE_2D, bound);
-  gl.activeTexture(unit);
   if (!smooth || solid || !tex) return tex;
-  const smoothed = smoothTexture(gl, tex, picture.width, picture.height, 1, 1, 0, createProgram);
+  const { width, height } = sizeOf(picture), smoothed = smoothTexture(gl, tex, width, height, 1, 1, 0, createProgram);
   if (smoothed) gl.deleteTexture(tex);
   return smoothed ?? tex;
 }

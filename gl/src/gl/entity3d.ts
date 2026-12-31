@@ -1,14 +1,14 @@
 /** What shape an entity has in 3D, where that is, and how copies of it are drawn. */
 
 import {
-  STRIDE, F_FLAGS, F_QX, F_SX, F_SY, F_SZ, FLAG_BILLBOARD, FLAG_ORIGIN, type Bounds, type EntityMeta, type EntityStore,
+  STRIDE, F_FLAGS, F_QX, F_SX, F_SY, F_SZ, FLAG_BILLBOARD, FLAG_ORIGIN, type Bounds, type EntityMeta, type EntityStore, type MeshEntry,
 } from "@jexs/physics";
-import type { GlInstance, GpuMesh, GpuShape, Layout, TextureInfo } from "./types.js";
+import type { GlInstance, GpuMesh, GpuShape, Layout, MeshVersions, TextureInfo } from "./types.js";
 import { MultiDraw, type ManyDraws, type ShapeCopies } from "./multiDraw.js";
 import type { DepthProgram, DepthPrograms } from "./depthPass.js";
 import type { Solid } from "./looks.js";
 import { mat4Billboard, mat4ModelQuat, turnInPlace } from "./math.js";
-import { CUBE_VERTS, FLAT_QUAD_VERTS, SHAPE_3D, SHAPE_FLAT, getRoundedCubeVerts, shareVertices } from "./geometry.js";
+import { CUBE_VERTS, FLAT_QUAD_VERTS, SHAPE_3D, SHAPE_FLAT, getCapsuleVerts, getRoundedCubeVerts, shareVertices } from "./geometry.js";
 import { bindFollows } from "./boneTable.js";
 import { COPY_ATTRIB, MESH_STRIDE, MESH_STRIDE_BYTES } from "./shaders.js";
 import { bindVertices } from "./vertices.js";
@@ -133,8 +133,8 @@ const _customGeometry = new WeakMap<number[], Float32Array>();
 /** What an outline without vertices of its own is drawn as. They are on the card as they are, unlike those of a quad. */
 const OUTLINE_VERTS = FLAT_QUAD_VERTS.slice();
 
-/** The vertices of an entity that has no mesh, each a position, a normal and a place in the entity's picture. */
-export function entityGeometry(meta: EntityMeta, depth: number): Float32Array {
+/** The vertices of an entity that has no mesh, each a position, a normal and a place in the entity's picture. `end` is that of a capsule, see `findCapsuleEnd`. */
+export function entityGeometry(meta: EntityMeta, depth: number, end = 0): Float32Array {
   if (meta.vertices) {
     let geometry = _customGeometry.get(meta.vertices);
     if (!geometry) {
@@ -150,6 +150,7 @@ export function entityGeometry(meta: EntityMeta, depth: number): Float32Array {
   if (isOutline(meta)) return OUTLINE_VERTS;
   if (!(depth > 0)) return SHAPE_FLAT[meta.type] || FLAT_QUAD_VERTS;
   if (meta.borderRadius && meta.borderRadius > 0) return getRoundedCubeVerts(meta.borderRadius);
+  if (end > 0) return getCapsuleVerts(end);
   return SHAPE_3D[meta.type] || CUBE_VERTS;
 }
 
@@ -188,10 +189,21 @@ export function uploadIndices(
   };
 }
 
+/** Put a mesh on the card that was left off it, now that something is drawn with it. */
+export function showMesh({ undrawn }: GlInstance, entry: MeshEntry): void {
+  const upload = undrawn.get(entry);
+  if (!upload) return;
+  undrawn.delete(entry);
+  if (!entry.gpu) upload();
+}
+
+/** The version that is drawn for a level. Until one is picked, that is of what the slot had before, whose mesh may have had more. */
+export const versionOf = ({ meshes, drawn }: MeshVersions, level: number): GpuMesh => meshes[drawn[Math.min(level, drawn.length - 1)]];
+
 /** The version of an entity's mesh that it is drawn as in this frame. */
 export function meshOf({ store, levels }: GlInstance, slot: number): GpuMesh | undefined {
   const mesh = store.findMesh(slot)?.gpu as GpuMesh | undefined, versions = mesh?.versions;
-  return versions ? versions.meshes[versions.drawn[levels[slot]]] : mesh;
+  return versions ? versionOf(versions, levels[slot]) : mesh;
 }
 
 /** The picture on an entity: its own, or else its mesh's. */

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { MeshoptSimplifier } from "meshoptimizer/simplifier";
 import { EntityStore, F_SY } from "@jexs/physics";
 import { createScene } from "./scene.js";
+import { findCapsuleEnd } from "../src/gl/geometry.js";
 import { eyeOf, makeVersions, pickLevel, settleVersions } from "../src/gl/levels.js";
 import { makeLevels, type Geometry } from "../src/gl/simplify.js";
 import type { GlCamera, GlInstance, GpuMesh } from "../src/gl/types.js";
@@ -188,6 +189,24 @@ test("a mesh is drawn as the ones given for how tall it is, which stay when it g
   assert.equal((store.meshes.get("oak")?.gpu as GpuMesh).versions?.meshes.length, 1);
 });
 
+test("what takes the place of one with more versions of its mesh is drawn", async t => {
+  const { run, frame } = await createScene(t, { perspective: true });
+  const warned = t.mock.method(console, "warn", () => {});
+  const register = (id: string, size: number, more: object = {}) =>
+    run({ $glRegisterMesh: id, positions: [-size, -size, 0, size, -size, 0, 0, size, 0], ...more });
+  await register("mid", 1.1);
+  await register("flat", 0.9);
+  await register("oak", 1, { lod: [{ mesh: "mid", below: 0.5 }, { mesh: "flat", below: 0.1 }] });
+  await register("elm", 1.2, { lod: [{ mesh: "mid", below: 0.5 }] });
+  await run({ $glCamera: true, x: 0, y: 0, z: 40, lookAt: [0, 0, 0], fov: 90, far: 5000 });
+  await run({ $entityAdd: "a", type: "mesh", mesh: "oak", translation: [0, 0, 0], scale: [1, 1, 1] });
+  frame();
+  await run({ $entityRemove: "a" });
+  await run({ $entityAdd: "b", type: "mesh", mesh: "elm", translation: [0, 0, 0], scale: [1, 1, 1] });
+  frame();
+  assert.deepEqual(warned.mock.calls.map(({ arguments: [said] }) => said), []);
+});
+
 test("an entity fades out toward the distance it is drawn to, and casts no shadow past it", async t => {
   const { run, frame, uploads } = await createScene(t, { perspective: true });
   await run({ $entityAdd: "sun", type: "light", directional: true, dirX: 0, dirY: -1, dirZ: 0, castShadow: true });
@@ -227,4 +246,27 @@ test("an entity fades out toward the distance it is drawn to, and casts no shado
   assert.equal(await run({ $entityGet: "far", prop: "drawDistance" }), 20);
   await run({ $entityUpdate: "far", drawDistance: null });
   assert.deepEqual(await look(22), { shadows: 2, gone: [0, 0] });
+  // By its size, with a radius of 0.87, and then of 1.5
+  await run({ $glSettings: true, distanceScale: 1 });
+  await run({ $entityUpdate: "far", drawDistance: { times: 20, least: 5 } });
+  assert.deepEqual([await look(12), await look(18)], [{ shadows: 2, gone: [0, 0] }, { shadows: 1, gone: [0] }]);
+  await run({ $entityUpdate: "far", scale: [2, 2, 1] });
+  assert.deepEqual([await look(24), await look(31)], [{ shadows: 2, gone: [0, 0] }, { shadows: 1, gone: [0] }]);
+  await run({ $entityUpdate: "far", drawDistance: { times: 1, least: 20 } });
+  assert.deepEqual([(await look(17)).shadows, (await look(21)).shadows], [2, 1]);
+});
+
+test("a capsule's round ends are as long as those it collides with, whatever size it is given", async t => {
+  assert.deepEqual([findCapsuleEnd(1, 1, 2), findCapsuleEnd(1, 1, 4), findCapsuleEnd(1, 1, 0.5)], [25, 13, 50]);
+  const { run, frame, uploads } = await createScene(t, { perspective: true });
+  await run({ $glCamera: true, x: 0.5, y: 0.5, z: 8, lookAt: [0.5, 0.5, 0] });
+  /** Whether vertices with a ring at this height, where a round end meets the side, were uploaded in the frame. */
+  const hasRing = (height: number) => {
+    frame();
+    return [...uploads.values()].flat().some(list => list instanceof Float32Array && list.some((n, i) => i % 8 === 2 && n === Math.fround(height)));
+  };
+  await run({ $entityAdd: "a", type: "capsule", translation: [0, 0, 0], scale: [1, 1, 2] });
+  assert.ok(hasRing(0.25));
+  await run({ $entityUpdate: "a", scale: [1, 1, 4] });
+  assert.ok(hasRing(0.13));
 });

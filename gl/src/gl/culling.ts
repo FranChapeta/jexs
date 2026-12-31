@@ -130,6 +130,8 @@ export class Culling {
   private readonly restless = new WeakMap<EntityMeta, { until: number; ms: number }>();
   /** What was found of each slot in the last frame, and what that went by. */
   private found = new Uint8Array(0);
+  /** What `found` was the last time. */
+  private before = new Uint8Array(0);
   private last: { map: CoverMap | null; seen: number[]; clock: number; version: number } = { map: null, seen: [], clock: 0, version: 0 };
   private turn = 0;
   /** How many entities were left out of the last frame. */
@@ -245,15 +247,16 @@ export class Culling {
       margin = map.findMargin(eye, along(0, 1 / _projM[0]), along(1, 1 / _projM[5]), along(2, -1));
     }
     if (margin === null) map = this.map = null;
-    if (this.found.length < store.count) this.found = new Uint8Array(store.count * 2);
-    const { found } = this, isStill = map === last.map && version === last.version && seen.every((x, i) => x === last.seen[i]);
+    if (this.found.length < store.count) [this.found, this.before] = [0, 1].map(() => new Uint8Array(store.count * 2));
+    // What isn't in view is `NEW` the next time it is
+    const before = this.found, found = this.before.fill(NEW);
+    [this.found, this.before] = [found, before];
+    const isStill = map === last.map && version === last.version && seen.every((x, i) => x === last.seen[i]);
     // Nothing is known of what the first picture hides
-    if (!last.map) found.fill(NEW);
+    if (!last.map) before.fill(NEW);
     this.turn = (this.turn + 1) % TURNS;
-    for (let slot = 0; slot < store.count; slot++) {
-      const was = found[slot];
-      found[slot] = NEW;
-      if (distances[slot] === Infinity) continue;
+    for (const slot of looks.inView) {
+      const was = before[slot];
       const look = looks.looks.list[looks.numbers[slot]], cost = ENTITY + (look?.mesh ? countTriangles(look.mesh) : 0);
       load += cost;
       if (!map || margin === null || spheres[slot * 4 + 3] === Infinity || kinds[slot] & OVER || (kept.size > 0 && kept.has(slot))) continue;
@@ -297,7 +300,7 @@ export class Culling {
     const eye: [number, number, number] = [cam.x + cam.shakeX, cam.y + cam.shakeY, cam.z];
 
     const found: { slot: number; tall: number }[] = [];
-    for (let slot = 0; slot < store.count; slot++) {
+    for (const slot of looks.near) {
       if (!this.canHide(slot)) continue;
       const s = slot * 4, radius = spheres[s + 3], meta = store.meta[slot];
       if (!meta || !(radius > 0) || !inSight(spheres, slot, planes)) continue;

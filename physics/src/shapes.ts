@@ -8,7 +8,7 @@
 import {
   EntityStore, STRIDE,
   F_SZ, F_QX, F_QY, F_QZ, F_QW,
-  SHAPE_CIRCLE, SHAPE_RAMP, SHAPE_SPHERE, SHAPE_CONE,
+  SHAPE_CIRCLE, SHAPE_RAMP, SHAPE_SPHERE, SHAPE_CONE, SHAPE_CAPSULE,
 } from "./EntityStore.js";
 
 /** The depth a flat entity has against one with depth. */
@@ -17,12 +17,13 @@ export const FLAT_DEPTH = 0.01;
 /**
  * A solid's geometry, within its box and along its own axes:
  * - `cylinder` stands along z, and is a disc when flat
+ * - `capsule` stands along z too, its ends round: as long as half its width, or as much of that as fits
  * - `cone` has its base at the bottom of z and its tip at the top
  * - `ramp` is as high as its box at the low end of y, down to nothing at the high end
  * - `triangle` lies flat, its tip at the low end of y and its base at the high end
  * - `face` is a triangle of a mesh, three points in space
  */
-export type SolidKind = "box" | "cylinder" | "sphere" | "cone" | "ramp" | "triangle" | "face";
+export type SolidKind = "box" | "cylinder" | "capsule" | "sphere" | "cone" | "ramp" | "triangle" | "face";
 
 export interface Solid {
   kind: SolidKind;
@@ -65,7 +66,7 @@ function setAxes(m: Float64Array, qx: number, qy: number, qz: number, qw: number
 /** Read into `out` the solid an entity is. A mesh is read as its box. */
 export function readSolid(store: EntityStore, slot: number, out: Solid): Solid {
   const d = store.rows, b = slot * STRIDE;
-  const shape = store.shapeType[slot], box = store.getBox(slot), thin = box[5] === 0;
+  const shape = store.shapeType[slot], box = store.getSolidBox(slot), modelled = store.shapeIndex[slot] !== -1, thin = !modelled && box[5] === 0;
   // A solid shape stays one however thin a flat parent makes it
   out.flat = thin && (store.meshIndex[slot] !== -1 || store.ownNumbers(slot)[store.ownBase(slot) + F_SZ] === 0);
   for (let k = 0; k < 3; k++) {
@@ -74,6 +75,12 @@ export function readSolid(store: EntityStore, slot: number, out: Solid): Solid {
     out.half[k] = Math.abs(size) / 2;
   }
   setAxes(out.axes, d[b + F_QX], d[b + F_QY], d[b + F_QZ], d[b + F_QW]);
+  if (modelled && store.shapes[store.shapeIndex[slot]].alongY) {
+    // Its z axis is the y of its node, and its y the way back along z
+    const { axes: m, half: h } = out, y = h[1];
+    for (let k = 3; k < 6; k++) { const was = m[k]; m[k] = -m[k + 3]; m[k + 3] = was; }
+    h[1] = h[2]; h[2] = y;
+  }
   // One with no depth lies at the bottom of what it gets
   if (thin) {
     out.half[2] = FLAT_DEPTH / 2;
@@ -88,11 +95,15 @@ export function readKind(shape: number, flat: boolean): SolidKind {
   switch (shape) {
     case SHAPE_CIRCLE: return "cylinder";
     case SHAPE_SPHERE: return flat ? "cylinder" : "sphere";
+    case SHAPE_CAPSULE: return flat ? "cylinder" : "capsule";
     case SHAPE_CONE: return flat ? "triangle" : "cone";
     case SHAPE_RAMP: return flat ? "triangle" : "ramp";
     default: return "box";
   }
 }
+
+/** How long the round ends of a capsule of this half size are. */
+export const endLength = (h: ArrayLike<number>): number => Math.min(Math.max(h[0], h[1]), h[2]);
 
 // ─── Support ────────────────────────────────────────────────────────────────
 
@@ -127,6 +138,13 @@ export function addSupport(s: Solid, dx: number, dy: number, dz: number, scale: 
       }
       break;
     }
+    case "capsule": {
+      const end = endLength(h), len = Math.sqrt(hx * hx * lx * lx + hy * hy * ly * ly + end * end * lz * lz);
+      x = len > 0 ? hx * hx * lx / len : 0;
+      y = len > 0 ? hy * hy * ly / len : 0;
+      z = (len > 0 ? end * end * lz / len : 0) + (lz < 0 ? end - hz : hz - end);
+      break;
+    }
     case "sphere": {
       const len = Math.sqrt(hx * hx * lx * lx + hy * hy * ly * ly + hz * hz * lz * lz);
       x = len > 0 ? hx * hx * lx / len : 0;
@@ -156,7 +174,12 @@ const _boxes = makeSolid();
 
 /** Write to `out`, from `at` on, the lowest x, y and z an entity takes up and then the highest. Returns whether it is flat. */
 export function readBounds(store: EntityStore, slot: number, out: Float64Array, at = 0): boolean {
-  const s = readSolid(store, slot, _boxes), m = s.axes, h = s.half;
+  return readSolidBounds(readSolid(store, slot, _boxes), out, at);
+}
+
+/** The same for a solid. */
+export function readSolidBounds(s: Solid, out: Float64Array, at = 0): boolean {
+  const m = s.axes, h = s.half;
   const upright = m[0] === 1 && m[4] === 1 && m[8] === 1;
   for (let k = 0; k < 3; k++) {
     let below: number, above: number;
@@ -185,13 +208,16 @@ export function reachAlong(s: Solid, dx: number, dy: number, dz: number): number
 // ─── The two solids being compared ──────────────────────────────────────────
 // GJK and EPA look at the difference A - B, all the vectors from a point of B to one
 // of A: the solids overlap when it holds the origin, and how deep the origin is in it
-// is how deep they overlap. A solid that is round all over counts as its center, and
-// its radius is added after: a ball's distance is exact, with no curve to follow.
+// is how deep they overlap. A solid that is round all over counts as its center, or a
+// capsule as the line within it, and its radius is added after: a ball's distance is
+// exact, with no curve to follow.
 
 let _a: Solid, _b: Solid;
 /** Set for solids as their outlines in the xy plane. */
 let _plane = false;
 let _pointA = false, _pointB = false;
+/** Half the line a capsule counts as. */
+let _lineA = 0, _lineB = 0;
 const _offset = new Float64Array(3);
 const _w = new Float64Array(3);
 
@@ -199,14 +225,26 @@ const _w = new Float64Array(3);
 function roundness(s: Solid): number {
   const h = s.half, hx = h[0], hy = h[1], hz = h[2];
   if (s.kind === "sphere") return hx === hy && hy === hz ? hx : 0;
+  if (s.kind === "capsule") return hx === hy && hz >= hx && (!_plane || s.axes[8] === 1) ? hx : 0;
   return _plane && s.kind === "cylinder" && hx === hy && s.axes[8] === 1 ? hx : 0;
+}
+
+/** Half the line in the middle of a solid with this `roundness`: none for a ball. */
+const readLine = (s: Solid, radius: number): number => radius > 0 && s.kind === "capsule" && !_plane ? s.half[2] - radius : 0;
+
+/** Add to `_w` the farther end of the line in a capsule. */
+function addLine(s: Solid, half: number, dx: number, dy: number, dz: number, sign: number): void {
+  const m = s.axes, by = m[6] * dx + m[7] * dy + m[8] * dz < 0 ? -half * sign : half * sign;
+  for (let k = 0; k < 3; k++) _w[k] += m[6 + k] * by;
 }
 
 /** Set `_w` to the farthest point of A - B toward (dx, dy, dz). */
 function farthest(dx: number, dy: number, dz: number): void {
   put3(_w, 0, _offset);
   if (!_pointA) addSupport(_a, dx, dy, dz, 1, _w);
+  else if (_lineA > 0) addLine(_a, _lineA, dx, dy, dz, 1);
   if (!_pointB) addSupport(_b, -dx, -dy, -dz, -1, _w);
+  else if (_lineB > 0) addLine(_b, _lineB, -dx, -dy, -dz, -1);
   if (_plane) _w[2] = 0;
 }
 
@@ -224,12 +262,13 @@ function touch(nx: number, ny: number, nz: number, depth: number): Touch {
  * How two solids touch along the shortest way to part them, or null when they are
  * `near` or more apart. The depth of ones that don't touch is less than nothing.
  * `plane` compares their outlines in the xy plane, whatever their z. The result is
- * overwritten by the next call.
+ * overwritten by the next call. With `known`, a way that parts them, it looks for a shorter one.
  */
-export function touchSolids(a: Solid, b: Solid, plane: boolean, near = 0): Touch | null {
+export function touchSolids(a: Solid, b: Solid, plane: boolean, near = 0, known?: Touch): Touch | null {
   _a = a; _b = b; _plane = plane;
   const ra = roundness(a), rb = roundness(b), radius = ra + rb;
   _pointA = ra > 0; _pointB = rb > 0;
+  _lineA = readLine(a, ra); _lineB = readLine(b, rb);
   for (let k = 0; k < 3; k++) _offset[k] = plane && k === 2 ? 0 : a.center[k] - b.center[k];
 
   const sides = !plane && hasSides(a) && hasSides(b);
@@ -238,7 +277,7 @@ export function touchSolids(a: Solid, b: Solid, plane: boolean, near = 0): Touch
     const { depth } = a.kind === "box" && b.kind === "box" ? partBoxes(near) : partSides(near);
     if (depth <= -near) return null;
     if (depth > 0) return _touch;
-  } else if (_pointA && _pointB) {
+  } else if (_pointA && _pointB && _lineA + _lineB === 0) {
     const [x, y, z] = _offset, apart = Math.sqrt(x * x + y * y + z * z);
     if (apart >= radius + near) return null;
     if (apart > radius * 1e-10) return touch(-x / apart, -y / apart, -z / apart, radius - apart);
@@ -252,10 +291,38 @@ export function touchSolids(a: Solid, b: Solid, plane: boolean, near = 0): Touch
   if (apart > 0) return touch(-_near[0] / apart, -_near[1] / apart, -_near[2] / apart, radius - apart);
   if (sides) return _touch;
   const tolerance = Math.min(reachA, reachB) * 1e-7;
-  const deep = plane ? epaPlane(eps, tolerance) : epa(eps, tolerance);
+  const deep = plane ? epaPlane(eps, tolerance) : epa(eps, tolerance, radius === 0 ? known : undefined);
   // Just apart, they may pass for overlapping: the depth is less than nothing then
   deep.depth += radius;
   return deep.depth > -near ? deep : null;
+}
+
+const _low = new Float64Array(3);
+
+/**
+ * Whether the shortest way to part a triangle from a solid whose center is `height` over it, and
+ * which reaches `under` below it, is straight out of its front. It is when the solid's lowest
+ * point and center are both over the triangle, several times that far from any side of it.
+ */
+export function restsOn(face: Solid, s: Solid, nx: number, ny: number, nz: number, height: number, under: number): boolean {
+  if (height < under) return false;
+  put3(_low, 0, s.center);
+  addSupport(s, -nx, -ny, -nz, 1, _low);
+  const dx = _low[0] - s.center[0], dy = _low[1] - s.center[1], dz = _low[2] - s.center[2], drop = height + under;
+  if (dx * dx + dy * dy + dz * dz > 2 * drop * drop) return false;
+  const c = face.corners, f = face.center, room = 2.5 * under;
+  let round = 0;
+  for (let i = 0; i < 9; i += 3) {
+    const j = (i + 3) % 9, ex = c[j] - c[i], ey = c[j + 1] - c[i + 1], ez = c[j + 2] - c[i + 2];
+    // Toward the inside, or away from it if its corners go round the other way
+    const ix = ny * ez - nz * ey, iy = nz * ex - nx * ez, iz = nx * ey - ny * ex, len = Math.sqrt(ix * ix + iy * iy + iz * iz);
+    round ||= Math.sign(-(c[i] * ix + c[i + 1] * iy + c[i + 2] * iz));
+    for (const p of [_low, s.center]) {
+      const x = p[0] - f[0] - c[i], y = p[1] - f[1] - c[i + 1], z = p[2] - f[2] - c[i + 2];
+      if ((x * ix + y * iy + z * iz) * round < room * len) return false;
+    }
+  }
+  return true;
 }
 
 // ─── GJK ────────────────────────────────────────────────────────────────────
@@ -385,6 +452,8 @@ function gjk(radius: number, eps: number): number {
 
 /** The most points EPA adds. */
 const EPA_LIMIT = 96;
+/** How much shorter than the known way out another has to be, of it. */
+const KNOWN_SLACK = 1e-3;
 
 const _hull: number[] = [];
 
@@ -411,6 +480,32 @@ function addRim(from: number, to: number): void {
   const shared = _rim.indexOf(to << 10 | from);
   if (shared === -1) _rim.push(from << 10 | to);
   else _rim.splice(shared, 1);
+}
+
+function addRims(side: Side): void {
+  addRim(side.a, side.b);
+  addRim(side.b, side.c);
+  addRim(side.c, side.a);
+}
+
+/** Whether `_w` is outside of a side. */
+const isOutside = (side: Side, eps: number): boolean => side.nx * _w[0] + side.ny * _w[1] + side.nz * _w[2] > side.dist + eps;
+
+/** Set the rim to that of a side and those `_w` is outside of that lie together with it. Returns the other sides. */
+function takeOutFrom(nearest: Side, eps: number): Side[] {
+  let kept = _sides.filter(side => side !== nearest), before: number;
+  _rim.length = 0;
+  addRims(nearest);
+  do {
+    before = kept.length;
+    kept = kept.filter(side => {
+      const { a, b, c } = side;
+      if (!isOutside(side, eps) || !(_rim.includes(b << 10 | a) || _rim.includes(c << 10 | b) || _rim.includes(a << 10 | c))) return true;
+      addRims(side);
+      return false;
+    });
+  } while (kept.length < before);
+  return kept;
 }
 
 /** Add to the simplex the first of `directions`' farthest points that `far` accepts, trying each both ways. */
@@ -464,7 +559,7 @@ function encloseOrigin(eps: number): boolean {
   return true;
 }
 
-function epa(eps: number, tolerance: number): Touch {
+function epa(eps: number, tolerance: number, known?: Touch): Touch {
   if (!encloseOrigin(eps)) {
     // A flat A - B: a mesh's triangle against a ball centered on it
     const [nx, ny, nz] = _count === 3 ? simplexNormal() : [0, 0, 1];
@@ -482,12 +577,13 @@ function epa(eps: number, tolerance: number): Touch {
     else addSide(a, b, c);
   }
 
-  touch(0, 0, 1, Infinity);
+  if (known) touch(known.nx, known.ny, known.nz, known.depth);
+  else touch(0, 0, 1, Infinity);
   for (let i = 0; i < EPA_LIMIT; i++) {
     let nearest = _sides[0];
     for (const side of _sides) if (side.dist < nearest.dist) nearest = side;
     const { nx, ny, nz, dist } = nearest;
-    if (dist === Infinity) break;
+    if (dist === Infinity || (known && _touch.depth - dist <= KNOWN_SLACK * known.depth + tolerance)) break;
     farthest(nx, ny, nz);
     const depth = nx * _w[0] + ny * _w[1] + nz * _w[2];
     if (depth < _touch.depth) touch(nx, ny, nz, depth);
@@ -495,17 +591,11 @@ function epa(eps: number, tolerance: number): Touch {
     if (depth - dist <= tolerance) break;
 
     // Replace the sides the new point is outside of by ones from their rim to it
-    const kept: Side[] = [];
+    let kept = _sides.filter(side => side !== nearest && !isOutside(side, eps));
     _rim.length = 0;
-    for (const side of _sides) {
-      if (side !== nearest && !(side.nx * _w[0] + side.ny * _w[1] + side.nz * _w[2] > side.dist + eps)) {
-        kept.push(side);
-        continue;
-      }
-      addRim(side.a, side.b);
-      addRim(side.b, side.c);
-      addRim(side.c, side.a);
-    }
+    for (const side of _sides) if (side === nearest || isOutside(side, eps)) addRims(side);
+    // Ones that lie together have two more edges around them than they are at most. By rounding, others can seem outside too
+    if (_rim.length > _sides.length - kept.length + 2) kept = takeOutFrom(nearest, eps);
     const added = _hull.length / 3;
     _hull.push(_w[0], _w[1], _w[2]);
     _sides = kept;
@@ -664,9 +754,9 @@ const RAY_SLACK = 1e-9;
 
 /**
  * How far along a ray it meets a solid, or -1: 0 on is past its start, from inside it
- * is where the ray leaves. A distance is counted in lengths of (dx, dy, dz).
+ * is where the ray leaves, or with `outside` nothing. A distance is counted in lengths of (dx, dy, dz).
  */
-export function raySolid(s: Solid, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number): number {
+export function raySolid(s: Solid, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, outside = false): number {
   const m = s.axes, o = [0, 0, 0], d = [0, 0, 0];
   // Seen from the solid, half its size long each way
   for (let k = 0; k < 3; k++) {
@@ -714,6 +804,26 @@ export function raySolid(s: Solid, ox: number, oy: number, oz: number, dx: numbe
     case "cylinder":
       within(vx * vx + vy * vy, x * vx + y * vy, x * x + y * y - 1);
       break;
+    case "capsule": {
+      // All of it that is in the straight part or either end, which are one piece
+      const end = endLength(s.half) / (s.half[2] || 1e-6), line = 1 - end, ex = vx * vx + vy * vy, cross = x * vx + y * vy, out = x * x + y * y - 1;
+      let first = Infinity, last = -Infinity;
+      for (const at of [-line, line, 0]) {
+        enter = -Infinity; leave = Infinity;
+        if (at === 0 && line > 0) {
+          below(-z - line, -vz); below(z - line, vz);
+          within(ex, cross, out);
+        } else {
+          const cz = (z - at) / end, uz = vz / end;
+          within(ex + uz * uz, cross + cz * uz, out + cz * cz);
+        }
+        // One it misses may have left both at the start of the line
+        if (enter > leave || leave === -Infinity) continue;
+        first = Math.min(first, enter); last = Math.max(last, leave);
+      }
+      enter = first; leave = last;
+      break;
+    }
     case "sphere":
       within(vx * vx + vy * vy + vz * vz, x * vx + y * vy + z * vz, x * x + y * y + z * z - 1);
       break;
@@ -724,5 +834,42 @@ export function raySolid(s: Solid, ox: number, oy: number, oz: number, dx: numbe
     }
   }
   if (enter > leave || leave < 0) return -1;
-  return enter >= 0 ? enter : leave;
+  return enter >= 0 ? enter : outside ? -1 : leave;
+}
+
+/** Write to `out` which way the surface of a solid faces at a point on it: a unit vector of the world. */
+export function readNormal(s: Solid, px: number, py: number, pz: number, out: Float64Array): void {
+  const m = s.axes, h = s.half, hx = h[0] || 1e-6, hy = h[1] || 1e-6, hz = h[2] || 1e-6;
+  const rx = px - s.center[0], ry = py - s.center[1], rz = pz - s.center[2];
+  const x = (m[0] * rx + m[1] * ry + m[2] * rz) / hx, y = (m[3] * rx + m[4] * ry + m[5] * rz) / hy, z = (m[6] * rx + m[7] * ry + m[8] * rz) / hz;
+  let nx = 0, ny = 0, nz = 0, most = -Infinity;
+  /** The side a point is the farthest out of is the one it is on. */
+  const side = (over: number, a: number, b: number, c: number) => { if (over > most) { most = over; nx = a; ny = b; nz = c; } };
+  switch (s.kind) {
+    case "sphere": nx = x / hx; ny = y / hy; nz = z / hz; break;
+    case "capsule": {
+      const end = endLength(h), line = hz - end, along = z * hz, past = Math.abs(along) > line ? along - Math.sign(along) * line : 0;
+      nx = x / hx; ny = y / hy; nz = past / (end * end || 1);
+      break;
+    }
+    case "cylinder":
+      side(Math.sqrt(x * x + y * y) - 1, x / hx, y / hy, 0);
+      side(Math.abs(z) - 1, 0, 0, z);
+      break;
+    case "cone":
+      side(Math.sqrt(x * x + y * y) - (1 - z) / 2, x / hx, y / hy, (1 - z) / 4 / hz);
+      side(-z - 1, 0, 0, -1);
+      break;
+    case "ramp":
+      side(Math.abs(x) - 1, x, 0, 0); side(-y - 1, 0, -1, 0); side(-z - 1, 0, 0, -1); side((y + z) / 2, 0, 1 / hy, 1 / hz);
+      break;
+    case "triangle":
+      side(Math.abs(z) - 1, 0, 0, z); side(y - 1, 0, 1, 0); side(Math.abs(x) - (y + 1) / 2, Math.sign(x) / hx, -0.5 / hy, 0);
+      break;
+    default:
+      side(Math.abs(x) - 1, x, 0, 0); side(Math.abs(y) - 1, 0, y, 0); side(Math.abs(z) - 1, 0, 0, z);
+  }
+  const size = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+  nx /= size; ny /= size; nz /= size;
+  for (let k = 0; k < 3; k++) out[k] = m[k] * nx + m[k + 3] * ny + m[k + 6] * nz;
 }

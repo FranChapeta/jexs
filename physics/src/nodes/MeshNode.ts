@@ -19,13 +19,15 @@
 import { Node, Context, isObject } from "@jexs/core";
 import { EntityNode, STORE_SIBLING } from "./EntityNode.js";
 import { computeBounds } from "../Bvh.js";
+import { rotateVecByQuat } from "../quat.js";
 import { readRig, readTransform } from "../gltfRig.js";
+import { readPhysics } from "../gltfPhysics.js";
 import type { EntityStore } from "../EntityStore.js";
 import { fitAllParts, measureParts, mergeParts } from "../parts.js";
 import { makeBoxes } from "../skeleton.js";
 import { wakeAround } from "../sleep.js";
 import type {
-  Bone, EntrySkin, MeshAnimation, MeshData, MeshEntry, MeshMaterial, MeshVersion, NodeData, Part, Scene, Bounds, TextureWrap,
+  Bone, EntrySkin, MeshAnimation, MeshData, MeshEntry, MeshMaterial, MeshVersion, ModelBody, ModelJoint, NodeData, Part, Scene, Bounds, TextureWrap,
 } from "../Mesh.js";
 import type { JexsMethodSchema, JexsNodeSchema } from "@jexs/core";
 
@@ -90,6 +92,10 @@ export const MESH_INPUTS: Pick<JexsMethodSchema, "siblings" | "variants" | "excl
           },
           description: "The skeleton the mesh bends with, as a parsed mesh has it (optional). Each entity with the mesh gets bones of its own to move, named after both, such as `anna/head`.",
         },
+        looks: {
+          type: "object",
+          description: "How this mesh looks as a part of a whole file, whatever the entity with that file looks like: any of the entity's `color`, `opacity`, `texture`, `normalMap`, `normalScale`, `alphaCutoff`, `doubleSided`, `shader`, `blend`, `emissive`, `castShadow`, `depthTest`, `depthBias`, `drawDistance` and `outline`. `{ \"color\": [1, 1, 1, 1] }` keeps the tires of a car black when the car is painted. In a `scene`, it is a field of the mesh. Updating the part itself, such as `car1/tires`, still changes it.",
+        },
         lod: {
           type: ["boolean", "array"],
           items: {
@@ -105,9 +111,10 @@ export const MESH_INPUTS: Pick<JexsMethodSchema, "siblings" | "variants" | "excl
     },
     scene: {
       $ref: "#/$defs/_scene",
-      description: "A whole file as `$parseGLB` or `$parseGLTF` gives it. An entity with this mesh gets everything in the file: its meshes with their materials, how they are placed, and their bones. Each is an entity named after both, such as `boat1/motor`. The file's meshes are registered too, each under this id and its own, such as `boat/hull/0`.",
+      description: "A whole file as `$parseGLB` or `$parseGLTF` gives it. An entity with this mesh gets everything in the file: its meshes with their materials, how they are placed, and their bones. Each is an entity named after both, such as `boat1/motor`. The file's meshes are registered too, each under this id and its own, such as `boat/hull/0`, or with `node` under this id and the name of the part that has it, such as `boat/hull`.",
       siblings: {
-        lod: { type: "boolean", description: "Draw simpler versions of each of its meshes where it is small on the screen (default `false`), made in the background: for those with many triangles that are seen from afar." },
+        node: { type: "string", description: "Take only the thing of this name in the file, with all that is below it, as a mesh of its own: one of a file that is a set of things. It is where the entity is, wherever it is in the file, and its parts are named as there, with a number added to a name it has twice. One that is a single mesh has no parts." },
+        lod: { type: "boolean", description: "Draw simpler versions of each of its meshes where it is small on the screen (default `false`), made in the background: for those with many triangles that are seen from afar. A mesh in the scene with a `lod` of its own goes by that." },
       },
     },
   },
@@ -241,11 +248,7 @@ function resolveBuffer(
   return toUint8(candidate);
 }
 
-/**
- * meshopt decoder (EXT_meshopt_compression), injected by the host so this
- * env-agnostic package never fetches/instantiates WASM itself. The host
- * (browser: client/gl) loads `meshopt_decoder` and calls `setMeshoptDecoder`.
- */
+/** What decodes the buffers of a file that uses EXT_meshopt_compression. */
 export interface MeshoptDecoder {
   decodeGltfBuffer(
     target: Uint8Array, count: number, size: number,
@@ -253,17 +256,22 @@ export interface MeshoptDecoder {
   ): void;
 }
 
-// The decoder is loaded LAZILY — only when a glTF that actually uses
-// EXT_meshopt_compression is parsed. The env (gl) supplies an async loader that
-// `import()`s the WASM decoder; physics stays env-agnostic and never fetches it.
-let _meshoptDecoder: MeshoptDecoder | null = null;
-let _meshoptLoader: (() => Promise<MeshoptDecoder>) | null = null;
+/** Imports the decoder, which is WASM. */
+async function loadMeshopt(): Promise<MeshoptDecoder> {
+  const { MeshoptDecoder } = await import("meshoptimizer/decoder");
+  await MeshoptDecoder.ready;
+  return MeshoptDecoder;
+}
 
-/** Env hook: provide an async loader for the meshopt decoder (e.g.
- *  `() => import("meshoptimizer").then(...)`). Called once, on the first
- *  meshopt-compressed mesh. */
+// Loaded only when a glTF that uses EXT_meshopt_compression is parsed: a page, a worker and a server alike
+let _meshoptDecoder: MeshoptDecoder | null = null;
+let _meshoptLoader = loadMeshopt;
+
+/** Have another decoder loaded, or with `null` the usual one. Called once, on the
+ *  first meshopt-compressed mesh. */
 export function setMeshoptLoader(loader: (() => Promise<MeshoptDecoder>) | null): void {
-  _meshoptLoader = loader;
+  _meshoptDecoder = null;
+  _meshoptLoader = loader ?? loadMeshopt;
 }
 
 /** True if a glTF document declares any `EXT_meshopt_compression` bufferView. */
@@ -277,12 +285,9 @@ function hasMeshoptViews(gltf: Record<string, unknown>): boolean {
 }
 
 /** Ensure the meshopt decoder is loaded (await before the sync parse). No-op
- *  when already loaded; throws if the doc needs it but no loader was supplied. */
+ *  when already loaded, or when nothing in the file needs it. */
 async function ensureMeshoptDecoder(gltf: Record<string, unknown>): Promise<void> {
   if (_meshoptDecoder || !hasMeshoptViews(gltf)) return;
-  if (!_meshoptLoader) {
-    throw new Error("MeshNode: mesh uses EXT_meshopt_compression but no decoder loader is set — call setMeshoptLoader()");
-  }
   _meshoptDecoder = await _meshoptLoader();
 }
 
@@ -625,6 +630,28 @@ function parseGltfJson(
     ? (sceneDefs[sceneIdx].nodes as number[] | undefined) ?? []
     : nodeDefs.map((_, i) => i);
 
+  /** The one mesh that is all of a glTF mesh, made when something collides as one of several primitives. */
+  const wholeMesh = (mi: number): string => {
+    const all = primIdsBySkin.get(`${mi} undefined`) ?? [], [first] = all;
+    if (first === undefined) throw new Error(`MeshNode: something collides as the mesh ${mi}, which has no triangles of its own`);
+    if (all.length === 1) return first;
+    const id = first.slice(0, first.lastIndexOf("/"));
+    if (!meshes[id]) {
+      const corners = all.map(prim => meshes[prim].positions.length / 3), positions = new Float32Array(corners.reduce((sum, count) => sum + count, 0) * 3);
+      const indices: number[] = [];
+      let from = 0;
+      all.forEach((prim, i) => {
+        const { positions: own, indices: order } = meshes[prim];
+        positions.set(own, from * 3);
+        for (let k = 0; k < (order?.length ?? corners[i]); k++) indices.push(from + (order ? order[k] : k));
+        from += corners[i];
+      });
+      meshes[id] = { id, positions, indices: Uint32Array.from(indices), bounds: computeBounds(positions) };
+    }
+    return id;
+  };
+  const physics = readPhysics(json, node => names[node], wholeMesh);
+
   const nodes: NodeData[] = [];
   const still: Pick<NodeData, "translation" | "rotation" | "scale"> = { translation: [0, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1, 1] };
   nodes.push({ id: name, parent: null, type: "pivot", ...still, mesh: null });
@@ -633,22 +660,30 @@ function parseGltfJson(
     const def = nodeDefs[nodeIdx], id = `${name}/${names[nodeIdx]}`, children = (def.children as number[] | undefined) ?? [];
     const primIds = primIdsBySkin.get(`${def.mesh} ${def.skin}`) ?? [];
     const bent = primIds.filter(prim => meshes[prim].skin), rigid = primIds.filter(prim => !meshes[prim].skin);
-    const isNode = bent.length === 0 || rigid.length > 0 || children.length > 0 || skeletons.some(({ boneIndex }) => boneIndex.has(nodeIdx));
-    if (isNode) addRows(id, parent, readTransform(def), rigid);
+    const own = physics.get(nodeIdx), isNode = own !== undefined || bent.length === 0 || rigid.length > 0 || children.length > 0 || skeletons.some(({ boneIndex }) => boneIndex.has(nodeIdx));
+    if (isNode) {
+      const row = addRows(id, parent, readTransform(def), rigid);
+      if (def.name) row.name = String(def.name);
+      if (own) Object.assign(row, own, own.joint && { joint: { ...own.joint, to: `${name}/${names[own.joint.to]}` } });
+    }
     bent.forEach((mesh, i) => nodes.push({ id: isNode || bent.length > 1 ? `${id}#bent${i}` : id, parent: name, type: "mesh", ...still, mesh, skeleton: name }));
     for (const child of children) visit(child, id);
   }
 
-  function addRows(id: string, parent: string, transform: typeof still, primIds: string[]): void {
+  /** Gives the one for the node itself. */
+  function addRows(id: string, parent: string, transform: typeof still, primIds: string[]): NodeData {
     if (primIds.length <= 1) {
       // 0 prims → pivot, 1 prim → mesh row. Single row carries the node transform.
-      nodes.push({ id, parent, type: primIds.length === 1 ? "mesh" : "pivot", ...transform, mesh: primIds[0] ?? null });
-      return;
+      const row: NodeData = { id, parent, type: primIds.length === 1 ? "mesh" : "pivot", ...transform, mesh: primIds[0] ?? null };
+      nodes.push(row);
+      return row;
     }
     // Multi-primitive: emit a pivot row holding the transform, then N child rows
     // with identity locals so they ride on the pivot's world transform.
-    nodes.push({ id, parent, type: "pivot", ...transform, mesh: null });
+    const row: NodeData = { id, parent, type: "pivot", ...transform, mesh: null };
+    nodes.push(row);
     primIds.forEach((mesh, pi) => nodes.push({ id: `${id}#prim${pi}`, parent: id, type: "mesh", ...still, mesh }));
+    return row;
   }
 
   for (const r of rootIndices) visit(r, name);
@@ -742,6 +777,10 @@ export class MeshNode extends Node {
               scale: { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3, description: "Its scale, `[x, y, z]`." },
               mesh: { type: ["string", "null"], description: "The id of the mesh it draws, or `null` for a pivot." },
               skeleton: { type: "string", description: "For a mesh that bends, the id of the entry that its bones are named after: the first." },
+              name: { type: "string", description: "What it is called in the file, where several may be called the same." },
+              collider: { type: "object", description: "How it collides, if the file says so: its `shape`, `size` or `mesh`, whether it is a `trigger`, and its `friction`, `restitution`, `group` and `mask`." },
+              motion: { type: "object", description: "For one that moves by itself: its `mass`, the `center` of that, its `inertia`, `velocity` and `spin`." },
+              joint: { type: "object", description: "What holds it to another node: the id of that as `to`, and the `limits` and `drives` of a `general` joint." },
             },
           },
         },
@@ -886,17 +925,19 @@ function findPrint(entry: MeshEntry): string {
   return entry.print ??= [positions, normals, uvs, indices, skin?.follows?.indices, skin?.follows?.weights].map(data => data ? hash(data) : "").join(", ");
 }
 
-/** Let go of the vertices and indices of a mesh, which a renderer has now and gives the triangles of with `restore`. */
+/** Let go of the vertices and indices of a mesh, which a renderer has now and gives the triangles of with `restore`. Those bodies collide as stay. */
 export function releaseMesh(entry: MeshEntry, restore: NonNullable<MeshEntry["restore"]>): void {
   findPrint(entry);
   entry.restore = restore;
-  entry.positions = entry.normals = entry.uvs = entry.indices = undefined;
+  entry.normals = entry.uvs = undefined;
+  if (!entry.solid) entry.positions = entry.indices = undefined;
   if (entry.skin) entry.skin.follows = undefined;
 }
 
 /** Whether two meshes have the same vertices and indices. */
 function isSameShape(a: MeshEntry, b: MeshEntry): boolean {
-  if (!a.positions || !b.positions) return findPrint(a) === findPrint(b);
+  // One that has a print may only have a part of them left
+  if (a.print !== undefined || b.print !== undefined) return findPrint(a) === findPrint(b);
   return isSame([a.positions, a.normals, a.uvs, a.indices, a.skin?.follows], [b.positions, b.normals, b.uvs, b.indices, b.skin?.follows]);
 }
 
@@ -909,14 +950,14 @@ export function registerMesh(store: EntityStore, id: string, r: Record<string, u
     if (animations) changeAnimations(store, id, known, animations);
     return known;
   }
-  const entry = isObject(r.scene) ? registerScene(store, id, r.scene, r.lod === true) : buildMeshEntry(r);
+  const entry = isObject(r.scene) ? registerScene(store, id, r.scene, r.lod === true, r.node == null ? undefined : String(r.node)) : buildMeshEntry(r);
   entry.animations = animations;
   if (!known) {
     store.meshes.set(id, entry);
     fitAllParts(store, id);
     return entry;
   }
-  const looks = ({ bounds, material, lod, skin, parts }: MeshEntry) => [bounds, material, lod, skin?.bones, skin?.inverseBind, parts];
+  const looks = ({ bounds, material, looks, lod, skin, parts, body }: MeshEntry) => [bounds, material, looks, lod, skin?.bones, skin?.inverseBind, parts, body];
   const hasSameMeshes = known.meshes?.size === entry.meshes?.size && [...entry.meshes ?? []].every(([mesh, of]) => known.meshes?.get(mesh) === of);
   if (hasSameMeshes && isSame(looks(known), looks(entry)) && isSameShape(known, entry)) {
     if (animations) changeAnimations(store, id, known, animations);
@@ -949,31 +990,84 @@ function readAnimations(given: Record<string, MeshAnimation>): Record<string, Me
   }));
 }
 
-/** Have a store hold the meshes of a parsed file under this id, and give the mesh that is all of it. */
-function registerScene(store: EntityStore, id: string, { meshes: found, nodes }: Record<string, unknown>, lod: boolean): MeshEntry {
+/**
+ * Have a store hold the meshes of a parsed file under this id, and give the mesh that is all of it, or with `node`
+ * all of the thing in it of that name: that thing's own place is then where the mesh is, whichever it has in the file.
+ */
+function registerScene(store: EntityStore, id: string, { meshes: found, nodes }: Record<string, unknown>, lod: boolean, node?: string): MeshEntry {
   if (!isObject(found) || !Array.isArray(nodes) || !isObject(nodes[0])) throw new Error("A mesh's `scene` needs `meshes` and `nodes`, as `$parseGLB` gives them");
-  const rows: NodeData[] = nodes, root = rows[0].id;
-  const nameOf = (of: string) => of.startsWith(`${root}/`) ? of.slice(root.length + 1) : of;
-  const meshes = new Map(Object.entries(found).filter(([, mesh]) => isObject(mesh)).map(([mesh, data]) => {
-    const own = `${id}/${nameOf(mesh)}`;
-    return [own, registerMesh(store, own, { ...data as object, lod })] as const;
+  const all: NodeData[] = nodes, file = all[0].id, wanted = node === undefined ? file : `${file}/${node}`;
+  let top = all.find(row => row.id === wanted);
+  if (!top) throw new Error(`The scene has no node '${node}', only ${all.filter(row => row.parent === file).map(row => `'${row.id.slice(file.length + 1)}'`).join(", ")}`);
+  const under = new Set([top.id]), rows = all.filter(row => row !== top && row.parent !== null && under.has(row.parent) && under.add(row.id));
+  // What the only thing in a file is, the file is
+  const inside = rows.filter(row => row.parent === top!.id);
+  if (node === undefined && inside.length === 1 && inside[0].motion) {
+    const { translation: t, rotation: q, scale: s, motion } = inside[0], { center: c } = motion;
+    const turned = c && rotateVecByQuat(c[0] * s[0], c[1] * s[1], c[2] * s[2], ...q);
+    top = { ...top, motion: { ...motion, center: turned && [t[0] + turned[0], t[1] + turned[1], t[2] + turned[2]] } };
+  }
+  const lead = top, only = node === undefined && inside.length === 1 ? inside[0] : undefined;
+
+  const nameOf = (of: string) => of.startsWith(`${file}/`) ? of.slice(file.length + 1) : of;
+  // The names in a file are all different, but a thing on its own has those it was given
+  const names = new Map<string, string>(), taken = new Set<string>();
+  for (const row of node === undefined ? [] : [lead, ...rows]) {
+    const base = row.name ?? nameOf(row.id);
+    let name = base;
+    for (let i = 1; taken.has(name); i++) name = `${base}_${i}`;
+    taken.add(name);
+    names.set(row.id, name);
+  }
+  const callPart = (of: string) => names.get(of) ?? nameOf(of);
+  const partOf = (of: string | null) => of === null || of === lead.id ? null : callPart(of);
+  const drawn = new Set([...rows, lead].flatMap(row => [row.mesh, row.collider?.mesh].filter(mesh => mesh != null)));
+  // On its own, a mesh is called what the first part that has it is
+  const holders = new Map([lead, ...rows].reverse().flatMap(row => node !== undefined && row.mesh ? [[row.mesh, callPart(row.id)]] : []));
+  const isPlain = node !== undefined && !!lead.mesh && !lead.skeleton && rows.length === 0;
+  const callMesh = (mesh: string) => isPlain && mesh === lead.mesh ? id : `${id}/${holders.get(mesh) ?? nameOf(mesh)}`;
+  const meshes = new Map(Object.entries(found).filter(([mesh, data]) => isObject(data) && (node === undefined || (drawn.has(mesh) && callMesh(mesh) !== id))).map(([mesh, data]) => {
+    const own = callMesh(mesh);
+    return [own, registerMesh(store, own, { lod, ...data as object })] as const;
   }));
-  const parts = rows.slice(1).map(({ id: row, parent, translation, rotation, scale, mesh, skeleton }): Part => ({
-    name: nameOf(row), parent: parent === root || parent === null ? null : nameOf(parent), translation, rotation, scale,
-    ...mesh ? { mesh: `${id}/${nameOf(mesh)}`, bends: skeleton !== undefined } : {},
+  const colliderOf = ({ collider }: NodeData) => collider && (collider.mesh ? { ...collider, mesh: callMesh(collider.mesh) } : collider);
+  if (isPlain && lead.mesh) {
+    // It is one mesh, so an entity with it is drawn itself
+    const given = found[lead.mesh] as object, { collider, motion } = lead, own = buildMeshEntry({ lod, ...given });
+    if (collider?.mesh === lead.mesh) own.solid = true;
+    for (const mesh of meshes.values()) mesh.solid = true;
+    return { ...own, body: collider || motion ? { collider: colliderOf(lead), motion, joints: [] } : undefined, meshes: meshes.size > 0 ? meshes : undefined };
+  }
+  const parts = rows.map((row): Part => ({
+    name: callPart(row.id), parent: partOf(row.parent), translation: row.translation, rotation: row.rotation, scale: row.scale,
+    ...row.mesh ? { mesh: callMesh(row.mesh), bends: row.skeleton !== undefined } : {},
+    ...row.collider ? { collider: colliderOf(row) } : {},
+    ...row.motion && row !== only ? { motion: row.motion } : {},
   }));
-  return { bounds: measureParts(store, parts), parts, meshes, restore: () => mergeParts(store, parts) };
+  // The mesh of the thing itself is a part too, as the entity that has all of it isn't drawn
+  if (lead.mesh) parts.unshift({ name: callPart(lead.id), parent: null, translation: [0, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1, 1], mesh: callMesh(lead.mesh), bends: lead.skeleton !== undefined });
+
+  const joints = [lead, ...rows].flatMap(({ id: from, joint }): ModelJoint[] => {
+    // One to something else in the file is nothing to a part of it
+    if (!joint || (joint.to !== null && !under.has(joint.to))) return [];
+    return [{ ...joint, from: partOf(from), to: partOf(joint.to) }];
+  });
+  for (const { collider } of [lead, ...rows]) if (collider?.mesh) meshes.get(callMesh(collider.mesh))!.solid = true;
+  const solid = joints.length > 0 || lead.collider !== undefined || lead.motion !== undefined || parts.some(({ collider, motion }) => collider || motion);
+  const body: ModelBody | undefined = solid ? { collider: colliderOf(lead), motion: lead.motion, joints } : undefined;
+  return { bounds: measureParts(store, parts), parts, body, meshes, restore: () => mergeParts(store, parts) };
 }
 
 /** Have a mesh of a store be another, or none. */
 function changeMesh(store: EntityStore, id: string, old: MeshEntry, entry: MeshEntry | null): void {
   // What rests against it may have nothing under it anymore, or be inside it
-  const wake = () => store.meta.forEach((meta, slot) => { if (slot < store.count && meta?.meshId === id) wakeAround(store, slot); });
-  wake();
+  const having: number[] = [];
+  for (let slot = 0; slot < store.count; slot++) if (store.meta[slot]?.meshId === id) having.push(slot);
+  for (const slot of having) wakeAround(store, slot);
   if (entry) store.meshes.set(id, entry);
   else store.meshes.delete(id);
-  wake();
-  fitAllParts(store, id);
+  for (const slot of having) wakeAround(store, slot);
+  if (having.length > 0) fitAllParts(store, id);
   for (const mesh of old.meshes?.keys() ?? []) {
     const gone = entry?.meshes?.has(mesh) ? undefined : store.meshes.get(mesh);
     if (gone) changeMesh(store, mesh, gone, null);
@@ -997,6 +1091,7 @@ export function buildMeshEntry(r: Record<string, unknown>): MeshEntry {
     uvs: floats(r.uvs),
     indices: indices(r.indices),
     skin: isObject(r.skin) ? readSkin(r.skin, positions) : undefined,
+    looks: isObject(r.looks) ? r.looks : undefined,
     material: r.material as MeshMaterial | undefined,
     lod: Array.isArray(r.lod) ? readVersions(r.lod) : r.lod === true,
   };

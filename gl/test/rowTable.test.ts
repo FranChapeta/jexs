@@ -5,6 +5,7 @@ import { STRIDE, F_FLAGS, F_TX, F_TZ, FLAG_VISIBLE } from "@jexs/physics";
 import { setCameraMatrices } from "../src/gl/camera.js";
 import { FlatPass } from "../src/gl/flatPass.js";
 import { findOutlined } from "../src/gl/outlines.js";
+import { eyeOf, type Eye } from "../src/gl/levels.js";
 import { BEYOND, DRAWN, Looks } from "../src/gl/looks.js";
 import { ROWS_ACROSS, ROW_TEXELS } from "../src/gl/shaders.js";
 import type { GlInstance } from "../src/gl/types.js";
@@ -170,6 +171,55 @@ test("after any change the card has the rows of the store, and entities are draw
   await run({ $entityClear: true });
   scene.frame();
   assert.ok([...inst.looks.looks.list, ...inst.looks.solids.list].every(look => look === undefined));
+});
+
+test("a frame goes through few slots, and finds what one that goes through all does, as cameras and things go a little further each time", async t => {
+  const { inst, store, run, frame } = await createScene(t, { perspective: true }), { random, pick, between } = createChanges(11, false);
+  await run({ $glCamera: true, x: 0, y: 0, z: 0, lookAt: [0, 0, -1] });
+  let added = 0;
+  const add = () => run({
+    $entityAdd: `e${added++}`, type: pick(["sphere", "quad", "pivot"]), translation: [between(-150, 150), between(-5, 5), between(-150, 150)], scale: [1, 1, pick([1, 1, 0])],
+    drawDistance: pick([null, 20, 40, { times: 30, least: 10 }]), depthTest: random() > 0.1,
+  });
+  for (let i = 0; i < 400; i++) await add();
+  const eye = { ...eyeOf(inst.camera, 100) }, other: Eye = { ...eye, x: 60 };
+  let made = 0, most = 0, last = inst.looks.near;
+  for (let i = 0; i < 600; i++) {
+    const id = `e${Math.floor(random() * added)}`;
+    if (i % 10 === 0) await add();
+    if (i % 10 === 5) await run({ $entityRemove: id });
+    if (i % 4 === 0) await run({ $entityMove: id, translation: [between(-60, 60), 0, between(-60, 60)] });
+    if (i % 50 === 25) await run({ $entityUpdate: id, drawDistance: pick([15, 80]) });
+    if (i % 100 === 50) eye.zoom = pick([1, 1, 3]);
+    if (i % 150 === 149) eye.ortho = !eye.ortho;
+    if (i % 90 === 80) inst.distanceScale = pick([1, 1, 1.5]);
+    eye.x += 0.3;
+    if (i % 200 === 199) eye.x = -20;
+    other.z -= 0.2;
+    if (i % 30 === 0) frame();
+    inst.eyes = (i % 60 < 40 ? [eye] : [eye, other]).map(one => ({ ...one }));
+    inst.camera.x = eye.x;
+    setCameraMatrices(inst);
+    inst.looks.settle();
+    inst.looks.findInView();
+
+    const fresh: GlInstance = { ...inst, spheres: new Float32Array(0), distances: new Float32Array(0), gone: new Float32Array(0), levels: new Uint8Array(0), shapes: new Map(inst.shapes) };
+    fresh.looks = new Looks(fresh);
+    fresh.looks.settle();
+    fresh.looks.findInView();
+    for (let slot = 0; slot < store.count; slot++) {
+      const here = `${store.meta[slot]?.id} (${slot}) in frame ${i}`;
+      assert.equal(inst.looks.kinds[slot], fresh.looks.kinds[slot], here);
+      assert.equal(inst.distances[slot], fresh.distances[slot], here);
+      if (fresh.looks.kinds[slot] & DRAWN) assert.equal(inst.gone[slot], fresh.gone[slot], here);
+    }
+    assert.deepEqual(inst.looks.inView, [...inst.distances.subarray(0, store.count).keys()].filter(slot => inst.distances[slot] !== Infinity), `frame ${i}`);
+    if (inst.looks.near !== last) made++;
+    last = inst.looks.near;
+    if (!eye.ortho) most = Math.max(most, last.length / store.count);
+  }
+  assert.ok(made < 500, `the lists were made ${made} times`);
+  assert.ok(most < 0.75, `${most} of all were gone through`);
 });
 
 test("in 2D, after any change the card has the rows of the store, and entities are drawn as a renderer that starts anew has them", async t => {

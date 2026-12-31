@@ -175,6 +175,42 @@ export const SPHERE_VERTS = (() => {
   return picturedSphere(data);
 })();
 
+// ─── 3D Capsule geometry (in [0,1]^3 along Z) ───────────────────────────────
+/** A capsule each of whose round ends is `end` of its length, at most half. */
+function generateCapsule(end: number): Float32Array {
+  const N = 24, RINGS = 6, data: number[] = [];
+  /** A ring's radius and height, and how much its normal points out and up, from the bottom to the top. */
+  const rings = [0, 1].flatMap(top => Array.from({ length: RINGS + 1 }, (_, i) => {
+    const a = Math.PI / 2 * (top ? i : i - RINGS) / RINGS, out = Math.cos(a), up = Math.sin(a);
+    // As long as the end is, so that the normal is right once it has its size
+    const lift = up / (2 * end), size = Math.hypot(out, lift);
+    return [out / 2, (top ? 1 - end : end) + up * end, out / size, lift / size];
+  }));
+  for (let ring = 1; ring < rings.length; ring++) {
+    const [r0, z0, n0, u0] = rings[ring - 1], [r1, z1, n1, u1] = rings[ring];
+    for (let i = 0; i < N; i++) {
+      const a = 2 * Math.PI * i / N, b = 2 * Math.PI * (i + 1) / N, ca = Math.cos(a), sa = Math.sin(a), cb = Math.cos(b), sb = Math.sin(b);
+      const low0 = [0.5 + r0 * ca, 0.5 + r0 * sa, z0, n0 * ca, n0 * sa, u0], low1 = [0.5 + r0 * cb, 0.5 + r0 * sb, z0, n0 * cb, n0 * sb, u0];
+      const high0 = [0.5 + r1 * ca, 0.5 + r1 * sa, z1, n1 * ca, n1 * sa, u1], high1 = [0.5 + r1 * cb, 0.5 + r1 * sb, z1, n1 * cb, n1 * sb, u1];
+      data.push(...low0, ...low1, ...high0, ...low1, ...high1, ...high0);
+    }
+  }
+  return picturedRound(data);
+}
+
+const capsules = new Map<number, Float32Array>();
+
+/** A capsule's vertices, its round ends each `end` hundredths of its length. */
+export function getCapsuleVerts(end: number): Float32Array {
+  let geometry = capsules.get(end);
+  if (!geometry) capsules.set(end, geometry = generateCapsule(end / 100));
+  return geometry;
+}
+
+/** How many hundredths of its length each end of a capsule of this size is: half its width, or as much of that as fits. As physics has it. */
+export const findCapsuleEnd = (x: number, y: number, z: number): number =>
+  Math.max(1, Math.round(50 * Math.min(Math.max(Math.abs(x), Math.abs(y)) / Math.abs(z), 1)));
+
 // ─── 3D Cone geometry (unit cone, base at z=0, apex at z=1) ─────────────────
 export const CONE_VERTS = (() => {
   const N = 24, data: number[] = [];
@@ -376,6 +412,7 @@ export const SHAPE_3D: Record<string, Float32Array> = {
   triangle: CONE_VERTS,
   sphere: SPHERE_VERTS,
   cylinder: CYLINDER_VERTS,
+  capsule: getCapsuleVerts(25),
   cone: CONE_VERTS,
   ramp: RAMP_VERTS,
 };
@@ -385,6 +422,7 @@ export const SHAPE_FLAT: Record<string, Float32Array> = {
   triangle: FLAT_TRI_VERTS,
   sphere: FLAT_CIRCLE_VERTS,
   cylinder: FLAT_CIRCLE_VERTS,
+  capsule: FLAT_CIRCLE_VERTS,
   cone: FLAT_TRI_VERTS,
   ramp: FLAT_TRI_VERTS,
 };

@@ -10,30 +10,36 @@ import {
   EntityStore,
   STRIDE,
   F_SX, F_PX, F_FLAGS,
-  MOTION, M_VX, M_VY, M_VZ, M_AX, M_AY, M_AZ, M_WX, M_INV_MASS, M_DAMPING, M_MOVE_X, M_MOVE_Y,
-  FLAG_PHYSICS, FLAG_SLEEPING, FLAG_CCD, FLAG_FIXED_ROTATION,
-  SHAPE_MESH,
+  MOTION, M_VX, M_VY, M_VZ, M_AX, M_AY, M_AZ, M_WX, M_INV_MASS, M_DAMPING, M_MOVE_X, M_MOVE_Y, M_MOVE_Z, M_CARRY, M_STEP,
+  FLAG_PHYSICS, FLAG_SLEEPING, FLAG_CCD, FLAG_TRIGGER,
+  SHAPE_MESH, SHAPE_NONE,
 } from "../EntityStore.js";
 import { playAnimations } from "../animate.js";
 import { raycastStore } from "../Raycast.js";
+import { overlapBodies, raycastBodies, solidsOf } from "../bodyTree.js";
 import { SPACE_DIMS, toVec } from "@jexs/core";
 import { EntityNode, STORE_SIBLING } from "./EntityNode.js";
 import { WorkerWorld } from "../workerPhysics.js";
 import type { TaskWorkerLike } from "@jexs/core";
 import { detectCollision } from "../collision.js";
-import { pairKey, spinOn, strike } from "../bodies.js";
+import { findMass, forgetMasses, pairKey, spinOn, strike } from "../bodies.js";
 import type { ContactPoint } from "../manifold.js";
 import { solveStep } from "../solver.js";
 import { wakeBody } from "../sleep.js";
-import { makeSolid, readSolid } from "../shapes.js";
+import { makeSolid, readSolid, type Solid } from "../shapes.js";
 import { findBody, isFamily, pushPlace, toOwn } from "../family.js";
-import { openJoints, readGap, turnAxis, wakeJoined, type Constraint, type ConstraintType } from "../constraints.js";
-import { openNeighbors, readPair, type Neighbors } from "../neighbors.js";
+import { findHeld, findJoined, openJoints, readGap, turnAxis, wakeJoined, type Constraint, type ConstraintType } from "../constraints.js";
+import { findFeet, isGround, isWalking, openWalkers, pushAside, standWalkers } from "../walkers.js";
+import { openNeighbors, readFirst, readSecond, type Neighbors } from "../neighbors.js";
+import { canMeet, openCensus } from "../census.js";
+import { CONTACT_WHENS, ContactWatch, type ContactWhen } from "../contacts.js";
+import { changeAxes, type JointDrive, type JointLimit } from "../jointRows.js";
 import type { JexsNodeSchema, JexsPropertySchema } from "@jexs/core";
 
 // Re-export types and functions that the barrel (index.ts) needs from submodules
 export { wakeBody } from "../sleep.js";
 export { type Constraint, type ConstraintType } from "../constraints.js";
+export { type JointDrive, type JointLimit } from "../jointRows.js";
 
 // ─── Contact ─────────────────────────────────────────────────────────────────
 
@@ -48,6 +54,10 @@ export interface Contact {
   trigger: boolean;
   /** Where they touch. None for a trigger. */
   points: ContactPoint[];
+  /** The middle of that, how fast they met there, and how hard they were pushed apart. Known once the step is solved. */
+  at?: number[];
+  speed?: number;
+  impulse?: number;
 }
 
 // ─── World config ────────────────────────────────────────────────────────────
@@ -58,16 +68,14 @@ export interface PhysicsConfig {
   bounds: { x: number; y: number; w: number; h: number; z?: number; d?: number } | "canvas" | null;
 }
 
-interface CollisionHandler {
-  id: string;
-  groups: [string, string];
-  do: unknown;
-}
-
 /** Fixed timestep (seconds). Physics always steps at this rate. */
 export const FIXED_DT = 1 / 60;
 /** Maximum accumulated time before we start dropping frames (prevents spiral of death). */
 const MAX_ACCUMULATOR = 0.1;
+/** The shortest step (seconds) that is worth one, for a loop with one in every frame. */
+const LEAST_DT = 1 / 500;
+/** The most time one `$physicsStep` simulates. */
+const MAX_STEP_TIME = 1;
 /** How much faster a world goes until it is no longer behind: too little to be seen. */
 const CATCH_UP = 0.1;
 
@@ -88,10 +96,10 @@ const CCD_SUBSTEP_LIMIT = 64;
 interface PhysicsWorld {
   config: PhysicsConfig;
   store: EntityStore;
-  handlers: CollisionHandler[];
+  /** The collision handlers, and what they were told of. */
+  watch: ContactWatch;
   /** How many ids were made for handlers that came without one. */
   handlerIds: number;
-  constraints: Constraint[];
   loopId: number | null;
   lastTime: number;
   accumulator: number;
@@ -103,6 +111,8 @@ interface PhysicsWorld {
    *  = use the default scheduler (RAF on client, ~16ms timer on server). Physics
    *  still steps at FIXED_DT internally — this is only how often the loop fires. */
   tickMs: number | null;
+  /** Whether a frame is a step as long as it, rather than what goes by between two steps. */
+  everyFrame: boolean;
   /** What steps the world on a worker, or null when this thread does. */
   offload: WorkerWorld | null;
 }
@@ -258,7 +268,7 @@ function ccdPass(store: EntityStore, dynamicSlots: number[], neighbors: Neighbor
   for (const slot of dynamicSlots) if (d[slot * STRIDE + F_FLAGS] & FLAG_CCD) others.set(slot, []);
   if (others.size === 0) return;
   for (const key of pairs) {
-    const [sa, sb] = readPair(key);
+    const sa = readFirst(key), sb = readSecond(key);
     others.get(sa)?.push(sb);
     others.get(sb)?.push(sa);
   }
@@ -267,6 +277,7 @@ function ccdPass(store: EntityStore, dynamicSlots: number[], neighbors: Neighbor
     const slot = dynamicSlots[i];
     const b = slot * STRIDE;
     const flags = d[b + F_FLAGS];
+    if (store.shapeType[slot] === SHAPE_NONE) continue;
 
     // Only process CCD-enabled, non-sleeping dynamic bodies
     if (!(flags & FLAG_CCD) || (flags & FLAG_SLEEPING) || !_moves[slot]) continue;
@@ -305,8 +316,9 @@ function ccdPass(store: EntityStore, dynamicSlots: number[], neighbors: Neighbor
  * Caller is responsible for firing collision handlers and rendering.
  */
 // Preallocated scratch arrays — reused every frame to avoid GC pressure
-let _dynamicSlots: number[] = [];
-let _staticSlots: number[] = [];
+const _dynamicSlots: number[] = [];
+/** Bodies that nothing moves, found so in this step. */
+const _resting: number[] = [];
 let _contacts: Contact[] = [];
 
 /** Hard cap on sub-step subdivisions per pair per frame. Protects against pathological cases. */
@@ -322,10 +334,12 @@ const MESH_SUBSTEP_LIMIT = 8;
 function meshNarrowphase(
   store: EntityStore, sa: number, sb: number, dt: number,
 ): Contact | null {
+  const again = sa === _narrowed;
+  _narrowed = -1;
   const meshSlot = store.shapeType[sa] === SHAPE_MESH ? sa : sb;
   const bodySlot = meshSlot === sa ? sb : sa;
 
-  const minEdge = store.findMesh(meshSlot)?.minTriEdge ?? 0;
+  const minEdge = store.findTriangles(meshSlot)?.minTriEdge ?? 0;
   if (minEdge <= 0) return detectCollision(store, sa, sb, dt);
 
   // Mesh world scale — convert minTriEdge from local to world units.
@@ -333,14 +347,23 @@ function meshNarrowphase(
   const meshScaleMin = Math.min(Math.abs(d[s]), Math.abs(d[s + 1]), Math.abs(d[s + 2])) || 1;
   const featureWorld = minEdge * meshScaleMin;
 
-  readStepMove(store, bodySlot, _moveA);
-  const dist2 = _moveA[0] * _moveA[0] + _moveA[1] * _moveA[1] + _moveA[2] * _moveA[2];
-  const threshold = featureWorld * 0.5;
+  if (!again) {
+    readStepMove(store, bodySlot, _moveA);
+    _far2 = _moveA[0] * _moveA[0] + _moveA[1] * _moveA[1] + _moveA[2] * _moveA[2];
+    const { half } = readSolid(store, bodySlot, _solidA);
+    _least = Math.min(half[0], half[1], half[2] || Infinity);
+  }
+  const dist2 = _far2;
+  // Nor does a body skip over anything on a way shorter than itself, however small the triangles
+  const threshold = Math.max(featureWorld, _least) * 0.5;
   if (dist2 <= threshold * threshold) {
-    return detectCollision(store, sa, sb, dt);
+    // A trigger is told of all of a body that walks, and others of less
+    if (bodySlot === sa && !(d[sa * STRIDE + F_FLAGS] & FLAG_TRIGGER || d[sb * STRIDE + F_FLAGS] & FLAG_TRIGGER)) _narrowed = sa;
+    return detectCollision(store, sa, sb, dt, 0, again && _narrowed === sa);
   }
 
   // Need sub-stepping.
+  if (again) readStepMove(store, bodySlot, _moveA);
   const steps = Math.min(Math.ceil(Math.sqrt(dist2) / threshold), MESH_SUBSTEP_LIMIT);
   for (let k = 1; k <= steps; k++) {
     placeInStep(store, bodySlot, _moveA, k / steps);
@@ -354,7 +377,10 @@ function meshNarrowphase(
   return null;
 }
 
-/** Which bodies move, by themselves or with one that carries them. */
+/** The body that `meshNarrowphase` last had beside a mesh, if it is still as it was then: how far it goes in the step, squared, and its smallest half. */
+let _narrowed = -1, _far2 = 0, _least = 0;
+
+/** Which bodies move, by themselves or with one that carries them: see `Census`. */
 let _moves = new Uint8Array(0);
 
 /** Pairs that are only near each other, which the solver keeps from closing in. */
@@ -363,10 +389,33 @@ let _nearby: Contact[] = [];
 /** The bodies a joint holds that don't collide with each other, both ways round. */
 const _joined = new Set<number>();
 
+/** The contacts that hold up what walks, by `pairKey` of it and what it stands on. */
+const _stands = new Map<number, Contact>();
+
+/** Whether two bodies are held by a joint, or belong together, so don't collide. */
+const isBound = (store: EntityStore, sa: number, sb: number): boolean =>
+  isFamily(store, sa, sb) || (_joined.size > 0 && _joined.has(pairKey(findBody(store, sa), findBody(store, sb))));
+
+/** What may be under each body that walks. */
+function findUnder(store: EntityStore, pairs: Float64Array): Map<number, number[]> {
+  const under = new Map<number, number[]>();
+  for (const slot of _dynamicSlots) if (isWalking(store, slot)) under.set(slot, []);
+  if (under.size === 0) return under;
+  const add = (walker: number, other: number): void => {
+    const list = under.get(walker);
+    if (list && isGround(store, other) && !isBound(store, walker, other)) list.push(other);
+  };
+  for (let i = 0; i < pairs.length; i++) {
+    const sa = readFirst(pairs[i]), sb = readSecond(pairs[i]);
+    add(sa, sb);
+    add(sb, sa);
+  }
+  return under;
+}
+
 /** Add the contact between two bodies, if they have one, to `_contacts`. */
 function testPair(store: EntityStore, neighbors: Neighbors, sa: number, sb: number, dt: number): void {
-  if (isFamily(store, sa, sb)) return;
-  if (_joined.size > 0 && _joined.has(pairKey(findBody(store, sa), findBody(store, sb)))) return;
+  if (isBound(store, sa, sb)) return;
   let c: Contact | null;
   if (store.shapeType[sb] === SHAPE_MESH && !_moves[sb]) {
     c = meshNarrowphase(store, sa, sb, dt);
@@ -375,48 +424,59 @@ function testPair(store: EntityStore, neighbors: Neighbors, sa: number, sb: numb
     c = near < 0 ? null : detectCollision(store, sa, sb, dt, near);
   }
   if (!c) return;
+  if (!c.trigger) pushAside(store, c);
+  const stand = _stands.size > 0 ? _stands.get(pairKey(sa, sb)) ?? _stands.get(pairKey(sb, sa)) : undefined;
+  if (stand && !c.trigger) {
+    // It is one contact, whatever else of a walker touches what it stands on
+    const way = stand.slotA === sa ? 1 : -1;
+    for (const p of c.points) stand.points.push({ ...p, nx: p.nx * way, ny: p.ny * way, nz: p.nz * way });
+    return;
+  }
   if (c.depth > 0) _contacts.push(c);
   else if (!c.trigger) _nearby.push(c);
 }
 
-export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: number, constraints?: Constraint[]): Contact[] {
+export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: number, constraints: Constraint[] = store.joints): Contact[] {
   const { rows, motion, parents } = store;
   const gx = config.gravity[0], gy = config.gravity[1], gz = config.gravity[2] ?? 0;
 
   _dynamicSlots.length = 0;
-  _staticSlots.length = 0;
-  if (_moves.length < store.count) _moves = new Uint8Array(store.count * 2);
   store.snapshotPlaces();
+  openWalkers(config.gravity);
+  forgetMasses();
 
-  const held = constraints && constraints.length > 0 ? openJoints(store, constraints) : [];
+  const held = openJoints(store, constraints);
   _joined.clear();
-  for (const { joint, slotA, slotB } of held) {
-    if (joint.collide) continue;
-    const a = findBody(store, slotA), b = findBody(store, slotB);
-    _joined.add(pairKey(a, b)).add(pairKey(b, a));
-  }
+  for (const [a, b] of findJoined(store, held)) _joined.add(pairKey(a, b)).add(pairKey(b, a));
   // Under a gravity of x and y alone, the world is flat: nothing turns out of its plane
   const plane = config.gravity.length < 3;
 
-  // 1. Integrate + collect physics slots in a single pass
-  for (let i = 0; i < store.count; i++) {
-    const flags = rows[i * STRIDE + F_FLAGS], m = i * MOTION;
-    if (!(flags & FLAG_PHYSICS)) continue;
-    if (motion[m + M_INV_MASS] === 0) {
-      const body = findBody(store, i);
-      _moves[i] = body !== i ? 1 : 0;
-      (body !== i ? _dynamicSlots : _staticSlots).push(i);
-      continue;
+  // 1. Collect the bodies, and what they carry that something may touch: a part no other may collide with is only taken along
+  const census = openCensus(store), { awake } = census, [groups, masks] = census.readGroups(), isKept = config.bounds != null;
+  _moves = census.moves;
+  _resting.length = 0;
+  store.openCarried();
+  for (let n = 0; n < awake.length; n++) {
+    const i = awake[n];
+    if (motion[i * MOTION + M_INV_MASS] === 0) {
+      if (findBody(store, i) === i) { _resting.push(i); continue; }
+      if (!isKept && !canMeet(store, i, groups, masks)) continue;
     }
     _moves[i] = 1;
-
-    // Skip sleeping bodies (still add to dynamic list for wake-on-collision)
-    if (flags & FLAG_SLEEPING) {
-      _dynamicSlots.push(i);
-      continue;
-    }
-
     _dynamicSlots.push(i);
+    store.needCarried(i);
+  }
+  census.rest(_resting);
+  const isSame = census.findMet(groups, masks);
+  for (const slot of findHeld(held)) store.needCarried(slot);
+  findFeet(store, _dynamicSlots);
+
+  // 2. Move them. How the mass of each lies is known before any is moved
+  for (const i of _dynamicSlots) if (motion[i * MOTION + M_INV_MASS] !== 0 && !(rows[i * STRIDE + F_FLAGS] & FLAG_SLEEPING)) findMass(store, i);
+  for (const i of _dynamicSlots) {
+    const flags = rows[i * STRIDE + F_FLAGS], m = i * MOTION;
+    // What sleeps, or is carried by another
+    if (motion[m + M_INV_MASS] === 0 || flags & FLAG_SLEEPING) continue;
 
     _pull[0] = gx; _pull[1] = gy; _pull[2] = gz;
     toOwn(store, i, _pull);
@@ -429,9 +489,12 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
     vy *= dampFactor;
     vz *= dampFactor;
 
-    const mx = motion[m + M_MOVE_X], my = motion[m + M_MOVE_Y];
-    if (mx === mx) vx = mx;
-    if (my === my) vy = my;
+    const mx = motion[m + M_MOVE_X], my = motion[m + M_MOVE_Y], mz = motion[m + M_MOVE_Z];
+    // What walks is taken along by what it stands on, or last stood on
+    const carried = motion[m + M_STEP] > 0;
+    if (mx === mx) vx = carried ? mx + motion[m + M_CARRY] : mx;
+    if (my === my) vy = carried ? my + motion[m + M_CARRY + 1] : my;
+    if (mz === mz) vz = carried ? mz + motion[m + M_CARRY + 2] : mz;
 
     motion[m + M_VX] = vx;
     motion[m + M_VY] = vy;
@@ -440,50 +503,52 @@ export function physicsStep(store: EntityStore, config: PhysicsConfig, dt: numbe
     own[b] += vx * dt;
     own[b + 1] += vy * dt;
     own[b + 2] += vz * dt;
-    store.place(i, false);
+    store.carry(i);
 
-    if (flags & FLAG_FIXED_ROTATION) {
-      motion.fill(0, m + M_WX, m + M_WX + 3);
-    } else {
-      for (let k = 0; k < 3; k++) motion[m + M_WX + k] *= plane && k < 2 ? 0 : dampFactor;
-      spinOn(store, i, dt, plane);
-    }
+    for (let k = 0; k < 3; k++) motion[m + M_WX + k] *= plane && k < 2 ? 0 : dampFactor;
+    spinOn(store, i, dt, plane);
   }
 
-  // 2. Find which bodies may touch on their way through the step
+  // 3. Find which bodies may touch on their way through the step
   const neighbors = openNeighbors(store);
-  _moveA.fill(0);
-  for (const slot of _staticSlots) neighbors.read(slot, slot, _moveA);
+  neighbors.takeStill(census.met, isSame);
   for (const slot of _dynamicSlots) {
     readStepMove(store, slot, _moveA);
-    neighbors.read(slot, findBody(store, slot), _moveA);
+    if (store.shapeType[slot] !== SHAPE_NONE) neighbors.read(slot, findBody(store, slot), _moveA);
   }
   const pairs = neighbors.findPairs(_moves);
 
-  // 3. CCD pass: put fast-moving CCD entities back at what they ran into
+  // 4. CCD pass: put fast-moving CCD entities back at what they ran into
   ccdPass(store, _dynamicSlots, neighbors, pairs);
 
-  // 4. Collision detection, static meshes last: a body may be put back on its way through one
+  // 5. Collision detection, static meshes last: a body may be put back on its way through one
   _contacts.length = 0;
   _nearby.length = 0;
+  _stands.clear();
+  const under = findUnder(store, pairs);
+  if (under.size > 0) {
+    standWalkers(store, under, Math.hypot(gx, gy, gz), dt, _contacts, slot => neighbors.readBounds(slot));
+    for (const c of _contacts) _stands.set(pairKey(c.slotA, c.slotB), c);
+  }
+  _narrowed = -1;
   for (const meshes of [false, true]) {
-    for (const key of pairs) {
-      const [sa, sb] = readPair(key);
+    for (let i = 0; i < pairs.length; i++) {
+      const sa = readFirst(pairs[i]), sb = readSecond(pairs[i]);
       if ((store.shapeType[sb] === SHAPE_MESH && !_moves[sb]) === meshes) testPair(store, neighbors, sa, sb, dt);
     }
   }
 
-  // 4b. Triggers a CCD body went through and is no longer in
+  // 5b. Triggers a CCD body went through and is no longer in
   for (const c of _crossed) {
     const found = _contacts.some(({ slotA, slotB }) =>
       (slotA === c.slotA && slotB === c.slotB) || (slotA === c.slotB && slotB === c.slotA));
     if (!found) _contacts.push(c);
   }
 
-  // 5. What the contacts, the world's bounds and the joints do to the bodies
+  // 6. What the contacts, the world's bounds and the joints do to the bodies
   solveStep(store, _contacts, _nearby, held, config, dt, _dynamicSlots, plane);
 
-  store.touchMoved();
+  store.endCarried(_dynamicSlots);
   return _contacts;
 }
 
@@ -542,6 +607,18 @@ export class PhysicsNode extends Node {
         slot: { type: "number", description: "The entity's slot in the store." },
         distance: { type: "number", description: "How far along the ray it was hit." },
         point: { $ref: "#/$defs/_point", description: "Where the ray hit it, `[x, y, z]`." },
+        part: { type: "string", description: "Which part of the entity it hit, by its name in it, such as `head`. Left out when it hit the entity itself." },
+        normal: { $ref: "#/$defs/_point", description: "Which way what it hit faces there, of length 1. Only of `bodies`." },
+      },
+    },
+    _overlap: {
+      type: "object",
+      description: "An entity whose body is at a place, as `$physicsOverlap` returns it.",
+      properties: {
+        id: { type: "string", description: "The entity's id." },
+        slot: { type: "number", description: "The entity's slot in the store." },
+        part: { type: "string", description: "Which part of the entity it is, by its name in it. Left out when it is the entity itself." },
+        depth: { type: "number", description: "How deep the two are in each other." },
       },
     },
   };
@@ -579,16 +656,20 @@ export class PhysicsNode extends Node {
           type: "number",
           description: "Loop tick rate in Hz (e.g. `30`). The loop fires at this fixed rate via a timer instead of RAF (client) / the default ~60Hz timer (server). Physics still steps at the fixed timestep internally; this only sets how often the loop runs, e.g. for a server authoritative tick.",
         },
+        everyFrame: {
+          type: "boolean",
+          description: "Take one step in every frame, as long as the frame (default `false`: steps of 1/60 second, and what is drawn is on its way between the last two). What moves is then drawn where it is, not up to a step behind, as whoever steers it in a game feels at once. A frame over 1/60 second is gone through in several steps of the same length. How a thing moves then differs a little from run to run, so leave it out where it has to come out the same each time. A store that a worker steps does without it.",
+        },
       },
     },
     physicsStep: {
       type: "boolean",
       output: "null",
-      markdownDescription: "Run a single physics step without managing a loop.\nFor use inside a tick loop for server-side authoritative simulation.",
+      markdownDescription: "Moves the world on by `dt` without a loop, as the tick of a server does. A `dt` over 1/60 is gone through in several steps of the same length, none of them longer than that. No more than a second is simulated at once: time beyond that is dropped.",
       siblings: {
         dt: {
           type: "number",
-          description: "Delta time in seconds (default `1/60`).",
+          description: "How much time passes, in seconds (default `1/60`).",
         },
       },
     },
@@ -626,7 +707,7 @@ export class PhysicsNode extends Node {
       siblings: {
         impulse: {
           $ref: "#/$defs/_point",
-          description: "Impulse vector `[x, y, z]`. Omit `z` for 2D worlds.",
+          description: "Impulse vector `[x, y, z]`, as the change of speed it gives, whatever the mass. Omit `z` for 2D worlds.",
         },
         at: {
           $ref: "#/$defs/_point",
@@ -637,10 +718,11 @@ export class PhysicsNode extends Node {
     physicsRaycast: {
       type: "boolean",
       output: { type: "array", items: { $ref: "#/$defs/_rayHit" } },
-      markdownDescription: "Casts a ray through the world and returns every entity it hits, nearest first. It passes through a `light` or a `pivot`, unless it is a body with `physics`. Works on both client and server.",
+      markdownDescription: "Casts a ray through the world and returns every entity it hits, nearest first. It passes through a `light` or a `pivot`, unless it is a body with `physics`. Works on both client and server.\n\nWithout `bodies` it hits what is drawn, a mesh as it is bent. With it, it hits what collides: the shapes bodies have, hidden ones too, which are found much faster among many. It then isn't hit by a body it begins in.",
       outputDescription: "An array of hits ordered by distance, empty when nothing is hit.",
       examples: [
         "{ \"$physicsRaycast\": true, \"from\": [0, 0], \"dir\": [1, 0], \"mask\": [\"enemy\"] }",
+        "{ \"$physicsRaycast\": true, \"from\": [0, 1.6, 0], \"dir\": [0, 0, -1], \"bodies\": true, \"far\": 40, \"limit\": 1 }",
       ],
       siblings: {
         from: {
@@ -656,8 +738,27 @@ export class PhysicsNode extends Node {
         mask: {
           type: "array",
           items: { type: "string" },
-          description: "Only hit entities in these collision groups. Omit to hit every entity.",
+          description: "Only hit entities in these collision groups. Omit to hit every entity, but of `bodies` no `trigger`: one is only hit if its group is named. A part that its model has in a group of its own is hit by that one.",
         },
+        bodies: { type: "boolean", description: "Hit the bodies, as what they collide as, and not what is drawn (default `false`)." },
+        far: { type: "number", description: "How far it goes, counted in lengths of `dir` as `distance` is (default: without end)." },
+        limit: { type: "number", description: "How many hits it gives at most, the nearest ones (default: all). A ray for `bodies` with a `limit` of 1 costs the least." },
+      },
+    },
+    physicsOverlap: {
+      type: ["boolean", "string"],
+      output: { type: "array", items: { $ref: "#/$defs/_overlap" } },
+      markdownDescription: "Gives every entity whose body is at a place, the deepest in it first: in a box of a `size`, in a ball of a `radius`, or at a point. With the id of an entity instead of `true` it gives what that one's body is in, wherever that is, but for itself and what it is attached to.\n\nThe inside of triangles is no place in a body: only their surface is.",
+      outputDescription: "An array of what is there, empty when nothing is.",
+      examples: [
+        "{ \"$physicsOverlap\": true, \"at\": [4, 1, 2], \"radius\": 3, \"mask\": [\"walker\"] }",
+        "{ \"$physicsOverlap\": \"crate\" }",
+      ],
+      siblings: {
+        at: { $ref: "#/$defs/_point", description: "The middle of the place, `[x, y, z]`, or `[x, y]` in a flat world." },
+        size: { $ref: "#/$defs/_point", description: "The size of a box around it." },
+        radius: { type: "number", description: "The radius of a ball around it." },
+        mask: { type: "array", items: { type: "string" }, description: "Only give entities in these collision groups. Omit for all but a `trigger`: one is only given if its group is named." },
       },
     },
   };
@@ -679,9 +780,8 @@ export class PhysicsNode extends Node {
     const world: PhysicsWorld = {
       config,
       store,
-      handlers: [],
+      watch: new ContactWatch(),
       handlerIds: 0,
-      constraints: [],
       loopId: null,
       lastTime: 0,
       accumulator: 0,
@@ -690,10 +790,13 @@ export class PhysicsNode extends Node {
       paused: false,
       // Fixed tick rate (ms) when `hz` is given; null = default scheduler.
       tickMs: o.hz != null && Number(o.hz) > 0 ? 1000 / Number(o.hz) : null,
+      everyFrame: o.everyFrame === true,
       offload: null,
     };
     if (makeWorker && store.threaded) world.offload = new WorkerWorld(makeWorker, store, config, () => { world.offload = null; });
 
+    // Those of models are there for as long as what has them
+    store.joints = store.joints.filter(({ owner }) => owner !== undefined);
     this.worlds.set(store, world);
     // `start: false` creates the world without the auto-loop, so the author
     // drives it with `physicsStep` (e.g. a server authoritative tick), with no
@@ -739,28 +842,55 @@ export class PhysicsNode extends Node {
     if (!world) return null;
     const time = dt != null ? Number(dt) : 1 / 60;
     if (!world.store.onStep) playAnimations(world.store, time);
-    const contacts = physicsStep(world.store, world.config, time, world.constraints);
-    // Read now: `contacts` is a shared scratch array that another world's step
-    // may refill before async handlers finish.
-    const count = contacts.length;
-    world.store.deferringRemovals = true;
-    const fired = fireCollisionHandlers(world, contacts);
-    const finish = (): number => {
-      world.store.flushRemovals();
+    // As many as it takes for none to be longer than the loop's, of no more time than is worth making up
+    const simulated = Math.min(time, MAX_STEP_TIME), steps = Math.ceil(simulated / FIXED_DT - 1e-6) || 1;
+    let count = 0;
+    // A loop, which only goes on by itself after handlers that take time
+    const run = (left: number): number | Promise<number> => {
+      for (; left > 0; left--) {
+        const contacts = physicsStep(world.store, world.config, simulated / steps, world.store.joints);
+        // Read now: `contacts` is a shared scratch array that another world's step
+        // may refill before async handlers finish.
+        count += contacts.length;
+        world.store.deferringRemovals = true;
+        const fired = world.watch.fire(world.store, contacts);
+        if (fired instanceof Promise) {
+          const rest = left - 1;
+          return fired.then(() => {
+            world.store.flushRemovals();
+            return run(rest);
+          });
+        }
+        world.store.flushRemovals();
+      }
       world.store.onStep?.();
       return count;
     };
-    return fired instanceof Promise ? fired.then(finish) : finish();
+    return run(steps);
   }
 
-  physicsRaycast(_value: unknown, { from: fromRaw, dir: dirRaw, mask, store }: Readonly<Record<string, unknown>>, context: Context): unknown {
-    const from = toVec(fromRaw, SPACE_DIMS), dir = toVec(dirRaw, SPACE_DIMS);
-    return raycastStore(
-      EntityNode.getStore(context, store),
-      from[0], from[1], from[2] ?? 0,
-      dir[0], dir[1], dir[2] ?? 0,
-      mask ? new Set(mask as string[]) : null,
-    );
+  physicsRaycast(_value: unknown, { from: fromRaw, dir: dirRaw, mask, bodies, far: farRaw, limit: limitRaw, store: storeRaw }: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const from = toVec(fromRaw, SPACE_DIMS), dir = toVec(dirRaw, SPACE_DIMS), store = EntityNode.getStore(context, storeRaw);
+    const groups = mask ? new Set(mask as string[]) : null, far = farRaw == null ? Infinity : Number(farRaw), limit = limitRaw == null ? Infinity : Number(limitRaw);
+    // Without a z a ray goes through a flat world, whatever the depth of what is in it
+    if (bodies) return raycastBodies(store, from[0], from[1], from[2] ?? NaN, dir[0], dir[1], dir[2] ?? 0, groups, far, limit);
+    const hits = raycastStore(store, from[0], from[1], from[2] ?? 0, dir[0], dir[1], dir[2] ?? 0, groups);
+    return hits.filter(({ distance }, i) => i < limit && distance <= far);
+  }
+
+  physicsOverlap(value: unknown, { at: atRaw, size: sizeRaw, radius, mask, store: storeRaw }: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const store = EntityNode.getStore(context, storeRaw), groups = mask ? new Set(mask as string[]) : null;
+    if (typeof value === "string") {
+      const slot = store.slot(value);
+      return slot === -1 ? [] : overlapBodies(store, solidsOf(store, slot), groups, other => other === slot || isFamily(store, slot, other));
+    }
+    if (atRaw == null) throw new Error("$physicsOverlap needs the place to look `at`, or the id of an entity");
+    const at = toVec(atRaw, SPACE_DIMS), solid: Solid = makeSolid(radius == null ? "box" : at.length < 3 ? "cylinder" : "sphere");
+    const size = sizeRaw == null ? [] : toVec(sizeRaw, SPACE_DIMS), across = radius == null ? 0 : 2 * Number(radius);
+    solid.flat = at.length < 3;
+    // A point is a box so small that nothing is in it by less
+    for (let k = 0; k < 3; k++) { solid.center[k] = at[k] ?? 0; solid.half[k] = (size[k] || across || 1e-6) / 2; }
+    return overlapBodies(store, [solid], groups);
   }
 }
 
@@ -771,7 +901,7 @@ export class CollisionNode extends Node {
     collisionOn: {
       type: "boolean",
       output: "string",
-      markdownDescription: "Registers a collision handler that runs `do` steps when entities from two groups collide.\n`collisionA`, `collisionB`, `collisionNx/Ny/Nz` are set in context during the steps.",
+      markdownDescription: "Registers a collision handler that runs `do` steps when entities from two groups collide.\nEach time runs in a scope of its own, within the one the handler was set up in, so a write that is to stay takes `\"$bubble\": true`. It holds `collisionA` and `collisionB`, the ids of the two, and of what parted them:\n- `collisionNx`, `collisionNy`, `collisionNz`: the way from A to B.\n- `collisionPoint`: where they touch, `[x, y, z]`, or `null` for a trigger.\n- `collisionSpeed`: how fast they met there. `collisionImpulse`: how hard they were pushed apart, their mass times the speed it changed.\n- `collisionPartA`, `collisionPartB`: which part of a model it was, by its name in it, or `null`. A part counts as in the group of its entity, unless it is in one that is named itself.\n\nAt the `end` only the two ids are known.",
       examples: [
         "{ \"$collisionOn\": true, \"groups\": [\"player\", \"enemy\"], \"do\": [{ \"$var\": \"collisionA\" }] }",
       ],
@@ -783,6 +913,12 @@ export class CollisionNode extends Node {
             { type: "string", description: "Second collision group name (`groupB`)." },
           ],
           description: "Two-element array of group names: `[groupA, groupB]`.",
+        },
+        on: {
+          type: "string",
+          enum: [...CONTACT_WHENS],
+          default: "stay",
+          description: "When it runs: `start` once as two begin to touch, `stay` in every step they do (the default), or `end` once they no longer do. Two that are removed no longer touch.",
         },
         id: {
           type: "string",
@@ -813,18 +949,17 @@ export class CollisionNode extends Node {
     const groups: [string, string] = Array.isArray(o.groups)
       ? [String(o.groups[0]), String(o.groups[1])]
       : ["", ""];
-    const { handlers } = w;
+    const { watch } = w, { handlers } = watch;
     let id = o.id != null ? String(o.id) : "";
     while (o.id == null && (!id || handlers.some(h => h.id === id))) id = `h${w.handlerIds++}`;
-    const at = handlers.findIndex(h => h.id === id && h.groups[0] === groups[0] && h.groups[1] === groups[1]);
-    handlers[at === -1 ? handlers.length : at] = { id, groups, do: o.do };
+    watch.put({ id, groups, on: (o.on ?? "stay") as ContactWhen, do: o.do, context });
     return id;
   }
 
   collisionOff(id: string, { store }: Readonly<Record<string, unknown>>, context: Context): unknown {
     const w = PhysicsNode.world(context, store);
     if (!w) return null;
-    w.handlers = w.handlers.filter(h => h.id !== id);
+    w.watch.drop(h => h.id === id);
     return null;
   }
 }
@@ -835,6 +970,49 @@ export class CollisionNode extends Node {
 const REST_LENGTH: JexsPropertySchema = {
   type: "number",
   description: "How far apart it holds the anchors (default: as far as they are when it is added).",
+};
+
+/** What pulls a joint back, as a spring: of the standard's joints, whose names these are. */
+const SPRING = {
+  stiffness: { type: "number", description: "How hard it pulls, in force for each unit, or for an angle in turning force for each radian." },
+  damping: { type: "number", description: "How much it slows that, in force for each unit a second, or for an angle for each radian a second." },
+} as const satisfies Record<string, JexsPropertySchema>;
+
+const AXES = (what: string): JexsPropertySchema => ({ type: "array", items: { type: "number", enum: [0, 1, 2] }, description: `${what}: 0 for x, 1 for y and 2 for z.` });
+
+const LIMITS: JexsPropertySchema = {
+  type: "array",
+  description: "What keeps B within a range from A. Each has `linearAxes` or `angularAxes`, and any axis without one is free. Leave out `min` or `max` for no end that way.",
+  items: {
+    type: "object",
+    properties: {
+      linearAxes: AXES("The axes it can't move along"),
+      angularAxes: AXES("The axes it can't turn about"),
+      min: { type: "number", description: "The least it may be off A along or about the axis, in degrees for an angle." },
+      max: { type: "number", description: "The most it may be off A. Over several axes at once it can only be 0, which holds them." },
+      stiffness: { ...SPRING.stiffness, description: `Lets it go past its range, and pulls it back (default: it can't). ${SPRING.stiffness.description}` },
+      damping: SPRING.damping,
+      remove: { type: "boolean", description: "With `$jointUpdate`, take away the limit of these axes." },
+    },
+  },
+};
+
+const DRIVES: JexsPropertySchema = {
+  type: "array",
+  description: "What moves or turns B from A: a motor, a brake or a spring.",
+  items: {
+    type: "object",
+    properties: {
+      type: { type: "string", enum: ["linear", "angular"], description: "Whether it moves B along the axis or turns it about it." },
+      axis: { type: "number", enum: [0, 1, 2], description: "The axis: 0 for x, 1 for y and 2 for z." },
+      velocityTarget: { type: "number", description: "The speed it drives B to (default `0`), in degrees a second for an angle. Without `stiffness` and `damping` it does so as hard as `maxForce` allows, so that `0` is a brake." },
+      positionTarget: { type: "number", description: "The place or the angle in degrees it drives B to with its `stiffness` (default `0`)." },
+      maxForce: { type: "number", description: "The most force it has, or turning force for an angle (default: any)." },
+      ...SPRING,
+      mode: { type: "string", enum: ["force", "acceleration"], description: "`acceleration` has `stiffness` and `damping` grow with the mass they move (default `\"force\"`)." },
+      remove: { type: "boolean", description: "With `$jointUpdate`, take away the drive of this type and axis." },
+    },
+  },
 };
 
 export class JointNode extends Node {
@@ -854,6 +1032,7 @@ export class JointNode extends Node {
             "spring",
             "ball",
             "hinge",
+            "general",
           ],
           default: "distance",
           description: "Constraint type (default `\"distance\"`).",
@@ -896,15 +1075,19 @@ export class JointNode extends Node {
                 },
               },
             },
+            general: {
+              description: "Says for each axis how B may move and turn from A, by `limits` and `drives` as the joints of a glTF file have them. The axes are A's own, and without either B is free. The two are turned alike when no angle is off. Leave out `a` or `b` to join the other to the world, the anchor of the one left out being a place in it. Without `a` the axes are those of the world.",
+              siblings: { limits: LIMITS, drives: DRIVES },
+            },
           },
         },
         a: {
           type: "string",
-          description: "ID of first entity.",
+          description: "ID of first entity. A `general` joint without one joins B to the world.",
         },
         b: {
           type: "string",
-          description: "ID of second entity.",
+          description: "ID of second entity. A `general` joint without one joins A to the world.",
         },
         collide: {
           type: "boolean",
@@ -920,6 +1103,24 @@ export class JointNode extends Node {
         },
       },
     },
+    jointUpdate: {
+      type: ["string", "array"],
+      output: "null",
+      markdownDescription: "Changes a joint, or each of a list, while it holds: a motor's speed, a spring, a range. What isn't given stays. Of a `general` one a limit is changed by its axes and a drive by its `type` and `axis`, one it doesn't have is added, and one with `\"remove\": true` is taken away, which frees its axes.",
+      examples: [
+        "{ \"$jointUpdate\": [\"axleL\", \"axleR\"], \"drives\": [{ \"type\": \"angular\", \"axis\": 0, \"velocityTarget\": 900, \"maxForce\": 400 }] }",
+      ],
+      siblings: {
+        limits: LIMITS,
+        drives: DRIVES,
+        restLength: REST_LENGTH,
+        stiffness: { type: "number", description: "The stiffness of a `spring`, 0–1." },
+        damping: { type: "number", description: "The damping of a `spring`, 0–1." },
+        minAngle: { type: "number", description: "Lower limit of a `hinge`, in degrees." },
+        maxAngle: { type: "number", description: "Upper limit of a `hinge`, in degrees." },
+        collide: { type: "boolean", description: "Whether the two entities collide with each other." },
+      },
+    },
     jointRemove: {
       output: "null",
       markdownDescription: "Remove a constraint by ID. { \"$jointRemove\": \"myJoint\" }",
@@ -931,11 +1132,11 @@ export class JointNode extends Node {
   jointAdd(id: string, o: Readonly<Record<string, unknown>>, context: Context): unknown {
     const w = PhysicsNode.world(context, o.store);
     if (!w) return null;
-    const entityA = String(o.a);
-    const entityB = String(o.b);
+    const isGeneral = o.type === "general", [entityA, entityB] = [o.a, o.b].map(id => isGeneral && id == null ? "" : String(id));
     const slotA = w.store.slot(entityA);
     const slotB = w.store.slot(entityB);
-    if (slotA === -1 || slotB === -1) return null;
+    if (entityA === "" && entityB === "") throw new Error("A joint needs an entity to hold: give `a`, `b` or both");
+    if ((slotA === -1 && entityA !== "") || (slotB === -1 && entityB !== "")) return null;
 
     const anchorA = o.anchorA != null ? toVec(o.anchorA, SPACE_DIMS) : undefined;
     const anchorB = o.anchorB != null ? toVec(o.anchorB, SPACE_DIMS) : undefined;
@@ -943,78 +1144,55 @@ export class JointNode extends Node {
     const axis = o.axis != null ? toVec(o.axis, SPACE_DIMS) : [0, 0, 1], length = Math.hypot(...axis);
     if (length === 0) throw new Error("A hinge needs an `axis` that points somewhere, got [0, 0, 0]");
     const unit = axis.map(v => v / length);
-    const constraint: Constraint = {
-      id,
+    const shared = { id, entityA, entityB, anchorA, anchorB, collide: o.collide === true };
+    const constraint: Constraint = isGeneral ? {
+      ...shared, type: "general", restLength: 0, stiffness: 0, damping: 0, minAngle: NaN, maxAngle: NaN,
+      ...changeAxes({}, o.limits as JointLimit[] | undefined, o.drives as JointDrive[] | undefined),
+    } : {
+      ...shared,
       type: o.type as ConstraintType,
-      entityA,
-      entityB,
       restLength: o.restLength != null ? Number(o.restLength) : Math.hypot(...readGap(store, slotA, slotB, { anchorA, anchorB })),
       stiffness: o.stiffness != null ? Number(o.stiffness) : 0.5,
       damping: o.damping != null ? Number(o.damping) : 0.1,
-      anchorA,
-      anchorB,
       axisA: turnAxis(store, slotA, unit, true),
       axisB: turnAxis(store, slotB, unit, true),
-      collide: o.collide === true,
       minAngle: o.minAngle != null ? Number(o.minAngle) : NaN,
       maxAngle: o.maxAngle != null ? Number(o.maxAngle) : NaN,
     };
 
-    const idx = w.constraints.findIndex(c => c.id === id);
-    if (idx !== -1) w.constraints[idx] = constraint;
-    else w.constraints.push(constraint);
+    const idx = w.store.joints.findIndex(c => c.id === id);
+    if (idx !== -1) w.store.joints[idx] = constraint;
+    else w.store.joints.push(constraint);
 
     return id;
+  }
+
+  jointUpdate(ids: string | string[], o: Readonly<Record<string, unknown>>, context: Context): unknown {
+    const w = PhysicsNode.world(context, o.store);
+    if (!w) return null;
+    for (const id of [ids].flat()) {
+      const at = w.store.joints.findIndex(c => c.id === id), joint = w.store.joints[at];
+      if (!joint) continue;
+      // Another object, for a worker to see that it changed
+      const next = { ...joint };
+      for (const key of ["restLength", "stiffness", "damping", "minAngle", "maxAngle"] as const) if (o[key] != null) next[key] = Number(o[key]);
+      if (o.collide != null) next.collide = o.collide === true;
+      if (joint.type === "general") Object.assign(next, changeAxes(joint, o.limits as JointLimit[] | undefined, o.drives as JointDrive[] | undefined));
+      w.store.joints[at] = next;
+      wakeJoined(w.store, next);
+    }
+    return null;
   }
 
   jointRemove(id: unknown, { store }: Readonly<Record<string, unknown>>, context: Context): unknown {
     const w = PhysicsNode.world(context, store);
     if (!w) return null;
-    const gone = w.constraints.find(c => c.id === String(id));
+    const gone = w.store.joints.find(c => c.id === String(id));
     if (!gone) return null;
-    w.constraints = w.constraints.filter(c => c !== gone);
+    w.store.joints = w.store.joints.filter(c => c !== gone);
     wakeJoined(w.store, gone);
     return null;
   }
-}
-
-// ─── Collision handler dispatch ──────────────────────────────────────────────
-
-function fireCollisionHandlers(world: PhysicsWorld, contacts: Contact[]): void | Promise<void> {
-  // Sync-fast-path: walk all contacts/handlers inline; only return a Promise chain
-  // when a handler actually returns one. Sequential ordering is preserved on the
-  // async path so `world.context.collisionX` is not clobbered between handlers.
-  let chain: Promise<unknown> | null = null;
-  for (const { slotA, slotB, nx, ny, nz } of contacts) {
-    const ma = world.store.meta[slotA]!, mb = world.store.meta[slotB]!;
-    for (const h of world.handlers) {
-      if (Array.isArray(h.do) && h.do.length === 0) continue;
-      const [g1, g2] = h.groups;
-      let ca: string, cb: string, cnx: number, cny: number, cnz: number;
-      if (ma.group === g1 && mb.group === g2) {
-        ca = ma.id; cb = mb.id; cnx = nx; cny = ny; cnz = nz;
-      } else if (ma.group === g2 && mb.group === g1) {
-        ca = mb.id; cb = ma.id; cnx = -nx; cny = -ny; cnz = -nz;
-      } else continue;
-
-      const run = (): unknown => {
-        world.context.collisionA = ca;
-        world.context.collisionB = cb;
-        world.context.collisionNx = cnx;
-        world.context.collisionNy = cny;
-        world.context.collisionNz = cnz;
-        return runSteps(h.do, world.context);
-      };
-
-      if (chain) {
-        chain = chain.then(run);
-      } else {
-        const r = run();
-        if (r instanceof Promise) chain = r;
-      }
-    }
-  }
-  return chain ? chain.then(() => undefined) : undefined;
 }
 
 // ─── Simulation loop ─────────────────────────────────────────────────────────
@@ -1033,6 +1211,7 @@ function startLoop(world: PhysicsWorld): void {
     }
     world.loopId = scheduleFrame(tick, delay);
     if (world.paused) { world.lastTime = world.accumulator = world.behind = 0; return; }
+    if (world.tickMs === null && !world.store.takesFrame(time)) return;
 
     const frameDt = world.lastTime
       ? Math.min((time - world.lastTime) / 1000, MAX_ACCUMULATOR)
@@ -1044,7 +1223,7 @@ function startLoop(world: PhysicsWorld): void {
 
     const off = world.offload;
     if (off && off.steps > 0) {
-      const time = off.steps * FIXED_DT, sooner = Math.min(world.behind, frameDt * CATCH_UP);
+      const time = off.span * FIXED_DT, sooner = Math.min(world.behind, frameDt * CATCH_UP);
       world.accumulator += sooner;
       world.behind -= sooner;
       if (!off.isDone()) {
@@ -1054,9 +1233,9 @@ function startLoop(world: PhysicsWorld): void {
         world.behind = Math.min(world.behind + late, MAX_ACCUMULATOR);
       } else if (world.accumulator >= time) {
         world.accumulator -= time;
-        const contacts = off.take(world.constraints);
+        const contacts = off.take(world.store.joints);
         world.store.deferringRemovals = true;
-        const fired = fireCollisionHandlers(world, contacts);
+        const fired = world.watch.fire(world.store, contacts);
         if (fired) void fired.finally(() => world.store.flushRemovals());
         else world.store.flushRemovals();
       }
@@ -1065,24 +1244,25 @@ function startLoop(world: PhysicsWorld): void {
     if (world.loopId === null || (off && off.steps > 0)) {
       // A handler ended the world, or the worker's steps aren't due
     } else if (off) {
-      // It is given the steps of the next frame now, to have them done by then
-      off.give(Math.max(1, Math.floor((world.accumulator + frameDt) / FIXED_DT)), world.constraints);
+      // It is given the steps after those that are drawn now, as many as the next frame is to get into if it takes as long
+      off.give(Math.max(1, Math.floor((world.accumulator + frameDt) / FIXED_DT - off.span + 1e-6) + 1), world.store.joints);
     } else {
       // Fixed timestep: run as many FIXED_DT steps as accumulated time allows.
       // Skip the microtask hop when collision handlers ran sync — await on undefined
       // still queues a microtask, which adds up across many fixed steps per frame.
-      while (world.accumulator >= FIXED_DT) {
-        const contacts = physicsStep(world.store, world.config, FIXED_DT, world.constraints);
+      const { everyFrame, accumulator } = world, dt = everyFrame ? accumulator / Math.ceil(accumulator / FIXED_DT - 1e-6) : FIXED_DT;
+      while (world.accumulator >= (everyFrame ? Math.max(dt * 0.999, LEAST_DT) : FIXED_DT)) {
+        const contacts = physicsStep(world.store, world.config, dt, world.store.joints);
         world.store.deferringRemovals = true;
-        const fired = fireCollisionHandlers(world, contacts);
+        const fired = world.watch.fire(world.store, contacts);
         if (fired) await fired;
-        world.accumulator -= FIXED_DT;
+        world.accumulator -= dt;
       }
       world.store.flushRemovals();
     }
 
-    // Interpolation alpha: how far into the next fixed step we are
-    world.store.interpolationAlpha = Math.min(world.accumulator / FIXED_DT, 1);
+    // How far what is drawn is on its way through the last step, or through all of those a worker did at once
+    world.store.interpolationAlpha = world.everyFrame && !off ? 1 : Math.min(world.accumulator / (FIXED_DT * (world.offload?.span ?? 1)), 1);
 
     world.store.onStep?.();
   };

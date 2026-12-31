@@ -14,6 +14,7 @@ import {
 import { maskAllows } from "./collision.js";
 import { pairKey } from "./bodies.js";
 import { readBounds } from "./shapes.js";
+import { isWalker, reachDown } from "./walkers.js";
 
 /** How far apart, of the smaller one's size, two bodies are still held apart: ones that lie on each other touch by nothing. */
 const NEAR = 0.01;
@@ -27,6 +28,9 @@ const ACTIVE = 1, RESTING = 2;
 const SPREAD = 10;
 /** Numbers kept of each body in a list, in its order: where its box begins and ends along the axis, and then along the second one. */
 const SPAN = 4;
+
+/** How far a body goes that nothing moves. */
+const _none = new Float64Array(3);
 
 const _worlds = new WeakMap<EntityStore, Neighbors>();
 
@@ -52,6 +56,15 @@ export class Neighbors {
   /** The step each was last read in. */
   private readIn = new Float64Array(0);
   private step = 0;
+  /** Bodies nothing moves that were at rest as they were taken in, how many, and the step that was last still so in: `readIn` isn't kept up for each. */
+  private settled = new Uint8Array(0);
+  private settledCount = 0;
+  private settledIn = 0;
+  /** The others of those that nothing moves. */
+  private unsettled: number[] = [];
+  /** How often the store's meshes had changed at the last step, and whether they have since. */
+  private meshChanges = -1;
+  private newMeshes = false;
   /** Those that have to be compared with the ones at rest, in the order their boxes begin along `axis`: they are awake, or have changed, or are triggers. */
   private active: number[] = [];
   /** Those at rest, in the same order. */
@@ -73,7 +86,9 @@ export class Neighbors {
   open(): void {
     this.step++;
     this.restingRead = 0;
-    const { count } = this.store;
+    const { count, meshes } = this.store;
+    this.newMeshes = this.meshChanges !== meshes.changes;
+    this.meshChanges = meshes.changes;
     if (this.flat.length >= count) return;
     this.bounds = new Float64Array(count * 12);
     this.reach = new Float64Array(count * 12);
@@ -81,6 +96,8 @@ export class Neighbors {
     this.seen = new Float64Array(count * 2).fill(NaN);
     this.list = new Uint8Array(count * 2);
     this.readIn = new Float64Array(count * 2);
+    this.settled = new Uint8Array(count * 2);
+    this.settledCount = 0;
     this.active.length = this.resting.length = 0;
     this.newResting = true;
   }
@@ -88,6 +105,43 @@ export class Neighbors {
   /** Read again what a body takes up. */
   readBounds(slot: number): void {
     this.flat[slot] = readBounds(this.store, slot, this.bounds, slot * 6) ? 1 : 0;
+  }
+
+  /**
+   * Take in the bodies that nothing moves. If they are the `same` as in the last step, and the store wasn't told of any since,
+   * those at rest are taken in all at once.
+   */
+  takeStill(slots: readonly number[], isSame: boolean): void {
+    const { settled, readIn, step } = this, before = this.settledIn === step - 1;
+    let rest = this.unsettled;
+    if (!isSame || !before || this.newMeshes || this.settledCount + rest.length !== slots.length) {
+      for (const slot of slots) if (settled[slot] && before) readIn[slot] = step - 1;
+      settled.fill(0);
+      this.settledCount = 0;
+      rest = slots.slice();
+    }
+    this.restingRead += this.settledCount;
+    this.settledIn = step;
+    this.unsettled = [];
+    for (const slot of rest) {
+      if (!this.keep(slot)) this.read(slot, slot, _none);
+      if (this.list[slot] === RESTING) { settled[slot] = 1; this.settledCount++; }
+      else this.unsettled.push(slot);
+    }
+  }
+
+  /** Whether a body was read in this step. */
+  private isRead(slot: number): boolean {
+    return this.readIn[slot] === this.step || (this.settled[slot] === 1 && this.settledIn === this.step);
+  }
+
+  /** Take in a body that nothing moves as it was in the last step. Returns false if it has to be read again. */
+  private keep(slot: number): boolean {
+    const { readIn, step } = this;
+    if (this.list[slot] !== RESTING || readIn[slot] !== step - 1 || this.seen[slot] !== this.store.touched[slot] || this.newMeshes) return false;
+    readIn[slot] = step;
+    this.restingRead++;
+    return true;
   }
 
   /** Take in a body that went by `move` in this step, as part of `body`. */
@@ -102,7 +156,7 @@ export class Neighbors {
 
     let active = isMoved || (rows[slot * STRIDE + F_FLAGS] & FLAG_TRIGGER) !== 0;
     // A mesh may be registered after the entity that is drawn with it
-    if (isMoved || store.meshIndex[slot] !== -1) active = this.readReach(slot, move) || active;
+    if (isMoved || (this.newMeshes && store.meshIndex[slot] !== -1)) active = this.readReach(slot, move) || active;
 
     if (!active) this.restingRead++;
     if (this.list[slot] === (active ? ACTIVE : RESTING)) return;
@@ -123,6 +177,10 @@ export class Neighbors {
       // One that is nowhere is near nothing
       reach[b + k] = low === low ? low : Infinity;
       reach[b + k + 3] = high === high ? high : -Infinity;
+    }
+    if (isWalker(this.store, slot)) {
+      reachDown(this.store, slot, reach, b);
+      return true;
     }
     return changed;
   }
@@ -146,11 +204,11 @@ export class Neighbors {
 
   /** Drop from a list the bodies that went to the other one, or weren't read in this step. */
   private keepRead(slots: number[], which: number): void {
-    const { list, readIn, step } = this;
+    const { list } = this;
     let kept = 0;
     for (const slot of slots) {
       if (list[slot] !== which) continue;
-      if (readIn[slot] === step) slots[kept++] = slot;
+      if (this.isRead(slot)) slots[kept++] = slot;
       else list[slot] = 0;
     }
     slots.length = kept;
@@ -256,8 +314,6 @@ export class Neighbors {
   }
 }
 
-/** The slots of a pair `findPairs` found. */
-export function readPair(key: number): [number, number] {
-  const pair = key >= STILL ? key - STILL : key, sb = pair % 0x100000;
-  return [(pair - sb) / 0x100000, sb];
-}
+/** The first and the second slot of a pair `findPairs` found. */
+export const readFirst = (key: number): number => Math.floor((key >= STILL ? key - STILL : key) / 0x100000);
+export const readSecond = (key: number): number => (key >= STILL ? key - STILL : key) % 0x100000;

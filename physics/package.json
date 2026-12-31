@@ -24,5 +24,8 @@
   },
   "peerDependencies": {
     "@jexs/core": "^3.0.0"
+  },
+  "dependencies": {
+    "meshoptimizer": "^1.1.1"
   }
 }

@@ -10,7 +10,7 @@ import { setCameraMatrices, updateCameraFollow, updateCameraShake } from "../gl/
 import { PICTURE_SIZE, canvasTarget, createCamera, findPicture, findShown, finishPicture, lookThrough, removePicture } from "../gl/cameras.js";
 import { giveUpContext, takeBackContext } from "../gl/context.js";
 import { createLights } from "../gl/lightCells.js";
-import { uploadIndices, uploadShape } from "../gl/entity3d.js";
+import { showMesh, uploadIndices, uploadShape } from "../gl/entity3d.js";
 import { CustomShader } from "../gl/customShader.js";
 import { BoneTable, packFollows, unpackFollows } from "../gl/boneTable.js";
 import { Looks } from "../gl/looks.js";
@@ -27,7 +27,7 @@ import { measureText } from "../gl/textRendering.js";
 import { compressPicture, createTexture, keepCoverage, setTexture, setWrap, smoothDistances, smoothFrames } from "../gl/textures.js";
 import { parseMsdfFont } from "../gl/msdfText.js";
 import { decodeHdr } from "../gl/hdr.js";
-import { isSolidPicture } from "../gl/pictureFile.js";
+import { decodePicture, isSolidPicture, sizeOf } from "../gl/pictureFile.js";
 import { takeTurn } from "../gl/uploads.js";
 import { packVertices } from "../gl/vertices.js";
 import { Culling } from "../gl/culling.js";
@@ -68,7 +68,7 @@ function pictureName(picture: string | Blob): string {
 }
 
 /** Whether an image can be seen through anywhere, looked at 64 by 64 pixels in size. */
-function hasClearPart(image: ImageBitmap | HTMLImageElement): boolean {
+function hasClearPart(image: ImageBitmap | VideoFrame | HTMLImageElement): boolean {
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = 64;
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
@@ -121,6 +121,7 @@ const SETTING_SIBLINGS: Record<string, P> = {
   },
   resolution:  { type: "number", description: "The most lines to draw the scene with, such as 1080 or 720, which are then stretched over the canvas. `0`, the default, is as many as the screen has there, which is also the most it can be. Where things are and how big they look stays the same." },
   renderScale: { type: "number", description: "The share of the `resolution` to draw the scene with on each side, from 0.1 to 2 (default 1). Under 1 it is faster and less sharp, and over 1 it is smoother and slower." },
+  maxFps:      { type: "number", description: "The most frames a second to draw, or `0`, the default, for as many as the screen shows. Frames are left out evenly, so 90 is every second one on a screen of 144 Hz, and all of them on one of 60 Hz: a steady rate may look smoother than a higher one that goes up and down. The physics of the scene steps in the same frames, unless it has an `hz`." },
   distanceScale: { type: "number", description: "How far away things keep their detail in 3D, from 0.1 to 10 (default 1): the `drawDistance` of every entity is multiplied by it, and so is how far away meshes with `lod` get simpler. At 0.5 that is half as far, which is faster. It doesn't change the `far` of the camera, nor the fog." },
 };
 
@@ -815,7 +816,7 @@ export class GlNode extends Node {
       atlases: new Map(),
       tilemaps: new Map(),
       shaders: new CountedMap(),
-      meshChanges: 0,
+      meshChanges: 0, undrawn: new WeakMap(),
       msdfFonts: new CountedMap(),
       envSky: null,
       envSkyProg: null,
@@ -1162,12 +1163,12 @@ export class GlNode extends Node {
       }
     }
     const decode = () => file && typeof createImageBitmap === "function"
-      // Colors as they are in the file: blending is what applies alpha to them
-      ? createImageBitmap(file, { premultiplyAlpha: "none", ...options }).catch(() => GlNode.loadImageElement(src))
+      // The colors of clear parts are only seen where pixels are hard: a smooth texture has those of what is beside them
+      ? decodePicture(file, !solid && !smooth, options).catch(() => GlNode.loadImageElement(src))
       : GlNode.loadImageElement(src);
     return takeTurn(decode, async source => {
       if (source && !inst.destroyed && isNeeded()) {
-        const { width: w, height: h } = source, tex = createTexture(inst.gl, source, smooth, solid);
+        const { width: w, height: h } = sizeOf(source), tex = createTexture(inst.gl, source, smooth, solid);
         const work = tex && put({ tex, w, h, solid, clear: findClear && !solid && hasClearPart(source), loose: smooth && inst.mode3d });
         inst.dirty = true;
         GlNode.scheduleRender(inst);
@@ -1212,7 +1213,15 @@ export class GlNode extends Node {
 
   glRegisterMesh(id: string, r: Readonly<Record<string, unknown>>, context: Context): unknown {
     const inst = GlNode.getInstance(context, r.store);
-    const entry = registerMesh(inst.store, id, r), waiting = [entry, ...entry.meshes?.values() ?? []].filter(({ gpu }) => !gpu);
+    const entry = registerMesh(inst.store, id, r), { parts = [], body } = entry;
+    // What is only there to collide as isn't put on the card until something is drawn with it
+    const drawn = new Set(parts.map(({ mesh }) => mesh)), solid = new Set([body?.collider, ...parts.map(({ collider }) => collider)].map(collider => collider?.mesh));
+    const waiting = [entry].filter(({ gpu }) => !gpu);
+    for (const [mesh, of] of entry.meshes ?? []) {
+      if (of.gpu) continue;
+      if (drawn.has(mesh) || !solid.has(mesh)) waiting.push(of);
+      else inst.undrawn.set(of, () => GlNode.uploadMesh(inst, of));
+    }
     for (const mesh of waiting) GlNode.uploadMesh(inst, mesh);
     if (waiting.length > 0) GlNode.linkVersions(inst);
     return id;
@@ -1227,7 +1236,9 @@ export class GlNode extends Node {
       const gpu = gpuOf(entry);
       if (!gpu || !Array.isArray(entry.lod)) continue;
       const found = entry.lod.flatMap(({ mesh, below }) => {
-        const simpler = gpuOf(meshes.get(mesh));
+        const other = meshes.get(mesh);
+        if (other) showMesh(inst, other);
+        const simpler = gpuOf(other);
         return simpler ? [{ simpler, from: 1 / below }] : [];
       });
       gpu.versions = makeVersions([gpu, ...found.map(({ simpler }) => simpler)], [0, ...found.map(({ from }) => from)], true);
@@ -1296,7 +1307,8 @@ export class GlNode extends Node {
     GlNode.scheduleRender(inst);
     const release = () => releaseMesh(entry, () => GlNode.readBack(inst, gpu));
     if (entry.lod === true) void GlNode.addLevels(inst, entry, { ...entry, positions }, gpu).then(release);
-    else release();
+    // A body that collides as it may be added right after it
+    else setTimeout(release);
   }
 
   /** The triangles of a mesh from the card, which has to finish what it is doing first. */
@@ -1936,6 +1948,10 @@ export class GlNode extends Node {
     if (inst.lastTime && now - inst.lastTime > REST_MS) inst.lastTime = now;
     inst.rafId = requestAnimationFrame((time) => {
       inst.rafId = null;
+      if (!inst.store.takesFrame(time)) {
+        GlNode.scheduleRender(inst);
+        return;
+      }
       const delta = inst.lastTime ? Math.max(0, time - inst.lastTime) / 1000 : 0;
       inst.lastTime = time;
 
@@ -1946,6 +1962,14 @@ export class GlNode extends Node {
       GlNode.tickTweensAndSchedule(inst, delta);
       if (playAnimations(inst.store, delta)) inst.dirty = true;
       if (inst.store.playing.size > 0) GlNode.scheduleRender(inst);
+
+      // Before it is drawn, for a camera that it sets to be where that is now
+      if (inst.onFrame && inst.frameContext) {
+        GlNode.dispatchOnFrame(inst, time, delta);
+        GlNode.scheduleRender(inst);
+      }
+      // By that, or by what was to come after a tween or an animation
+      if (inst.destroyed) return;
 
       // Update trail positions (auto-remove if entity gone)
       if (updateTrails(inst)) inst.dirty = true;
@@ -1987,11 +2011,6 @@ export class GlNode extends Node {
         else draw();
         inst.drawnClock = inst.store.clock;
         inst.drawnAlpha = inst.store.interpolationAlpha;
-      }
-
-      if (inst.onFrame && inst.frameContext) {
-        GlNode.dispatchOnFrame(inst, time, delta);
-        GlNode.scheduleRender(inst);
       }
 
       // Performance metrics

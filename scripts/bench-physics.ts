@@ -9,7 +9,7 @@
  * It imports the tsc build, so build first. Never time the sources through tsx:
  * its `keepNames` wraps every function expression in a call.
  */
-import { EntityStore, MOTION, STRIDE, physicsStep, raycastStore, type Constraint, type EntityType, type PhysicsConfig } from "@jexs/physics";
+import { EntityStore, MOTION, STRIDE, physicsStep, raycastBodies, raycastStore, type Constraint, type EntityType, type PhysicsConfig } from "@jexs/physics";
 
 /** The same numbers in every run. */
 let seed = 7;
@@ -23,7 +23,7 @@ interface Scene {
   /** How many steps to go through before it is timed, and how many to time. */
   before: number;
   timed: number;
-  build: (add: (type: EntityType, translation: Vec, scale: Vec, more?: { fixed?: boolean; rotation?: [number, number, number, number]; vx?: number; vy?: number; vz?: number }) => string) => Constraint[] | void;
+  build: (add: (type: EntityType, translation: Vec, scale: Vec, more?: Partial<Parameters<EntityStore["add"]>[5]>) => string) => Constraint[] | void;
 }
 
 const join = (id: string, type: Constraint["type"], entityA: string, entityB: string, restLength: number): Constraint =>
@@ -63,6 +63,24 @@ const scenes: Record<string, Scene> = {
       for (let i = 0; i < 400; i++) add(i % 2 ? "circle" : "quad", [random() * 760, random() * 500, 0], [20, 20, 0]);
     },
   },
+  // Boxes that settle on the water
+  water: {
+    before: 120, timed: 100,
+    build(add) {
+      add("quad", [-100, -10, -100], [200, 10, 200], { fixed: true, trigger: true, density: 1000 });
+      for (let i = 0; i < 100; i++) add("quad", [i % 10 * 4, random(), Math.floor(i / 10) * 4], [2, 0.5, 1], { mass: 200 + 700 * random(), vx: random() });
+    },
+  },
+  // People who walk over a field of low boxes
+  walkers: {
+    before: 60, timed: 100,
+    build(add) {
+      add("quad", [-200, -1, -200], [400, 1, 400], { fixed: true });
+      for (let i = 0; i < 400; i++) add("quad", [i % 20 * 2, 0, Math.floor(i / 20) * 2], [1, 0.1 + 0.2 * random(), 1], { fixed: true });
+      const h = Math.SQRT1_2;
+      for (let i = 0; i < 100; i++) add("capsule", [i % 10 * 3, 0.5, Math.floor(i / 10) * 3], [0.6, 0.6, 1.8], { mass: 80, rotation: [-h, 0, 0, h], stepHeight: 0.35, moveX: random() * 2 - 1, moveZ: random() * 2 - 1 });
+    },
+  },
   chains: {
     before: 60, timed: 100,
     build(add) {
@@ -96,7 +114,7 @@ function print(name: string, times: number[], unit: string, note: string): void 
   console.log(`${name.padEnd(10)} ${times[times.length >> 1].toFixed(2).padStart(8)} ${mean.toFixed(2).padStart(8)} ${times[times.length - 1].toFixed(2).padStart(8)}  ${unit.padEnd(8)} ${note}`);
 }
 
-const asked = process.argv.slice(2), known = [...Object.keys(scenes), "rays"];
+const asked = process.argv.slice(2), known = [...Object.keys(scenes), "rays", "bodyrays"];
 for (const name of asked) if (!known.includes(name)) throw new Error(`No scene "${name}". There are: ${known.join(", ")}`);
 const wanted = (name: string) => asked.length === 0 || asked.includes(name);
 
@@ -122,18 +140,19 @@ for (const [name, { gravity, bounds = null, before, timed, build }] of Object.en
   print(name, times, "ms/step", `${store.count} bodies, ${contacts} contacts, hash ${readHash(store)}`);
 }
 
-if (wanted("rays")) {
+for (const [name, cast] of [["rays", raycastStore], ["bodyrays", raycastBodies]] as const) {
+  if (!wanted(name)) continue;
   seed = 7;
   const store = new EntityStore();
   for (let i = 0; i < 5000; i++) {
     store.add(`e${i}`, i % 2 ? "sphere" : "quad", "all", ["all"], undefined, { translation: [random() * 200, random() * 20, random() * 200], scale: [1, 1, 1], physics: true, fixed: true });
   }
   let hits = 0, far = 0;
-  const cast = (): number => {
+  const time = (): number => {
     const angle = random() * Math.PI / 2, start = performance.now();
-    for (const { distance } of raycastStore(store, 0, 5, 0, Math.cos(angle), 0, Math.sin(angle))) { hits++; far += distance; }
+    for (const { distance } of cast(store, 0, 5, 0, Math.cos(angle), 0, Math.sin(angle))) { hits++; far += distance; }
     return performance.now() - start;
   };
-  for (let i = 0; i < 100; i++) cast();
-  print("rays", Array.from({ length: 400 }, cast), "ms/ray", `${store.count} bodies, ${hits} hits, ${far.toFixed(6)} in all`);
+  for (let i = 0; i < 100; i++) time();
+  print(name, Array.from({ length: 400 }, time), "ms/ray", `${store.count} bodies, ${hits} hits, ${far.toFixed(6)} in all`);
 }

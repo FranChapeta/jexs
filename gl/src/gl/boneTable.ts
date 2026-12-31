@@ -29,35 +29,43 @@ export class BoneTable {
 
   constructor(private readonly gl: WebGL2RenderingContext) {}
 
-  /** The box around a slot's mesh as it is bent. It is the same object for as long as that doesn't change. */
+  /** The box around a slot's mesh as it is bent. It is written over when that is bent another way. */
   findBounds(store: EntityStore, slot: number, skin: EntrySkin): Bounds | undefined {
     const pose = findPose(store, slot, skin.bones), known = this.boxes[slot];
     if (!pose) return undefined;
     if (known?.skin === skin && known.version === pose.version) return known.bounds;
-    const bounds = findPosedBounds(pose, skin);
-    this.boxes[slot] = { skin, version: pose.version, bounds };
-    return bounds;
+    if (!known) return (this.boxes[slot] = { skin, version: pose.version, bounds: findPosedBounds(pose, skin) }).bounds;
+    known.skin = skin;
+    known.version = pose.version;
+    return findPosedBounds(pose, skin, known.bounds);
   }
 
-  /** Have the bones of these slots in the table, as they are drawn in this frame, and where they start in the rows of the store. It is left bound to its unit. */
-  fill(store: EntityStore, slots: [slot: number, skin: EntrySkin | undefined][]): void {
+  /** Have the bones of these slots in the table, for the skin of each, as they are drawn in this frame, and where they start in the rows of the store. It tells which `moved` since the last time, and is left bound to its unit. */
+  fill(store: EntityStore, slots: Uint32Array, skins: (EntrySkin | undefined)[], moved: (slot: number) => void): void {
     const { gl, versions, blocks } = this, { rows } = store;
     let count = 0, bones = 0, low = Infinity, high = -1;
-    const needed = slots.reduce((sum, [, skin]) => sum + (skin?.bones.length ?? 0), 0);
+    let needed = 0;
+    for (let i = 0; i < slots.length; i++) needed += skins[i]?.bones.length ?? 0;
     if (needed === 0) return;
     if (needed * BONE > this.data.length) {
       const old = this.data;
       this.data = new Float32Array(Math.ceil(needed * 1.5 / BONES_ACROSS) * ROW);
       this.data.set(old);
     }
-    for (const [slot, skin] of slots) {
-      const pose = skin && findPose(store, slot, skin.bones);
-      versions[slot] = pose?.version ?? 0;
+    for (let i = 0; i < slots.length; i++) {
+      const slot = slots[i], skin = skins[i], pose = skin && findPose(store, slot, skin.bones), version = pose?.version ?? 0;
+      if (versions[slot] !== version) {
+        versions[slot] = version;
+        moved(slot);
+      }
       if (!skin || !pose) continue;
       const was = blocks[count];
       if (was?.skin !== skin || was.version !== pose.version || was.start !== bones) {
         bendMatrices(pose, skin, this.data, bones * BONE);
-        blocks[count] = { skin, version: pose.version, start: bones };
+        const block = blocks[count] ??= { skin, version: 0, start: 0 };
+        block.skin = skin;
+        block.version = version;
+        block.start = bones;
         low = Math.min(low, bones);
         high = bones + skin.bones.length - 1;
       }

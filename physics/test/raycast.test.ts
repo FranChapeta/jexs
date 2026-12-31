@@ -49,7 +49,7 @@ test("a ray through a mesh's tree meets the same triangle first as one tried aga
 test("a ray meets an entity where it meets its shape, however that is turned, sized, attached and far away", () => {
   const random = createRandom(11), store = new EntityStore(), positions = strew(random, 60);
   store.meshes.set("strewn", { id: "strewn", positions, bounds: computeBounds(positions) });
-  const types: EntityType[] = ["quad", "circle", "triangle", "sphere", "cylinder", "cone", "ramp", "mesh"];
+  const types: EntityType[] = ["quad", "circle", "triangle", "sphere", "cylinder", "capsule", "cone", "ramp", "mesh"];
   for (let i = 0; i < 160; i++) {
     const type = types[i % types.length], turn = [random(-1, 1), random(-1, 1), random(-1, 1), random(-1, 1)], size = Math.hypot(...turn);
     const [qx, qy, qz, qw] = turn.map(v => v / size);
@@ -78,7 +78,12 @@ test("a ray meets an entity where it meets its shape, however that is turned, si
       let expected = -1;
       if (store.meta[slot]?.meshId) {
         const [tx, ty, tz, , qx, qy, qz, qw, sx, sy, sz] = store.rows.subarray(slot * STRIDE);
-        const t = nearest(positions, worldToMeshLocal(...o, tx, ty, tz, sx, sy, sz, -qx, -qy, -qz, qw), worldToMeshLocal(...d, 0, 0, 0, sx, sy, sz, -qx, -qy, -qz, qw));
+        const toMesh = (v: Vec, x: number, y: number, z: number): Vec => {
+          const out = new Float64Array(3);
+          worldToMeshLocal(out, ...v, x, y, z, sx, sy, sz, -qx, -qy, -qz, qw);
+          return [out[0], out[1], out[2]];
+        };
+        const t = nearest(positions, toMesh(o, tx, ty, tz), toMesh(d, 0, 0, 0));
         if (t < Infinity) expected = t;
       } else {
         expected = raySolid(readSolid(store, slot, solid), ...o, ...d);

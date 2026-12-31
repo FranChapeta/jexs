@@ -20,14 +20,15 @@
 
 import { Node, Context, getNestedValue, getResolver, isObject, isOwnedKey, isStep, resolve, runStepsDetached, toBooleanValue, toVec, SPACE_DIMS, type Vec } from "@jexs/core";
 import {
-  EntityStore, EntityMeta, OutlineLook, FIELD_OFFSETS, MOTION_OFFSETS,
+  EntityStore, EntityMeta, FIELD_OFFSETS, MOTION_OFFSETS, GIVEN,
   ENTITY_TYPES, BLEND_MODES,
   STRIDE, F_TX, F_SX, F_QX, F_CR, F_U, F_OPACITY, F_FLAGS,
-  MOTION, M_VX, M_WX, M_WY, M_WZ, M_MASS, M_MOVE_X, M_MOVE_Y,
-  FLAG_HIDDEN, FLAG_ORIGIN, FLAG_PHYSICS, FLAG_FIXED, FLAG_TRIGGER, FLAG_CCD, FLAG_PINNED, FLAG_FIXED_ROTATION,
+  MOTION, M_VX, M_WX, M_WY, M_WZ, M_MASS, M_MOVE_X, M_MOVE_Y, M_MOVE_Z, M_STEP, M_SLOPE, M_STAND, M_DENSITY,
+  FLAG_HIDDEN, FLAG_ORIGIN, FLAG_PHYSICS, FLAG_SLEEPING, FLAG_FIXED, FLAG_TRIGGER, FLAG_CCD, FLAG_PINNED, FLAG_FIXED_ROTATION,
 } from "../EntityStore.js";
 import { setAnimation } from "../animate.js";
-import { fitParts, passLooks } from "../parts.js";
+import { carryLoose, fitParts, partId, passBody, passLooks, setAsleep } from "../parts.js";
+import { LOOKS, isLook, setLook } from "../looks.js";
 import { wakeAround } from "../sleep.js";
 import { compileWhere } from "../where.js";
 import type { JexsNodeSchema, JexsPropertySchema, Step } from "@jexs/core";
@@ -70,7 +71,7 @@ export const SHARED_SIBLING: P = {
 const ENTITY_FIELDS: Record<string, P> = {
   group:    { type: "string", description: "The group it is in (default `\"default\"`), which `$entityList` and `$entityNearest` find it by, and the `mask` of others. There can be any number, but bodies with `physics` can only use 32, in their `group` and `mask`." },
   mask:     { type: "array", items: { type: "string" }, description: "Collision groups this entity is tested against (default `[\"default\"]`)." },
-  mesh:     { type: ["string", "null"], description: "Id of a mesh registered in the store, or `null` for none. An entity of `type: \"mesh\"` also collides as it; any other type draws it and collides as its own shape, as big as the mesh. The mesh of a whole file gives the entity all that is in it as parts: entities attached to it and named after both, such as `boat/motor` or the bone `anna/head`, in the group `parts`. Move or change those with `$entityUpdate`. The entity's color, picture, shader and such count for all of them, a ray that hits one hits the entity, and it collides as one body, as the file was made." },
+  mesh:     { type: ["string", "null"], description: "Id of a mesh registered in the store, or `null` for none. An entity of `type: \"mesh\"` also collides as it; any other type draws it and collides as its own shape, as big as the mesh. The mesh of a whole file gives the entity all that is in it as parts: entities attached to it and named after both, such as `boat/motor` or the bone `anna/head`, in the group `parts`. Move or change those with `$entityUpdate`. The entity's color, picture, shader and such count for all of them, a ray that hits one hits the entity, and it collides as one body, as the file was made. A file that says itself how it collides, with the glTF extension `KHR_physics_rigid_bodies`, does so with any `type`: with the shapes it has, the mass of each, and what of it moves by itself, as the wheels of a car." },
   vertices: { type: "array", items: { type: "number" }, description: "Flat vertex list, for the `line`, `line-strip` and `points` types." },
   skeleton: { type: ["string", "null"], description: "Id of an entity whose bones this one's mesh follows, as the clothes on a body do, in place of its own. Attach it to that one with `parent` for it to be in the same place. `null` gives it its own." },
   animation: { $ref: "#/$defs/_play", lazy: true, description: "The animation of its mesh that the entity plays, as `{ name, loop, fade, speed, offset, onEnd }`, or `null` for none. It moves the parts it has tracks for, and the others are yours to move. `$entityGet` with the `prop` `animation` gives what plays: its `name`, `loop`, `speed`, `offset` and whether it has `ended`." },
@@ -100,14 +101,19 @@ const ENTITY_FIELDS: Record<string, P> = {
   damping:     { type: "number", description: "How much of its velocity and spin it loses, from 0 to 1, overriding the world's `damping`." },
   moveX:       { type: ["number", "null"], description: "Pin the X velocity each step, after gravity and damping, for driven (character-style) movement. A driven body stays upright: what it hits doesn't turn it. Pass `null` to hand the axis back to the simulation." },
   moveY:       { type: ["number", "null"], description: "Pin the Y velocity each step, after gravity and damping, for driven (character-style) movement. Pass `null` to hand the axis back to the simulation." },
+  moveZ:       { type: ["number", "null"], description: "Pin the Z velocity each step, after gravity and damping, for driven (character-style) movement. Pass `null` to hand the axis back to the simulation." },
+  stepHeight:  { type: "number", description: "Have a body walk, as a character does: how high it goes up a step without jumping (default `0`: it doesn't walk). It goes over what is lower, down steps and slopes without leaving the ground, and along with what it stands on, to which its `moveX`, `moveY` and `moveZ` are relative. It has to stand upright, as a box, a cylinder or a capsule does, and be taller than that. `$entityGet` with the `prop` `standsOn` gives the id of what it stands on, or `null` in the air." },
+  maxSlope:    { type: "number", description: "How steep the ground a body with a `stepHeight` stands on may be, in degrees (default `45`). It slides down what is steeper." },
+  density:     { type: "number", description: "How heavy a `trigger` is that bodies float in, as a lake is: the mass of as much of it as is 1 along each axis (`1000` for water, in meters and kilograms; default `0`: none float). It carries a body by as much of it as that takes the place of, so one that is lighter for its size floats, and slows it. A box, a ball or another shape, not a mesh, whose bottom may be far below the ground." },
 
   physics: { type: "boolean", description: "Simulate this entity. Without it the entity is drawn but never stepped." },
   fixed:   { type: "boolean", description: "Immovable body, as a wall or a floor is: things collide with it, but neither they nor gravity move it, whatever its `mass`." },
-  fixedRotation: { type: "boolean", description: "Keep a body from turning, whatever hits it, as a character that shouldn't fall over. It still turns when told to." },
+  fixedRotation: { type: "boolean", description: "Keep a body from being turned by what it touches, as a character that shouldn't fall over. It still turns by the rotation and the spin it is given." },
   pinned:  { type: "boolean", description: "Keep this entity in place on the screen in 2D, whatever the camera does, as a score or a menu is. Its children stay with it." },
   visible: { type: "boolean", description: "Draw this entity (default `true`). While it is hidden, so is all attached to it, whatever its own `visible`." },
   trigger: { type: "boolean", description: "Report collisions without resolving them, so the entity is a sensor rather than a solid." },
   ccd:     { type: "boolean", description: "Continuous collision detection, for a body fast enough to tunnel through a wall in one step." },
+  asleep:  { type: "boolean", description: "Whether the body is at rest. One you add `asleep` stays where it is, and costs nothing, until something touches it or takes away what it lies on. Bodies fall asleep by themselves too, once they lie still." },
 
   color:        { $ref: "#/$defs/_color", description: "RGBA `[r, g, b, a]`, each 0 to 1, alpha 1 if left out (default `[1, 1, 1, 1]`)." },
   uv:           vec("Texture sub-rect `[u, v, w, h]`, for drawing one frame out of an atlas. A `w` of 4 has a texture that repeats (`wrap` on `glTexture`) go across four times."),
@@ -126,7 +132,10 @@ const ENTITY_FIELDS: Record<string, P> = {
   billboard:    { type: "boolean", description: "Keep the entity turned to face the camera." },
   depthTest:    { type: "boolean", description: "`false` draws the entity over the rest of a 3D scene, whatever is in front of it, as a marker or a name tag is (default `true`). Of several, the nearer hide the others. It still casts a shadow, unless `castShadow` is `false`." },
   depthBias:    { type: "number", description: "Settles which of two surfaces in the same place is seen in 3D, where they would flicker: `-1` puts the entity over the other, as a poster on a wall or a line on a road is, and `1` under it (default `0`). Of several, the lowest is on top. It moves nothing, and has no effect on the `line`, `line-strip` and `points` types." },
-  drawDistance: { type: ["number", "null"], description: "How far from the camera the entity is still drawn in 3D: it fades out over the last tenth of that, and past it is neither drawn nor casts a shadow, as grass and small things far away needn't. Zoomed in, with a `fov` under 60, it is drawn as much further as it looks larger. `null`, the default, draws it at any distance. It still collides, and is hit by rays. It has no effect on a `light` or in ortho, and what has a `shader` goes at once." },
+  drawDistance: {
+    type: ["number", "object", "null"],
+    description: "How far from the camera the entity is still drawn in 3D: it fades out over the last tenth of that, and past it is neither drawn nor casts a shadow, as grass and small things far away needn't. `{ times, least }` goes by how large it is instead: so many times the radius of the ball around it, and at least `least` (default 0). With a whole file as its `mesh`, each of its parts goes by its own size. Zoomed in, with a `fov` under 60, it is drawn as much further as it looks larger. `null`, the default, draws it at any distance. It still collides, and is hit by rays. It has no effect on a `light` or in ortho, and what has a `shader` goes at once.",
+  },
   outline:      { type: ["object", "boolean", "null"], description: "Draw a line around the entity in 3D, as what is selected or can be picked up has: `{ color, width, depthTest }` (defaults `[1, 1, 1, 1]`, 3, `true`), or `true` for the defaults. `width` is in pixels of the page, however far the entity is, and `depthTest: false` shows the line through what is in front of it. All that is attached to the entity is within the line too, so a `pivot` can have one around a group, unless it has an `outline` of its own, `false` for none. `null` goes back to that. Entities with the same line share it where they meet on the screen. Text drawn with `msdf` and the `line`, `line-strip` and `points` types have none." },
 
   // A `light` entity's own inputs, which `collectLights` reads per frame.
@@ -200,20 +209,15 @@ export function resolveRotation(r: Record<string, unknown>): [number, number, nu
 /** The fields that can set a body at rest moving. */
 const MOTION_FIELDS = new Set([
   "translation", "scale", "rotation", "angle", "rx", "ry", "parent", "mesh", "group", "mask",
-  "vx", "vy", "vz", "ax", "ay", "az", "moveX", "moveY", "mass", "physics", "fixed", "trigger",
+  "vx", "vy", "vz", "ax", "ay", "az", "moveX", "moveY", "moveZ", "stepHeight", "maxSlope", "density", "mass", "physics", "fixed", "trigger",
   "spinX", "spinY", "spinZ", "fixedRotation",
 ]);
 
 /** Degrees in a radian, which the store keeps spins in. */
 const DEGREES = 180 / Math.PI;
 
-/** An `outline` as it was given, with what was left out filled in. */
-function parseOutline(v: unknown): OutlineLook | false {
-  if (!isObject(v) && !toBooleanValue(v)) return false;
-  const { color, width, depthTest } = isObject(v) ? v : {};
-  const [red, green, blue, alpha = 1] = toVec(color ?? [1, 1, 1], [3, 4]);
-  return { color: [red, green, blue, alpha], width: Number(width ?? 3), depthTest: depthTest == null || toBooleanValue(depthTest) };
-}
+/** Whether a field is one that counts for more than what a model says, once given. */
+const isGiven = (key: string): key is keyof typeof GIVEN => Object.hasOwn(GIVEN, key);
 
 /** A number of a row as it was written: the digits that 32 bits keep of it. */
 function short(value: number): number {
@@ -277,6 +281,8 @@ function findCenter(store: EntityStore, slot: number): Float64Array {
 
 type Read = (store: EntityStore, slot: number) => unknown;
 
+const _drawn = new Float64Array(7);
+
 const readMeta = (read: (meta: EntityMeta) => unknown): Read => (store, slot) => read(store.meta[slot]!);
 const readFlag = (flag: number): Read => (store, slot) => (store.rows[slot * STRIDE + F_FLAGS] & flag) !== 0;
 const readMotion = (at: number): Read => (store, slot) => store.motion[slot * MOTION + at];
@@ -301,8 +307,18 @@ const LISTS: [prop: string, at: number, many: number][] = [
 const ITEM_READERS = new Map(LISTS.flatMap(([prop, at, many]) =>
   Array.from({ length: many }, (_, k): [string, Read] => [`${prop}.${k}`, readNumber(at + k)])));
 
-/** What reads a single number by a short name, such as `tx` or `v`. An entity's own field of that name goes before it. */
-const SHORT_READERS = new Map(Object.entries(FIELD_OFFSETS).map(([prop, at]): [string, Read] => [prop, readNumber(at)]));
+/**
+ * What reads a single number by a short name, such as `tx` or `v`, and what an entity has of its mesh.
+ * An entity's own field of that name goes before it.
+ */
+const SHORT_READERS = new Map<string, Read>([
+  ...Object.entries(FIELD_OFFSETS).map(([prop, at]): [string, Read] => [prop, readNumber(at)]),
+  ["parts", readMeta(meta => (meta.parts ?? []).map(({ name }) => partId(meta.id, name)))],
+  ["bounds", (store, slot) => {
+    const { bounds } = store.findMesh(slot) ?? {};
+    return bounds ? { min: Array.from(bounds.min), max: Array.from(bounds.max) } : null;
+  }],
+]);
 
 /** What reads each property an entity has besides its own fields, which can't have these names. */
 const READERS = new Map<string, Read>([
@@ -345,11 +361,20 @@ const READERS = new Map<string, Read>([
     fixed: readFlag(FLAG_FIXED),
     trigger: readFlag(FLAG_TRIGGER),
     ccd: readFlag(FLAG_CCD),
+    asleep: readFlag(FLAG_SLEEPING),
     fixedRotation: readFlag(FLAG_FIXED_ROTATION),
     pinned: readFlag(FLAG_PINNED),
     opacity: readRow(F_OPACITY),
     moveX: readPace(M_MOVE_X),
     moveY: readPace(M_MOVE_Y),
+    moveZ: readPace(M_MOVE_Z),
+    stepHeight: readMotion(M_STEP),
+    maxSlope: readMotion(M_SLOPE),
+    density: readMotion(M_DENSITY),
+    standsOn: (store, slot) => {
+      const on = store.motion[slot * MOTION + M_STAND], meta = on > 0 ? store.meta[on - 1] : null;
+      return meta ? meta.owner ?? meta.id : null;
+    },
     spinX: readSpin(M_WX),
     spinY: readSpin(M_WY),
     spinZ: readSpin(M_WZ),
@@ -361,6 +386,8 @@ const READERS = new Map<string, Read>([
     worldY: readRow(F_TX + 1),
     worldZ: readRow(F_TX + 2),
     worldCenter: (store, slot) => Array.from(findCenter(store, slot).subarray(0, 3), short),
+    drawn: (store, slot) => Array.from(store.readDrawn(slot, _drawn).subarray(0, 3), short),
+    drawnRotation: (store, slot) => Array.from(store.readDrawn(slot, _drawn).subarray(3, 7), short),
   }),
 ]);
 
@@ -460,6 +487,15 @@ function animate(store: EntityStore, ids: string[], step: Step, context: Context
   });
 }
 
+/**
+ * Have an entity whose place, size or rotation was set be drawn as it is now, not on its way there from the step before.
+ * Only a body goes there, as a platform does that is moved a bit in each step: nothing else goes on in steps.
+ */
+function settleSet(store: EntityStore, slot: number, isTurned: boolean): void {
+  const isBody = (store.rows[slot * STRIDE + F_FLAGS] & FLAG_PHYSICS) !== 0;
+  if (isTurned || !isBody) store.settle(slot, !isBody);
+}
+
 export class EntityNode extends Node {
 
   static schemaDefs = {
@@ -537,7 +573,7 @@ export class EntityNode extends Node {
           type: "string",
           enum: [...ENTITY_TYPES],
           default: "quad",
-          markdownDescription: "Entity shape (default `\"quad\"`). A shape with depth (`scale[2]` above 0) is drawn solid and flat otherwise, so a `circle` is a disc or a cylinder and a `triangle` a triangle or a cone. It collides as the shape it is drawn as, turned as it is.\n`line`, `line-strip` and `points` take their geometry from `vertices`; `mesh` draws the mesh named by `mesh`, its geometry multiplied by `scale`, and collides against its triangles, or as its bounding box against another mesh; `light` and `pivot` are never drawn. Up to 256 lights are on in view at once.",
+          markdownDescription: "Entity shape (default `\"quad\"`). A shape with depth (`scale[2]` above 0) is drawn solid and flat otherwise, so a `circle` is a disc or a cylinder and a `triangle` a triangle or a cone. A `cylinder`, a `capsule` (a cylinder with round ends) and a `cone` run along z. It collides as the shape it is drawn as, turned as it is.\n`line`, `line-strip` and `points` take their geometry from `vertices`; `mesh` draws the mesh named by `mesh`, its geometry multiplied by `scale`, and collides against its triangles, or as its bounding box against another mesh; `light` and `pivot` are never drawn. Up to 256 lights are on in view at once.",
           variants: {
             light: {
               siblings: { radius },
@@ -684,7 +720,7 @@ export class EntityNode extends Node {
     },
     entityGet: {
       type: "string",
-      markdownDescription: "Gets a single property, several, or the full object for an entity. Pass `id` as the value and `prop` for a single field, or a list of them for an object with those.\nOmit `prop` to get the full entity object. Supports the fields of `$entityAdd`, your own included, plus `id`, `worldX`, `worldY`, `worldZ`, and `worldCenter`, the `[x, y, z]` of its center.\nSingle numbers have short names: `tx`, `ty`, `tz` of `translation`, `sx`, `sy`, `sz` of `scale`, `qx`, `qy`, `qz`, `qw` of `rotation`, and `u`, `v`, `uW`, `uH` of `uv`. A field of your own with one of those names goes before it.",
+      markdownDescription: "Gets a single property, several, or the full object for an entity. Pass `id` as the value and `prop` for a single field, or a list of them for an object with those.\nOmit `prop` to get the full entity object. Supports the fields of `$entityAdd`, your own included, plus `id`, `worldX`, `worldY`, `worldZ`, and `worldCenter`, the `[x, y, z]` of its center. `drawn` is where it is drawn in this frame, `[x, y, z]`: a body goes on in steps, and is drawn between two of them, so what follows it on the screen, as a camera, goes by that. `drawnRotation` is how it is turned there, `[x, y, z, w]`.\nSingle numbers have short names: `tx`, `ty`, `tz` of `translation`, `sx`, `sy`, `sz` of `scale`, `qx`, `qy`, `qz`, `qw` of `rotation`, and `u`, `v`, `uW`, `uH` of `uv`. `parts` is the ids of what it has of its mesh, such as `boat1/motor`, and `bounds` the box of that mesh as it was made, `{ min, max }`. A field of your own with one of those names goes before it.",
       output: { $ref: "#/$defs/_entity" },
       outputDescription: "The entity, or `null` for an id the store doesn't have.",
       examples: [
@@ -812,6 +848,10 @@ export class EntityNode extends Node {
         damping:     r["damping"]     !== undefined ? Number(r["damping"])     : undefined,
         moveX:       r["moveX"]       != null ? Number(r["moveX"])       : null,
         moveY:       r["moveY"]       != null ? Number(r["moveY"])       : null,
+        moveZ:       r["moveZ"]       != null ? Number(r["moveZ"])       : null,
+        stepHeight:  r["stepHeight"]  != null ? Number(r["stepHeight"])  : undefined,
+        maxSlope:    r["maxSlope"]    != null ? Number(r["maxSlope"])    : undefined,
+        density:     r["density"]     != null ? Number(r["density"])     : undefined,
         visible: r["visible"] !== undefined ? toBooleanValue(r["visible"]) : undefined,
         physics: r["physics"] !== undefined ? toBooleanValue(r["physics"]) : undefined,
         fixed:   r["fixed"]   !== undefined ? toBooleanValue(r["fixed"])   : undefined,
@@ -827,23 +867,11 @@ export class EntityNode extends Node {
     const meta = store.meta[slot]!;
     if (meshId)                         meta.meshId       = meshId;
     if (r["skeleton"])                  meta.skeleton     = String(r["skeleton"]);
-    if (r["texture"])                   meta.textureName  = String(r["texture"]);
-    if (r["normalMap"])                 meta.normalMap    = String(r["normalMap"]);
-    if (r["normalScale"] != null)       meta.normalScale  = Number(r["normalScale"]);
-    if (r["alphaCutoff"] != null)       meta.alphaCutoff  = Number(r["alphaCutoff"]);
-    if (r["doubleSided"]  != null)       meta.doubleSided = toBooleanValue(r["doubleSided"]);
+    for (const key of Object.keys(LOOKS)) if (isLook(key) && r[key] != null) setLook(meta, key, r[key]);
     if (r["lineWidth"])                 meta.lineWidth    = Number(r["lineWidth"]);
-    if (r["shader"])                    meta.shader       = String(r["shader"]);
-    if (r["blend"])                     meta.blend        = String(r["blend"]) as EntityMeta["blend"];
     if (r["opacity"]      !== undefined) store.rows[slot * STRIDE + F_OPACITY] = Number(r["opacity"]);
     if (r["borderRadius"] !== undefined) meta.borderRadius = Number(r["borderRadius"]);
-    if (r["emissive"]     !== undefined) meta.emissive    = !!r["emissive"];
-    if (r["castShadow"]   != null)       meta.castShadow  = r["castShadow"] === "only" ? "only" : toBooleanValue(r["castShadow"]);
     if (r["billboard"]    !== undefined) meta.billboard   = !!r["billboard"];
-    if (r["depthTest"]    != null)       meta.depthTest   = toBooleanValue(r["depthTest"]);
-    if (r["depthBias"]    != null)       meta.depthBias   = Number(r["depthBias"]);
-    if (r["drawDistance"] != null)       meta.drawDistance = Number(r["drawDistance"]);
-    if (r["outline"]      != null)       meta.outline     = parseOutline(r["outline"]);
     if (r["directional"]  !== undefined) meta.directional = toBooleanValue(r["directional"]);
     if (isObject(r["shadow"]))           meta.shadow      = r["shadow"];
     if (r["radius"]       !== undefined) meta.radius      = Number(r["radius"]);
@@ -864,6 +892,7 @@ export class EntityNode extends Node {
       store.setParent(id, r["parent"] ? String(r["parent"]) : undefined);
     }
     fitParts(store, id);
+    if (toBooleanValue(r["asleep"])) setAsleep(store, id, true);
 
     store.onChange?.();
     return "animation" in def ? animate(store, [id], def, context) : null;
@@ -896,11 +925,12 @@ export class EntityNode extends Node {
       const own = store.ownNumbers(slot), b = store.ownBase(slot);
       wakeAround(store, slot);
 
-      if (r["translation"] !== undefined) write(own, b + F_TX, r["translation"] as number[], 3);
-      if (rot) write(own, b + F_QX, rot, 4);
-
-      store.place(slot);
-      if (rot) store.settle(slot);
+      carryLoose(store, store.meta[slot]!.id, () => {
+        if (r["translation"] !== undefined) write(own, b + F_TX, r["translation"] as number[], 3);
+        if (rot) write(own, b + F_QX, rot, 4);
+        store.place(slot);
+      });
+      settleSet(store, slot, rot !== undefined);
     }
     store.onChange?.();
     return null;
@@ -932,7 +962,7 @@ export class EntityNode extends Node {
     const meta = store.meta[slot]!;
     if (Object.keys(def).some(key => MOTION_FIELDS.has(key))) wakeAround(store, slot);
 
-    let isPlaced = false, isTurned = false, isLook = false, hasNew = false;
+    let isPlaced = false, isTurned = false, isRedrawn = false, hasNew = false;
     /** Write some of what it has as its own, which is elsewhere once it gets a parent. */
     const setOwn = (at: number, values: number[], many: number): void => {
       write(store.ownNumbers(slot), store.ownBase(slot) + at, values, many);
@@ -940,9 +970,14 @@ export class EntityNode extends Node {
     };
     const turn = (q: number[]): void => { setOwn(F_QX, q, 4); isTurned = true; };
 
-    for (const key of Object.keys(def)) {
-      if (isOwnedKey(key) || key === "store" || key === "animation") continue;
+    const given = Object.keys(def).filter(key => !isOwnedKey(key) && key !== "store" && key !== "animation");
+    const setAll = (): void => { for (const key of given) {
       const v = r[key];
+      if (isLook(key)) {
+        setLook(meta, key, v);
+        isRedrawn = true;
+        continue;
+      }
       switch (key) {
         case "translation": setOwn(F_TX, v as number[], 3); break;
         case "scale":    setOwn(F_SX, v as number[], 3); break;
@@ -958,7 +993,7 @@ export class EntityNode extends Node {
         case "color": {
           const [red, green, blue, alpha = 1] = v as number[];
           d.set([red, green, blue, alpha], b + F_CR);
-          isLook = true;
+          isRedrawn = true;
           break;
         }
         case "uv": write(d, b + F_U, v as number[], 4); store.touch(slot); break;
@@ -969,6 +1004,10 @@ export class EntityNode extends Node {
         }
         case "moveX": m[w + M_MOVE_X] = v == null ? NaN : Number(v); break;
         case "moveY": m[w + M_MOVE_Y] = v == null ? NaN : Number(v); break;
+        case "moveZ": m[w + M_MOVE_Z] = v == null ? NaN : Number(v); break;
+        case "stepHeight": m[w + M_STEP] = Number(v ?? 0); break;
+        case "maxSlope": m[w + M_SLOPE] = Number(v ?? 45); break;
+        case "density": m[w + M_DENSITY] = Number(v ?? 0); break;
         case "visible": {
           if (toBooleanValue(v)) d[b + F_FLAGS] &= ~FLAG_HIDDEN;
           else                   d[b + F_FLAGS] |= FLAG_HIDDEN;
@@ -995,8 +1034,13 @@ export class EntityNode extends Node {
           break;
         }
         case "fixedRotation": {
-          if (toBooleanValue(v)) d[b + F_FLAGS] |= FLAG_FIXED_ROTATION;
-          else                   d[b + F_FLAGS] &= ~FLAG_FIXED_ROTATION;
+          if (toBooleanValue(v)) {
+            // What it was turned by until now
+            if (!(d[b + F_FLAGS] & FLAG_FIXED_ROTATION)) ["spinX", "spinY", "spinZ"].forEach((name, k) => { if (!(name in def)) m[w + M_WX + k] = 0; });
+            d[b + F_FLAGS] |= FLAG_FIXED_ROTATION;
+          } else {
+            d[b + F_FLAGS] &= ~FLAG_FIXED_ROTATION;
+          }
           store.touch(slot);
           break;
         }
@@ -1006,41 +1050,30 @@ export class EntityNode extends Node {
           store.touch(slot);
           break;
         }
+        // Once all else is written, some of which would wake it
+        case "asleep": break;
         case "pinned": {
           if (toBooleanValue(v)) d[b + F_FLAGS] |= FLAG_PINNED;
           else                   d[b + F_FLAGS] &= ~FLAG_PINNED;
-          isLook = true;
+          isRedrawn = true;
           break;
         }
-        case "vertices":    meta.vertices    = v as number[]; isLook = true; break;
+        case "vertices":    meta.vertices    = v as number[]; isRedrawn = true; break;
         case "group":       meta.group       = String(v); store.repackCollision(slot); break;
         case "mask":        meta.mask        = v as string[]; store.repackCollision(slot); break;
         case "mesh":        meta.meshId      = v ? String(v) : undefined; store.repackCollision(slot); break;
-        case "skeleton":    meta.skeleton    = v ? String(v) : undefined; isLook = true; break;
-        case "texture":     meta.textureName = v ? String(v) : undefined; isLook = true; break;
-        case "normalMap":   meta.normalMap   = v ? String(v) : undefined; isLook = true; break;
-        case "normalScale": meta.normalScale = v == null ? undefined : Number(v); isLook = true; break;
-        case "alphaCutoff": meta.alphaCutoff = v == null ? undefined : Number(v); isLook = true; break;
-        case "doubleSided": meta.doubleSided = v == null ? undefined : toBooleanValue(v); isLook = true; break;
-        case "lineWidth":   meta.lineWidth   = Number(v); isLook = true; break;
-        case "shader":      meta.shader      = v ? String(v) : undefined; isLook = true; break;
-        case "blend":       meta.blend       = String(v) as EntityMeta["blend"]; isLook = true; break;
-        case "opacity":     d[b + F_OPACITY] = Number(v); isLook = true; break;
-        case "borderRadius": meta.borderRadius = Number(v); isLook = true; break;
-        case "emissive":    meta.emissive  = !!v; isLook = true; break;
-        case "castShadow":  meta.castShadow = v == null ? undefined : v === "only" ? "only" : toBooleanValue(v); isLook = true; break;
-        case "billboard":   meta.billboard = !!v; isLook = true; break;
-        case "depthTest":   meta.depthTest = v == null || toBooleanValue(v); isLook = true; break;
-        case "depthBias":   meta.depthBias = Number(v ?? 0); isLook = true; break;
-        case "drawDistance": meta.drawDistance = v == null ? undefined : Number(v); isLook = true; break;
-        case "outline":     meta.outline = v == null ? undefined : parseOutline(v); isLook = true; break;
-        case "directional": meta.directional = toBooleanValue(v); isLook = true; break;
-        case "shadow":      meta.shadow    = isObject(v) ? v : undefined; isLook = true; break;
-        case "radius":      meta.radius    = Number(v); isLook = true; break;
-        case "coneAngle":   meta.coneAngle = Number(v); isLook = true; break;
-        case "dirX":        meta.dirX      = Number(v); isLook = true; break;
-        case "dirY":        meta.dirY      = Number(v); isLook = true; break;
-        case "dirZ":        meta.dirZ      = Number(v); isLook = true; break;
+        case "skeleton":    meta.skeleton    = v ? String(v) : undefined; isRedrawn = true; break;
+        case "lineWidth":   meta.lineWidth   = Number(v); isRedrawn = true; break;
+        case "opacity":     d[b + F_OPACITY] = Number(v); isRedrawn = true; break;
+        case "borderRadius": meta.borderRadius = Number(v); isRedrawn = true; break;
+        case "billboard":   meta.billboard = !!v; isRedrawn = true; break;
+        case "directional": meta.directional = toBooleanValue(v); isRedrawn = true; break;
+        case "shadow":      meta.shadow    = isObject(v) ? v : undefined; isRedrawn = true; break;
+        case "radius":      meta.radius    = Number(v); isRedrawn = true; break;
+        case "coneAngle":   meta.coneAngle = Number(v); isRedrawn = true; break;
+        case "dirX":        meta.dirX      = Number(v); isRedrawn = true; break;
+        case "dirY":        meta.dirY      = Number(v); isRedrawn = true; break;
+        case "dirZ":        meta.dirZ      = Number(v); isRedrawn = true; break;
         case "parent":     store.setParent(id, v ? String(v) : undefined); break;
         case "text": {
           const { content, font, fill } = isObject(v) ? v : { content: v };
@@ -1052,7 +1085,7 @@ export class EntityNode extends Node {
             // A CSS font takes the place of an MSDF one
             msdf:    font == null ? text?.msdf : undefined,
           };
-          isLook = true;
+          isRedrawn = true;
           break;
         }
         default:
@@ -1060,14 +1093,20 @@ export class EntityNode extends Node {
           meta.custom[key] = v;
           break;
       }
-    }
+    } };
+    carryLoose(store, id, () => {
+      setAll();
+      if (isPlaced) store.place(slot);
+    });
     if (hasNew) packOwn(meta);
 
-    if (isLook) store.touchLook(slot);
-    if (isPlaced) store.place(slot);
-    if (isTurned) store.settle(slot);
+    for (const key of given) if (isGiven(key)) meta.given |= GIVEN[key];
+    if (isRedrawn) store.touchLook(slot);
+    if (isPlaced) settleSet(store, slot, isTurned);
     if ("mesh" in def || "skeleton" in def) fitParts(store, id);
     passLooks(store, id, Object.keys(def));
+    passBody(store, id, given);
+    if (r["asleep"] !== undefined) setAsleep(store, id, toBooleanValue(r["asleep"]));
   }
 
   // ── entityClear ─────────────────────────────────────────────────────

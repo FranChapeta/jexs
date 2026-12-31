@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { MeshoptEncoder } from "meshoptimizer/encoder";
 import { coreNodes, createResolver } from "@jexs/core";
 import { F_QW, F_QX, F_QY, F_QZ, F_SX, F_SY, F_SZ, F_TX, F_TY, F_TZ, STRIDE } from "../src/EntityStore.js";
 import { EntityNode } from "../src/nodes/EntityNode.js";
@@ -159,6 +160,23 @@ test("the buffer that stands in for compressed data needn't be there, and any ot
   const material = await readMaterial({ ...textured, textures: [{ source: 0 }], buffers: [{ byteLength: 36 }, fallback] });
   assert.equal(material?.baseColorUri, "https://example.com/a.png");
   await assert.rejects(readMaterial({ buffers: [{ byteLength: 36 }, { byteLength: 36 }] }), /missing buffer \[1\]/);
+});
+
+test("a file compressed with meshopt is read with nothing set up for it", async () => {
+  await MeshoptEncoder.ready;
+  const corners = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);
+  const packed = MeshoptEncoder.encodeGltfBuffer(new Uint8Array(corners.buffer), 3, 12, "ATTRIBUTES");
+  const scene = await new MeshNode().parseGLTF({
+    json: {
+      nodes: [{ mesh: 0 }],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
+      accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: "VEC3", min: [0, 0, 0], max: [1, 1, 0] }],
+      bufferViews: [{ buffer: 1, byteLength: 36, extensions: { EXT_meshopt_compression: { buffer: 0, byteLength: packed.length, byteStride: 12, count: 3, mode: "ATTRIBUTES" } } }],
+      buffers: [{ byteLength: packed.length }, { byteLength: 36, extensions: { EXT_meshopt_compression: { fallback: true } } }],
+    },
+    buffers: [packed],
+  }, { name: "m" }) as Scene;
+  assert.deepEqual([...Object.values(scene.meshes)[0].positions], [...corners]);
 });
 
 /** A glTF file's `accessors`, `bufferViews` and buffer, made of these lists. Give `accessor` more to say about each. */
