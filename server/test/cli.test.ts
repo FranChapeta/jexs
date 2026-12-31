@@ -49,6 +49,44 @@ test("run roots `/` paths at the current directory, unless given another root", 
   assert.equal(await fs.readFile(path.join(dir, "app", "out.txt"), "utf8"), "written");
 });
 
+test("eval prints what a file, inline JSON or stdin resolves to, and run prints nothing", async () => {
+  const greet = path.join("scripts", "greet.json");
+  await fs.mkdir(path.join(dir, "scripts"));
+  await fs.writeFile(path.join(dir, "scripts", "who.json"), JSON.stringify({ name: "Ada" }));
+  await fs.writeFile(path.join(dir, greet), JSON.stringify([
+    { $file: "who.json", data: true, $as: "who" },
+    { $concat: ["Hello, ", { $coalesce: [{ $var: "args.name" }, { $var: "who.name" }] }] },
+  ]));
+
+  // Relative loads come from the file's own directory, and arguments after `--` are the template's.
+  assert.equal(jexs("eval", greet).stdout, "Hello, Ada\n");
+  assert.equal(jexs("eval", greet, "--", "--name", "Bo").stdout, "Hello, Bo\n");
+  assert.equal(jexs("run", greet).stdout, "");
+
+  assert.equal(jexs("eval", '{"$map":[1,2],"do":{"$add":[{"$var":"item"},1]}}').stdout, "[\n  2,\n  3\n]\n");
+  assert.equal(jexs("eval", '{"$tag":"p","content":"a < b"}').stdout, "<p>a &lt; b</p>\n");
+
+  const piped = spawnSync(process.execPath, ["--import", tsx, cli, "eval", "-"], { cwd: dir, encoding: "utf8", input: "\uFEFF{\"$add\":[1,2]}\r\n", timeout: 60_000 });
+  assert.equal(piped.stdout, "3\n", piped.stderr);
+});
+
+test("eval says when there is no value, and fails on what it cannot read or run", () => {
+  const none = jexs("eval", '{"$var":"missing"}');
+  assert.equal(none.status, 0, none.stderr);
+  assert.equal(none.stdout, "");
+  assert.match(none.stderr, /no value/);
+
+  // The quotes gone, as Windows PowerShell passes it on.
+  const bad = jexs("eval", "{$add:[1,2]}");
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /neither a file nor JSON/);
+
+  const unknown = jexs("eval", '{"$nope":1}');
+  assert.equal(unknown.status, 1);
+  assert.equal(unknown.stdout, "");
+  assert.match(unknown.stderr, /jexs eval: .*nope/);
+});
+
 test("the CLI's own flags are checked: a misspelled one stops it, and a value may follow a space", () => {
   const typo = jexs("run", "app/index.json", "--prdo");
   assert.equal(typo.status, 1);

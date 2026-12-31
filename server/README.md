@@ -111,6 +111,16 @@ Run with the `jexs` CLI — it resolves the entry as steps, and each `listen` st
 jexs run app/index.json app
 ```
 
+`jexs run` prints nothing of its own, so stdout is the app's. To see what JSON resolves to, `jexs eval` prints it, a string or markup as it is and anything else as JSON. It takes a file, the JSON itself, or `-` for JSON on stdin, then the same root, `--log` and app arguments as `run`:
+
+```bash
+jexs eval app/pages/home.json app
+jexs eval '{ "$add": [1, 2] }'
+echo '{ "$add": [1, 2] }' | jexs eval -
+```
+
+Windows PowerShell strips the quotes from inline JSON, so use a file or stdin there. A result that is missing prints nothing but a `no value` on stderr.
+
 `jexs run --watch` restarts the app when a template (a `.json` file) under its root (or, without one, its entry's directory) changes; what the app writes there while it runs, such as a SQLite database or `secret.key`, does not restart it, so its sessions and cache survive. The app's own arguments after `--` reach every restart. `jexs bundle` builds the browser bundle a `client` listener serves, `@jexs/client` with the project's browser node packages, into `dist/browser` (`--watch` rebuilds it on changes, and `--compress` also writes a `.br` and a `.gz` copy beside each script, kept only where smaller). Every file it writes is named by a hash of its content (`client-7QX2ABCD.js`, `chunks/LMN3OPQ4.js`), the same on every build of the same sources, and `dist/browser/manifest.json` names each entry's file, and the chunks `preload` links; the listener links the page's entry and imports the service worker runtime by those names, re-reading the manifest after a rebuild, and serves them `immutable` for a year, since a URL never changes its bytes. `--watch` keeps plain names (`client.js`). A static file with such a copy beside it, in `dist/browser` or `public/`, goes out as that copy to a client whose `Accept-Encoding` takes it, brotli first; nothing is compressed per request. `jexs schema` writes the project's `.jexs/` schemas for editor autocomplete and the MCP server, and `jexs schema --package` prebuilds a node package's own `dist/schema.json`. `jexs --help` lists every command.
 
 Or programmatically — build a resolver and resolve the entry; an HTTP app is just an entry with `listen` step(s):
