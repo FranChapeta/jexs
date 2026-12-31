@@ -547,14 +547,15 @@ async function main(): Promise<void> {
 
   // .claude/settings.json — approves starting the Jexs MCP server
   // (`enabledMcpjsonServers`, which Claude Code honours once the user trusts the
-  // folder) and calling its tools (`permissions`), so neither prompts. The @jexs/mcp tools only read
-  // (search/describe/list/inspect/validate); `resolve_expression` evaluates against
-  // a live resolver, so it can do whatever a template can.
+  // folder) and the tools that only read, as MCP tools and from the shell, which
+  // is all a session has until its client is reloaded. `resolve_expression` and
+  // `jexs eval` can do whatever a template can, so they ask.
+  const reads = ["search_ops", "describe_op", "list_nodes", "describe_def", "validate_file", "inspect_file"];
   files.set(
     ".claude/settings.json",
     formatJson({
       enabledMcpjsonServers: ["jexs"],
-      permissions: { allow: ["mcp__jexs"] },
+      permissions: { allow: [...reads.map(tool => `mcp__jexs__${tool}`), "Bash(npx jexs-mcp:*)", "PowerShell(npx jexs-mcp:*)"] },
     }) + "\n",
   );
 

@@ -160,6 +160,13 @@ async function folder(name: string, files: Record<string, string>): Promise<stri
   return project;
 }
 
+/** What an agent may use without asking: every tool but the one that runs what it is given, and those from the shell. */
+const tools = JSON.parse(readFileSync(path.join(repo, "mcp", "src", "tools.json"), "utf8")) as { name: string }[];
+const READS = [
+  ...tools.filter(tool => tool.name !== "resolve_expression").map(tool => `mcp__jexs__${tool.name}`),
+  "Bash(npx jexs-mcp:*)", "PowerShell(npx jexs-mcp:*)",
+];
+
 test("`.` scaffolds into the current folder, with the MCP server registered and approved there", async () => {
   const project = await folder("My App", { ".git/HEAD": "ref: refs/heads/main\n" });
   const run = create(project, ".", "--env", "both");
@@ -170,7 +177,7 @@ test("`.` scaffolds into the current folder, with the MCP server registered and 
   const json = (file: string) => JSON.parse(readFileSync(path.join(project, file), "utf8"));
   assert.equal(json("package.json").name, "my-app");
   assert.deepEqual(json(".mcp.json").mcpServers.jexs, { command: "node", args: ["node_modules/@jexs/server/dist/cli.js", "run", "@jexs/mcp"] });
-  assert.deepEqual(json(".claude/settings.json"), { enabledMcpjsonServers: ["jexs"], permissions: { allow: ["mcp__jexs"] } });
+  assert.deepEqual(json(".claude/settings.json"), { enabledMcpjsonServers: ["jexs"], permissions: { allow: READS } });
   assert.equal(readFileSync(path.join(project, "CLAUDE.md"), "utf8"), "@AGENTS.md\n");
 });
 
@@ -190,7 +197,7 @@ test("config already in the folder is added to, once however often it runs", asy
   assert.deepEqual(Object.keys(JSON.parse(read(".mcp.json")).mcpServers), ["docs", "jexs"]);
   assert.deepEqual(JSON.parse(read(".claude/settings.json")), {
     model: "opus",
-    permissions: { allow: ["Bash(ls:*)", "mcp__jexs"], deny: ["Read(.env)"] },
+    permissions: { allow: ["Bash(ls:*)", ...READS], deny: ["Read(.env)"] },
     enabledMcpjsonServers: ["jexs"],
   });
   assert.deepEqual(read(".gitignore").trim().split(/\r?\n/), ["*.log", "node_modules/", ".jexs/", "dist/", "secret.key", "public/styles.css"]);

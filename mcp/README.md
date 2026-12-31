@@ -35,7 +35,8 @@ npm i -D @jexs/mcp @jexs/server
 ```
 
 Projects scaffolded by `@jexs/create` get this already, with the server approved in Claude Code
-(`enabledMcpjsonServers` in `.claude/settings.json`). The `jexs` CLI launches it by resolving
+(`enabledMcpjsonServers` in `.claude/settings.json`), and every tool that only reads. Claude Code asks
+before `resolve_expression`, which can do whatever a template can. The `jexs` CLI launches it by resolving
 its `package.json` `"jexs"` entry.
 
 Prefer the installed copy over `npx -y @jexs/mcp` in a real project. The npx form fetches the
