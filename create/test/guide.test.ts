@@ -97,7 +97,7 @@ test("the server guide's first steps gather the routines", async () => {
   assert.equal(await resolver([...steps, { $runVar: "lib.add", params: { id: 7 } }], {}), "added 7");
 });
 
-test("the game guide's character lands, walks and collects, and falls without a mask", async () => {
+test("the game guide's character lands, walks and collects, and falls with a mask that leaves the ground out", async () => {
   const game = createResolver([...coreNodes(), new EntityNode(), new PhysicsNode(), new CollisionNode()]);
   try {
     // Everything but what needs a canvas, on steps run here rather than by a timer.
@@ -111,7 +111,7 @@ test("the game guide's character lands, walks and collects, and falls without a 
       { $fromEntries: [["coins", { $var: "coins" }], ["on", { $entityGet: "player", prop: "standsOn" }]] },
     ], {});
     assert.deepEqual(await play({}), { coins: 1, on: "ground" });
-    assert.deepEqual(await play({ mask: ["default"] }), { coins: 0, on: null });
+    assert.deepEqual(await play({ mask: ["coin"] }), { coins: 0, on: null });
   } finally {
     game.destroy();
   }

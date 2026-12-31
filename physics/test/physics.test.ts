@@ -860,7 +860,7 @@ test("only the groups of bodies count toward the 32 there can be", async () => {
     // One that becomes a body meets what its mask says
     await r({ "$physicsInit": true, gravity: [0, 0, 0], start: false }, context);
     await r({ "$entityUpdate": "e38", mask: ["g39"], physics: true }, context);
-    await r({ "$entityUpdate": "e39", physics: true }, context);
+    await r({ "$entityUpdate": "e39", mask: ["g38"], physics: true }, context);
     assert.equal(await r({ "$physicsStep": true, dt: 0.01 }, context), 1);
     await assert.rejects(async () => {
       for (let i = 0; i < 38; i++) await r({ "$entityUpdate": `e${i}`, physics: true }, context);
@@ -868,6 +868,49 @@ test("only the groups of bodies count toward the 32 there can be", async () => {
   } finally {
     r.destroy();
   }
+});
+
+test("a body collides with everything unless it has a mask, and both have to allow it", async () => {
+  const r = physicsResolver();
+  try {
+    const context: Context = {};
+    await r({ "$entityInit": "#game" }, context);
+    await r({ "$physicsInit": true, gravity: [0, 0, 0], start: false }, context);
+    for (const id of ["a", "b"]) await r({ "$entityAdd": id, group: id, physics: true, trigger: true, scale: [10, 10] }, context);
+    assert.equal(await r({ "$entityGet": "a", prop: "mask" }, context), null);
+    for (const [a, b, contacts] of [
+      [null, null, 1], [["b"], null, 1], [null, ["a"], 1], [["b"], ["a"], 1], [["b", "c"], ["a"], 1],
+      [["b"], ["c"], 0], [["c"], ["a"], 0], [["a"], null, 0], [[], null, 0], [null, [], 0], [["b"], [], 0],
+    ]) {
+      await r({ "$entityUpdate": "a", mask: a }, context);
+      await r({ "$entityUpdate": "b", mask: b }, context);
+      for (const fixed of [false, true]) {
+        await r({ "$entityUpdate": "b", fixed }, context);
+        assert.equal(await r({ "$physicsStep": true, dt: 0.01 }, context), contacts, JSON.stringify({ a, b, fixed }));
+      }
+    }
+  } finally {
+    r.destroy();
+  }
+});
+
+test("a worker goes by the masks of both bodies too, and by those given since", async (t) => {
+  const walls = ["open", "shut", "none"], lane = (i: number) => ({ translation: [0, i * 100], vx: 300 });
+  const { tick, both, store, other } = await threadedWorld(t, { gravity: [0, 0] }, [
+    ...[undefined, ["shot"], ["others"]].map((mask, i) => box(walls[i], { fixed: true, group: "wall", ...(mask && { mask }), translation: [200, i * 100] })),
+    ...walls.map((id, i) => box(`to-${id}`, { group: "shot", ...lane(i) })),
+  ]);
+  const x = (from: EntityStore, id: string) => from.rows[from.slot(id) * STRIDE + F_TX];
+  for (let i = 0; i < 90; i++) await tick();
+  assert.notEqual(store.disturbed, null, "a worker steps it");
+  for (const from of [store, other]) {
+    for (const id of ["to-open", "to-shut"]) assert.ok(x(from, id) < 200, `${id} is at ${x(from, id)}, past the wall`);
+    assert.ok(x(from, "to-none") > 300, `it is at ${x(from, "to-none")}, stopped by a wall it isn't in the mask of`);
+  }
+  await both({ "$entityUpdate": "none", mask: null });
+  await both({ "$entityUpdate": "to-none", ...lane(2) });
+  for (let i = 0; i < 90; i++) await tick();
+  for (const from of [store, other]) assert.ok(x(from, "to-none") < 200, `it is at ${x(from, "to-none")}, past the wall`);
 });
 
 test("a pooled slot is still reused after another entity is removed", async () => {

@@ -38,10 +38,10 @@ Adding something under an id in use replaces it: an entity (with its children), 
   { "$physicsInit": true, "gravity": [0, 980], "start": false },
 
   { "$entityAdd": "ball",  "type": "circle", "group": "ball",
-    "translation": [400, 40, 0], "scale": [32, 32, 1],
+    "translation": [400, 40], "scale": [32, 32],
     "physics": true, "mass": 1, "restitution": 0.8 },
   { "$entityAdd": "floor", "group": "floor",
-    "translation": [400, 580, 0], "scale": [800, 40, 1],
+    "translation": [0, 560], "scale": [800, 40],
     "physics": true, "fixed": true },
 
   { "$collisionOn": true, "groups": ["ball", "floor"], "do": [
@@ -51,6 +51,21 @@ Adding something under an id in use replaces it: an entity (with its children), 
   { "$physicsStep": true, "dt": 0.016 }
 ]
 ```
+
+## What collides with what
+
+A body collides with every other, whatever their groups. A `mask` limits it to the groups it names, and `"mask": []` to none:
+
+```json
+[
+  { "$entityAdd": "wall", "group": "walls", "physics": true, "fixed": true },
+  { "$entityAdd": "ghost", "group": "ghosts", "mask": ["players"], "physics": true },
+  { "$entityAdd": "hero", "group": "players", "physics": true }
+]
+```
+
+- Both bodies have to allow it: the ghost goes through the wall, though the wall has no `mask`. So a `mask` needs every group its body is to meet, those of triggers too.
+- `{ "$entityUpdate": "ghost", "mask": null }` takes the `mask` off.
 
 ## Finding entities
 

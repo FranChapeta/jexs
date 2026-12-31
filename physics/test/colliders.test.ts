@@ -126,8 +126,8 @@ test("a node with a trigger only tells, and filters say what collides with what"
     { shapes: [box(1, 1, 1)], physics: { collisionFilters: [{ collisionSystems: ["jaws"], collideWithSystems: ["foot"] }] } }));
   await w.run({ $entityAdd: "trap", mesh: "trap", translation: [0, 0.5, 0], physics: true, fixed: true });
   await w.run({ $collisionOn: true, groups: ["jaws", "foot"], on: "start", do: [{ $push: [{ $var: "log" }, [{ $var: "collisionA" }, { $var: "collisionB" }]] }] });
-  await w.run({ $entityAdd: "foot", type: "sphere", group: "foot", mask: ["land"], translation: [-0.1, 3, -0.1], scale: [0.2, 0.2, 0.2], physics: true });
-  await w.run({ $entityAdd: "stone", type: "sphere", group: "stone", mask: ["land"], translation: [0.2, 3, 0.2], scale: [0.2, 0.2, 0.2], physics: true });
+  await w.run({ $entityAdd: "foot", type: "sphere", group: "foot", translation: [-0.1, 3, -0.1], scale: [0.2, 0.2, 0.2], physics: true });
+  await w.run({ $entityAdd: "stone", type: "sphere", group: "stone", translation: [0.2, 3, 0.2], scale: [0.2, 0.2, 0.2], physics: true });
   await w.steps(120);
   assert.equal(w.log.length, 1);
   assert.match(JSON.stringify(w.log[0]), /trap.*foot/);

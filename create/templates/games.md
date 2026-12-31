@@ -26,7 +26,7 @@ A character that walks on land and collects a coin:
   { "$setVars": { "mode": "play", "coins": 0 }, "$bubble": true },
   { "$entityAdd": "sun", "type": "light", "directional": true, "dirX": -0.5, "dirY": -1, "dirZ": -0.7, "castShadow": true },
   { "$entityAdd": "ground", "type": "quad", "group": "land", "translation": [-50, -1, -50], "scale": [100, 1, 100], "physics": true, "fixed": true },
-  { "$entityAdd": "player", "type": "capsule", "group": "player", "mask": ["land", "coin"], "translation": [0, 1, 0], "scale": [0.6, 0.6, 1.8], "rx": -90, "physics": true, "mass": 70, "stepHeight": 0.35, "moveX": 0, "moveZ": 0 },
+  { "$entityAdd": "player", "type": "capsule", "group": "player", "translation": [0, 1, 0], "scale": [0.6, 0.6, 1.8], "rx": -90, "physics": true, "mass": 70, "stepHeight": 0.35, "moveX": 0, "moveZ": 0 },
   { "$entityAdd": "coin1", "type": "sphere", "group": "coin", "translation": [2, 0.9, 0], "scale": [1, 1, 1], "physics": true, "fixed": true, "trigger": true },
   { "$collisionOn": true, "groups": ["player", "coin"], "on": "start", "do": [{ "$entityRemove": { "$var": "collisionB" } }, { "$setVars": { "coins": { "$add": [{ "$var": "coins" }, 1] } }, "$bubble": true }] },
   { "$glCamera": true, "follow": "player", "followMode": "tps" }
@@ -35,7 +35,7 @@ A character that walks on land and collects a coin:
 
 What fails without an error:
 
-- **A body with a `group` needs the others' groups in its `mask`.** A `mask` is `["default"]` unless given, so a player in a group of its own falls through the ground. One of the two naming the other is enough.
+- **A `mask` lists every group a body collides with.** Without one it collides with all. Both bodies have to allow it, so a player with `"mask": ["coin"]` falls through the ground.
 - **A `quad` is placed by its corner**, and is also the box: give its `scale` a depth. A circle, sphere, capsule or cylinder is placed by its center, and the last two lie along z, so `"rx": -90` stands them up.
 - **In 2D, `scale` is `[w, h]`.** A third number gives the shape a depth, and it collides in 3D.
 - **Only one of `angle`, `rx` and `ry` counts.** To turn something about two axes, attach it to a `"type": "pivot"` entity with `parent`, and turn one about each.

@@ -27,10 +27,10 @@ import { makeSolid, put3, readSolid, readSolidBounds, reachAlong, restsOn, touch
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
-/** Whether the mask of either body includes the group of the other. */
+/** Whether the mask of each body includes the group of the other. */
 export function maskAllows(store: EntityStore, sa: number, sb: number): boolean {
   return (store.maskBits[sa] & (1 << store.groupId[sb])) !== 0
-      || (store.maskBits[sb] & (1 << store.groupId[sa])) !== 0;
+      && (store.maskBits[sb] & (1 << store.groupId[sa])) !== 0;
 }
 
 /** Whether an entity fills the box its own fields give, unturned. */

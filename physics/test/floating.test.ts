@@ -15,7 +15,7 @@ async function createLake(t: TestContext, gravity = [0, -10, 0], lake: object = 
   const store = EntityNode.getStore(context, undefined);
   return {
     run, store,
-    add: (id: string, more: object) => run({ $entityAdd: id, type: "quad", physics: true, group: "things", mask: ["things"], ...more }),
+    add: (id: string, more: object) => run({ $entityAdd: id, type: "quad", physics: true, group: "things", ...more }),
     get: (id: string, prop: string) => run({ $entityGet: id, prop }) as Promise<number>,
     steps: async (count: number, dt = 1 / 60) => { for (let i = 0; i < count; i++) await run({ $physicsStep: true, dt }); },
     asleep: (id: string) => (store.rows[store.slot(id) * STRIDE + F_FLAGS] & FLAG_SLEEPING) !== 0,

@@ -1571,7 +1571,7 @@ export class GlNode extends Node {
       const y = r["y"] !== undefined ? Number(r["y"]) : 0;
       const z = r["z"] !== undefined ? Number(r["z"]) : 0;
       const pinned = r["pinned"] !== undefined ? toBooleanValue(r["pinned"]) : true;
-      slot = inst.store.add(id, "quad", "default", ["default"], undefined, {
+      slot = inst.store.add(id, "quad", "default", undefined, undefined, {
         translation: [x, y, z], scale: [1, 1, 0], color: [1, 1, 1, 1], visible: true, pinned,
       });
     }

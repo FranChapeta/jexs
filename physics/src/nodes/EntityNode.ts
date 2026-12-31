@@ -70,7 +70,7 @@ export const SHARED_SIBLING: P = {
  */
 const ENTITY_FIELDS: Record<string, P> = {
   group:    { type: "string", description: "The group it is in (default `\"default\"`), which `$entityList` and `$entityNearest` find it by, and the `mask` of others. There can be any number, but bodies with `physics` can only use 32, in their `group` and `mask`." },
-  mask:     { type: "array", items: { type: "string" }, description: "Collision groups this entity is tested against (default `[\"default\"]`)." },
+  mask:     { type: ["array", "null"], items: { type: "string" }, description: "The groups its body collides with: every one if left out or `null`, none if `[]`. Two bodies collide only if each has the group of the other in its `mask`, or has none given." },
   mesh:     { type: ["string", "null"], description: "Id of a mesh registered in the store, or `null` for none. An entity of `type: \"mesh\"` also collides as it; any other type draws it and collides as its own shape, as big as the mesh. The mesh of a whole file gives the entity all that is in it as parts: entities attached to it and named after both, such as `boat/motor` or the bone `anna/head`, in the group `parts`. Move or change those with `$entityUpdate`. The entity's color, picture, shader and such count for all of them, a ray that hits one hits the entity, and it collides as one body, as the file was made. A file that says itself how it collides, with the glTF extension `KHR_physics_rigid_bodies`, does so with any `type`: with the shapes it has, the mass of each, and what of it moves by itself, as the wheels of a car." },
   vertices: { type: "array", items: { type: "number" }, description: "Flat vertex list, for the `line`, `line-strip` and `points` types." },
   skeleton: { type: ["string", "null"], description: "Id of an entity whose bones this one's mesh follows, as the clothes on a body do, in place of its own. Attach it to that one with `parent` for it to be in the same place. `null` gives it its own." },
@@ -328,7 +328,7 @@ const READERS = new Map<string, Read>([
     id: readMeta(meta => meta.id),
     type: readMeta(meta => meta.type),
     group: readMeta(meta => meta.group),
-    mask: readMeta(meta => meta.mask),
+    mask: readMeta(meta => meta.mask ?? null),
     vertices: readMeta(meta => meta.vertices ?? null),
     mesh: readMeta(meta => meta.meshId ?? null),
     skeleton: readMeta(meta => meta.skeleton ?? null),
@@ -829,7 +829,7 @@ export class EntityNode extends Node {
     const slot = store.add(
       id, type,
       r["group"] ? String(r["group"]) : "default",
-      r["mask"]  ? r["mask"]  as string[] : ["default"],
+      r["mask"]  ? r["mask"]  as string[] : undefined,
       r["vertices"] ? r["vertices"] as number[] : undefined,
       {
         translation,
@@ -1074,7 +1074,7 @@ export class EntityNode extends Node {
           }
           break;
         }
-        case "mask":        meta.mask        = v as string[]; store.repackCollision(slot); break;
+        case "mask":        meta.mask        = v ? v as string[] : undefined; store.repackCollision(slot); break;
         case "mesh":        meta.meshId      = v ? String(v) : undefined; store.repackCollision(slot); break;
         case "skeleton":    meta.skeleton    = v ? String(v) : undefined; isRedrawn = true; break;
         case "lineWidth":   meta.lineWidth   = Number(v); isRedrawn = true; break;

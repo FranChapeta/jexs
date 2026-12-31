@@ -130,6 +130,6 @@ export class Census {
   }
 }
 
-/** Whether a body has a shape, and may touch one of these groups or one that has its own in these masks. */
+/** Whether a body has a shape, may touch one of these groups, and has its own in these masks. */
 export const canMeet = ({ shapeType, maskBits, groupId }: EntityStore, slot: number, groups: number, masks: number): boolean =>
-  shapeType[slot] !== SHAPE_NONE && ((maskBits[slot] & groups) !== 0 || (masks & 1 << groupId[slot]) !== 0);
+  shapeType[slot] !== SHAPE_NONE && (maskBits[slot] & groups) !== 0 && (masks & 1 << groupId[slot]) !== 0;

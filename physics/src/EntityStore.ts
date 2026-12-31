@@ -134,7 +134,8 @@ export interface EntityMeta {
   id: string;
   type: EntityType;
   group: string;
-  mask: string[];
+  /** The groups it collides with: all if left out. */
+  mask?: string[];
   vertices?: number[];
   /** Reference into `EntityStore.meshes` (registered via MeshNode `meshRegister`). */
   meshId?: string | null;
@@ -452,8 +453,8 @@ export class EntityStore {
     // A part is in the group of what it is a part of, unless its model says otherwise
     const of = m.owner === undefined ? m : this.meta[this.slot(m.owner)] ?? m, { group = of.group, mask = of.mask } = m.collider ?? (m.motion ? {} : m);
     this.groupId[slot] = isBody ? this.internGroup(group) : 0;
-    let bits = 0;
-    if (isBody) for (const g of mask) bits |= 1 << this.internGroup(g);
+    let bits = isBody && !mask ? -1 : 0;
+    if (isBody && mask) for (const g of mask) bits |= 1 << this.internGroup(g);
     this.maskBits[slot] = bits;
     // Only `type: "mesh"` collides as its triangles: another shape drawn as a mesh is as big as it, and much cheaper
     this.shapeType[slot] =
@@ -536,7 +537,7 @@ export class EntityStore {
     id: string,
     type: EntityMeta["type"],
     group: string,
-    mask: string[],
+    mask: string[] | undefined,
     vertices: number[] | undefined,
     numerics: {
       translation?: [number, number, number];
