@@ -194,7 +194,7 @@ A body moves and turns as a real one of its shape and `mass` would: it tips off 
 - `fixed` keeps it from being moved at all, as a floor.
 - `asleep` tells whether it rests. A body added with `"asleep": true` stays where it is put, at no cost, until something touches it or takes away what it lies on, as the things in a room do.
 - `friction` is how much it holds on to what it touches: `0.6` unless you set it, `0` for ice. `restitution` is how much it bounces: `0` unless you set it, `1` to lose nothing. Where two bodies meet, the bouncier one counts.
-- `damping` slows a body as air would. There is none unless you set it, on the body or for all of them on `$physicsInit`.
+- `damping` slows a body as air would: it is how much of its speed it loses every 1/60 of a second. After a second, `0.01` leaves it about half its speed and `0.1` almost none. There is none unless you set it, on the body or for all of them on `$physicsInit`.
 - With a `gravity` of x and y the world is flat, and bodies turn only in its plane. With one of x, y and z they turn any way.
 
 `$physicsApply` pushes a body by as much speed as `impulse` says, whatever its mass, and turns it too when the push is `at` a point off its center:

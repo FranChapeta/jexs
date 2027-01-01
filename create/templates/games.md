@@ -53,4 +53,35 @@ How a game is laid out:
 - **Tuning is data**: speeds, levels, enemies and prices go in data files, not in the steps.
 - **In multiplayer, the server checks each message** (its types, ranges and ids) and passes on only the fields it knows.
 
-`jexs eval` runs the entity and physics expressions, but not the gl ones. Give `$physicsInit` `"start": false` there and move the world with `$physicsStep`: one that goes on by itself never lets the command end.
+**To test a game without a browser**, have `jexs eval` run its own routines. It knows the entity and physics expressions, but not those of gl or the page. So give each part a file of its own in `src/client/`:
+
+- `start.json`: `$glInit`, `$physicsInit` and `$glCamera`. It runs `lib.world` and `lib.spawn`.
+- `world.json`: what is set up once, the ground and each `$collisionOn`. Running a `$collisionOn` again adds a second one, which counts each coin twice.
+- `spawn.json`: what a restart puts back, the player and the coins. Adding an entity under an id that exists replaces it.
+- `frame.json`: what `onFrame` runs.
+- `hud.json`: what writes to the page. It is `[]` in the test.
+
+This `test.json` in the project's root holds the right arrow for two seconds. Run it with `npx jexs eval test.json`:
+
+```json
+[
+  { "$setVars": {
+    "lib": {
+      "world": { "$file": "src/client/world.json", "data": true },
+      "spawn": { "$file": "src/client/spawn.json", "data": true },
+      "frame": { "$file": "src/client/frame.json", "data": true },
+      "hud": []
+    },
+    "keys": { "ArrowRight": true },
+    "coins": 0
+  } },
+  { "$entityInit": "test", "width": 100, "height": 100 },
+  { "$physicsInit": true, "gravity": [0, -9.8, 0], "start": false },
+  { "$runVar": "lib.world", "params": {} },
+  { "$runVar": "lib.spawn", "params": {} },
+  { "$foreach": { "$range": [1, 120] }, "do": [{ "$runVar": "lib.frame", "params": { "glDelta": 0.0167 } }, { "$physicsStep": true }] },
+  { "$return": { "coins": { "$var": "coins" }, "at": { "$entityGet": "player", "prop": "worldCenter" } } }
+]
+```
+
+`"start": false` matters: physics that goes on by itself never lets the command end. How the game looks is not tested this way, so say that in your summary if you could not open it in a browser.

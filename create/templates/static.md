@@ -66,7 +66,21 @@ To build the app:
 1. Run `npx jexs bundle`. It empties `dist/browser` first, so do this before every build.
 2. Run `npx jexs run build.json`.
 3. Try it with any static server, such as `npx serve dist/browser`. Opened from disk, the page stays blank, as the browser blocks its script.
-4. Zip what is in `dist/browser`, not the folder itself: `index.html` has to be at the top of the zip.
+4. For itch.io, run `npx jexs run zip.json`, with the file below. It takes the `$zip` package under "When an expression is really missing", which needs no asking first when the app is to be uploaded.
+
+```json
+[
+  {
+    "$map": { "$directory": "dist/browser", "recursive": true },
+    "item": "f",
+    "do": { "name": { "$var": "f.path" }, "data": { "$file": { "$concat": ["dist/browser/", { "$var": "f.path" }] }, "raw": true } },
+    "$as": "files"
+  },
+  { "$file": "dist/game.zip", "write": { "$zip": { "$var": "files" } } }
+]
+```
+
+The zip holds what is in `dist/browser` and not the folder itself, as `index.html` has to be at its top.
 
 What to keep in mind:
 

@@ -641,7 +641,7 @@ export class PhysicsNode extends Node {
         },
         damping: {
           type: "number",
-          description: "How much of its velocity and spin a body loses, from 0 to 1 (default `0`: none).",
+          description: "How much of its velocity and spin a body loses every 1/60 of a second, from 0 to 1 (default `0`: none). After a second, `0.01` leaves it about half its speed and `0.1` almost none.",
         },
         bounds: {
           type: ["object", "string", "null"],

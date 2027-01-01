@@ -1,6 +1,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -87,7 +88,7 @@ test("the guide's examples are valid", () => {
   const ajv = new AjvModule.default({ strict: false, allErrors: true });
   ajv.addSchema(schemaFile("combined.schema.json"), "jexs://combined");
   const valid = ajv.compile({ $ref: "jexs://combined#" });
-  for (const mark of ["$directory", "$collisionOn", "manifest.json"]) assert.ok(valid(example(mark)), JSON.stringify(valid.errors, null, 2));
+  for (const mark of ["$directory", "$collisionOn", "$physicsStep", "manifest.json"]) assert.ok(valid(example(mark)), JSON.stringify(valid.errors, null, 2));
 });
 
 test("the server guide's first steps gather the routines", async () => {
@@ -116,6 +117,74 @@ test("the guide's build without a server writes the page, its routines and what 
   assert.match(page, /^<!DOCTYPE html><html lang="en">.*<script type="module" src="\.\/client-7QX2ABCD\.js"><\/script><\/head><body data-jexs-events=/);
   assert.deepEqual(JSON.parse(await fs.readFile(path.join(out, "lib.json"), "utf8")), { start: [{ $var: "a" }], jump: [{ $var: "b" }] });
   for (const file of ["icon.svg", "img/big/logo.svg"]) assert.equal(await fs.readFile(path.join(out, file), "utf8"), "<svg/>");
+});
+
+test("the guide's zip package is found by the CLI and the tools, and zips the build", async () => {
+  const project = path.join(root, "zipped"), modules = path.join(project, "node_modules");
+  const manifest = guide.match(/`packages\/zip\/package\.json`: `(.+?)`\./)?.[1], code = guide.match(/```js\n([\s\S]+?)```/)?.[1];
+  assert.ok(manifest && code);
+  for (const [file, content] of [
+    ["package.json", JSON.stringify({ name: "zipped", type: "module", dependencies: { [JSON.parse(manifest).name]: "*" } })],
+    ["node_modules/@my-app/zip/package.json", manifest], ["node_modules/@my-app/zip/index.js", code],
+    // In place of the library: what it was given to zip, as text
+    ["node_modules/fflate/package.json", `{ "name": "fflate", "type": "module", "main": "index.js" }`],
+    ["node_modules/fflate/index.js", `export const zipSync = (files, options) => new TextEncoder().encode(JSON.stringify({ options, files: Object.entries(files).map(([name, data]) => [name, new TextDecoder().decode(data)]).sort() }));`],
+    ["dist/browser/index.html", "<!DOCTYPE html>"], ["dist/browser/chunks/a.js", "let a;"],
+    ["zip.json", JSON.stringify(example("game.zip"))],
+  ]) {
+    await fs.mkdir(path.dirname(path.join(project, file)), { recursive: true });
+    await fs.writeFile(path.join(project, file), content);
+  }
+  await fs.mkdir(path.join(modules, "@jexs"));
+  for (const name of ["core", "server"]) await fs.symlink(fileURLToPath(new URL(`../../${name}`, import.meta.url)), path.join(modules, "@jexs", name), "junction");
+  const jexs = (...args: string[]) => {
+    const { status, stderr } = spawnSync(process.execPath, [fileURLToPath(new URL("../../server/dist/cli.js", import.meta.url)), ...args], { cwd: project, encoding: "utf8", timeout: 60_000 });
+    assert.equal(status, 0, stderr);
+    return stderr;
+  };
+
+  jexs("schema");
+  assert.equal(JSON.parse(await fs.readFile(path.join(project, ".jexs", "schema.json"), "utf8")).keyNode.zip, "ZipNode");
+  jexs("run", "zip.json");
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(project, "dist", "game.zip"), "utf8")), { options: { level: 6 }, files: [["chunks/a.js", "let a;"], ["index.html", "<!DOCTYPE html>"]] });
+
+  // Without `export`, the tools can't know it, and say so
+  await fs.writeFile(path.join(modules, "@my-app", "zip", "index.js"), code.replace("export class", "class"));
+  assert.match(jexs("schema"), /@my-app\/zip.*export/);
+});
+
+test("the game guide's test runs a game's own routines with jexs eval", async () => {
+  const project = path.join(root, "tested"), ground = example("$collisionOn").filter(step => step.$entityAdd === "ground");
+  const steps = example("$physicsStep");
+  const coin = { $entityAdd: "coin1", type: "sphere", group: "coin", translation: [2, 0, -0.5], scale: [1, 1, 1], physics: true, fixed: true, trigger: true };
+  for (const [file, content] of [
+    ["package.json", { name: "tested", dependencies: { "@jexs/core": "*", "@jexs/physics": "*", "@jexs/server": "*" } }],
+    ["src/client/spawn.json", [
+      coin,
+      { $entityAdd: "player", type: "sphere", group: "player", translation: [-0.5, 0, -0.5], scale: [1, 1, 1], physics: true, vx: 0, vy: 0, vz: 0 },
+    ]],
+    ["src/client/world.json", [
+      ...ground,
+      { $collisionOn: true, groups: ["player", "coin"], on: "start", do: [
+        { $entityRemove: { $var: "collisionB" } }, { $setVars: { coins: { $add: [{ $var: "coins" }, 1] } }, $bubble: true }, { $runVar: "lib.hud", params: {} },
+      ] },
+    ]],
+    ["src/client/frame.json", [{ $if: { $var: "keys.ArrowRight" }, then: { $physicsApply: "player", impulse: [{ $multiply: [4, { $var: "glDelta" }] }, 0, 0] } }]],
+    ["test.json", steps],
+    ["restarted.json", [...steps.slice(0, -1), ...steps.slice(-3)]],
+  ] as const) {
+    await fs.mkdir(path.dirname(path.join(project, file)), { recursive: true });
+    await fs.writeFile(path.join(project, file), JSON.stringify(content));
+  }
+  await fs.mkdir(path.join(project, "node_modules", "@jexs"), { recursive: true });
+  for (const name of ["core", "physics", "server"]) await fs.symlink(fileURLToPath(new URL(`../../${name}`, import.meta.url)), path.join(project, "node_modules", "@jexs", name), "junction");
+  for (const [file, taken] of [["test.json", 1], ["restarted.json", 2]] as const) {
+    const { status, stdout, stderr } = spawnSync(process.execPath, [fileURLToPath(new URL("../../server/dist/cli.js", import.meta.url)), "eval", file], { cwd: project, encoding: "utf8", timeout: 60_000 });
+    assert.equal(status, 0, stderr);
+    const { coins, at } = JSON.parse(stdout);
+    assert.equal(coins, taken, file);
+    assert.ok(at[0] > 3 && Math.abs(at[1] - 0.5) < 0.01, `${file}: ${stdout}`);
+  }
 });
 
 test("the game guide's character lands, walks and collects, and falls with a mask that leaves the ground out", async () => {

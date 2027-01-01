@@ -49,10 +49,14 @@ async function schemaForPackage(pkg: DiscoveredPackage): Promise<PackageSchema |
   let classes: Array<typeof Node> = await enumerateNodeClasses(path.join(pkg.dir, "dist", "nodes"));
   // 3. Non-conventional layout: import the declared nodes module and collect classes.
   if (classes.length === 0 && pkg.manifest.nodes) {
+    let why = `${pkg.manifest.nodes} has to export its node classes, each with a static schema`;
     try {
       const mod = (await import(pathToFileURL(path.join(pkg.dir, pkg.manifest.nodes)).href)) as Record<string, unknown>;
       classes = collectClasses(mod);
-    } catch { /* skip — nothing derivable */ }
+    } catch (error) {
+      why = error instanceof Error ? error.message : String(error);
+    }
+    if (classes.length === 0) console.error(`jexs schema: the expressions of ${pkg.name} are left out, so the tools don't know them: ${why}`);
   }
   if (classes.length === 0) return null;
   return buildPackageSchema(classes, pkg.name, { onCollision: "skip" });

@@ -132,23 +132,27 @@ To run other steps first, nest it: `"then": [{ … }, { "$return": { "$return": 
 
 This is rare: files, images, audio, video, sockets, dates, cryptography and more are built in, so search first, then ask (rule 4). What does call for one is a file format or a library, such as zip files. It is a small package in `packages/`, the one place for JavaScript:
 
-- `packages/zip/package.json`: `{ "name": "@my-app/zip", "version": "1.0.0", "type": "module", "main": "index.js", "jexs": { "nodes": "index.js", "env": "both" }, "peerDependencies": { "@jexs/core": "*" } }`. `env` is `browser`, `node` or `both`. The name must not start with `@jexs/`.
-- `packages/zip/index.js`: a class for the expressions, whose `schema` describes them, so that the tools above know them too.
+- `packages/zip/package.json`: `{ "name": "@my-app/zip", "version": "1.0.0", "type": "module", "main": "index.js", "jexs": { "nodes": "index.js", "env": "node" }, "dependencies": { "fflate": "^0.8.4" }, "peerDependencies": { "@jexs/core": "*" } }`. `env` is `browser`, `node` or `both`: what isn't for the browser stays out of the bundle. The name must not start with `@jexs/`.
+- `packages/zip/index.js`: a class for the expressions, whose `schema` describes them. Export it, as the tools above know only those of exported classes.
 
 ```js
 import { Node } from "@jexs/core";
+import { zipSync } from "fflate";
 
-class ZipNode extends Node {
+export class ZipNode extends Node {
   static schema = {
     zip: {
       type: "array",
       output: { type: "object" },
-      markdownDescription: "Makes a zip of a list of `{ name, data }`.",
+      markdownDescription: "Makes a zip of a list of `{ name, data }`, where `data` is a file or a blob.",
       siblings: { level: { type: "number", default: 6, description: "How hard to compress, from 0 to 9." } },
     },
   };
 
-  async zip(files, { level }) { /* … */ }
+  async zip(files, { level }) {
+    const entries = await Promise.all(files.map(async ({ name, data }) => [name, new Uint8Array(await data.arrayBuffer())]));
+    return new Blob([zipSync(Object.fromEntries(entries), { level })], { type: "application/zip" });
+  }
 }
 
 export default () => [new ZipNode()];
