@@ -127,13 +127,15 @@ export interface GlCamera {
   far: number;
   lookAt: [number, number, number];
   up: [number, number, number];
-  // FPS/TPS orbit camera (used with follow)
-  pitch: number;
+  /** In degrees, down. Until it is set, each `followMode` has its own. */
+  pitch: number | undefined;
+  /** In degrees, to the right. */
   yaw: number;
   followMode: "fps" | "tps" | null;
-  followOffsetZ: number;  // eye-height offset above entity center
-  tpsDistance: number;     // distance behind entity in TPS mode
-  tpsHeight: number;      // height offset above entity in TPS mode
+  /** How far behind the entity it is in `tps`. */
+  followDistance: number;
+  /** How far above the middle of the entity it looks at in `tps`, and from in `fps`. */
+  followHeight: number;
 }
 
 /** The directional lights, and the point and spot lights that reach into the view, as the 3D shaders read them, see `lightCells.ts`. */

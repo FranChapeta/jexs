@@ -47,6 +47,30 @@ test("a camera with a name follows an entity where it is drawn, not where the ph
   assert.deepEqual([solid.x, solid.y, solid.z, ...solid.lookAt], [115, 60, 10, 115, 60, 0]);
 });
 
+test("followMode looks from the entity's eyes or from behind it, by yaw, pitch and which way is up", () => {
+  const store = new EntityStore();
+  store.add("player", "sphere", "", [], undefined, { translation: [9, 19, 29], scale: [2, 2, 2] });
+  const look = (more: Partial<GlCamera>) => {
+    const camera = named(true, { follow: "player", ...more });
+    lookThrough(createInstance(store, true), camera, target(200, 100));
+    const eye = [camera.x, camera.y, camera.z], round = (v: number) => Math.round(v * 100) / 100 + 0;
+    const way = camera.lookAt.map((v, k) => v - eye[k]), length = Math.hypot(...way);
+    return { from: eye.map((v, k) => round(v - [10, 20, 30][k])), way: way.map(v => round(v / length)) };
+  };
+  const zUp: Partial<GlCamera> = { up: [0, 0, 2] };
+
+  assert.deepEqual(look({ followMode: "fps", followHeight: 1.5 }), { from: [0, 1.5, 0], way: [0, 0, -1] });
+  assert.deepEqual(look({ followMode: "fps", yaw: 90 }).way, [1, 0, 0]);
+  assert.deepEqual(look({ followMode: "fps", pitch: 30 }).way, [0, -0.5, -0.87]);
+  assert.deepEqual(look({ followMode: "fps", followHeight: 1.5, ...zUp }), { from: [0, 0, 1.5], way: [0, 1, 0] });
+  assert.deepEqual(look({ followMode: "fps", yaw: 90, ...zUp }).way, [1, 0, 0]);
+
+  assert.deepEqual(look({ followMode: "tps" }), { from: [0, 4, 6.93], way: [0, -0.5, -0.87] });
+  assert.deepEqual(look({ followMode: "tps", followDistance: 10, pitch: 0, yaw: 90, followHeight: 1 }), { from: [-10, 1, 0], way: [1, 0, 0] });
+  assert.deepEqual(look({ followMode: "tps", ...zUp }), { from: [0, -6.93, 4], way: [0, 0.87, -0.5] });
+  assert.deepEqual(look({ followMode: "tps", pitch: 90 }).from, [0, 8, 0.14], "short of straight down");
+});
+
 test("a camera is drawn only while something in view shows its picture", async t => {
   const { run, frame, calls } = await createScene(t, { perspective: true });
   await run({ $glCamera: true, x: 0, y: 0, z: 5, lookAt: [0, 0, 0] });

@@ -19,7 +19,7 @@ export function createCamera(mode3d: boolean): GlCamera {
     shake: 0, shakeDuration: 0.3, shakeDecay: 1, shakeElapsed: 0, shakeX: 0, shakeY: 0, shakeAngle: 0,
     trauma: 0, traumaDecay: 1, maxShake: 10, maxShakeAngle: 3,
     z: mode3d ? 5 : 0, ortho: false, fov: 60, near: 0.1, far: 1000, lookAt: [0, 0, 0], up: [0, 1, 0],
-    pitch: 0, yaw: 0, followMode: null, followOffsetZ: 0, tpsDistance: 8, tpsHeight: 6,
+    pitch: undefined, yaw: 0, followMode: null, followDistance: 8, followHeight: 0,
   };
 }
 

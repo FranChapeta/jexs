@@ -347,9 +347,9 @@ const cases: Case[] = [
     expr: { "$glRegisterMesh": "lake", positions: { $var: "lake" }, bounds: { min: { $vectorSub: [{ $var: "w" }, [1, 1, 1]] }, max: [1, 1, 1] } } },
   // glCamera: follow-mode offsets belong to their mode, shake tuning to `shake`.
   { label: "glCamera tps with its distance (valid)", schemaRef: "$defs/exprFlat", expectValid: true,
-    expr: { "$glCamera": true, follow: "player", followMode: "tps", tpsDistance: 10, yaw: 90 } },
+    expr: { "$glCamera": true, follow: "player", followMode: "tps", followDistance: 10, followHeight: 1, yaw: 90 } },
   { label: "glCamera fps with a tps distance (FAIL)", schemaRef: "$defs/exprFlat", expectValid: false,
-    expr: { "$glCamera": true, followMode: "fps", tpsDistance: 10 } },
+    expr: { "$glCamera": true, followMode: "fps", followDistance: 10 } },
   { label: "glCamera shake with a non-number duration (FAIL)", schemaRef: "$defs/exprFlat", expectValid: false,
     expr: { "$glCamera": true, shake: 5, shakeDuration: "long" } },
   { label: "glSettings (valid)", schemaRef: "$defs/exprFlat", expectValid: true,

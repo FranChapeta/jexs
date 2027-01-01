@@ -229,6 +229,7 @@ export class GlNode extends Node {
       markdownDescription: "Moves the camera, has it `follow` an entity such as the player, or shakes it. What isn't given stays as it is. In 2D it goes by `x`, `y`, `zoom` and `rotation`, and in 3D by `x`, `y`, `z` and `lookAt`, or `followMode` for first or third person.\n\nA name in place of `true` makes another camera, or changes it. What has that name as its `texture` shows what it sees, live: a security screen, a mirror, a map. Each is about as much work as drawing the scene again at its size, while something in view shows it.",
       examples: [
         "{ \"$glCamera\": true, \"follow\": \"player\", \"zoom\": 1.5 }",
+        "{ \"$glCamera\": true, \"follow\": \"player\", \"followMode\": \"tps\", \"followDistance\": 10, \"pitch\": 35 }",
         "[{ \"$glCamera\": \"gate\", \"width\": 512, \"height\": 288, \"x\": 0, \"y\": 6, \"z\": 10, \"lookAt\": [0, 1, 0] }, { \"$entityAdd\": \"screen\", \"type\": \"quad\", \"texture\": \"gate\", \"emissive\": true, \"scale\": [1.6, 0.9, 0] }]",
       ],
       siblings: {
@@ -257,21 +258,16 @@ export class GlNode extends Node {
         near:   { type: "number", description: "3D near clipping plane (default 0.1)." },
         far:    { type: "number", description: "3D far clipping plane (default 1000)." },
         lookAt: vec("3D point the camera faces, `[x, y, z]` (default `[0, 0, 0]`)."),
-        up:     vec("3D up direction `[x, y, z]` (default `[0, 1, 0]`)."),
-        pitch:  { type: "number", description: "Look pitch in degrees, used by `followMode`." },
-        yaw:    { type: "number", description: "Look yaw in degrees, used by `followMode`." },
+        up:     vec("Which way is up in 3D, `[x, y, z]` (default `[0, 1, 0]`, y)."),
+        pitch:  { type: "number", description: "With `followMode`, how far down it looks, in degrees from -89 to 89 (default 30 for `tps`, which is then above the entity, and 0 for `fps`)." },
+        yaw:    { type: "number", description: "With `followMode`, which way it looks, in degrees to the right (default 0: along -z where y is up, and along y where z is)." },
+        followHeight: { type: "number", description: "With `followMode`, how far above the middle of the entity it looks at, or from for `fps` (default 0)." },
         followMode: {
           type: ["string", "null"],
           enum: ["fps", "tps"],
-          description: "Follow the `follow` entity in 3D: `fps` from its eyes, `tps` from behind it, or `null` to stop.",
+          description: "How to follow the `follow` entity in 3D: `fps` from its eyes, `tps` from behind it, or `null` from as far as the camera was. Which way it looks goes by `yaw` and `pitch`, not by how the entity is turned.",
           variants: {
-            fps: { siblings: { followOffsetZ: { type: "number", description: "Eye height above the entity's base (default 0)." } } },
-            tps: {
-              siblings: {
-                tpsDistance: { type: "number", description: "Distance behind the entity (default 8)." },
-                tpsHeight:   { type: "number", description: "Height above the entity's base (default 6)." },
-              },
-            },
+            tps: { siblings: { followDistance: { type: "number", description: "How far the camera is from what it looks at (default 8)." } } },
           },
         },
         ortho: ORTHO_SIBLING,
@@ -1079,9 +1075,8 @@ export class GlNode extends Node {
     if (r["pitch"] !== undefined) cam.pitch = Number(r["pitch"]);
     if (r["yaw"] !== undefined) cam.yaw = Number(r["yaw"]);
     if (r["followMode"] !== undefined) cam.followMode = r["followMode"] as "fps" | "tps" | null;
-    if (r["followOffsetZ"] !== undefined) cam.followOffsetZ = Number(r["followOffsetZ"]);
-    if (r["tpsDistance"] !== undefined) cam.tpsDistance = Number(r["tpsDistance"]);
-    if (r["tpsHeight"] !== undefined) cam.tpsHeight = Number(r["tpsHeight"]);
+    if (r["followDistance"] !== undefined) cam.followDistance = Number(r["followDistance"]);
+    if (r["followHeight"] !== undefined) cam.followHeight = Number(r["followHeight"]);
 
     if (r["ortho"] !== undefined) cam.ortho = !!r["ortho"];
 
